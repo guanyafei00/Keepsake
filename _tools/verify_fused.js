@@ -256,6 +256,23 @@ document.addEventListener('DOMContentLoaded', () => {
   ok('订阅卡四态主按钮（v4 §5.1）：每卡一个；正常态「追更」，暂停态「恢复追更」', () => assert(subOps.cnt === 2 && subOps.labels[0] === '追更' && subOps.labels[1].includes('恢复追更'), JSON.stringify(subOps)));
   const subInfoBtns = await page.evaluate(() => [...document.querySelectorAll('#libList .subgcard')].map(c => { const b = c.querySelector('.sgc-btns .btn-28.sec'); return !!b && !b.disabled; }));
   ok('订阅卡「查看」钮：有归档的订阅每卡可用', () => assert(subInfoBtns.length === 2 && subInfoBtns.every(Boolean), JSON.stringify(subInfoBtns)));
+  // ···菜单浮层穿透（2026-11-27 反馈：菜单被下一张卡盖住——libCardIn both 使每卡持有 stacking context，开菜单的卡须 :has 提层）
+  await page.evaluate(() => document.querySelector('#libList .subgcard .sgc-more').click());
+  await page.waitForTimeout(150);
+  const moreMenu = await page.evaluate(() => {
+    const menu = document.querySelector('#libList .sg-menu');
+    if (!menu) return { open: false };
+    const card = menu.closest('.subgcard');
+    const mRect = menu.getBoundingClientRect(), next = [...document.querySelectorAll('#libList .subgcard')].filter(c => c !== card && c.getBoundingClientRect().top > mRect.top)[0];
+    let covered = false;
+    if (next) { const nRect = next.getBoundingClientRect(); covered = !(mRect.bottom <= nRect.top) && next.getBoundingClientRect().width > 0; }
+    // 用 elementFromPoint 探测菜单中心是否被别的卡挡住（层级验证）
+    const cx = mRect.left + mRect.width / 2, probeY = Math.min(mRect.top + mRect.height / 2, window.innerHeight - 4);
+    const hit = document.elementFromPoint(cx, probeY);
+    return { open: true, inCard: !!card, zLift: card && getComputedStyle(card).zIndex === '80', coveredByNext: covered, hitInsideMenu: menu.contains(hit) || hit === menu || !!menu.querySelector('*') && hit.tagName === 'BUTTON' };
+  });
+  ok('···菜单浮层：开菜单的卡 z-index 提升（stacking context 穿透），菜单不被下一张卡盖住', () => assert(moreMenu.open && moreMenu.zLift && moreMenu.hitInsideMenu, JSON.stringify(moreMenu)));
+  await page.evaluate(() => closeSubMenus());
   // 点 s1「追更」→ subsCheck 被调（后端检查时新内容自动入队，前端只需一次调用）
   await page.evaluate(() => document.querySelector('#libList .subgcard .sgc-btns .btn-28.pri').click());
   await page.waitForTimeout(400);

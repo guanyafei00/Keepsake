@@ -48,6 +48,8 @@ const DARK = process.argv.includes('--dark');
   };
 
   await shot('subs-home', `switchPage('lib'); libViewGo('subs'); libGroup = null; renderLibrary();`, 900);
+  // ···菜单打开态（层级穿透验证：菜单须浮在下一张卡之上）
+  await shot('sub-menu', `document.querySelector('#libList .subgcard .sgc-more').click();`, 400);
   await shot('tasks', `switchPage('tasks')`);
   await shot('manual', `switchPage('lib'); libViewGo('manual')`, 700);
   await shot('only', `switchPage('lib'); libViewGo('only')`, 700);

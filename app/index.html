@@ -698,6 +698,11 @@
   .src-ic.dead { color:var(--src-icon-dead,var(--red)); }
   /* ··· 菜单（低频项收进菜单：打开文件夹/复制源地址/暂停/取消订阅） */
   .sgc-more-wrap { position:relative; margin-left:auto; }
+  /* 菜单浮层穿透：libCardIn both 让每张卡持有独立 stacking context，卡内 z-index 出不了卡——
+     打开菜单的卡必须整体提升层级，否则被 DOM 靠后的下一张卡盖住 */
+  .subgcard:has(.sg-menu) { z-index:80; }
+  /* 菜单打开时按钮焦点环关闭（菜单本身就是焦点指示，双环噪音） */
+  .sgc-more-wrap:has(.sg-menu) .sgc-more { outline:none; }
   .sg-menu { position:absolute; right:0; top:34px; z-index:70; min-width:160px; background:var(--panel); border:1px solid var(--line); border-radius:var(--r-md); box-shadow:var(--shadow); padding:5px; }
   .sg-menu button { display:flex; width:100%; align-items:center; gap:8px; padding:7px 10px; border:0; background:none; border-radius:var(--r-sm); font:inherit; font-size:13px; color:var(--txt); cursor:pointer; text-align:left; white-space:nowrap; }
   .sg-menu button:hover { background:var(--panel2); }
@@ -2742,6 +2747,7 @@ function subMoreMenu(id, ev) {
   items.push(`<button class="danger" onclick="closeSubMenus();event.stopPropagation();removeSub('${escAttr(id)}')">${ico('trash',14)} 取消订阅</button>`);
   menu.innerHTML = items.join('');
   wrap.appendChild(menu);
+  if (ev.currentTarget && ev.currentTarget.blur) ev.currentTarget.blur();   // 防鼠标点击后焦点环残留盖在菜单上
 }
 function closeSubMenus() { document.querySelectorAll('.sg-menu').forEach(m => m.remove()); }
 document.addEventListener('click', e => { if (!e.target.closest('.sg-menu') && !e.target.closest('.sgc-more')) closeSubMenus(); });
