@@ -1,6 +1,8 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
 contextBridge.exposeInMainWorld('keepsake', {
+  // UI v4：Win 自绘标题栏窗口控制
+  winCtrl: (act) => ipcRenderer.invoke('win:ctrl', act),
   probe: () => ipcRenderer.invoke('engine:probe'),
   checkUpdate: () => ipcRenderer.invoke('engine:checkUpdate'),
   applyUpdate: (engine, url, sha256) => ipcRenderer.invoke('engine:applyUpdate', { engine, url, sha256 }),

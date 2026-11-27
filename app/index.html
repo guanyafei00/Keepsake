@@ -55,9 +55,35 @@
   html[data-theme="dark"][data-accent="purple"] { --acc:#A78BDA; --acc2:#8B6BC4; --accbg:rgba(167,139,218,.15); --acc-border:rgba(167,139,218,.4); }
   html[data-theme="dark"][data-accent="green"]  { --acc:#5BBE8E; --acc2:#3E9C70; --accbg:rgba(91,190,142,.14); --acc-border:rgba(91,190,142,.4); }
 
+  /* ===== UI v4 令牌（2026-11-27 交接包定稿）：① 平台覆盖 ② 尺寸/字号阶梯 ③ 组件变量 ===== */
+  body.platform-win {
+    --r: 10px;            /* 卡片圆角：Win 收小（Mac 保持 14px） */
+    --r-md: 8px;
+    --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+    --win-close-hover: #E81123;
+  }
+  :root {
+    --fs-base: 13px;      /* 正文基准 */
+    --fs-sm: 12px;        /* 辅助：状态行、时间、KPI 标签 */
+    --fs-badge: 11px;     /* 徽章 / chip */
+    --fs-title: 26px;     /* 页面大标题，600 */
+    --fs-kpi: 20px;       /* KPI 数字，600 */
+    --fs-cardname: 14px;  /* 卡片名称，600 */
+    --card-min-w: 240px;  /* 订阅卡最小宽，grid auto-fill */
+    --grid-gap: 14px;
+    --card-pad: 14px;
+    --avatar-card: 36px;  /* 卡片头像 */
+    --avatar-drawer: 56px;/* 抽屉头像 */
+    --btn-h: 28px;        /* 按钮高（主/次一致） */
+    --nav-h: 32px;        /* 侧栏导航项高 */
+    --src-icon: var(--txt3);        /* 源地址图标常态 */
+    --src-icon-hover: var(--acc);   /* 源地址图标悬停 */
+    --src-icon-dead: var(--red);    /* 源地址图标删帖态 */
+  }
+
   * { margin:0; padding:0; box-sizing:border-box; }
   html, body { height:100%; }
-  body { font-family:var(--font); background:var(--bg); color:var(--txt); font-size:14px; line-height:1.45; overflow:hidden; -webkit-font-smoothing:antialiased; }
+  body { font-family:var(--font); background:var(--bg); color:var(--txt); font-size:var(--fs-base,13px); line-height:1.45; overflow:hidden; -webkit-font-smoothing:antialiased; }   /* v4：正文基准 13px 紧凑密度 */
   button, input, textarea, select { font-family:inherit; color:inherit; }
   button { border:0; background:none; cursor:pointer; }
   :focus-visible { outline:2px solid var(--acc); outline-offset:2px; border-radius:var(--r-xs); }
@@ -115,6 +141,22 @@
     z-index:10;
   }
   .app.sidebar-collapsed .sidebar { width:0; opacity:0; padding-left:0; padding-right:0; border-right-width:0; overflow:hidden; }
+
+  /* --- Win 自绘标题栏（UI v4 §2.1：整条拖拽区，按钮区除外；非 Win 平台隐藏） --- */
+  .win-titlebar { display:none; }
+  body.platform-win .win-titlebar {
+    display:flex; align-items:center; gap:8px; height:34px; flex:none; padding:0 10px;
+    -webkit-app-region:drag; user-select:none;
+    background:var(--toolbar-bg); border-bottom:1px solid var(--line);
+  }
+  .wt-gem { width:18px; height:18px; border-radius:5px; background:var(--txt); color:#fff; display:inline-grid; place-items:center; font-size:10px; font-weight:800; flex:none; }
+  html[data-theme="dark"] .wt-gem { background:var(--acc); }
+  .wt-name { font-size:12px; font-weight:600; color:var(--txt2); }
+  .wt-btns { margin-left:auto; display:flex; -webkit-app-region:no-drag; }
+  .wt-btn { width:44px; height:34px; display:grid; place-items:center; color:var(--txt2); border-radius:0; }
+  .wt-btn svg { width:10px; height:10px; display:block; }
+  .wt-btn:hover { background:var(--panel2); color:var(--txt); }
+  .wt-close:hover { background:var(--win-close-hover, #E81123); color:#fff; }
   .logo { display:flex; align-items:center; gap:10px; padding:2px 8px 16px; }
   .logo .gem { width:34px; height:34px; border-radius:var(--r-md); background:var(--txt); display:inline-flex; align-items:center; justify-content:center; font-size:14px; font-weight:800; color:#fff; flex:none; box-shadow:var(--shadow-sm); }
   html[data-theme="dark"] .logo .gem { background:var(--acc); color:#fff; }
@@ -123,10 +165,10 @@
   .logo-sub { font-size:12px; color:var(--txt2); letter-spacing:.04em; }
   .nav-grp { font-size:12px; font-weight:600; letter-spacing:.04em; color:var(--txt3); padding:16px 10px 8px; white-space:nowrap; }
   .nav {
-    position:relative; width:100%; min-height:40px; border-radius:var(--r-sm); display:flex; align-items:center; gap:12px;
-    padding:8px 10px; color:var(--txt); font-size:13px; cursor:pointer; user-select:none; white-space:nowrap;
+    position:relative; width:100%; min-height:var(--nav-h,32px); border-radius:var(--r-sm); display:flex; align-items:center; gap:10px;
+    padding:5px 10px; color:var(--txt); font-size:13px; cursor:pointer; user-select:none; white-space:nowrap;
     transition:background 160ms var(--ease-out), transform 140ms var(--ease-out);
-  }
+  }   /* v4：导航项高 32px 紧凑密度 */
   .nav:hover { background:var(--panel2); }
   .nav:active { transform:scale(.985); }
   .nav.on { background:var(--accbg); color:var(--acc); font-weight:600; }
@@ -191,8 +233,10 @@
   .kpi-paste > span { font-size:18px; flex:none; }
   .kpi-paste textarea { flex:1; min-width:0; min-height:40px; line-height:22px; padding:9px 0; border:none; outline:none; background:transparent; font:inherit; font-size:14px; color:var(--txt); resize:none; overflow-y:auto; white-space:pre; }   /* min-height 40：16*2 padding + 40 + 3 border = 75px 与 paste-box 同高 */
   .kpi-paste textarea::placeholder { color:var(--txt3); }   /* 按钮不吃 override，用全局 .btn-dl 原尺寸（12px 24px），与订阅主页一致 */
-  .kpi2 { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; }
-  .kpi2 .kc { background:var(--panel); border:1px solid var(--line); border-radius:var(--r); padding:14px 18px; box-shadow:var(--shadow-sm); min-width:0; }   /* 2026-11-26：10/14→14/18、数值 16→20px，状态卡 60→~75px 与粘贴框同高，整页横向节奏统一 */
+  .kpi2 { display:flex; background:var(--panel); border:1px solid var(--line); border-radius:var(--r); box-shadow:var(--shadow-sm); overflow:hidden; }   /* v4：整条压成一行细条，不做大卡（§2.2 密度定稿） */
+  .kpi2 .kc { flex:1; min-width:0; padding:8px 18px; background:none; border:0; border-radius:0; box-shadow:none; position:relative; }
+  .kpi2 .kc + .kc { border-left:1px solid var(--line); }
+  .kpi2 .kc .v { margin-top:2px; }
   .kpi2 .kc .k { font-size:12px; color:var(--txt2); display:flex; align-items:center; gap:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .kpi2 .kc .k svg { width:12px; height:12px; flex:none; color:var(--acc); }
   .kpi2 .kc .v { font-size:20px; font-weight:750; line-height:1.2; margin-top:3px; color:var(--txt); font-variant-numeric:tabular-nums; display:flex; align-items:baseline; gap:4px; }
@@ -548,7 +592,7 @@
   .sc-detail[open] summary::before { content:"▾ "; }
   .sc-detail-body { font-size:12px; color:var(--txt2); line-height:1.95; padding:6px 2px 2px; overflow-wrap:anywhere; font-variant-numeric:tabular-nums; }
   /* 订阅主页视图（侧栏单入口 → 右侧详细名称列表） */
-  .subsgrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); gap:14px; }
+  .subsgrid { display:grid; grid-template-columns:repeat(auto-fill,minmax(var(--card-min-w,240px),1fr)); gap:var(--grid-gap,14px); }   /* v4：订阅卡最小宽 240px */
   .subsgrid-wide { grid-template-columns:repeat(auto-fill,minmax(280px,1fr)); }   /* 与订阅主页同栅格：切视图卡宽一致（2026-11-24 反馈「卡片大小不一致」） */
   /* 「其他归档」分区标题（不归属订阅的组，2026-11-25 收进订阅主页视图底部） */
   .lib-sec-title { display:flex; align-items:center; gap:6px; margin:26px 0 12px; font-size:13px; font-weight:600; color:var(--txt2); }
@@ -570,7 +614,7 @@
   /* 媒体库页头（设计稿 main-head：大标题+副标题+右侧分段） */
   .lib-head { flex:none; display:flex; align-items:flex-end; gap:16px; flex-wrap:wrap; padding:20px 2px 14px; }
   .lib-title-wrap { flex:1; min-width:150px; }
-  .lib-title { font-size:25px; font-weight:700; letter-spacing:-.02em; line-height:1.15; text-wrap:balance; color:var(--txt); }
+  .lib-title { font-size:var(--fs-title,26px); font-weight:600; letter-spacing:-.02em; line-height:1.15; text-wrap:balance; color:var(--txt); }   /* v4：页面大标题 26px/600 */
   .lib-sub { font-size:13px; color:var(--txt2); margin-top:4px; }
   .lib-more { grid-column:1/-1; text-align:center; font-size:12px; color:var(--txt3); padding:10px 0 4px; }
   /* 所有归档分组视图（2026-11-23 拍板：按主页/来源分类，不再混排） */
@@ -599,6 +643,57 @@
   .sg-act.busy { color:var(--acc); pointer-events:none; }
   .sg-act.busy .ico { animation:icoSpin 900ms linear infinite; }
   @keyframes icoSpin { to { transform:rotate(360deg); } }
+
+  /* ===== UI v4 订阅卡（四态 + 恒三件按钮行）+ 源地址图标 + ···菜单（2026-11-27 定稿规格 §5.1/§5.4）===== */
+  .subgcard.sgc { display:block; padding:var(--card-pad,14px) 16px; }
+  .sgc-top { display:flex; align-items:flex-start; gap:10px; }
+  .subgcard.sgc .sub-avatar { width:var(--avatar-card,36px); height:var(--avatar-card,36px); font-size:15px; margin-top:1px; }
+  .sgc-head { flex:1; min-width:0; }
+  .sgc-name { display:flex; align-items:center; gap:6px; font-size:var(--fs-cardname,14px); font-weight:600; color:var(--txt); min-width:0; }
+  .sgc-name .nm { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .sgc-site { font-size:var(--fs-badge,11px); color:var(--txt3); background:var(--panel2); border:1px solid var(--line); border-radius:999px; padding:1px 7px; flex:none; }
+  .sgc-status { font-size:var(--fs-sm,12px); color:var(--txt2); margin-top:3px; font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .sgc-badges { display:flex; align-items:center; gap:8px; margin-top:9px; }
+  .badge-del { display:inline-flex; align-items:center; gap:5px; font-size:var(--fs-badge,11px); font-weight:600; color:var(--red); background:var(--redbg); border-radius:999px; padding:3px 9px; cursor:pointer; border:0; }
+  .badge-del:hover { filter:brightness(.94); }
+  .badge-cool { display:inline-flex; align-items:center; gap:5px; font-size:var(--fs-badge,11px); font-weight:600; color:var(--yellow); background:var(--yellowbg); border-radius:999px; padding:3px 9px; font-variant-numeric:tabular-nums; }
+  .badge-bf { font-size:var(--fs-badge,11px); font-weight:600; color:var(--acc); }
+  .sgc-bfbar { margin-top:9px; height:3px; border-radius:2px; background:var(--panel2); overflow:hidden; position:relative; }
+  .sgc-bfbar::after { content:""; position:absolute; top:0; bottom:0; width:40%; background:var(--acc); border-radius:2px; animation:bfSlide 1.4s var(--ease-out) infinite; }
+  @keyframes bfSlide { from { left:-40%; } to { left:100%; } }
+  .sgc-btns { display:flex; align-items:center; gap:8px; margin-top:11px; }
+  .btn-28 { height:var(--btn-h,28px); padding:0 14px; border-radius:999px; font:inherit; font-size:13px; display:inline-flex; align-items:center; gap:5px; cursor:pointer; border:1px solid transparent; transition:filter 150ms,background 150ms,color 150ms,border-color 150ms,transform 140ms var(--ease-out); }
+  .btn-28:active { transform:scale(.97); }
+  .btn-28.pri { background:var(--acc); color:#fff; }
+  .btn-28.pri:hover { background:var(--acc2); }
+  .btn-28.pri[disabled] { background:var(--panel2); color:var(--txt3); cursor:not-allowed; border-color:var(--line); }
+  .btn-28.sec { background:var(--panel2); color:var(--txt2); border-color:var(--line); }
+  .btn-28.sec:hover { color:var(--txt); background:var(--panel); border-color:var(--line-strong); }
+  .btn-28.busy { pointer-events:none; opacity:.72; }
+  .btn-28.busy .ico { animation:icoSpin 900ms linear infinite; }
+  /* 源地址图标（全站统一组件 §5.4：16-18px，常态 txt3，悬停 acc，删帖态红） */
+  .src-ic { width:18px; height:18px; display:inline-grid; place-items:center; border:0; background:none; padding:0; color:var(--src-icon,var(--txt3)); cursor:pointer; flex:none; border-radius:4px; }
+  .src-ic svg { width:15px; height:15px; display:block; }
+  .src-ic:hover { color:var(--src-icon-hover,var(--acc)); }
+  .src-ic.dead { color:var(--src-icon-dead,var(--red)); }
+  /* ··· 菜单（低频项收进菜单：打开文件夹/复制源地址/暂停/取消订阅） */
+  .sgc-more-wrap { position:relative; margin-left:auto; }
+  .sg-menu { position:absolute; right:0; top:34px; z-index:70; min-width:160px; background:var(--panel); border:1px solid var(--line); border-radius:var(--r-md); box-shadow:var(--shadow); padding:5px; }
+  .sg-menu button { display:flex; width:100%; align-items:center; gap:8px; padding:7px 10px; border:0; background:none; border-radius:var(--r-sm); font:inherit; font-size:13px; color:var(--txt); cursor:pointer; text-align:left; white-space:nowrap; }
+  .sg-menu button:hover { background:var(--panel2); }
+  .sg-menu button.danger { color:var(--red-strong); }
+  /* 订阅抽屉头部（v4：头像 56px + 源地址图标） */
+  .d-head56 { display:flex; align-items:center; gap:12px; margin-bottom:12px; }
+  .d-head56 .sub-avatar { width:var(--avatar-drawer,56px); height:var(--avatar-drawer,56px); border-radius:50%; font-size:22px; }
+  /* 删帖清单（账本层）：每行一条已删源帖，整行可点开对比弹层 */
+  .gone-list { margin-top:8px; border:1px solid var(--line); border-radius:var(--r-md); overflow:hidden; }
+  .gone-row { display:flex; align-items:center; gap:8px; padding:8px 10px; font-size:12px; color:var(--txt2); cursor:pointer; border-bottom:1px solid var(--line); background:none; border-left:0;border-right:0;border-top:0; width:100%; text-align:left; font-family:inherit; }
+  .gone-row:last-child { border-bottom:0; }
+  .gone-row:hover { background:var(--panel2); }
+  .gone-row .g-tag { flex:none; font-size:var(--fs-badge,11px); font-weight:600; color:var(--red); background:var(--redbg); border-radius:999px; padding:1px 7px; }
+  .gone-row .g-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--txt); }
+  .gone-row .g-ok { flex:none; font-size:var(--fs-badge,11px); font-weight:600; color:var(--green); }
+  .gone-row .g-date { flex:none; color:var(--txt3); font-variant-numeric:tabular-nums; }
   /* 组卡操作行（rss 管理页行卡仍在用；订阅主页卡已改单按钮菜单） */
   .sg-ops { display:flex; align-items:center; gap:4px; margin-top:8px; flex-wrap:wrap; }
   .sg-ops .op {
@@ -702,6 +797,16 @@
 
 <div class="app" id="app">
 
+  <!-- ============ Win 自绘标题栏（UI v4 §2.1：左图标+应用名，右最小化/最大化/关闭；仅 platform-win 显示） ============ -->
+  <div class="win-titlebar" id="winTitlebar">
+    <span class="wt-gem">K</span><span class="wt-name">Keepsake · 个人媒体归档台</span>
+    <span class="wt-btns">
+      <button class="wt-btn" onclick="keepsake.winCtrl('min')" title="最小化" aria-label="最小化"><svg viewBox="0 0 10 10"><path d="M0 5h10" stroke="currentColor" stroke-width="1"/></svg></button>
+      <button class="wt-btn" onclick="keepsake.winCtrl('max')" title="最大化 / 还原" aria-label="最大化或还原"><svg viewBox="0 0 10 10"><rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor"/></svg></button>
+      <button class="wt-btn wt-close" onclick="keepsake.winCtrl('close')" title="关闭" aria-label="关闭"><svg viewBox="0 0 10 10"><path d="M0 0l10 10M10 0L0 10" stroke="currentColor" stroke-width="1"/></svg></button>
+    </span>
+  </div>
+
   <!-- ============ 工具栏（毛玻璃固定面 1/4）：搜索/⌘K 触发框 + 小红书受控窗 + 主题切换（品牌标识只在侧栏） ============ -->
   <header class="toolbar">
     <button class="tb-btn" id="sidebarToggle" title="折叠 / 展开侧栏" aria-label="折叠 / 展开侧栏">
@@ -722,16 +827,14 @@
   <div class="workspace">
 <aside class="sidebar">
   <div class="logo"><span class="gem">K</span><span class="logo-txt"><span class="logo-name">Keepsake</span><span class="logo-sub">个人媒体归档台</span></span></div>
-  <!-- ★ 侧栏排序（2026-11-23 拍板）：任务队列 → 订阅主页 → 小红书 →（分隔线）媒体库 →（组标签）工具 -->
+  <!-- ★ 侧栏排序（UI v4 定稿 2026-11-27）：任务队列 → 订阅主页 → 手动保存 → 仅文件名 → 小红书 →（分隔线）工具
+       三视图从「媒体库」组提为顶级导航，组标题撤销；计数徽标 id 不变 -->
   <div class="nav" data-page="tasks" onclick="switchPage('tasks')"><svg viewBox="0 0 256 256" fill="currentColor"><path d="M32,64a8,8,0,0,1,8-8H216a8,8,0,0,1,0,16H40A8,8,0,0,1,32,64Zm104,56H40a8,8,0,0,0,0,16h96a8,8,0,0,0,0-16Zm0,64H40a8,8,0,0,0,0,16h96a8,8,0,0,0,0-16Zm112-24a8,8,0,0,1-3.76,6.78l-64,40A8,8,0,0,1,168,200V120a8,8,0,0,1,12.24-6.78l64,40A8,8,0,0,1,248,160Zm-23.09,0L184,134.43v51.14Z"/></svg>任务队列 <span class="cnt" id="q-cnt">0</span></div>
   <div class="nav on" data-page="lib" data-nav="subs" onclick="libViewGo('subs')" title="所有订阅主页收在这里，点击在右侧查看详细名称并可直接粘贴添加"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="fill:none"><rect x="3.5" y="3.5" width="17" height="17" rx="3"/><circle cx="12" cy="10" r="3"/><path d="M6.5 19a6 6 0 0 1 11 0"/></svg>订阅主页 <span class="cnt" id="sideSubCnt">0</span></div>
+  <div class="nav" data-nav="manual" onclick="libViewGo('manual')" title="单独下载的内容都收在这里，没有订阅归属"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="fill:none"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 20h16"/></svg>手动保存 <span class="cnt" id="l-fileManual">0</span></div>
+  <div class="nav" data-nav="only" onclick="libViewGo('only')" title="没有可预览封面、只有文件名的内容"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="fill:none"><path d="M12 3 2.5 20h19L12 3Z"/><line x1="12" y1="9" x2="12" y2="14"/><circle cx="12" cy="17" r=".6" fill="currentColor"/></svg>仅文件名 <span class="cnt" id="l-fileOnly">0</span></div>
   <div class="nav" id="xhsWinBtn" onclick="openXhsWin()" title="打开小红书受控浏览器：浏览笔记页后点窗口内【📥 归档】一键保存图文/视频"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="fill:none"><rect x="4" y="4" width="16" height="16" rx="4"/><path d="M9 15V9l6 6V9"/></svg>小红书</div>
   <div class="side-sep"></div>
-  <div class="nav-grp">媒体库</div>
-  <!-- 「所有归档」侧栏入口已撤（2026-11-25 拍板）：订阅主页/手动保存/仅文件名三视图覆盖全部入口，
-       订阅主页点卡片原地下钻进该订阅的归档；无订阅归属的旧内容收在订阅主页底部「其他归档」 -->
-  <div class="nav" data-nav="only" onclick="libViewGo('only')" title="没有可预览封面、只有文件名的内容"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="fill:none"><path d="M12 3 2.5 20h19L12 3Z"/><line x1="12" y1="9" x2="12" y2="14"/><circle cx="12" cy="17" r=".6" fill="currentColor"/></svg>仅文件名 <span class="cnt" id="l-fileOnly">0</span></div>
-  <div class="nav" data-nav="manual" onclick="libViewGo('manual')" title="单独下载的内容都收在这里，没有订阅归属"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="fill:none"><path d="M12 3v12"/><path d="m7 10 5 5 5-5"/><path d="M4 20h16"/></svg>手动保存 <span class="cnt" id="l-fileManual">0</span></div>
   <div class="nav-grp">工具</div>
   <div class="nav" data-page="strategy" onclick="switchPage('strategy')"><svg viewBox="0 0 256 256" fill="currentColor"><path d="M208,40H48A16,16,0,0,0,32,56v56c0,52.72,25.52,84.67,46.93,102.19,23.06,18.86,46,25.27,47,25.53a8,8,0,0,0,4.2,0c1-.26,23.91-6.67,47-25.53C198.48,196.67,224,164.72,224,112V56A16,16,0,0,0,208,40Zm0,72c0,37.07-13.66,67.16-40.6,89.42A129.3,129.3,0,0,1,128,223.62a128.25,128.25,0,0,1-38.92-21.81C61.82,179.51,48,149.3,48,112l0-56,160,0Z"/></svg>限流策略</div>
   <!-- 视频号入口暂时下架（2026-11-19 拍板）：受控窗/IPC 保留，恢复时解开本行（小红书在上方收集簇中）
@@ -1207,6 +1310,9 @@
 const $ = id => document.getElementById(id);
 let items = [];
 
+// UI v4 §2.1：body 平台类（Win 圆角收小 / Segoe 字体栈 / 自绘标题栏显隐）——UA 判断零主进程依赖
+document.body.classList.add(/Windows NT/.test(navigator.userAgent) ? 'platform-win' : (/Mac OS X|Macintosh/.test(navigator.userAgent) ? 'platform-mac' : 'platform-other'));
+
 function toast(msg) {
   const t = $('toast'); t.textContent = msg; t.classList.add('on');
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 2600);
@@ -1455,7 +1561,7 @@ function render() {
     <div class="task">
       <div class="t-thumb">${engIcon(t.engine)}<span class="eng">${engName(t.engine)}</span></div>
       <div class="t-info">
-        <div class="name">${esc(prettyTitle(t))}</div>
+        <div class="name" style="display:flex;align-items:center;gap:6px"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(prettyTitle(t))}</span>${srcIc(t.url)}</div>
         <div class="meta">${badge ? `<span class="st flat">${badge}</span>` : ''}<span>${stName[t.status]} ${t.progress ? '· ' + t.progress.toFixed(0) + '%' : ''}</span>${t.fileCount ? `<span>已收 ${t.fileCount} 个文件</span>` : ''}${t._audio ? `<span>${ico('headphone',13)} 音频</span>` : ''}${t._subs ? `<span>${ico('dl',13)} 字幕</span>` : ''}${t._transcribe ? `<span>${ico('text',13)} ${asrStatus(t) || '待转写'}</span>` : ''}${heldNote}</div>
         <div class="bar"><i style="width:${t.status==='held'||t.status==='queued'?2:t.progress}%"></i></div>
         ${t._transcribe && asrStates[t.filePath] ? (asrStates[t.filePath].state === 'running' && asrStates[t.filePath].pct != null ? `<div class="bar"><i style="width:${asrStates[t.filePath].pct}%"></i></div>` : (asrStates[t.filePath].state === 'preparing' ? `<div class="bar indet"><i></i></div>` : '')) : ''}
@@ -1474,7 +1580,7 @@ function render() {
     <div class="task">
       <div class="t-thumb">${engIcon(t.engine)}<span class="eng">${engName(t.engine)}</span></div>
       <div class="t-info">
-        <div class="name">${esc(prettyTitle(t))}</div>
+        <div class="name" style="display:flex;align-items:center;gap:6px"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(prettyTitle(t))}</span>${srcIc(t.url)}</div>
         <div class="meta" title="${t.error ? esc(t.error) : ''}">${badge ? `<span class="st flat">${badge}</span>` : ''}${t.error ? esc(translateError(t.error)) : (t.filePath ? esc(t.filePath) : '')}</div>
       </div>
       ${cbzPath ? `<button type="button" class="x" onclick="openFileFolderById('${t.id}|cbz')" title="打开漫画册所在文件夹" aria-label="打开漫画册文件夹">${ico('box',14)}</button>` : ''}
@@ -2450,6 +2556,117 @@ function locateGoneFile(subId, gid) {
   else toast('未找到对应本地文件');
 }
 
+// ===== UI v4（2026-11-27 定稿规格 §5.1/§5.3/§5.4）=====
+const coolFmt = ms => { const t = Math.max(0, Math.ceil(ms / 1000)); const m = Math.floor(t / 60), s = t % 60; return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0'); };
+// 源地址图标（全站统一组件 §5.4）：单个链环图标，点击系统浏览器打开，不显示 URL 文本；dead=true 删帖态变红
+function srcIc(url, dead) {
+  if (!url) return '';
+  return '<button type="button" class="src-ic' + (dead ? ' dead' : '') + '" onclick="event.stopPropagation();openSrc(\'' + escAttr(url) + '\')" title="' + escAttr(url) + '" aria-label="打开源地址">' + ico('link', 15) + '</button>';
+}
+// gone id → 本地文件匹配（原扫描走查在早期重构中遗失，就地重建：在订阅归属组的文件清单里按 id 匹配文件名）
+function matchGoneFiles(s) {
+  const g = findGroupForSub(s); if (!g) return {};
+  const out = {};
+  for (const id of (s.gone || [])) {
+    const needle = String(id);
+    out[id] = (g.files || []).filter(f => f.name && f.name.includes(needle)).map(f => f.path);
+  }
+  return out;
+}
+// 删帖三层 · 账本层（§5.3）：点红徽章出清单，整行可点进对比弹层
+function openGoneCompare(subId) {
+  const s = subsItems.find(x => x.id === subId); if (!s) return;
+  if (!s.sourceDeleted && !(s.gone || []).length) { toast('没有检测到源头删除'); return; }
+  const fmap = matchGoneFiles(s);
+  const rows = (s.gone || []).map(id => {
+    const local = fmap[id] || [];
+    return `<button type="button" class="gone-row" onclick="openGoneItem('${escAttr(subId)}','${escAttr(id)}')">` +
+      `<span class="g-tag">源头已删</span><span class="g-title">${esc(id)}</span>` +
+      `<span class="g-date">${local.length ? local.length + ' 个本地文件' : '本地文件未匹配'}</span>` +
+      `<span class="g-ok">${local.length ? '本地完好 ✓' : ''}</span></button>`;
+  }).join('');
+  openModal('源头已删清单 · ' + s.name, `<div style="font-size:12px;color:var(--txt2);margin-bottom:8px">这些源帖在连续两轮检查中都消失，判定为源头删除；本地文件不受影响。点任意一行看源头与本地对照。</div><div class="gone-list">${rows || '明细将在下轮检查后同步'}</div>`);
+}
+// 删帖三层 · 证据层（§5.3）：左「源头（已删除）」vs 右「本地存档（完好）」
+// 老数据降级（规格 §7 允许）：源封面/原文案快照旧版本未落库，左栏用帖子 ID + 源链接 + 检测说明交代，不留空
+function openGoneItem(subId, gid) {
+  const s = subsItems.find(x => x.id === subId); if (!s) return;
+  const url = goneLinkUrl(s, gid);
+  const local = matchGoneFiles(s)[gid] || [];
+  const first = local[0] || '';
+  const isVideo = /\.(mp4|mkv|webm|mov|avi|flv|m4a|mp3|wav)$/i.test(first);
+  const box = (head, cls) => `<div style="flex:1;min-width:0;background:${cls === 'src' ? 'var(--redbg)' : 'var(--panel2)'};border-radius:var(--r-md);padding:12px 14px">`;
+  const leftHtml = `
+    ${box()}<div style="display:flex;align-items:center;gap:6px;margin-bottom:10px"><b style="color:var(--red)">源头（已删除）</b><span style="font-size:11px;color:var(--red)">!</span></div>
+      <div style="font-size:13px;font-weight:600;color:var(--txt);margin-bottom:8px">${esc(gid)}</div>
+      <div style="font-size:12px;color:var(--txt2);line-height:1.8">
+        <div>订阅 ${esc(s.name)} · ${esc(subKindLabel(s.kind))}</div>
+        ${url ? `<div style="margin-top:6px"><span style="text-decoration:line-through;word-break:break-all">${esc(url)}</span></div>
+        <div style="color:var(--red);margin-top:4px">${ico('warn',12)} 此链接已无法访问 · 下轮检查确认删除</div>` : ''}
+        <div style="margin-top:8px;padding:7px 9px;background:var(--panel);border-radius:var(--r-sm);border:1px dashed var(--line);color:var(--txt3)">源封面/原文案快照未保存（旧版本归档数据，降级显示）</div>
+      </div></div>`;
+  const rightHtml = `
+    ${box()}<div style="display:flex;align-items:center;gap:6px;margin-bottom:10px"><b style="color:var(--green)">本地存档（完好）</b><span style="font-size:11px;color:var(--green)">✓</span></div>
+      ${local.length ? `<div style="font-size:12px;color:var(--txt2);line-height:1.9">${local.slice(0, 8).map(p => `<div style="word-break:break-all">${esc(p.split(/[\\\\/]/).pop())}</div>`).join('')}${local.length > 8 ? `<div>… 共 ${local.length} 个文件</div>` : ''}</div>
+      <div style="margin-top:10px;color:var(--green);font-size:12px;font-weight:600">${ico('check',12)} 文件完整 · 本地留存</div>` : `<div style="font-size:12px;color:var(--txt2)">按文件名未匹配到本地文件——可能归档在订阅外目录，可在媒体库搜索文件名</div>`}</div>`;
+  const foot = `
+    <div style="display:flex;align-items:center;gap:10px;margin-top:14px;flex-wrap:wrap">
+      <span style="font-size:12px;color:var(--txt2)">帖子 ID ${esc(gid)} · 本地文件 ${local.length} 个</span>
+      <span style="flex:1"></span>
+      ${first && isVideo ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="openPath('${escAttr(first)}')">${ico('play',13)} 播放本地文件</button>` : ''}
+      ${first ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="window.keepsake.openFolder('${escAttr(first).replace(/\\/g, '\\\\')}')">${ico('folder-open',13)} 打开所在文件夹</button>` : ''}
+      ${url ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="copyGoneUrl('${escAttr(subId)}','${escAttr(gid)}')">${ico('link',13)} 复制源链接</button>` : ''}
+    </div>`;
+  openModal('源头对比 · ' + s.name, `<div style="display:flex;gap:12px;align-items:stretch">${leftHtml}${rightHtml}</div>${foot}`);
+}
+async function copyGoneUrl(subId, gid) {
+  const s = subsItems.find(x => x.id === subId); if (!s) return;
+  const url = goneLinkUrl(s, gid); if (!url) return toast('无源链接');
+  try { await navigator.clipboard.writeText(url); toast('源链接已复制'); } catch (e) { toast('复制失败'); }
+}
+// 订阅卡 ··· 菜单（§5.1 恒三件之第三件）：低频项收进菜单，不占卡面
+function subMoreMenu(id, ev) {
+  ev.stopPropagation();
+  const existed = document.querySelector('.sg-menu');
+  closeSubMenus();
+  if (existed) return;   // 再点同一个菜单按钮=收起
+  const s = subsItems.find(x => x.id === id); if (!s) return;
+  const grp = findGroupForSub(s);
+  const paused = !!(s.userPaused || s.paused);
+  const wrap = ev.currentTarget.closest('.sgc-more-wrap');
+  if (!wrap) return;
+  const menu = document.createElement('div');
+  menu.className = 'sg-menu open';
+  const items = [];
+  if (grp && grp.files && grp.files[0]) items.push(`<button onclick="closeSubMenus();event.stopPropagation();openPath('${escAttr(grp.files[0].path)}')">${ico('folder-open',14)} 打开文件夹</button>`);
+  if (s.url) items.push(`<button onclick="copySubUrl('${escAttr(id)}')">${ico('link',14)} 复制源地址</button>`);
+  items.push(`<button onclick="closeSubMenus();event.stopPropagation();${paused ? `resumeSub('${escAttr(id)}')` : `pauseSub('${escAttr(id)}')`}">${paused ? ico('play', 14) + ' 恢复订阅' : ico('pause', 14) + ' 暂停订阅'}</button>`);
+  items.push(`<button class="danger" onclick="closeSubMenus();event.stopPropagation();removeSub('${escAttr(id)}')">${ico('trash',14)} 取消订阅</button>`);
+  menu.innerHTML = items.join('');
+  wrap.appendChild(menu);
+}
+function closeSubMenus() { document.querySelectorAll('.sg-menu').forEach(m => m.remove()); }
+document.addEventListener('click', e => { if (!e.target.closest('.sg-menu') && !e.target.closest('.sgc-more')) closeSubMenus(); });
+async function copySubUrl(id) {
+  const s = subsItems.find(x => x.id === id); if (!s || !s.url) return;
+  try { await navigator.clipboard.writeText(s.url); toast('源地址已复制'); } catch (e) { toast('复制失败'); }
+  closeSubMenus();
+}
+// 冷却倒计时心跳：卡上冷却 chip / 禁用按钮每秒刷新，到期自动刷新订阅状态
+let _coolRefreshing = false;
+setInterval(() => {
+  const now = Date.now();
+  let expired = false;
+  document.querySelectorAll('.badge-cool[data-until], .btn-28[data-cool-until]').forEach(el => {
+    const until = +(el.dataset.until || el.dataset.coolUntil || 0);
+    const left = until - now;
+    const b = el.querySelector('b');
+    if (left <= 0) { expired = true; return; }
+    if (b) b.textContent = coolFmt(left);
+  });
+  if (expired && !_coolRefreshing) { _coolRefreshing = true; loadSubs().catch(() => {}).finally(() => { _coolRefreshing = false; }); }
+}, 1000);
+
 // ===== 通用弹窗 =====
 function openModal(title, bodyHtml) {
   $('modalTitle').textContent = title;
@@ -2835,27 +3052,40 @@ function renderSubsGallery() {
       '<span class="sg-go">›</span>' +
     '</article>';
   };
+  // UI v4 订阅卡（2026-11-27 定稿 §5.1）：四态主按钮 + 恒三件（追更/查看/···）+ 条件徽章区（按优先级一行）
+  // 四态映射：正常=追更 / 暂停=恢复追更 / 冷却=禁用倒计时（防连点触发连续失败暂停）/ 回溯中=主按钮保留追更（后端无暂停回溯接口，红线不改后端——降级决定）
   const cards = list.map((s, i) => {
     const bad = s.lastError && (!s.lastCheck || (s.lastFailAt || 0) > (s.lastCheck || 0)) && !(s.userPaused || s.paused);
     const paused = !!(s.userPaused || s.paused);
-    // 单一智能按钮（2026-11-25 反馈二次澄清：不是菜单合并，是四个功能合并成一个按钮）：
-    // 正常态「追更」= 立即检查，后端检查时新内容自动入队下载（main.js checkSub→queue.add）；
-    // 暂停态「恢复追更」= 恢复自动检查并立即查一轮。暂停/回溯/频率等管理操作收在「管理」页。
-    const actBtn = paused
-      ? '<button type="button" class="sg-act go" onclick="subSmartAct(\'' + escAttr(s.id) + '\',event)" title="恢复自动追更，并立即检查一轮">' + ico('play',13) + ' 恢复追更</button>'
-      : '<button type="button" class="sg-act" onclick="subSmartAct(\'' + escAttr(s.id) + '\',event)" title="立即检查新内容，发现即自动下载">' + ico('retry',13) + ' 追更</button>';
-    // 有归档的订阅：右上角 ℹ 直接开档案详情抽屉
     const grp = findGroupForSub(s);
-    const info = grp ? '<button type="button" class="sg-info" onclick="event.stopPropagation();openLibDrawer(\'' + escAttr(grp.key) + '\')" title="档案与操作（文件列表/全组转写/专题总结/打开文件夹）" aria-label="档案与操作">' + ico('info',12) + '</button>' : '';
-    return '<article class="subgcard' + (bad ? ' err' : '') + (paused ? ' dim' : '') + '" style="animation-delay:' + Math.min(i, 12) * 32 + 'ms" onclick="enterSubGroup(\'' + escAttr(s.id) + '\')" title="进入「' + escAttr(s.name) + '」的归档">' +
-      '<span class="sub-avatar" style="background:' + subColor(s.name) + '">' + esc(String(s.name).trim().slice(0, 1).toUpperCase()) + '</span>' +
-      '<div class="sg-main">' +
-        '<div class="sg-name"><span class="nm">' + esc(s.name) + '</span>' + (paused ? '<span class="sg-pause">' + ico('pause',11) + ' 已暂停</span>' : '') + '</div>' +
-        '<div class="sg-meta"><span class="platform-dot" style="background:' + platColor(subKindPlat(s.kind)) + '"></span><span>' + esc(subKindLabel(s.kind)) + '</span><span class="sep">·</span><span>已跟踪 ' + (s.knownCount || 0) + ' 条</span></div>' +
-        actBtn +
+    const coolLeft = (s._observability && s._observability.cooldownUntil > Date.now()) ? s._observability.cooldownUntil - Date.now() : 0;
+    const delN = s.sourceDeleted || 0;
+    let priBtn;
+    if (coolLeft > 0) priBtn = '<button type="button" class="btn-28 pri" disabled data-cool-until="' + s._observability.cooldownUntil + '" title="站点冷却中：防止连点触发「连续失败自动暂停」">冷却 <b>' + coolFmt(coolLeft) + '</b></button>';
+    else if (paused) priBtn = '<button type="button" class="btn-28 pri" onclick="subSmartAct(\'' + escAttr(s.id) + '\',event)" title="恢复自动追更，并立即检查一轮">' + ico('play',13) + ' 恢复追更</button>';
+    else priBtn = '<button type="button" class="btn-28 pri" onclick="subSmartAct(\'' + escAttr(s.id) + '\',event)" title="立即检查新内容，发现即自动下载">' + ico('retry',13) + ' 追更</button>';
+    // 条件徽章区（优先级只显示一行）：红「源头已删」> 回溯中 > 橙「冷却」
+    let badges = '';
+    if (delN) badges = '<button type="button" class="badge-del" onclick="event.stopPropagation();openGoneCompare(\'' + escAttr(s.id) + '\')" title="点开看删除明细与本地留存对照">' + ico('warn',11) + ' 源头已删 ' + delN + '</button>';
+    else if (s._pendingBackfill) badges = '<span class="badge-bf">回溯中</span>';
+    else if (coolLeft > 0) badges = '<span class="badge-cool" data-until="' + s._observability.cooldownUntil + '">冷却中 <b>' + coolFmt(coolLeft) + '</b></span>';
+    const bfbar = (!delN && s._pendingBackfill) ? '<div class="sgc-bfbar" title="正在回溯历史内容，按限流策略自动限速"></div>' : '';
+    const viewBtn = grp
+      ? '<button type="button" class="btn-28 sec" onclick="event.stopPropagation();openLibDrawer(\'' + escAttr(grp.key) + '\')" title="档案与操作：删帖清单/文件列表/订阅设置">查看</button>'
+      : '<button type="button" class="btn-28 sec" disabled title="还没有归档内容——追更下载后可查看">查看</button>';
+    return '<article class="subgcard sgc' + (bad ? ' err' : '') + (paused ? ' dim' : '') + '" style="animation-delay:' + Math.min(i, 12) * 32 + 'ms" onclick="enterSubGroup(\'' + escAttr(s.id) + '\')" title="进入「' + escAttr(s.name) + '」的归档">' +
+      '<div class="sgc-top">' +
+        '<span class="sub-avatar" style="background:' + subColor(s.name) + '">' + esc(String(s.name).trim().slice(0, 1).toUpperCase()) + '</span>' +
+        '<div class="sgc-head">' +
+          '<div class="sgc-name"><span class="nm">' + esc(s.name) + '</span><span class="sgc-site">' + esc(subKindLabel(s.kind)) + '</span>' + srcIc(s.url) + '</div>' +
+          '<div class="sgc-status">' + (s.lastCheck ? timeAgo(s.lastCheck) + '检查' : '未检查过') + ' · 已归档 ' + (s.knownCount || 0) + '</div>' +
+        '</div>' +
       '</div>' +
-      info +
-      '<span class="sg-go">›</span>' +
+      (badges ? '<div class="sgc-badges">' + badges + '</div>' : '') +
+      bfbar +
+      '<div class="sgc-btns">' + priBtn + viewBtn +
+        '<span class="sgc-more-wrap"><button type="button" class="btn-28 sec sgc-more" onclick="subMoreMenu(\'' + escAttr(s.id) + '\',event)" aria-label="更多操作">···</button></span>' +
+      '</div>' +
     '</article>';
   }).join('');
   // 「其他归档」：不归属任何订阅的组（老版本下载/已退订内容）——「所有归档」入口撤除后仍可达
@@ -3681,7 +3911,17 @@ function openLibDrawer(key) {
   const sub = (subsItems || []).find(s => { const mg = findGroupForSub(s); return mg && mg.key === key; });
   const subMgmt = sub ? `
     <div class="d-ops-hint" style="margin-top:14px">${ico('gear',13)} 订阅管理（只对这条订阅生效）</div>
-    ${goneBadge(sub)}
+    ${(sub.sourceDeleted || (sub.gone || []).length) ? `
+      <div style="margin-top:10px">
+        <div style="font-size:12px;font-weight:600;color:var(--red)">${ico('warn',12)} 源头已删 ${sub.sourceDeleted || sub.gone.length} 条（本地文件保留）</div>
+        <div class="gone-list">${(sub.gone || []).map(id => {
+          const local = matchGoneFiles(sub)[id] || [];
+          return `<button type="button" class="gone-row" onclick="openGoneItem('${escAttr(sub.id)}','${escAttr(id)}')">` +
+            `<span class="g-tag">源头已删</span><span class="g-title">${esc(id)}</span>` +
+            `<span class="g-date">${local.length ? local.length + ' 个本地文件' : '本地文件未匹配'}</span>` +
+            `<span class="g-ok">${local.length ? '本地完好 ✓' : ''}</span></button>`;
+        }).join('') || '<div style="padding:8px 10px;font-size:12px;color:var(--txt2)">明细将在下轮检查后同步</div>'}</div>
+      </div>` : ''}
     <div class="d-actions">
       <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="editSubOpts('${escAttr(sub.id)}')">${ico('gear',14)} 订阅设置</button>
       <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="editKw('${escAttr(sub.id)}')">${ico('tag',14)} 关键词过滤</button>
@@ -3691,8 +3931,13 @@ function openLibDrawer(key) {
     </div>
     <div class="d-ops-hint">${ico('info',13)} 检查频率/暂停/分组/自动转写在「订阅设置」里；来源已删除的内容本地文件不会被动</div>` : '';
   $('libDrawerBody').innerHTML = `
-    <h2 class="d-title">${esc(g.uploader)}</h2>
-    <div class="d-origin-line">${siteSvg(g.site)} ${esc(g.site)}</div>
+    <div class="d-head56">
+      <span class="sub-avatar" style="background:${subColor(g.uploader)}">${esc(String(g.uploader).trim().slice(0, 1).toUpperCase())}</span>
+      <div style="flex:1;min-width:0">
+        <div class="sgc-name"><span class="nm">${esc(g.uploader)}</span><span class="sgc-site">${esc(g.site)}</span>${sub && sub.url ? srcIc(sub.url) : ''}</div>
+        <div class="sgc-status">${g.fileCount} 个文件 · ${esc(g.sizeText || '')}</div>
+      </div>
+    </div>
     <div class="d-rows">
       <div class="d-row"><span class="k">文件总数</span><span class="v">${g.fileCount} 个</span></div>
       <div class="d-row"><span class="k">构成</span><span class="v">${g.videoCount} 视频 · ${g.imageCount} 图片${g.articleCount ? ' · ' + g.articleCount + ' 文章' : ''}</span></div>

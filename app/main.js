@@ -174,6 +174,8 @@ function createWindow() {
     width: 1180, height: 800,
     minWidth: 940, minHeight: 640,   // 防止缩到极小破版
     icon: appIconPath(),
+    // UI v4（2026-11-27 交接包规格 §2.1）：Win 自绘标题栏（隐藏原生栏，渲染层拖拽区+三钮）
+    ...(process.platform === 'win32' ? { titleBarStyle: 'hidden' } : {}),
     // 安全加固（#17）：禁用 Node 集成 + 开启上下文隔离 + 启用渲染进程沙箱。
     // sandbox 下 preload 仅能经 require('electron') 拿 contextBridge/ipcRenderer——本 preload 正是此模式，不破坏渲染。
     webPreferences: {
@@ -184,6 +186,15 @@ function createWindow() {
     }
   });
   win.loadFile('index.html');
+  // UI v4：Win11 优先 Mica（侧栏/标题栏半透明色自动透出材质）；取不到时回退现有毛玻璃色，不报错
+  if (process.platform === 'win32') {
+    try {
+      const rel = require('os').release().split('.').map(Number);
+      if ((rel[0] > 10 || (rel[0] === 10 && (rel[2] || 0) >= 22000)) && typeof win.setBackgroundMaterial === 'function') {
+        win.setBackgroundMaterial('mica');
+      }
+    } catch (e) { /* Mica 不可用：回退现有毛玻璃色 */ }
+  }
   // README 截图模式：KEEPSAKE_CAPTURE=1 用演示数据自动切页截 3 张图后退出（数据隔离见文件头部）
   // capturePage 在 in-process-gpu 下会挂死 → 兜底走 desktopCapturer 屏幕捕获（OS 层，不依赖 Chromium 合成器）
   if (capture) {
@@ -815,6 +826,13 @@ app.whenReady().then(() => {
     if (win && !win.isDestroyed()) win.webContents.send('toast:event', { msg });
   }
   ipcMain.handle('app:version', () => app.getVersion());
+  // UI v4：Win 自绘标题栏窗口控制（最小化/最大化还原/关闭）
+  ipcMain.handle('win:ctrl', (e, act) => {
+    if (!win || win.isDestroyed()) return;
+    if (act === 'min') win.minimize();
+    else if (act === 'max') { win.isMaximized() ? win.unmaximize() : win.maximize(); }
+    else if (act === 'close') win.close();
+  });
   ipcMain.handle('app:checkUpdate', () => appCheckUpdate());
   // 下载新版安装包 → 静默安装到当前目录 → 自动重启（NSIS /S /D=）
   // url/sha256 一律取自主进程留存验签后的清单，忽略渲染层回传（防渲染层失守被静默装包）

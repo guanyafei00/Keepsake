@@ -1,0 +1,49 @@
+/* ============================================================
+   Keepsake UI v4 · 令牌增补片段
+   用法：并入 app/index.html 现有 <style>，放在现有 :root 之后。
+   原则：现有变量（--acc/--bg/--panel/--txt*/--red/--yellow/--green
+   及其 bg 变体、--toolbar-bg/--sidebar-bg/--drawer-bg/--cmdk-bg、
+   --shadow*、深色模式整套）全部沿用，不重命名、不改值。
+   本片段只做三件事：① 平台覆盖 ② 尺寸/字号阶梯 ③ v4 新增组件变量。
+   ============================================================ */
+
+/* ---------- ① 平台覆盖（主进程按 process.platform 给 body 加类） ---------- */
+body.platform-win {
+  --r: 10px;            /* 卡片圆角：Win 收小（Mac 保持现有 14px） */
+  --r-md: 8px;
+  --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI",
+          "PingFang SC", system-ui, sans-serif;
+  /* Win11 Mica 可用时由主进程设置 backgroundMaterial:'mica'，
+     侧栏/标题栏背景取 --sidebar-bg/--toolbar-bg 即可自动透出；
+     Win10 或 Mica 不可用时现有毛玻璃色即为回退，无需额外处理。 */
+}
+body.platform-mac {
+  /* 沿用现有 --font（SF 栈）与圆角，不覆盖 */
+}
+
+/* ---------- ② 尺寸 / 字号阶梯（密度定稿） ---------- */
+:root {
+  --fs-base: 13px;      /* 正文基准 */
+  --fs-sm: 12px;        /* 辅助：状态行、时间、KPI 标签 */
+  --fs-badge: 11px;     /* 徽章 / chip */
+  --fs-title: 26px;     /* 页面大标题，600 */
+  --fs-kpi: 20px;       /* KPI 数字，600 */
+  --fs-cardname: 14px;  /* 卡片名称，600 */
+
+  --card-min-w: 240px;  /* 订阅卡最小宽，grid auto-fill */
+  --grid-gap: 14px;
+  --card-pad: 14px;
+  --avatar-card: 36px;  /* 卡片头像 */
+  --avatar-drawer: 56px;/* 抽屉头像 */
+  --btn-h: 28px;        /* 按钮高（主/次一致） */
+  --nav-h: 32px;        /* 侧栏导航项高 */
+  /* 侧栏宽沿用现有 --sidebar-w: 244px，不改 */
+}
+
+/* ---------- ③ v4 新增组件变量 ---------- */
+:root {
+  --src-icon: var(--txt3);        /* 源地址图标常态 */
+  --src-icon-hover: var(--acc);   /* 源地址图标悬停 */
+  --src-icon-dead: var(--red);    /* 源地址图标删帖态 */
+  --win-close-hover: #E81123;     /* Win 标题栏关闭按钮悬停（平台惯例色） */
+}

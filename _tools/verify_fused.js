@@ -100,8 +100,8 @@ document.addEventListener('DOMContentLoaded', () => {
     app: !!document.getElementById('app')
   }));
   ok('工具栏（真搜索框+主题按钮+侧栏开关；品牌标识只在侧栏，全局仅一个 Keepsake；无小红书按钮）', () => assert(base.toolbar && base.brand && base.search && base.themeBtn && base.sideToggle && !base.xhsToolbar, JSON.stringify(base)));
-  ok('侧栏排序（2026-11-25 拍板）：任务队列→订阅主页→小红书→仅文件名/手动保存→工具→设置→高级', () => assert(base.xhsSide && base.sideOrder === 'tasks,subs,xhsWinBtn,only,manual,strategy,settings,adv', JSON.stringify(base.sideOrder)));
-  ok('毛玻璃侧栏在 workspace 内，五页导航 + 两组标签（媒体库/工具；前三项为无标签高频入口）', () => assert(base.sidebar && base.navs.length === 5 && base.grp === 2 && base.navs[0] === 'tasks' && !base.navs.includes('rss'), JSON.stringify({ navs: base.navs, grp: base.grp })));
+  ok('侧栏排序（UI v4 §3 定稿）：任务队列→订阅主页→手动保存→仅文件名→小红书→工具→设置→高级', () => assert(base.xhsSide && base.sideOrder === 'tasks,subs,manual,only,xhsWinBtn,strategy,settings,adv', JSON.stringify(base.sideOrder)));
+  ok('毛玻璃侧栏在 workspace 内，五页导航 + 一组标签（工具；五项高频入口无标签，v4 撤「媒体库」组标题）', () => assert(base.sidebar && base.navs.length === 5 && base.grp === 1 && base.navs[0] === 'tasks' && !base.navs.includes('rss'), JSON.stringify({ navs: base.navs, grp: base.grp })));
   ok('侧栏底部状态区（登录/规则/引擎更新入口）', () => assert(base.foot, 'no side-foot'));
   ok('⌘K 面板容器在位', () => assert(base.cmdk, 'no cmdk'));
   ok('详情抽屉在位', () => assert(base.drawer, 'no drawer'));
@@ -159,7 +159,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const libRendered = await page.evaluate(() => ({
     cards: document.querySelectorAll('#libList .lcard').length,
     grpCards: document.querySelectorAll('#libList .subgcard').length,
-    grpNames: [...document.querySelectorAll('#libList .sg-name .nm')].map(x => x.textContent),
+    grpNames: [...document.querySelectorAll('#libList .sgc-name .nm, #libList .sg-name .nm')].map(x => x.textContent),
     grpGrid: !!document.querySelector('#libList .subsgrid-wide'),
     backHidden: document.getElementById('libBackBtn').style.display === 'none',
     seg: document.querySelectorAll('#libKindSeg .libseg-item').length
@@ -218,16 +218,16 @@ document.addEventListener('DOMContentLoaded', () => {
   await page.waitForTimeout(220);
   const grpInfo = await page.evaluate(() => {
     const cards = [...document.querySelectorAll('#libList .subgcard')];
-    return { all: cards.every(c => !!c.querySelector('.sg-info')) };
+    return { all: cards.every(c => !!c.querySelector('.sgc-btns .btn-28.sec')) };
   });
-  ok('组卡 ℹ 详情挂点：每张主页卡右上角一个（2026-11-23 反馈「文件夹没有详情按钮」）', () => assert(grpInfo.all, JSON.stringify(grpInfo)));
-  await page.evaluate(() => document.querySelector('#libList .subgcard .sg-info').click());
+  ok('订阅卡恒三件按钮行（v4 §5.1）：每卡有「查看」次按钮（有归档的可用）', () => assert(grpInfo.all, JSON.stringify(grpInfo)));
+  await page.evaluate(() => document.querySelector('#libList .subgcard .sgc-btns .btn-28.sec').click());
   await page.waitForTimeout(220);
   const grpInfoDrawer = await page.evaluate(() => ({
     open: document.getElementById('libDrawer').classList.contains('open'),
     notInGroup: document.getElementById('libBackBtn').style.display === 'none'
   }));
-  ok('点组卡 ℹ：开档案抽屉且不进组内视图', () => assert(grpInfoDrawer.open && grpInfoDrawer.notInGroup, JSON.stringify(grpInfoDrawer)));
+  ok('点「查看」：开档案抽屉且不进组内视图（v4：抽屉无追更按钮）', () => assert(grpInfoDrawer.open && grpInfoDrawer.notInGroup, JSON.stringify(grpInfoDrawer)));
   // 管理页已撤：订阅管理收进档案抽屉（订阅设置/关键词/全量下载/原链接/取消订阅）
   const subMgmt = await page.evaluate(() => ({
     btns: [...document.querySelectorAll('#libDrawerBody .d-actions .btn-mini')].map(b => b.textContent.trim()),
@@ -243,25 +243,25 @@ document.addEventListener('DOMContentLoaded', () => {
   const subsView = await page.evaluate(() => ({
     title: (document.getElementById('libTitle') || {}).textContent,
     cards: document.querySelectorAll('#libList .subgcard').length,
-    names: [...document.querySelectorAll('#libList .sg-name')].map(x => x.textContent),
+    names: [...document.querySelectorAll('#libList .sgc-name .nm, #libList .sg-name .nm')].map(x => x.textContent),
     segHidden: (document.getElementById('libKindSeg') || {}).style.display === 'none'
   }));
   ok('订阅主页视图：右侧出详细名称（2 张订阅卡 + 页头标题 + 类型分段隐藏 + 无⚙管理钮）', () => assert(subsView.title === '订阅主页' && subsView.cards === 2 && subsView.names.length === 2 && subsView.segHidden, JSON.stringify(subsView)));
   // 订阅卡单一智能按钮（2026-11-25 二次拍板：检查/下载/暂停/恢复四个功能合并成一个按钮，按状态出对应动作）
   const subOps = await page.evaluate(() => {
-    const btns = [...document.querySelectorAll('#libList .subgcard .sg-act')];
+    const btns = [...document.querySelectorAll('#libList .subgcard .sgc-btns .btn-28.pri')];
     return { cnt: btns.length, labels: btns.map(b => b.textContent.trim()) };
   });
-  ok('订阅卡单一智能按钮：每卡一个；正常态「追更」，暂停态「恢复追更」', () => assert(subOps.cnt === 2 && subOps.labels[0] === '追更' && subOps.labels[1].includes('恢复追更'), JSON.stringify(subOps)));
-  const subInfoBtns = await page.evaluate(() => [...document.querySelectorAll('#libList .subgcard')].map(c => !!c.querySelector('.sg-info')));
-  ok('订阅卡 ℹ 详情挂点：有归档的订阅每卡一个', () => assert(subInfoBtns.length === 2 && subInfoBtns.every(Boolean), JSON.stringify(subInfoBtns)));
+  ok('订阅卡四态主按钮（v4 §5.1）：每卡一个；正常态「追更」，暂停态「恢复追更」', () => assert(subOps.cnt === 2 && subOps.labels[0] === '追更' && subOps.labels[1].includes('恢复追更'), JSON.stringify(subOps)));
+  const subInfoBtns = await page.evaluate(() => [...document.querySelectorAll('#libList .subgcard')].map(c => { const b = c.querySelector('.sgc-btns .btn-28.sec'); return !!b && !b.disabled; }));
+  ok('订阅卡「查看」钮：有归档的订阅每卡可用', () => assert(subInfoBtns.length === 2 && subInfoBtns.every(Boolean), JSON.stringify(subInfoBtns)));
   // 点 s1「追更」→ subsCheck 被调（后端检查时新内容自动入队，前端只需一次调用）
-  await page.evaluate(() => document.querySelector('#libList .subgcard .sg-act').click());
+  await page.evaluate(() => document.querySelector('#libList .subgcard .sgc-btns .btn-28.pri').click());
   await page.waitForTimeout(400);
-  const checkCalled = await page.evaluate(() => ({ calls: window.__checkCalls || [], busyGone: !document.querySelector('#libList .subgcard .sg-act.busy') }));
+  const checkCalled = await page.evaluate(() => ({ calls: window.__checkCalls || [], busyGone: !document.querySelector('#libList .subgcard .sgc-btns .btn-28.busy') }));
   ok('点「追更」→ subsCheck(s1) 调用一次，按钮 busy 态退出', () => assert(checkCalled.calls.includes('s1') && checkCalled.busyGone, JSON.stringify(checkCalled)));
   // 点 s2「恢复追更」→ subsResume 被调 + userPaused 清除（mock）
-  await page.evaluate(() => [...document.querySelectorAll('#libList .subgcard .sg-act')][1].click());
+  await page.evaluate(() => [...document.querySelectorAll('#libList .subgcard .sgc-btns .btn-28.pri')][1].click());
   await page.waitForTimeout(400);
   const resumed = await page.evaluate(() => ({ calls: window.__checkCalls || [], paused: window.__subs[1].userPaused === true }));
   ok('点「恢复追更」→ subsResume(s2) 恢复 + 立即检查（subsCheck 二次调用）', () => assert(resumed.calls.filter(x => x === 's2').length === 1 && !resumed.paused, JSON.stringify(resumed)));
@@ -430,7 +430,7 @@ document.addEventListener('DOMContentLoaded', () => {
   await page.evaluate(() => { [...document.querySelectorAll('#libDrawerBody .btn-mini')].find(b => b.textContent.includes('整个主页档案')).click(); });
   await page.waitForTimeout(200);
   const grpDrawer = await page.evaluate(() => ({
-    title: document.querySelector('#libDrawerBody .d-title')?.textContent,
+    title: document.querySelector('#libDrawerBody .d-head56 .nm')?.textContent,
     files: document.querySelectorAll('#libDrawerBody .d-file').length
   }));
   const dOpsGrp = await page.evaluate(() => document.querySelectorAll('#libDrawerBody .d-file .df-ops .x').length);
@@ -553,10 +553,10 @@ document.addEventListener('DOMContentLoaded', () => {
   await page.waitForTimeout(250);
   const touch = await page.evaluate(() => {
     const h = sel => { const el = document.querySelector(sel); return el ? el.getBoundingClientRect().height : 0; };
-    const kpiCols = getComputedStyle(document.querySelector('.kpi2')).gridTemplateColumns.split(' ').length;
-    return { pasteBtn: h('#kpiHost .kpi-paste .btn-dl'), kpi: h('#kpiHost .kc'), kpiCols };
+    const kpis = document.querySelectorAll('.kpi2 .kc').length;
+    return { pasteBtn: h('#kpiHost .kpi-paste .btn-dl'), kpi: h('#kpiHost .kc'), kpis };
   });
-  ok('主操作按钮 ≥40px；KPI 卡恒 4 列一行且高 70~80px（2026-11-26 二轮拍板：状态卡/粘贴框 75px 与订阅主页 paste-box 像素级同高）', () => assert(touch.pasteBtn >= 40 && touch.kpi > 0 && touch.kpi >= 70 && touch.kpi <= 80 && touch.kpiCols === 4, JSON.stringify(touch)));
+  ok('主操作按钮 ≥40px；KPI 一行细条 4 段且高 36~60px（v4 §2.2：压成细条，不做大卡）', () => assert(touch.pasteBtn >= 40 && touch.kpi > 0 && touch.kpi >= 36 && touch.kpi <= 64 && touch.kpis === 4, JSON.stringify(touch)));
 
   console.log('\n=== H. 响应式无横向溢出（1440/1024/390）===');
   for (const w of [1440, 1024, 390]) {
