@@ -1655,6 +1655,8 @@ app.whenReady().then(() => {
   // 串行化队列——定时轮/手动检查/添加订阅触发的首检全部排队执行，不再互相吞掉。
   // 原实现用 _checkingSubs 布尔互斥，冲突时静默 return []：订阅添加触发的首检被吞，基线建立延迟到下个 10 分钟轮
   let _subChain = Promise.resolve([]);
+  // 站点检查错峰闸：host -> 上次检查时刻（A 方案，X 封号实证；间隔规则见 subs.checkGapMs）
+  const _siteCheckAt = new Map();
   // #24 删帖检测通知去重：记录各订阅已通知过的 gone id，避免已删除项每轮检查都重复弹通知
   const _goneNotified = new Map();   // subId -> Set<goneId>
   const _goneEverNotified = new Map();   // subId -> Set<goneId>；避免 gone 清空后旧条目再次出现时重复通知
@@ -1744,6 +1746,16 @@ app.whenReady().then(() => {
           }
         }
         try {
+          // 站点错峰闸（手动单查也吃闸）：同 host 间隔敏感站 60s/默认 15s；等待期间按钮 busy 转圈即「排队中」反馈
+          const _host = subs.checkGapHost(real.url);
+          if (_host) {
+            const wait = subs.checkGapMs(real.url, _siteCheckAt.get(_host) || 0, Date.now());
+            if (wait > 0) {
+              if (onlyId === sub.id && win && !win.isDestroyed()) win.webContents.send('toast:event', { msg: `${real.name || _host} 站点检查错峰中：${Math.ceil(wait / 1000)}s 后自动开始（防连续访问触发站点风控）` });
+              await new Promise(r => setTimeout(r, wait));
+            }
+            _siteCheckAt.set(_host, Date.now());
+          }
           // 占位名/URL 兜底名（订阅 N、Instagram · nasa）先补救：入队标题才有真名，不再出现「订阅 3」这种标记（bilibili 也在 refreshName 覆盖范围内）
           if ((real.name || '').startsWith('订阅 ') || real._auto) { try { await subs.refreshName(real.id); } catch (e) {} }
           const gdlSeqs = [];   // gallery-dl 型订阅：新内容只有序号没有独立 URL，先收集再合并连续段

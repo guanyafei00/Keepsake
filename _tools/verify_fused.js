@@ -615,8 +615,16 @@ document.addEventListener('DOMContentLoaded', () => {
     assert(/function updateSnap/.test(srcSrc2), 'source.js 缺 updateSnap');
     assert(/sub\.goneAt = goneAtNew/.test(require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'subs.js'), 'utf8')), 'subs.js 缺 goneAt');
   });
-  ok('v4 §5.1 回溯态：subBackfillState 从队列推算 + pauseBackfill 复用现有 cancel（零后端改动）', () => {
-    assert(/function subBackfillState/.test(src), '缺 subBackfillState');
+  // 站点检查错峰闸（2026-11-27 X 封号实证，A+C 方案）：敏感站 60s/默认 15s，手动单查也吃闸
+  const subsSrcGap = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'subs.js'), 'utf8');
+  ok('站点错峰闸：subs.checkGapMs 纯函数（敏感站 60s/默认 15s）+ main.js 检查链接入 + 手动单查 toast 提醒', () => {
+    assert(/function checkGapMs/.test(subsSrcGap), 'subs.js 缺 checkGapMs');
+    assert(/CHECK_GAP_SENSITIVE = 60 \* 1000/.test(subsSrcGap), '敏感站间隔非 60s');
+    assert(/x\\.com\|twitter\\.com/.test(subsSrcGap), '敏感名单缺 X');
+    assert(/_siteCheckAt\.get\(_host\)/.test(mainSrc), 'main.js 检查链未接错峰闸');
+    assert(/站点检查错峰中/.test(mainSrc), '缺手动单查错峰 toast');
+  });
+  ok('v4 §5.1 回溯态：subBackfillState 从队列推算 + pauseBackfill 复用现有 cancel（零后端改动）', () => {    assert(/function subBackfillState/.test(src), '缺 subBackfillState');
     assert(/function pauseBackfill/.test(src), '缺 pauseBackfill');
     assert(/keepsake\.cancel\(tid\)/.test(src), '暂停回溯未复用现有 cancel');
   });

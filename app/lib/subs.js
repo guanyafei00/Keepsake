@@ -7,6 +7,24 @@
 const fs = require('fs');
 const path = require('path');
 
+// ---- 站点检查错峰闸（2026-11-27 X 封号实证）----
+// 手动挨个点「追更/恢复追更」走 onlyId 单查，绕过自动轮询的 10 分钟兕底；
+// 同站点多订阅连续检查（gallery-dl 每次检查都是独立进程拉时间线，几秒一个）
+// = 带 cookie 密集访问 → 站点风控判「不真实行为」封号。
+// 手动单查与自动轮询统一吃闸：敏感站 60s / 其余 15s（同 host 记上次检查时刻）。
+const CHECK_GAP_SENSITIVE = 60 * 1000;
+const CHECK_GAP_DEFAULT = 15 * 1000;
+// 敏感名单：登录态强风控站点（新增按需追加，host 后缀精确匹配）
+const SENSITIVE_HOSTS = /(^|\.)(x\.com|twitter\.com|pixiv\.net|instagram\.com|weibo\.com|weibo\.cn)$/i;
+function checkGapHost(url) { try { return new URL(url).hostname.toLowerCase(); } catch (e) { return ''; } }
+function checkGapMs(url, lastAt, now) {
+  const host = checkGapHost(url);
+  if (!host) return 0;
+  const gap = SENSITIVE_HOSTS.test(host) ? CHECK_GAP_SENSITIVE : CHECK_GAP_DEFAULT;
+  const elapsed = now - (lastAt || 0);
+  return elapsed >= gap ? 0 : gap - elapsed;
+}
+
 // 平台化引擎文件名：win 加 .exe，mac/linux 裸名
 function exe(n) { return process.platform === 'win32' ? n + '.exe' : n; }
 const https = require('https');
@@ -835,4 +853,4 @@ function itemUrl(sub, it) {
   return null;
 }
 
-module.exports = { configure, list, get, add, addWeread, remove, update, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems };
+module.exports = { configure, list, get, add, addWeread, remove, update, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost };
