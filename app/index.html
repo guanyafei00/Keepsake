@@ -114,6 +114,25 @@
   html[data-theme="dark"] .tb-brand .gem { background:var(--acc); color:#fff; }
   .tb-brand .tb-name { font-weight:700; font-size:14px; letter-spacing:.01em; white-space:nowrap; }
   .search { position:relative; flex:0 1 340px; min-width:150px; }
+  /* --- UI v4 §4 顶栏粘贴识别框 + 状态簇 --- */
+  .tb-paste { flex:0 1 520px; min-width:260px; display:flex; align-items:center; gap:10px; height:40px; background:var(--panel2); border:1px solid var(--line); border-radius:var(--r-md); padding:0 6px 0 12px; transition:border-color 180ms var(--ease-out), background 180ms var(--ease-out); }
+  .tb-paste:focus-within { border-color:var(--acc); background:var(--panel); box-shadow:0 0 0 3px var(--accbg); }
+  .tb-paste > svg { width:16px; height:16px; color:var(--txt3); flex:none; }
+  .tb-paste input { flex:1; min-width:0; border:none; outline:none; background:none; font:inherit; font-size:13px; color:var(--txt); }
+  .tb-paste input::placeholder { color:var(--txt3); }
+  .tb-paste .tb-go { flex:none; height:28px; padding:0 16px; font-size:13px; }
+  .tb-paste .tb-kbd { pointer-events:auto; }
+  .tb-status { display:flex; align-items:center; gap:10px; font-size:12px; color:var(--txt2); white-space:nowrap; font-variant-numeric:tabular-nums; }
+  .tb-status .tb-dot { width:7px; height:7px; border-radius:50%; background:var(--green); flex:none; }
+  .tb-status .tb-cool { display:inline-flex; align-items:center; gap:5px; background:var(--yellowbg); color:var(--yellow); border:1px solid var(--yellowbg); border-radius:999px; padding:2px 9px; font-size:12px; }
+  .tb-status .tb-cool svg { width:12px; height:12px; }
+  .tb-status .tb-cool b { font-weight:600; }
+  /* --- UI v4 §2.2 订阅主页 KPI 一行细条 --- */
+  .kpi-line { flex:none; display:flex; align-items:center; gap:10px; margin:16px 2px 0; padding:9px 16px; background:var(--panel); border:1px solid var(--line); border-radius:var(--r); box-shadow:var(--shadow-sm); font-size:13px; color:var(--txt2); font-variant-numeric:tabular-nums; flex-wrap:wrap; }
+  .kpi-line b { color:var(--txt); font-weight:600; margin-left:2px; }
+  .kpi-line i { font-style:normal; color:var(--txt3); opacity:.6; }
+  .kpi-line .del { color:var(--red); }
+  .kpi-line .del b { color:var(--red); }
   .search > svg { position:absolute; left:12px; top:50%; transform:translateY(-50%); width:16px; height:16px; color:var(--txt3); pointer-events:none; }
   .search > .tb-kbd { position:absolute; right:10px; top:50%; transform:translateY(-50%); pointer-events:none; }
   .search input {
@@ -202,7 +221,7 @@
   .page::before { content:""; display:block; }
   #page-tasks::before { content:"任务队列"; }
   #page-lib::before   { content:"媒体库"; }
-  #page-strategy::before { content:"风控策略"; }
+  #page-strategy::before { content:"限流策略"; }
   #page-settings::before { content:"设置"; }
   #page-adv::before { content:"高级"; }
   .page::before { font-size:25px; font-weight:800; color:var(--txt); letter-spacing:.02em; padding:0 0 16px; margin:0 0 22px; border-bottom:2px solid var(--acc-border); }
@@ -654,7 +673,7 @@
   .sgc-site { font-size:var(--fs-badge,11px); color:var(--txt3); background:var(--panel2); border:1px solid var(--line); border-radius:999px; padding:1px 7px; flex:none; }
   .sgc-status { font-size:var(--fs-sm,12px); color:var(--txt2); margin-top:3px; font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .sgc-badges { display:flex; align-items:center; gap:8px; margin-top:9px; }
-  .badge-del { display:inline-flex; align-items:center; gap:5px; font-size:var(--fs-badge,11px); font-weight:600; color:var(--red); background:var(--redbg); border-radius:999px; padding:3px 9px; cursor:pointer; border:0; }
+  .badge-del { display:inline-flex; align-items:center; gap:5px; font-size:var(--fs-badge,11px); font-weight:600; color:#fff; background:var(--red); border-radius:999px; padding:3px 9px; cursor:pointer; border:0; }   /* v4 card-states 定稿：红底白字 */
   .badge-del:hover { filter:brightness(.94); }
   .badge-cool { display:inline-flex; align-items:center; gap:5px; font-size:var(--fs-badge,11px); font-weight:600; color:var(--yellow); background:var(--yellowbg); border-radius:999px; padding:3px 9px; font-variant-numeric:tabular-nums; }
   .badge-bf { font-size:var(--fs-badge,11px); font-weight:600; color:var(--acc); }
@@ -808,26 +827,28 @@
     </span>
   </div>
 
-  <!-- ============ 工具栏（毛玻璃固定面 1/4）：搜索/⌘K 触发框 + 小红书受控窗 + 主题切换（品牌标识只在侧栏） ============ -->
-  <header class="toolbar">
-    <button class="tb-btn" id="sidebarToggle" title="折叠 / 展开侧栏" aria-label="折叠 / 展开侧栏">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2.5"/><line x1="9" y1="4" x2="9" y2="20"/></svg>
-    </button>
-    <div class="search">
+  <!-- ============ 工具栏（毛玻璃固定面 1/4）：UI v4 §4 定稿——粘贴框+归档+Ctrl+K+状态簇；
+       媒体库页切搜索框（§6 搜索入口），其余页显示粘贴识别 ============ -->
+  <header class="toolbar" id="topbar">
+    <div class="tb-paste" id="tbPasteWrap">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+      <input id="tbUrl" placeholder="粘贴链接：单帖进队列，主页建订阅，自动识别" autocomplete="off" spellcheck="false" onkeydown="if(event.key==='Enter')addUrls('tb')">
+      <button class="btn-dl tb-go" id="btnTbAdd" onclick="addUrls('tb')">归档</button>
+      <kbd class="tb-kbd" id="tbCmdk" onclick="openCmdk()" title="命令面板：搜索媒体与指令" style="cursor:pointer">Ctrl K</kbd>
+    </div>
+    <div class="search" id="tbSearchWrap" style="display:none">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/></svg>
       <input id="libKw" placeholder="搜索媒体，或按 Ctrl+K 调出命令面板" autocomplete="off" spellcheck="false" oninput="if(typeof renderSideSubs==='function')renderSideSubs();setLibKw(this.value)">
       <kbd class="tb-kbd">Ctrl K</kbd>
     </div>
     <div class="tb-spacer"></div>
-    <button class="tb-btn" id="themeToggleBtn" title="切换主题：浅色 / 深色 / 跟随系统" aria-label="切换主题">
-      <span id="themeToggleIcon"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8Z"/></svg></span>
-    </button>
+    <div class="tb-status" id="tbStatus"></div>
   </header>
 
   <!-- ============ 工作区：侧栏 + 主内容 + 详情抽屉 ============ -->
   <div class="workspace">
 <aside class="sidebar">
-  <div class="logo"><span class="gem">K</span><span class="logo-txt"><span class="logo-name">Keepsake</span><span class="logo-sub">个人媒体归档台</span></span></div>
+  <!-- UI v4：侧栏 logo 块撤销（品牌已在自绘标题栏，§3 定稿侧栏直接从导航开始） -->
   <!-- ★ 侧栏排序（UI v4 定稿 2026-11-27）：任务队列 → 订阅主页 → 手动保存 → 仅文件名 → 小红书 →（分隔线）工具
        三视图从「媒体库」组提为顶级导航，组标题撤销；计数徽标 id 不变 -->
   <div class="nav" data-page="tasks" onclick="switchPage('tasks')"><svg viewBox="0 0 256 256" fill="currentColor"><path d="M32,64a8,8,0,0,1,8-8H216a8,8,0,0,1,0,16H40A8,8,0,0,1,32,64Zm104,56H40a8,8,0,0,0,0,16h96a8,8,0,0,0,0-16Zm0,64H40a8,8,0,0,0,0,16h96a8,8,0,0,0,0-16Zm112-24a8,8,0,0,1-3.76,6.78l-64,40A8,8,0,0,1,168,200V120a8,8,0,0,1,12.24-6.78l64,40A8,8,0,0,1,248,160Zm-23.09,0L184,134.43v51.14Z"/></svg>任务队列 <span class="cnt" id="q-cnt">0</span></div>
@@ -877,6 +898,8 @@
 
   <!-- 媒体库页（默认页：设计图的主视图，内容级卡片墙） -->
   <div class="page on" id="page-lib">
+  <!-- UI v4 §2.2：KPI 压成一行细条（订阅 N · 已归档 N · 本周新增 N · 源头已删 N），订阅主页顶层显示 -->
+    <div class="kpi-line" id="subKpi" style="display:none"></div>
     <div class="lib-head">
       <button class="lib-back" id="libBackBtn" onclick="backLibGroup()" style="display:none" title="返回上一层">‹ 返回</button>
       <div class="lib-title-wrap">
@@ -1416,22 +1439,26 @@ async function _doAddTasks(urls, opts) {
 }
 // ★★#41 粘贴先探测再确认卡片：单条链接点「加入队列」→ 先 identify 探测（25s 超时）拿标题/作者/封面，
 // 弹确认卡片，用户点「开始下载」才真正入队；探测失败给「仍要添加」兜底；多条链接维持直通批量入队
-async function addUrls() {
+async function addUrls(fromId) {
   if (_adding) return;   // 防连点重复入队（
-  const urls = $('urls').value.split('\n').map(s => s.trim()).filter(Boolean);
+  const srcId = fromId === 'tb' ? 'tbUrl' : 'urls';
+  const srcEl = $(srcId);
+  const urls = ((srcEl || {}).value || '').split('\n').map(s => s.trim()).filter(Boolean);
   if (!urls.length) return toast('先粘贴至少一个链接哦');
   _adding = true;
-  const btn = document.getElementById('btnAdd');
+  const btn = document.getElementById(fromId === 'tb' ? 'btnTbAdd' : 'btnAdd');
   if (btn) { btn.disabled = true; btn.textContent = '识别中…'; }
   try {
     if (urls.length > 1) {   // 多条批量：保持原直通入队（确认流只为单条详情服务）
-      $('urls').value = '';
+      if (srcEl) srcEl.value = '';
       $('probeStrip').style.display = 'none';
       await _doAddTasks(urls, currentOpts());
       return;
     }
     const url = urls[0];
-    $('urls').value = '';
+    // UI v4 §4：主页地址直接建订阅；RSS feed 转订阅追更（不再各自引导去别的页）
+    if (isProfileUrl(url)) { if (srcEl) srcEl.value = ''; await addSubFromUrl(url, 0); return; }
+    if (srcEl) srcEl.value = '';
     $('probeStrip').style.display = 'none';
     let meta;
     try {
@@ -1440,7 +1467,7 @@ async function addUrls() {
       meta = { engine: 'yt-dlp', ok: false, reason: String(e && e.message || e) };
     }
     if (meta.engine === 'feed') {
-      toast('这是 RSS 订阅源：到「📡 订阅」页粘贴添加，更新即自动下载');
+      await addSubFromUrl(url, 0);   // RSS：转订阅追更
       return;
     }
     const card = await Promise.race([
@@ -1457,8 +1484,12 @@ async function addUrls() {
     toast('加入队列失败：' + (err && err.message ? err.message : '未知错误'));
   } finally {
     _adding = false;
-    if (btn) { btn.disabled = false; btn.textContent = '＋ 加入队列'; }
+    if (btn) { btn.disabled = false; btn.textContent = fromId === 'tb' ? '归档' : '＋ 加入队列'; }
   }
+}
+// UI v4 §4：主页/频道地址白名单（精确匹配 URL 形态，单帖内容链接不误判）
+function isProfileUrl(u) {
+  return /https?:\/\/(?:space\.bilibili\.com\/\d+\/?(?:[?#].*)?$|www\.youtube\.com\/(?:@[\w.-]+|channel\/[\w-]+|c\/[\w.-]+)\/?$|x\.com\/(?!i\/)[\w]{1,15}\/?$|www\.instagram\.com\/[\w.]+\/?$|weibo\.com\/u\/\d+\/?$|www\.xiaohongshu\.com\/user\/profile\/\w+)/i.test(u);
 }
 // 确认卡片：封面（dataURL）+ 标题 + 作者 + 时长 + 引擎标识 + 域名；fail 态给「仍要添加」兜底
 function renderConfirmCard(card) {
@@ -1863,7 +1894,7 @@ function renderSkinBar() {
 const P2_META = {
   tasks:    { t:'任务队列', c:'贴入链接自动识别并加入下载队列', act:'＋ 加入队列', fn:'p2FocusUrls()', pri:true },
   lib:      { t:'媒体库', c:'只读本地索引 · 任何情况下都不会自动删除你的文件', act:'↻ 重新扫描', fn:'loadLibrary(true)' },
-  strategy: { t:'风控策略', c:'失败自动退避重试，节奏参数可远程调整', act:'↻ 刷新规则', fn:'refreshRules(); loadStrategySoon()' },
+  strategy: { t:'限流策略', c:'失败自动退避重试，节奏参数可远程调整', act:'↻ 刷新规则', fn:'refreshRules(); loadStrategySoon()' },
   settings: { t:'设置', c:'主题、保存位置、通知等常用偏好', act:'', fn:'' },
   adv:      { t:'高级', c:'引擎、代理、登录凭据、本地 AI 与数据维护，全部只在本机生效', act:'', fn:'' }
 };
@@ -1900,13 +1931,19 @@ function p2Kpi(icon, label, val, unit, foot, cls) {
 function renderP2() {
   const top = $('p2Top'); if (!top) return;
   const page = (document.querySelector('.page.on') && document.querySelector('.page.on').id.replace('page-','')) || 'tasks';
-  // 媒体库页有自己的设计稿页头（lib-head 大标题+分段），期2 注入页头在此页隐藏避免叠加
-  top.style.display = page === 'lib' ? 'none' : '';
+  // UI v4 §4：顶栏按页/视图切换——订阅主页顶层显示粘贴识别框；手动/仅文件名/下钻/搜索态显示搜索框（§6）
+  const tbP = $('tbPasteWrap'), tbS = $('tbSearchWrap');
+  if (tbP && tbS) {
+    const libSearch = page === 'lib' && (typeof libView !== 'undefined' && (libView !== 'subs' || (typeof libGroup !== 'undefined' && libGroup) || (typeof libKw !== 'undefined' && libKw)));
+    tbP.style.display = libSearch ? 'none' : '';
+    tbS.style.display = libSearch ? '' : 'none';
+  }
   const m = P2_META[page] || P2_META.tasks;
-  // 任务页：顶栏只留标题，粘贴投递台收在 4 个状态卡下方（2026-11-23 拍板）
+  // 任务队列卡墙化后页头标题撤除（UI v4 定稿：KPI 细条直接开路，页内保留 KPI+批量粘贴台）；lib 页页头走 lib-head，同样隐藏
+  top.style.display = (page === 'tasks' || page === 'lib') ? 'none' : '';
   let topHTML;
   if (page === 'tasks') {
-    topHTML = `<div><div class="tb-t">${m.t}</div><div class="tb-c">${m.c}</div></div><div class="tb-sp"></div>`;
+    topHTML = `<div></div><div class="tb-sp"></div>`;
   } else {
     topHTML = `<div><div class="tb-t">${m.t}</div><div class="tb-c">${m.c}</div></div><div class="tb-sp"></div>` +
       (m.act ? `<div class="tb-act ${m.pri ? 'pri' : ''}" onclick="${m.fn}">${m.act}</div>` : '');
@@ -2581,9 +2618,10 @@ function openGoneCompare(subId) {
   const fmap = matchGoneFiles(s);
   const rows = (s.gone || []).map(id => {
     const local = fmap[id] || [];
+    const gAt = s.goneAt && s.goneAt[id] ? new Date(s.goneAt[id]).toLocaleDateString('zh-CN') : '';
     return `<button type="button" class="gone-row" onclick="openGoneItem('${escAttr(subId)}','${escAttr(id)}')">` +
       `<span class="g-tag">源头已删</span><span class="g-title">${esc(id)}</span>` +
-      `<span class="g-date">${local.length ? local.length + ' 个本地文件' : '本地文件未匹配'}</span>` +
+      `<span class="g-date">${local.length ? local.length + ' 个本地文件' : '本地文件未匹配'}${gAt ? ' · ' + gAt + ' 检测到删除' : ''}</span>` +
       `<span class="g-ok">${local.length ? '本地完好 ✓' : ''}</span></button>`;
   }).join('');
   openModal('源头已删清单 · ' + s.name, `<div style="font-size:12px;color:var(--txt2);margin-bottom:8px">这些源帖在连续两轮检查中都消失，判定为源头删除；本地文件不受影响。点任意一行看源头与本地对照。</div><div class="gone-list">${rows || '明细将在下轮检查后同步'}</div>`);
@@ -2831,12 +2869,11 @@ async function aiRun(p, task) {
 async function openSubFolder(id) {
   await window.keepsake.subsOpenFolder(id);
 }
-async function addSub() {
-  const urlEl = $('subUrl'); const url = urlEl ? urlEl.value.trim() : '';
+// UI v4：从 URL 直接建订阅的核心（顶栏粘贴识别/订阅页粘贴框共用）
+async function addSubFromUrl(url, maxBackfill) {
   if (!url) return toast('先粘贴 UP 主页、频道或 RSS feed 链接');
-  const r = await window.keepsake.subsAdd(url, null, Number($('subMaxBackfill').value) || 0);
+  const r = await window.keepsake.subsAdd(url, null, Number(maxBackfill) || 0);
   if (!r.ok) return toast(r.reason);
-  if (urlEl) urlEl.value = '';
   toast(r.sub && r.sub.kind === 'rss' ? '订阅成功，正在拉取 feed 记录已发布文章…' : '订阅成功，正在记录内容清单…');
   if (r.warning) toast('⚠ ' + r.warning);   // 缺登录态站点（Pixiv/IG/X 游客态实测必失败）提前告知；卡片上还会常驻失败原因
   loadSubs();
@@ -2852,6 +2889,13 @@ async function addSub() {
   } else {
     toast('之后 TA 有更新会自动下载；存量想下时点订阅卡 ℹ 档案抽屉里的「全部加入下载队列」');
   }
+}
+async function addSub() {
+  const urlEl = $('subUrl'); const url = urlEl ? urlEl.value.trim() : '';
+  if (!url) return toast('先粘贴 UP 主页、频道或 RSS feed 链接');
+  const max = $('subMaxBackfill') ? Number($('subMaxBackfill').value) || 0 : 0;
+  if (urlEl) urlEl.value = '';
+  await addSubFromUrl(url, max);
 }
 // ===== M-A5 公众号追更（独立区块；与 RSS 订阅共用 renderSubs 卡片，徽标/频率档区分）=====
 // 登录状态卡刷新：进订阅页 / 登录登出后调用；U6.5 同步刷新设置页那张状态卡
@@ -3045,6 +3089,7 @@ function txtHit(f) {
 function setLibKw(v) {
   libKw = String(v || '').trim();
   if (libKw) libGroup = null;   // 搜索是全库行为，退出组内视图
+  try { renderP2(); } catch (e) {}   // UI v4：搜索态顶栏切搜索框
   clearTimeout(_txtSearchTimer);
   if (!libKw) { _txtHits = {}; renderLibrary(); return; }
   // 标题过滤立即反馈；文稿内容检索防抖 400ms（避免每敲一键扫索引）
@@ -3080,7 +3125,7 @@ const siteLabel = s2 => SITE_LABEL[String(s2).toLowerCase()] || s2;
 const SUB_KIND_LABEL = { bilibili: 'B站', 'bili-collection': '合集', x: 'X', youtube: 'YouTube', rss: 'RSS', weread: '公众号', 'xhs-user': '小红书', gdl: '图站' };
 const subKindLabel = k => SUB_KIND_LABEL[String(k).toLowerCase()] || '订阅';
 const subKindPlat = k => ({ 'xhs-user': 'xiaohongshu', 'bili-collection': 'bilibili', weread: 'weread' })[k] || k;
-const SUB_SUBBOX = '<div class="paste-box" style="margin:0 0 18px"><span>🔗</span><input id="subUrl" type="text" placeholder="粘贴创作者主页地址（B站UP主 / YouTube频道 / 小红书 / RSS…），回车或点按钮订阅" autocomplete="off" onkeydown="if(event.key===\'Enter\')addSub()"><select id="subMaxBackfill" title="回溯条数上限：订阅后首次全量回溯只从最新往回数 N 条，超出部分跳过（后续追新增量不受影响）" style="border:none;outline:none;font:inherit;font-size:12px;background:var(--panel2);color:var(--txt);border-radius:var(--r-md);padding:8px 10px"><option value="0">回溯：全部</option><option value="10">最新 10 条</option><option value="20">最新 20 条</option><option value="50">最新 50 条</option><option value="100">最新 100 条</option></select><button class="btn-dl" onclick="addSub()">＋ 添加订阅</button></div>';
+const SUB_SUBBOX = '';   // UI v4 §6：添加订阅走顶栏粘贴识别，订阅主页不再放页内粘贴框（回溯条数上限在订阅抽屉设置里）
 // 订阅名 ↔ 归档组匹配（2026-11-25 放宽：先精确，再双向包含 ≥2 字符，取文件数最多的组）
 function findGroupForSub(s) {
   const groups = (typeof libData !== 'undefined' && libData && Array.isArray(libData.groups)) ? libData.groups : [];
@@ -3097,6 +3142,17 @@ function renderSubsGallery() {
   const el = $('libList'); if (!el) return;
   const subs = (subsItems || []).slice().sort((a, b) => (b.lastCheck || 0) - (a.lastCheck || 0));
   if (!subs.length) { el.innerHTML = SUB_SUBBOX + '<div class="empty">还没有订阅主页——粘贴主页地址，追更一位创作者试试</div>'; return; }
+  // UI v4 §6：KPI 一行细条（订阅 N · 已归档 N · 本周新增 N · 源头已删 N）——粘贴识别已上顶栏，页内粘贴框撤除
+  const kpi = $('subKpi');
+  if (kpi) {
+    const totalArc = subs.reduce((a, s) => a + (s.knownCount || 0), 0);
+    const totalGone = subs.reduce((a, s) => a + (s.sourceDeleted || 0), 0);
+    let week = 0;
+    try { week = (typeof items !== 'undefined' && Array.isArray(items) ? items : []).filter(t => t.status === 'done' && (t.endTs || t.ts || t.doneAt || 0) > Date.now() - 7 * 864e5).length; } catch (e) {}
+    const fmtN = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
+    kpi.innerHTML = '<span>订阅 <b>' + subs.length + '</b></span><i>·</i><span>已归档 <b>' + fmtN(totalArc) + '</b></span><i>·</i><span>本周新增 <b>' + week + '</b></span><i>·</i>' +
+      (totalGone ? '<span class="del">源头已删 <b>' + totalGone + '</b></span>' : '<span>源头已删 <b>0</b></span>');
+  }
   const kw = libKw.toLowerCase();
   const list = kw ? subs.filter(s => String(s.name).toLowerCase().includes(kw)) : subs;
   if (!list.length) { el.innerHTML = SUB_SUBBOX + '<div class="empty">没有匹配「' + esc(libKw) + '」的订阅主页</div>'; return; }
@@ -3122,10 +3178,10 @@ function renderSubsGallery() {
     const delN = s.sourceDeleted || 0;
     const bf = subBackfillState(s.id);   // {pct, ids} | null——回溯本质是队列任务，进度/暂停都从队列推算（§5.1）
     let priBtn;
-    if (bf) priBtn = '<button type="button" class="btn-28 pri" onclick="pauseBackfill(\'' + escAttr(s.id) + '\',event)" title="暂停当前回溯：取消仍在排队的回溯任务，已下载的文件保留">' + ico('pause',13) + ' 暂停回溯</button>';
-    else if (coolLeft > 0) priBtn = '<button type="button" class="btn-28 pri" disabled data-cool-until="' + s._observability.cooldownUntil + '" title="站点冷却中：防止连点触发「连续失败自动暂停」">冷却 <b>' + coolFmt(coolLeft) + '</b></button>';
-    else if (paused) priBtn = '<button type="button" class="btn-28 pri" onclick="subSmartAct(\'' + escAttr(s.id) + '\',event)" title="恢复自动追更，并立即检查一轮">' + ico('play',13) + ' 恢复追更</button>';
-    else priBtn = '<button type="button" class="btn-28 pri" onclick="subSmartAct(\'' + escAttr(s.id) + '\',event)" title="立即检查新内容，发现即自动下载">' + ico('retry',13) + ' 追更</button>';
+    if (bf) priBtn = '<button type="button" class="btn-28 pri" onclick="pauseBackfill(\'' + escAttr(s.id) + '\',event)" title="暂停当前回溯：取消仍在排队的回溯任务，已下载的文件保留">暂停回溯</button>';
+    else if (coolLeft > 0) priBtn = '<button type="button" class="btn-28 pri" disabled data-cool-until="' + s._observability.cooldownUntil + '" title="站点冷却中：防止连点触发「连续失败自动暂停」">冷却 ' + coolFmt(coolLeft) + '</button>';
+    else if (paused) priBtn = '<button type="button" class="btn-28 pri" onclick="subSmartAct(\'' + escAttr(s.id) + '\',event)" title="恢复自动追更，并立即检查一轮">恢复追更</button>';
+    else priBtn = '<button type="button" class="btn-28 pri" onclick="subSmartAct(\'' + escAttr(s.id) + '\',event)" title="立即检查新内容，发现即自动下载">追更</button>';
     // 条件徽章区（优先级只显示一行）：红「源头已删」> 回溯中（真实 pct）> 排队回溯 > 橙「冷却」
     let badges = '';
     if (delN) badges = '<button type="button" class="badge-del" onclick="event.stopPropagation();openGoneCompare(\'' + escAttr(s.id) + '\')" title="点开看删除明细与本地留存对照">' + ico('warn',11) + ' 源头已删 ' + delN + '</button>';
@@ -3325,7 +3381,8 @@ function syncLibHead() {
   if (!t || !s2) return;
   const seg = $('libKindSeg'); if (seg) seg.style.display = (libView === 'subs' && !libKw && !libGroup) ? 'none' : '';   // 订阅主页顶层藏类型分段；搜索/下钻穿透后恢复
   const bk = $('libBackBtn'); if (bk) bk.style.display = (libGroup && !libKw && libKind === 'all') ? '' : 'none';
-  if (libView === 'subs' && !libGroup) { t.textContent = '订阅主页'; s2.textContent = (subsItems || []).length + ' 个订阅主页 · 点击卡片查看 TA 的归档'; return; }
+  if (libView === 'subs' && !libGroup) { t.textContent = '订阅'; s2.textContent = ''; const k = $('subKpi'); if (k) k.style.display = ''; return; }
+  const kOff = $('subKpi'); if (kOff) kOff.style.display = 'none';
   // 组内视图：页头切组名 + 统计副标题（订阅主页下钻与其他归档进入共用）
   if (libGroup && !libKw && libKind === 'all' && libData && Array.isArray(libData.groups)) {
     const g = libData.groups.find(x => x.key === libGroup);
@@ -3339,8 +3396,8 @@ function syncLibHead() {
   else { t.textContent = '订阅主页'; s2.textContent = '点击卡片查看 TA 的归档'; }
 }
 // ===== 组内视图导航 + 点卡直接打开（2026-11-23 拍板）=====
-function enterLibGroup(key) { libGroup = key; try { renderLibrary(); } catch (e) {} window.scrollTo(0, 0); const mc = document.querySelector('.main'); if (mc) mc.scrollTop = 0; }
-function backLibGroup() { libGroup = null; try { renderLibrary(); } catch (e) {} }
+function enterLibGroup(key) { libGroup = key; try { renderP2(); } catch (e) {} try { renderLibrary(); } catch (e) {} window.scrollTo(0, 0); const mc = document.querySelector('.main'); if (mc) mc.scrollTop = 0; }
+function backLibGroup() { libGroup = null; try { renderP2(); } catch (e) {} try { renderLibrary(); } catch (e) {} }
 async function openMediaFile(p, kind) {
   if (kind === 'article') { openArticle(p); return; }
   const r = await window.keepsake.openFileLocal(p);
@@ -3867,11 +3924,11 @@ const CK_ACTIONS = [
   { ic: 'rss',      label: '订阅管理',     hint: '删帖清单/容量/频率说明',      run: () => { closeCmdk(); switchPage('settings'); switchSet('set-subs'); } },
   { ic: 'lib',      label: '媒体库',       hint: '浏览本地已归档媒体',        run: () => { closeCmdk(); switchPage('lib'); } },
   { ic: 'lib',      label: '手动添加',     hint: '单独下载的内容都收在这里',  run: () => { closeCmdk(); libOriginGo('manual'); } },
-  { ic: 'strategy', label: '风控策略',     hint: '查看限流与学习状态',        run: () => { closeCmdk(); switchPage('strategy'); } },
+  { ic: 'strategy', label: '限流策略',     hint: '查看限流与学习状态',        run: () => { closeCmdk(); switchPage('strategy'); } },
   { ic: 'settings', label: '设置',         hint: '打开设置页',                run: () => { closeCmdk(); switchPage('settings'); } },
   { ic: 'gear',     label: '高级设置',     hint: '引擎/代理/凭据/本地 AI/维护', run: () => { closeCmdk(); switchPage('adv'); } },
   { ic: 'paste',    label: '粘贴链接下载', hint: '到任务队列页粘贴，自动识别入队', run: () => { closeCmdk(); switchPage('tasks'); setTimeout(() => { const i = document.getElementById('urls'); if (i) i.focus(); }, 150); } },
-  { ic: 'sub',      label: '添加订阅',     hint: '到订阅主页粘贴主页地址',       run: () => { closeCmdk(); libViewGo('subs'); setTimeout(() => { const i = document.getElementById('subUrl'); if (i) i.focus(); }, 200); } },
+  { ic: 'sub',      label: '添加订阅',     hint: '到顶栏粘贴主页地址',       run: () => { closeCmdk(); libViewGo('subs'); setTimeout(() => { const i = document.getElementById('tbUrl'); if (i) i.focus(); }, 200); } },
   { ic: 'sun',      label: '切浅色',       hint: '外观 · 浅色主题',           run: () => { closeCmdk(); setUiTheme('light'); } },
   { ic: 'moon',     label: '切深色',       hint: '外观 · 深色主题',           run: () => { closeCmdk(); setUiTheme('dark'); } },
   { ic: 'auto',     label: '跟随系统',     hint: '外观 · 深浅跟随系统',       run: () => { closeCmdk(); setUiTheme('auto'); } },
@@ -4084,9 +4141,26 @@ cmdkList.addEventListener('click', e => {
 });
 cmdkOverlay.addEventListener('mousedown', e => { if (e.target === e.currentTarget) closeCmdk(); });
 
+// UI v4 §4：顶栏状态簇（引擎就绪点 · 正在下载 N · 站点冷却 chip 橙）；每秒心跳同步冷却倒计时
+function renderTbStatus() {
+  const el = $('tbStatus'); if (!el) return;
+  let act = [];
+  try { act = (typeof items !== 'undefined' && Array.isArray(items)) ? items.filter(t => t.status === 'downloading') : []; } catch (e) {}
+  let html = '<span class="tb-dot"></span><span>' + (act.length ? '正在下载 ' + act.length : '引擎就绪') + '</span>';
+  try {
+    const cool = (subsItems || []).map(s => ({ s, u: s._observability && s._observability.cooldownUntil }))
+      .filter(x => x.u > Date.now()).sort((a, b) => a.u - b.u)[0];
+    if (cool) html += '<span class="tb-cool">' + esc(subKindLabel(cool.s.kind)) + '冷却 <b>' + coolFmt(cool.u - Date.now()) + '</b></span>';
+  } catch (e) {}
+  el.innerHTML = html;
+}
+setInterval(renderTbStatus, 1000);
+
 // 工具栏挂点：搜索触发框 / 主题切换 / 侧栏折叠 / 抽屉关闭
-$('themeToggleBtn').addEventListener('click', cycleUiTheme);
-$('sidebarToggle').addEventListener('click', () => document.getElementById('app').classList.toggle('sidebar-collapsed'));
+// UI v4：主题钮/侧栏折叠钮已从顶栏撤除（定稿顶栏只有粘贴框+归档+Ctrl+K+状态簇），挂点判空保留兼容
+if ($('themeToggleBtn')) $('themeToggleBtn').addEventListener('click', cycleUiTheme);
+if ($('sidebarToggle')) $('sidebarToggle').addEventListener('click', () => document.getElementById('app').classList.toggle('sidebar-collapsed'));
+if ($('tbCmdk')) $('tbCmdk').addEventListener('click', openCmdk);
 $('libDrawerClose').addEventListener('click', closeLibDrawer);
 $('libDrawerScrim').addEventListener('click', closeLibDrawer);
 
@@ -4144,6 +4218,7 @@ function libViewGo(v) {
   if (v === 'subs') { libKind = 'all'; syncKindSeg(); }   // 订阅主页顶层不残留类型过滤（穿透态才会用到分段）
   syncLibNav();
   if (typeof renderSideSubs === 'function') renderSideSubs();
+  try { renderP2(); } catch (e) {}   // UI v4：视图切换同步顶栏粘贴框/搜索框
   try { renderLibrary(); } catch (err) {}
 }
 // 侧栏订阅主页单入口后，这里只负责同步计数（详细名称在右侧订阅主页视图出）

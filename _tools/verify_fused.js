@@ -88,8 +88,9 @@ document.addEventListener('DOMContentLoaded', () => {
     xhsToolbar: !!document.querySelector('.toolbar #xhsWinBtn'),
     sideOrder: (() => { const ids = [...document.querySelectorAll('.sidebar .nav')].map(n => n.id || n.dataset.nav || n.dataset.page); return ids.join(','); })(),
     search: !!document.querySelector('.toolbar .search input#libKw'),
-    themeBtn: !!document.getElementById('themeToggleBtn'),
-    sideToggle: !!document.getElementById('sidebarToggle'),
+    tbUrl: !!document.getElementById('tbUrl'),
+    tbBtn: (document.getElementById('btnTbAdd') || {}).textContent,
+    tbStatus: !!document.getElementById('tbStatus'),
     sidebar: !!document.querySelector('.workspace > aside.sidebar'),
     navs: [...document.querySelectorAll('.sidebar .nav')].map(n => n.dataset.page).filter(Boolean),
     grp: document.querySelectorAll('.sidebar .nav-grp').length,
@@ -99,7 +100,7 @@ document.addEventListener('DOMContentLoaded', () => {
     pages: [...document.querySelectorAll('.main .page')].map(p => p.id),
     app: !!document.getElementById('app')
   }));
-  ok('工具栏（真搜索框+主题按钮+侧栏开关；品牌标识只在侧栏，全局仅一个 Keepsake；无小红书按钮）', () => assert(base.toolbar && base.brand && base.search && base.themeBtn && base.sideToggle && !base.xhsToolbar, JSON.stringify(base)));
+  ok('工具栏（UI v4 §4 定稿：粘贴框+归档+Ctrl+K+状态簇；媒体库页切搜索框；无小红书按钮）', () => assert(base.toolbar && base.tbUrl && base.tbBtn === '归档' && base.tbStatus && base.search && !base.xhsToolbar, JSON.stringify(base)));
   ok('侧栏排序（UI v4 §3 定稿）：任务队列→订阅主页→手动保存→仅文件名→小红书→工具→设置→高级', () => assert(base.xhsSide && base.sideOrder === 'tasks,subs,manual,only,xhsWinBtn,strategy,settings,adv', JSON.stringify(base.sideOrder)));
   ok('毛玻璃侧栏在 workspace 内，五页导航 + 一组标签（工具；五项高频入口无标签，v4 撤「媒体库」组标题）', () => assert(base.sidebar && base.navs.length === 5 && base.grp === 1 && base.navs[0] === 'tasks' && !base.navs.includes('rss'), JSON.stringify({ navs: base.navs, grp: base.grp })));
   ok('侧栏底部状态区（登录/规则/引擎更新入口）', () => assert(base.foot, 'no side-foot'));
@@ -125,7 +126,7 @@ document.addEventListener('DOMContentLoaded', () => {
     return faces;
   });
   ok('毛玻璃面 = 工具栏/侧栏/⌘K面板/抽屉（+卡角标，无意外面）', () => {
-    const ALLOWED = ['toolbar', 'sidebar', 'cmdk', 'drawer', 'lpill'];
+    const ALLOWED = ['toolbar', 'topbar', 'sidebar', 'cmdk', 'drawer', 'lpill'];
     const norm = faces => faces.map(f => {
       const s = f.replace(/^#/, '');
       if (s === 'libDrawer') return 'drawer';
@@ -133,7 +134,7 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     const got = [...new Set(norm(bf))];
     assert(got.every(c => ALLOWED.includes(c)), 'unexpected=' + JSON.stringify(bf));
-    ['toolbar', 'sidebar', 'cmdk', 'drawer'].forEach(c => assert(got.includes(c), 'missing ' + c));
+    ['topbar', 'sidebar', 'cmdk', 'drawer'].forEach(c => assert(got.includes(c), 'missing ' + c));
   });
 
   console.log('\n=== C. 五页切换 + 渲染 ===');
@@ -165,7 +166,7 @@ document.addEventListener('DOMContentLoaded', () => {
     seg: document.querySelectorAll('#libKindSeg .libseg-item').length
   }));
   const libTitleTxt = await page.evaluate(() => (document.getElementById('libTitle') || {}).textContent);
-  ok('默认订阅主页视图（2026-11-25：顶层=订阅卡墙，无所有归档网格）', () => assert(libRendered.cards === 0 && libRendered.grpCards === 2 && libRendered.grpNames.join(',') === 'UP主甲,UP主乙' && !libRendered.grpGrid && libRendered.backHidden && libRendered.seg === 3 && libTitleTxt === '订阅主页', JSON.stringify({ ...libRendered, title: libTitleTxt })));
+  ok('默认订阅主页视图（UI v4：顶层=订阅卡墙，无所有归档网格，标题「订阅」）', () => assert(libRendered.cards === 0 && libRendered.grpCards === 2 && libRendered.grpNames.join(',') === 'UP主甲,UP主乙' && !libRendered.grpGrid && libRendered.backHidden && libRendered.seg === 3 && libTitleTxt === '订阅', JSON.stringify({ ...libRendered, title: libTitleTxt })));
   // 点订阅卡进入组内视图（原地下钻，2026-11-25 拍板不再跳视图）：页头组名 + 返回钮出现 + 该组全部内容卡
   await page.evaluate(() => document.querySelector('#libList .subgcard').click());
   await page.waitForTimeout(260);
@@ -196,7 +197,7 @@ document.addEventListener('DOMContentLoaded', () => {
   await page.evaluate(() => backLibGroup());
   await page.waitForTimeout(220);
   const backTop = await page.evaluate(() => ({ cards: document.querySelectorAll('#libList .subgcard').length, backHidden: document.getElementById('libBackBtn').style.display === 'none', title: (document.getElementById('libTitle') || {}).textContent }));
-  ok('返回钮回订阅卡顶层（订阅主页视图）', () => assert(backTop.cards === 2 && backTop.backHidden && backTop.title === '订阅主页', JSON.stringify(backTop)));
+  ok('返回钮回订阅卡顶层（订阅主页视图，标题「订阅」）', () => assert(backTop.cards === 2 && backTop.backHidden && backTop.title === '订阅', JSON.stringify(backTop)));
   // ℹ 真实命中测试（2026-11-23 反馈「ℹ 点不开」根因：lbadge-tl 隐形角标条吞热区）
   await page.evaluate(() => switchPage('lib'));   // 命中测试要求真实可见：前面的断言只读字符串/直调函数，lib 页可能处于隐藏态
   await page.waitForTimeout(250);
@@ -246,7 +247,7 @@ document.addEventListener('DOMContentLoaded', () => {
     names: [...document.querySelectorAll('#libList .sgc-name .nm, #libList .sg-name .nm')].map(x => x.textContent),
     segHidden: (document.getElementById('libKindSeg') || {}).style.display === 'none'
   }));
-  ok('订阅主页视图：右侧出详细名称（2 张订阅卡 + 页头标题 + 类型分段隐藏 + 无⚙管理钮）', () => assert(subsView.title === '订阅主页' && subsView.cards === 2 && subsView.names.length === 2 && subsView.segHidden, JSON.stringify(subsView)));
+  ok('订阅主页视图：右侧出详细名称（2 张订阅卡 + 页头标题「订阅」+ 类型分段隐藏 + 无⚙管理钮）', () => assert(subsView.title === '订阅' && subsView.cards === 2 && subsView.names.length === 2 && subsView.segHidden, JSON.stringify(subsView)));
   // 订阅卡单一智能按钮（2026-11-25 二次拍板：检查/下载/暂停/恢复四个功能合并成一个按钮，按状态出对应动作）
   const subOps = await page.evaluate(() => {
     const btns = [...document.querySelectorAll('#libList .subgcard .sgc-btns .btn-28.pri')];
@@ -277,15 +278,26 @@ document.addEventListener('DOMContentLoaded', () => {
   await page.waitForTimeout(260);
   const kwCleared = await page.evaluate(() => ({ kw: document.getElementById('libKw').value, cards: document.querySelectorAll('#libList .subgcard').length }));
   ok('残留关键词自动清除：搜索态切订阅主页视图，订阅卡全量（非残留过滤到 1 个）', () => assert(kwCleared.kw === '' && kwCleared.cards === 2, JSON.stringify(kwCleared)));
-  // 订阅主页视图自带粘贴订阅框（2026-11-23 拍板：加订阅不用绕订阅管理页）
+  // UI v4 §4/§6：订阅主页无页内粘贴框，添加订阅走顶栏粘贴识别（主页地址→建订阅，RSS→转订阅）
   await page.evaluate(() => libViewGo('subs'));
   await page.waitForTimeout(260);
-  let boxSt = await page.evaluate(() => ({ input: !!document.getElementById('subUrl'), sel: !!document.getElementById('subMaxBackfill'), btn: !!document.querySelector('#libList .paste-box .btn-dl') }));
-  ok('订阅主页粘贴框：输入框+回溯上限下拉+添加订阅按钮（管理页粘贴框随页迁入）', () => assert(boxSt.input && boxSt.sel && boxSt.btn, JSON.stringify(boxSt)));
-  await page.evaluate(() => { document.getElementById('subUrl').value = 'https://example.com/new-creator'; document.querySelector('#libList .paste-box .btn-dl').click(); });
-  await page.waitForTimeout(700);
-  boxSt = await page.evaluate(() => ({ cnt: document.getElementById('sideSubCnt').textContent, cards: document.querySelectorAll('#libList .subgcard').length, cleared: document.getElementById('subUrl').value === '' }));
-  ok('粘贴框提交：走完整 addSub 链路（新订阅卡入列 3 张 + 侧栏计数 3 + 输入框清空）', () => assert(boxSt.cnt === '3' && boxSt.cards === 3 && boxSt.cleared, JSON.stringify(boxSt)));
+  let boxSt = await page.evaluate(() => ({
+    gone: !document.getElementById('subUrl') && !document.getElementById('subMaxBackfill'),
+    tbUrl: !!document.getElementById('tbUrl'),
+    tbBtn: (document.getElementById('btnTbAdd') || {}).textContent,
+    kpi: ((document.getElementById('subKpi') || {}).textContent || '')
+  }));
+  ok('订阅主页：页内粘贴框已撤、顶栏粘贴框+归档钮在位、KPI 细条在位（v4 定稿）', () => assert(boxSt.gone && boxSt.tbUrl && boxSt.tbBtn === '归档' && boxSt.kpi.includes('订阅'), JSON.stringify(boxSt)));
+  await page.evaluate(() => {
+    document.getElementById('tbUrl').value = 'https://space.bilibili.com/999';
+    const orig = window.keepsake.subsAdd;
+    window.__subsAddCalls = 0;
+    window.keepsake.subsAdd = (...a) => { window.__subsAddCalls++; return orig(...a); };
+    addUrls('tb');
+  });
+  await page.waitForTimeout(900);
+  boxSt = await page.evaluate(() => ({ cnt: document.getElementById('sideSubCnt').textContent, calls: window.__subsAddCalls, cleared: document.getElementById('tbUrl').value === '' }));
+  ok('顶栏粘贴主页地址：直接转建订阅链路（subsAdd 调用一次 + 新卡入列 3 张 + 输入框清空）', () => assert(boxSt.calls === 1 && boxSt.cleared && boxSt.cnt === '3', JSON.stringify(boxSt)));
   // 设置页「订阅追更」卡（删帖清单/容量迁入，2026-11-25 拍板）
   const setSubsCard = await page.evaluate(() => {
     const c = document.getElementById('set-subs');
@@ -312,7 +324,7 @@ document.addEventListener('DOMContentLoaded', () => {
   await page.evaluate(() => libViewGo('subs'));
   await page.waitForTimeout(220);
   const backAll = await page.evaluate(() => ({ title: (document.getElementById('libTitle') || {}).textContent, grpCards: document.querySelectorAll('#libList .subgcard').length }));
-  ok('回订阅主页：标题恢复 + 订阅卡墙（顶层形态）', () => assert(backAll.title === '订阅主页' && backAll.grpCards === 2, JSON.stringify(backAll)));
+  ok('回订阅主页：标题恢复 + 订阅卡墙（顶层形态，标题「订阅」）', () => assert(backAll.title === '订阅' && backAll.grpCards === 2, JSON.stringify(backAll)));
 
   console.log('\n=== D. ⌘K 面板 ===');
   await page.keyboard.press('Control+k');
@@ -482,15 +494,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const acc = await page.evaluate(x => { document.documentElement.dataset.accent = x; return getComputedStyle(document.documentElement).getPropertyValue('--acc').trim(); }, a);
     ok(`强调色 ${a} 变量生效`, () => assert(acc.length > 0, acc));
   }
-  // 工具栏主题按钮循环 light→dark→auto→light
-  await page.evaluate(() => { currentUi.theme = 'light'; });
-  await page.click('#themeToggleBtn');
+  // UI v4：顶栏主题钮已撤（定稿顶栏只有粘贴框+归档+Ctrl+K+状态簇），主题循环改走 setUiTheme 正规通道
+  await page.evaluate(() => { currentUi.theme = 'light'; setUiTheme('dark'); });
   await page.waitForTimeout(150);
   const t1 = await page.evaluate(() => document.documentElement.dataset.theme);
-  await page.click('#themeToggleBtn');
+  await page.evaluate(() => setUiTheme('auto'));
   await page.waitForTimeout(150);
   const t2 = await page.evaluate(() => currentUi.theme);
-  ok('工具栏主题按钮循环切换（light→dark→auto）', () => assert(t1 === 'dark' && t2 === 'auto', t1 + '/' + t2));
+  ok('setUiTheme 循环切换（light→dark→auto）', () => assert(t1 === 'dark' && t2 === 'auto', t1 + '/' + t2));
 
   console.log('\n=== F2. 入口去重 + 手动保存视图 ===');
   // 内容级卡墙：点 ℹ 开抽屉（点卡本体直接打开文件，2026-11-23 拍板）+ 封面 file:// + 平台 pill
@@ -524,8 +535,8 @@ document.addEventListener('DOMContentLoaded', () => {
   await page.waitForTimeout(120);
   await page.keyboard.press('Enter');
   await page.waitForTimeout(400);
-  st = await page.evaluate(() => ({ page: (document.querySelector('.page.on') || {}).id, title: (document.getElementById('libTitle') || {}).textContent, focus: document.activeElement === document.getElementById('subUrl') }));
-  ok('⌘K「添加订阅」→ 直达订阅主页并聚焦粘贴框', () => assert(st.page === 'page-lib' && st.title === '订阅主页' && st.focus, JSON.stringify(st)));
+  st = await page.evaluate(() => ({ page: (document.querySelector('.page.on') || {}).id, title: (document.getElementById('libTitle') || {}).textContent, focus: document.activeElement === document.getElementById('tbUrl') }));
+  ok('⌘K「添加订阅」→ 直达订阅主页并聚焦顶栏粘贴框', () => assert(st.page === 'page-lib' && st.title === '订阅' && st.focus, JSON.stringify(st)));
   // 手动添加视图（缺口①）：侧栏入口 → manual 只留 b.jpg 一张卡
   await page.evaluate(() => { window.__lib.groups[0].files[1].src = { via: 'single', url: 'https://e.com/b' }; document.getElementById('libKw').value = ''; setLibKw(''); window.switchPage('lib'); });
   await page.waitForTimeout(200);

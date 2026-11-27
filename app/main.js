@@ -28,8 +28,9 @@ if (process.env.KEEPSAKE_E2E) {
   app.setPath('userData', process.env.KEEPSAKE_E2E_DIR || path.join(os.tmpdir(), 'keepsake-e2e-' + Date.now()));
 }
 // README 截图数据隔离：用仓库内演示数据（screenshots/demo-userdata），公开截图不暴露真实订阅
+// V4 评审：KEEPSAKE_CAPTURE + KEEPSAKE_E2E_DIR 组合时改用指定 profile 副本（本地对照截图，不公开）
 if (process.env.KEEPSAKE_CAPTURE) {
-  app.setPath('userData', path.join(__dirname, '..', 'screenshots', 'demo-userdata'));   // app/ 上一层就是工作区根
+  app.setPath('userData', process.env.KEEPSAKE_E2E_DIR || path.join(__dirname, '..', 'screenshots', 'demo-userdata'));   // app/ 上一层就是工作区根
 }
 
 const identify = require('./lib/identify');
@@ -169,7 +170,7 @@ function notifyTray(title, body) {
 }
 
 function createWindow() {
-  const capture = !!process.env.KEEPSAKE_CAPTURE;
+  const capture = !!process.env.KEEPSAKE_CAPTURE && !process.env.KEEPSAKE_E2E_DIR;   // 带 E2E_DIR 的评审截图不跑 README 自动流程
   win = new BrowserWindow({
     width: 1180, height: 800,
     minWidth: 940, minHeight: 640,   // 防止缩到极小破版
