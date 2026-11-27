@@ -617,6 +617,89 @@ app.whenReady().then(() => {
     }
   });
 
+  // ===== UI v4 §7 数据前提（规格唯一授权的后端改动）：归档完成时补存删帖对比弹层快照 =====
+  // ①封面（视频 ffmpeg 抽帧 → userData/thumbnails；图集直接引用首图，本地已有源图不复制）
+  // ②时长/张数/大小 ③原文案（归档文本化 note.md）。全部异步补存不阻塞队列，失败静默降级。
+  const _SNAP_FFMPEG = path.join(binDir(), process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+  function probeDuration(file) {
+    return new Promise(resolve => {
+      try {
+        if (!fs.existsSync(_SNAP_FFMPEG)) return resolve(null);
+        const { spawn } = require('child_process');
+        const p = spawn(_SNAP_FFMPEG, ['-i', file], { windowsHide: true });
+        let err = '';
+        p.stderr.on('data', d => { err += d; });
+        let done = false;
+        const fin = v => { if (!done) { done = true; resolve(v); } };
+        p.on('close', () => {
+          const m = /Duration:\s*(\d+):(\d+):(\d+)[.,](\d+)/.exec(err);
+          fin(m ? m[1] * 3600 + m[2] * 60 + m[3] + ('0.' + m[4]) * 1 : null);
+        });
+        p.on('error', () => fin(null));
+        setTimeout(() => { try { p.kill(); } catch (e) {} fin(null); }, 10000);
+      } catch (e) { resolve(null); }
+    });
+  }
+  function extractThumb(file) {
+    return new Promise(resolve => {
+      try {
+        if (!fs.existsSync(_SNAP_FFMPEG)) return resolve(null);
+        const tdir = path.join(app.getPath('userData'), 'thumbnails');
+        fs.mkdirSync(tdir, { recursive: true });
+        const out = path.join(tdir, require('crypto').createHash('md5').update(file).digest('hex').slice(0, 16) + '.jpg');
+        if (fs.existsSync(out)) return resolve(out);   // 幂等：同文件重复归档不重抽
+        const { spawn } = require('child_process');
+        const p = spawn(_SNAP_FFMPEG, ['-y', '-ss', '1', '-i', file, '-frames:v', '1', '-q:v', '4', out], { windowsHide: true });
+        let done = false;
+        const fin = () => { if (!done) { done = true; resolve(fs.existsSync(out) ? out : null); } };
+        p.on('close', fin);
+        p.on('error', fin);
+        setTimeout(() => { try { p.kill(); } catch (e) {} fin(); }, 15000);
+      } catch (e) { resolve(null); }
+    });
+  }
+  function findNoteMd(files) {
+    // 归档文本化产物（小红书/X）：视频为同名 .md，图集为目录内 note.md
+    for (const p of [files[0].replace(/\.[^.]+$/, '') + '.md', path.join(path.dirname(files[0]), 'note.md')]) {
+      try { if (fs.existsSync(p) && fs.statSync(p).isFile()) return p; } catch (e) {}
+    }
+    return null;
+  }
+  async function buildSnap(it, files) {
+    try {
+      const vids = files.filter(f => /\.(mp4|mkv|webm|mov|avi|flv)$/i.test(f));
+      const imgs = files.filter(f => /\.(jpe?g|png|webp|gif|bmp)$/i.test(f));
+      const snap = {};
+      if (imgs.length) { snap.count = imgs.length; snap.cover = imgs[0]; }
+      if (vids.length) {
+        const dur = await probeDuration(vids[0]);
+        if (dur) snap.dur = Math.round(dur * 10) / 10;
+        const thumb = await extractThumb(vids[0]);
+        if (thumb) snap.cover = thumb;
+      }
+      let total = 0;
+      for (const f of files) { try { total += fs.statSync(f).size; } catch (e) {} }
+      if (total) snap.size = total;
+      const md = findNoteMd(files);
+      if (md) {
+        try {
+          let txt = fs.readFileSync(md, 'utf-8');
+          const fm = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?/.exec(txt);   // 剥 frontmatter，date 单独存
+          if (fm) {
+            txt = txt.slice(fm[0].length);
+            const d = /(?:^|\n)date:\s*"([^"]*)"/.exec(fm[1]);
+            if (d && d[1]) snap.date = d[1];
+          }
+          txt = txt.trim();
+          if (txt) snap.text = txt.slice(0, 4000);
+        } catch (e) {}
+      }
+      if (Object.keys(snap).length) source.updateSnap(files, snap);
+    } catch (e) {
+      log.warn('source', '归档快照补存失败（不影响主流程）: ' + (e.message || e));
+    }
+  }
+
   // 来源索引：任务完成 → 记录产出文件 ↔ 来源链接/订阅标记（媒体库溯源用；老文件无记录，UI 不显示徽标）
   // 注意：必须挂在 queue 创建之后——先前误放创建前，queue 为 null，whenReady 直接炸掉窗口都出不来（实测翻车 2026-10-10）
   queue.onDone = it => {
@@ -624,6 +707,7 @@ app.whenReady().then(() => {
     if (!files.length) return;
     source.record(files, { url: it.url, via: it._subId ? 'sub' : 'task', subId: it._subId || null, title: it.title });   // via 按 _subId 判定（_subs 是字幕选项，此前误用导致订阅内容混进手动添加视图）
     log.info('source', `来源记录 ${files.length} 个文件 ← ${it.url}`);
+    buildSnap(it, files).catch(() => {});   // §7 快照异步补存（§ 规格唯一授权后端改动）
   };
 
   // 图站任务 CBZ 打包完成提示（打包本身在 queue._maybeCbz 异步进行，这里只管播报）

@@ -701,6 +701,7 @@ async function checkSub(sub, onNew) {
   const gs = sub.goneSeen || {};
   const nowMs = Date.now();
   const gone = [];
+  const goneAtNew = {};   // UI v4 §5.3：本轮判删除的 id → 检测时间
   let candidates;
   if (sub.kind === 'rss' || sub.kind === 'weread') {
     // RSS/weread 不做源头删除感知（一期明确只追新）：feed/公众号列表通常只保留最近 N 条，旧文滑出列表 =
@@ -733,9 +734,14 @@ async function checkSub(sub, onNew) {
   // 旧写法把判定塞进上面的循环里，而本轮候选会被 continue 跳过，导致合集型
   // （候选每轮都出现）永远涨到 n 却永不判定，真删帖全部漏报（测试实锤）
   for (const id of Object.keys(gs)) {
-    if (gs[id].n >= 2) { gone.push(id); delete gs[id]; }
+    if (gs[id].n >= 2) {
+      gone.push(id);
+      goneAtNew[id] = gs[id].t || Date.now();   // UI v4 §5.3：删除检测时间（对比弹层「归档早于删除 N 天」依赖）
+      delete gs[id];
+    }
   }
   sub.goneSeen = gs;
+  sub.goneAt = goneAtNew;   // 整体替换（只留当前判定为删除的条目，防膨胀）
   // lastSeen = 最近观察窗口（gone 判定基准）：普通订阅列表最新在前取头部；
   // 合集按时间正序追加，新内容在尾部 → 取尾部 100，否则合集变长会误报「源头删帖」；
   // RSS 无 gone 判定，不维护 lastSeen（省内存，也避免误用）

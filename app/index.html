@@ -660,6 +660,7 @@
   .badge-bf { font-size:var(--fs-badge,11px); font-weight:600; color:var(--acc); }
   .sgc-bfbar { margin-top:9px; height:3px; border-radius:2px; background:var(--panel2); overflow:hidden; position:relative; }
   .sgc-bfbar::after { content:""; position:absolute; top:0; bottom:0; width:40%; background:var(--acc); border-radius:2px; animation:bfSlide 1.4s var(--ease-out) infinite; }
+  .sgc-bfbar.real::after { display:none; }   /* v4 §5.1：真实进度模式（i 元素宽度=pct），关掉动画假条 */
   @keyframes bfSlide { from { left:-40%; } to { left:100%; } }
   .sgc-btns { display:flex; align-items:center; gap:8px; margin-top:11px; }
   .btn-28 { height:var(--btn-h,28px); padding:0 14px; border-radius:999px; font:inherit; font-size:13px; display:inline-flex; align-items:center; gap:5px; cursor:pointer; border:1px solid transparent; transition:filter 150ms,background 150ms,color 150ms,border-color 150ms,transform 140ms var(--ease-out); }
@@ -2589,29 +2590,88 @@ function openGoneCompare(subId) {
 }
 // 删帖三层 · 证据层（§5.3）：左「源头（已删除）」vs 右「本地存档（完好）」
 // 老数据降级（规格 §7 允许）：源封面/原文案快照旧版本未落库，左栏用帖子 ID + 源链接 + 检测说明交代，不留空
+// v4 §5.3 证据层：gone 文件对象视图（带 src 快照/大小/kind），供对比弹层左右栏渲染
+function goneFileObjs(s) {
+  const g = findGroupForSub(s); if (!g) return {};
+  const out = {};
+  for (const id of (s.gone || [])) {
+    const needle = String(id);
+    out[id] = (g.files || []).filter(f => f.name && f.name.includes(needle));
+  }
+  return out;
+}
 function openGoneItem(subId, gid) {
   const s = subsItems.find(x => x.id === subId); if (!s) return;
-  const url = goneLinkUrl(s, gid);
-  const local = matchGoneFiles(s)[gid] || [];
+  const objs = goneFileObjs(s)[gid] || [];
+  const local = objs.map(f => f.path);
   const first = local[0] || '';
-  const isVideo = /\.(mp4|mkv|webm|mov|avi|flv|m4a|mp3|wav)$/i.test(first);
-  const box = (head, cls) => `<div style="flex:1;min-width:0;background:${cls === 'src' ? 'var(--redbg)' : 'var(--panel2)'};border-radius:var(--r-md);padding:12px 14px">`;
+  const f0 = objs[0] || null;
+  const src = f0 && f0.src || null;
+  const snap = src && src.snap || null;
+  const url = goneLinkUrl(s, gid);
+  const isVideo = /\.(mp4|mkv|webm|mov|avi|flv)$/i.test(first);
+  const isImg = /\.(jpe?g|png|webp|gif|bmp)$/i.test(first);
+  const delAt = s.goneAt && s.goneAt[gid] ? s.goneAt[gid] : null;
+  const delDate = delAt ? new Date(delAt).toLocaleDateString('zh-CN') : '';
+  // 原标题：来源记录 title 剥「[订阅]/[订阅回溯] 名 · 」前缀（快照字段就是归档时抓的标题）
+  const rawTitle = String((src && src.title) || gid || '');
+  const origTitle = rawTitle.replace(/^\[(订阅|订阅回溯)\][^·]*·\s*/, '') || gid;
+  // 封面：快照封面（视频=归档时抽帧/图集=首图）→ 降级第一张本地文件（抽帧不可能了，用本地图）→ 再降级标注
+  const coverPath = snap && snap.cover ? snap.cover : first;
+  const coverIsImg = /\.(jpe?g|png|webp|gif|bmp)$/i.test(coverPath || '');
+  const coverNoSnap = !(snap && snap.cover);
+  const thumbSize = snap && snap.dur ? Math.round(snap.dur / 60) + ':' + String(Math.round(snap.dur % 60)).padStart(2, '0') : '';
+  const box = (cls) => `<div style="flex:1;min-width:0;background:${cls === 'src' ? 'var(--redbg)' : 'var(--panel2)'};border-radius:var(--r-md);padding:12px 14px">`;
+  const coverHtml = coverPath && coverIsImg
+    ? `<div style="position:relative;width:120px;flex:none">
+         <img src="${localImgUrl(coverPath)}" style="width:120px;border-radius:var(--r-sm);display:block" onerror="this.style.display='none'">
+         <span style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--red);font-weight:700;font-size:15px;transform:rotate(-18deg);text-shadow:0 0 4px var(--panel);pointer-events:none">已删除</span>
+       </div>`
+    : '';
+  const coverNote = coverNoSnap
+    ? `<div style="font-size:11px;color:var(--txt3);margin-top:6px">源封面快照未保存（${first ? '左图取自本地文件' : '无可用封面'}）</div>`
+    : '';
+  // 左栏：封面斜印 / 原标题 / 作者 / 发布时间 / 划线链接+红字 / 原文案快照
   const leftHtml = `
-    ${box()}<div style="display:flex;align-items:center;gap:6px;margin-bottom:10px"><b style="color:var(--red)">源头（已删除）</b><span style="font-size:11px;color:var(--red)">!</span></div>
-      <div style="font-size:13px;font-weight:600;color:var(--txt);margin-bottom:8px">${esc(gid)}</div>
+    ${box('src')}
+      <div style="display:flex;gap:10px;margin-bottom:10px">${coverHtml}
+        <div style="flex:1;min-width:0">
+          <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px"><b style="color:var(--red)">源头（已删除）</b></div>
+          <div style="font-size:13px;font-weight:600;color:var(--txt);line-height:1.4">${esc(origTitle)}</div>
+          <div style="font-size:12px;color:var(--txt2);margin-top:4px">${esc(s.name)}${snap && snap.date ? ' · 发布 ' + esc(String(snap.date).slice(0, 10)) : (f0 && f0.mtime ? ' · 发布 ' + timeAgo(f0.mtime) : '')}</div>
+        </div>
+      </div>
       <div style="font-size:12px;color:var(--txt2);line-height:1.8">
-        <div>订阅 ${esc(s.name)} · ${esc(subKindLabel(s.kind))}</div>
-        ${url ? `<div style="margin-top:6px"><span style="text-decoration:line-through;word-break:break-all">${esc(url)}</span></div>
-        <div style="color:var(--red);margin-top:4px">${ico('warn',12)} 此链接已无法访问 · 下轮检查确认删除</div>` : ''}
-        <div style="margin-top:8px;padding:7px 9px;background:var(--panel);border-radius:var(--r-sm);border:1px dashed var(--line);color:var(--txt3)">源封面/原文案快照未保存（旧版本归档数据，降级显示）</div>
+        ${url ? `<div style="margin-top:2px"><span style="text-decoration:line-through;word-break:break-all">${esc(url)}</span></div>
+        <div style="color:var(--red);margin-top:4px">${ico('warn',12)} 此链接已无法访问${delDate ? ' · ' + delDate + ' 检测到删除' : ''}</div>` : ''}
+        ${snap && snap.text ? `<div style="margin-top:8px;padding:7px 9px;background:var(--panel);border-radius:var(--r-sm);border:1px solid var(--line);max-height:110px;overflow-y:auto;font-size:12px;color:var(--txt2);white-space:pre-wrap">${esc(snap.text)}</div><div style="font-size:11px;color:var(--txt3);margin-top:2px">原文案快照（归档时保存）</div>`
+          : `<div style="margin-top:8px;padding:7px 9px;background:var(--panel);border-radius:var(--r-sm);border:1px dashed var(--line);color:var(--txt3)">原文案快照未保存（旧版本归档数据）</div>`}
       </div></div>`;
+  // 右栏：可播放预览 / 文件名 / 大小·张数·时长 / 归档时间 / 字幕文稿 / 绿字结论
+  const previewHtml = first && isVideo
+    ? `<video src="${localImgUrl(first)}" controls style="width:100%;max-height:180px;border-radius:var(--r-sm);background:#000" onerror="this.style.display='none'"></video>`
+    : first && isImg
+      ? `<img src="${localImgUrl(first)}" style="width:100%;max-height:180px;object-fit:cover;border-radius:var(--r-sm)" onerror="this.style.display='none'">`
+      : '';
+  const snapCount = snap && snap.count;
+  const verdict = snap && snap.dur ? '文件完整 · 与源头时长一致'
+    : (snapCount && objs.length && objs.filter(f => f.kind === 'image').length === snapCount) ? '张数一致'
+    : '文件完整 · 本地留存';
   const rightHtml = `
-    ${box()}<div style="display:flex;align-items:center;gap:6px;margin-bottom:10px"><b style="color:var(--green)">本地存档（完好）</b><span style="font-size:11px;color:var(--green)">✓</span></div>
-      ${local.length ? `<div style="font-size:12px;color:var(--txt2);line-height:1.9">${local.slice(0, 8).map(p => `<div style="word-break:break-all">${esc(p.split(/[\\\\/]/).pop())}</div>`).join('')}${local.length > 8 ? `<div>… 共 ${local.length} 个文件</div>` : ''}</div>
-      <div style="margin-top:10px;color:var(--green);font-size:12px;font-weight:600">${ico('check',12)} 文件完整 · 本地留存</div>` : `<div style="font-size:12px;color:var(--txt2)">按文件名未匹配到本地文件——可能归档在订阅外目录，可在媒体库搜索文件名</div>`}</div>`;
+    ${box()}
+      <div style="display:flex;align-items:center;gap:6px;margin-bottom:8px"><b style="color:var(--green)">本地存档（完好）</b><span style="font-size:11px;color:var(--green)">✓</span></div>
+      ${previewHtml}
+      <div style="font-size:12px;color:var(--txt2);line-height:1.9;margin-top:8px">
+        <div style="word-break:break-all;color:var(--txt)">${esc(first ? first.split(/[\\\\/]/).pop() : '')}</div>
+        ${local.length > 1 ? `<div>… 共 ${local.length} 个文件</div>` : ''}
+        <div>${f0 && f0.sizeText ? esc(f0.sizeText) + (local.length > 1 ? ' · 全部 ' + fmtBytes(objs.reduce((a, o) => a + (o.size || 0), 0)) : '') : ''}${snapCount ? ' · 源图集 ' + snapCount + ' 张' : ''}${thumbSize ? ' · 时长 ' + thumbSize : ''}</div>
+        ${src && src.at ? `<div>归档于 ${new Date(src.at).toLocaleDateString('zh-CN')}（${timeAgo(src.at)}）</div>` : ''}
+        ${f0 && f0.hasText ? `<div>${ico('text',12)} 已转写 / 有文稿</div>` : ''}
+      </div>
+      <div style="margin-top:8px;color:var(--green);font-size:12px;font-weight:600">${ico('check',12)} ${verdict}</div></div>`;
   const foot = `
     <div style="display:flex;align-items:center;gap:10px;margin-top:14px;flex-wrap:wrap">
-      <span style="font-size:12px;color:var(--txt2)">帖子 ID ${esc(gid)} · 本地文件 ${local.length} 个</span>
+      <span style="font-size:12px;color:var(--txt2)">帖子 ID ${esc(gid)} · 本地文件 ${local.length} 个${delAt && src && src.at ? ' · 归档早于删除 ' + Math.max(0, Math.ceil((delAt - src.at) / 86400000)) + ' 天' : ''}</span>
       <span style="flex:1"></span>
       ${first && isVideo ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="openPath('${escAttr(first)}')">${ico('play',13)} 播放本地文件</button>` : ''}
       ${first ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="window.keepsake.openFolder('${escAttr(first).replace(/\\/g, '\\\\')}')">${ico('folder-open',13)} 打开所在文件夹</button>` : ''}
@@ -3053,23 +3113,28 @@ function renderSubsGallery() {
     '</article>';
   };
   // UI v4 订阅卡（2026-11-27 定稿 §5.1）：四态主按钮 + 恒三件（追更/查看/···）+ 条件徽章区（按优先级一行）
-  // 四态映射：正常=追更 / 暂停=恢复追更 / 冷却=禁用倒计时（防连点触发连续失败暂停）/ 回溯中=主按钮保留追更（后端无暂停回溯接口，红线不改后端——降级决定）
+  // 四态映射：回溯中=暂停回溯（复用现有 queue:cancel，不改后端）/ 正常=追更 / 冷却=禁用倒计时（防连点）/ 暂停=恢复追更
   const cards = list.map((s, i) => {
     const bad = s.lastError && (!s.lastCheck || (s.lastFailAt || 0) > (s.lastCheck || 0)) && !(s.userPaused || s.paused);
     const paused = !!(s.userPaused || s.paused);
     const grp = findGroupForSub(s);
     const coolLeft = (s._observability && s._observability.cooldownUntil > Date.now()) ? s._observability.cooldownUntil - Date.now() : 0;
     const delN = s.sourceDeleted || 0;
+    const bf = subBackfillState(s.id);   // {pct, ids} | null——回溯本质是队列任务，进度/暂停都从队列推算（§5.1）
     let priBtn;
-    if (coolLeft > 0) priBtn = '<button type="button" class="btn-28 pri" disabled data-cool-until="' + s._observability.cooldownUntil + '" title="站点冷却中：防止连点触发「连续失败自动暂停」">冷却 <b>' + coolFmt(coolLeft) + '</b></button>';
+    if (bf) priBtn = '<button type="button" class="btn-28 pri" onclick="pauseBackfill(\'' + escAttr(s.id) + '\',event)" title="暂停当前回溯：取消仍在排队的回溯任务，已下载的文件保留">' + ico('pause',13) + ' 暂停回溯</button>';
+    else if (coolLeft > 0) priBtn = '<button type="button" class="btn-28 pri" disabled data-cool-until="' + s._observability.cooldownUntil + '" title="站点冷却中：防止连点触发「连续失败自动暂停」">冷却 <b>' + coolFmt(coolLeft) + '</b></button>';
     else if (paused) priBtn = '<button type="button" class="btn-28 pri" onclick="subSmartAct(\'' + escAttr(s.id) + '\',event)" title="恢复自动追更，并立即检查一轮">' + ico('play',13) + ' 恢复追更</button>';
     else priBtn = '<button type="button" class="btn-28 pri" onclick="subSmartAct(\'' + escAttr(s.id) + '\',event)" title="立即检查新内容，发现即自动下载">' + ico('retry',13) + ' 追更</button>';
-    // 条件徽章区（优先级只显示一行）：红「源头已删」> 回溯中 > 橙「冷却」
+    // 条件徽章区（优先级只显示一行）：红「源头已删」> 回溯中（真实 pct）> 排队回溯 > 橙「冷却」
     let badges = '';
     if (delN) badges = '<button type="button" class="badge-del" onclick="event.stopPropagation();openGoneCompare(\'' + escAttr(s.id) + '\')" title="点开看删除明细与本地留存对照">' + ico('warn',11) + ' 源头已删 ' + delN + '</button>';
+    else if (bf) badges = '<span class="badge-bf">回溯中 ' + bf.pct + '%</span>';
     else if (s._pendingBackfill) badges = '<span class="badge-bf">回溯中</span>';
     else if (coolLeft > 0) badges = '<span class="badge-cool" data-until="' + s._observability.cooldownUntil + '">冷却中 <b>' + coolFmt(coolLeft) + '</b></span>';
-    const bfbar = (!delN && s._pendingBackfill) ? '<div class="sgc-bfbar" title="正在回溯历史内容，按限流策略自动限速"></div>' : '';
+    const bfbar = (!delN && (bf || s._pendingBackfill)) ? (bf
+      ? '<div class="sgc-bfbar real" title="回溯进度（按限流策略自动限速）"><i style="left:0;top:0;bottom:0;width:' + bf.pct + '%;background:var(--acc);border-radius:2px"></i></div>'
+      : '<div class="sgc-bfbar" title="正在回溯历史内容，按限流策略自动限速"></div>') : '';
     const viewBtn = grp
       ? '<button type="button" class="btn-28 sec" onclick="event.stopPropagation();openLibDrawer(\'' + escAttr(grp.key) + '\')" title="档案与操作：删帖清单/文件列表/订阅设置">查看</button>'
       : '<button type="button" class="btn-28 sec" disabled title="还没有归档内容——追更下载后可查看">查看</button>';
@@ -3116,6 +3181,26 @@ async function pauseSub(id) {
 }
 // 订阅卡单一智能按钮（2026-11-25 拍板）：检查+下载+暂停+恢复合并为一个按钮，按状态出对应动作
 // 正常态：追更 = 立即检查，后端检查时新内容自动入队下载；暂停态：恢复追更 = 恢复 + 立即查一轮
+// UI v4 §5.1 回溯态：回溯本质是「拉清单入队」，进度/暂停都从队列任务推算（复用现有 snapshot/cancel，零后端改动）
+// gdl/x 型回溯 = 单个 [订阅回溯] 全量任务（用其下载 progress）；逐条型 = _subId 匹配的一组任务（已完成/总数）
+function subBackfillState(id) {
+  const list = (typeof items === 'undefined' ? [] : (items || [])).filter(t => t && t._subId === id && String(t.title || '').startsWith('[订阅回溯]'));
+  if (!list.length) return null;
+  const act = list.filter(t => t.status === 'queued' || t.status === 'downloading');   // held=冷却挂起不算（与冷却态互斥）
+  if (!act.length) return null;
+  const dl = act.find(t => t.status === 'downloading');
+  const doneN = list.filter(t => t.status === 'done').length;
+  const pct = dl ? Math.min(99, Math.max(1, Math.round(dl.progress || 0))) : Math.min(99, Math.max(1, Math.round(doneN / list.length * 100)));
+  return { pct, ids: act.map(t => t.id) };
+}
+async function pauseBackfill(id, ev) {
+  ev.stopPropagation();
+  const bf = subBackfillState(id);
+  if (!bf) return;
+  for (const tid of bf.ids) { try { await window.keepsake.cancel(tid); } catch (e) {} }
+  toast('已暂停回溯：未下载的回溯任务已取消，已完成的文件保留');
+  setTimeout(() => { if (libView === 'subs') { try { renderLibrary(); } catch (e) {} } }, 350);
+}
 async function subSmartAct(id, ev) {
   ev.stopPropagation();
   const s = (subsItems || []).find(x => x.id === id);
@@ -3486,7 +3571,15 @@ async function logoutBili() {
 }
 refreshLoginBadge();
 
-window.keepsake.onQueue(snap => { items = snap; render(); refreshInterruptBanner(); });
+let _lastBfRender = 0;   // v4 §5.1：订阅卡回溯进度重绘节流
+window.keepsake.onQueue(snap => { items = snap; render(); refreshInterruptBanner();
+  // 回溯进度在队列任务上（subBackfillState 推算）：有回溯任务且在订阅主页时限时节流重绘，卡上 pct 实时推进
+  const hasBf = snap.some(t => t._subId && String(t.title || '').startsWith('[订阅回溯]') && ['queued', 'downloading'].includes(t.status));
+  if (hasBf && libView === 'subs') {
+    const now = Date.now();
+    if (now - _lastBfRender > 2000) { _lastBfRender = now; try { renderLibrary(); } catch (e) {} }
+  }
+});
 
 // ===== #39 异常退出恢复横幅 =====
 // 快照里存在 interrupted 任务即显示（渲染层重载也能恢复显示，不依赖启动时的一次性事件；

@@ -580,6 +580,23 @@ document.addEventListener('DOMContentLoaded', () => {
     assert(/via:\s*it\._subId \? 'sub' : 'task'/.test(mainSrc), 'via 判定未按 _subId');
     assert(!/via:\s*it\._subs \?/.test(mainSrc), 'via 仍误用 _subs');
   });
+  // UI v4 二轮 1:1 补齐（2026-11-27）：§7 快照管道 + §5.1 回溯态 + §5.3 证据层
+  const srcSrc2 = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'source.js'), 'utf8');
+  ok('v4 §7 快照管道：onDone 补存 buildSnap + source.updateSnap + subs.js goneAt 删除检测时间', () => {
+    assert(/buildSnap\(it, files\)\.catch/.test(mainSrc), 'onDone 未挂快照补存');
+    assert(/function updateSnap/.test(srcSrc2), 'source.js 缺 updateSnap');
+    assert(/sub\.goneAt = goneAtNew/.test(require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'subs.js'), 'utf8')), 'subs.js 缺 goneAt');
+  });
+  ok('v4 §5.1 回溯态：subBackfillState 从队列推算 + pauseBackfill 复用现有 cancel（零后端改动）', () => {
+    assert(/function subBackfillState/.test(src), '缺 subBackfillState');
+    assert(/function pauseBackfill/.test(src), '缺 pauseBackfill');
+    assert(/keepsake\.cancel\(tid\)/.test(src), '暂停回溯未复用现有 cancel');
+  });
+  ok('v4 §5.3 证据层：对比弹层用 snap 封面/文案/时长 + goneAt 归档早于删除天数 + 降级标注', () => {
+    assert(/源封面快照未保存/.test(src) && /原文案快照未保存/.test(src), '缺降级标注');
+    assert(/归档早于删除/.test(src), '缺归档早于删除天数');
+    assert(/与源头时长一致|张数一致/.test(src), '缺绿字结论');
+  });
   const srcSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'source.js'), 'utf8');
   ok('source.js configure 含 via 自愈迁移（按 subId 纠正存量）', () => {
     assert(/自愈迁移/.test(srcSrc) && /r\.subId \? 'sub' : 'task'/.test(srcSrc), '迁移缺失');

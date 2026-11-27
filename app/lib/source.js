@@ -50,4 +50,20 @@ function record(files, meta) {
 function get(p) { return map[p] || null; }
 function size() { return Object.keys(map).length; }
 
-module.exports = { configure, record, get, size };
+// UI v4 §7 数据前提（规格唯一授权的后端改动）：归档完成时异步补存快照字段。
+// files 同任务产出共享一份 snap（引用同对象）；只补不覆盖基础字段，老记录无 snap → UI 降级显示。
+// snap: { cover: 封面路径（视频抽帧/图集首图引用）, dur: 视频秒数, count: 图集张数, size: 字节, text: 原文案, date: 发布时间 }
+function updateSnap(files, snap) {
+  if (!snap || typeof snap !== 'object') return;
+  const list = Array.isArray(files) ? files : [files];
+  let dirty = false;
+  for (const f of list) {
+    const r = map[f];
+    if (!r || typeof r !== 'object') continue;
+    r.snap = snap;
+    dirty = true;
+  }
+  if (dirty) save();
+}
+
+module.exports = { configure, record, get, size, updateSnap };
