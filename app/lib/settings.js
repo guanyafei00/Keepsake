@@ -52,6 +52,8 @@ function configure({ file, defaultOutDir }) {
   if (!['light', 'dark', 'auto'].includes(data.ui.theme)) data.ui.theme = 'light';
   if (!['brand', 'purple', 'green'].includes(data.ui.accent)) data.ui.accent = 'brand';
   data.ui.layout = 'grid';
+  if (data.ui.motionReduce !== undefined) data.ui.motionReduce = !!data.ui.motionReduce;   // 减少动效手动兑底（系统偏好读不到时）
+  if (data.ui.opacitySolid !== undefined) data.ui.opacitySolid = !!data.ui.opacitySolid;   // 减少透明度：玻璃换实底
 }
 
 function get() { return { ...data }; }
@@ -82,6 +84,8 @@ function set(patch) {
     if (!['light', 'dark', 'auto'].includes(p.ui.theme)) p.ui.theme = 'light';
     if (!['brand', 'purple', 'green'].includes(p.ui.accent)) p.ui.accent = 'brand';
     p.ui.layout = 'grid';   // 风格锁定默认（2026-11-21）；写入侧同样洗回，防止 IPC 传入 stream/dash
+    if (p.ui.motionReduce !== undefined) p.ui.motionReduce = !!p.ui.motionReduce;
+    if (p.ui.opacitySolid !== undefined) p.ui.opacitySolid = !!p.ui.opacitySolid;
   }
   Object.assign(data, p);
   try { atomicWrite(FILE, JSON.stringify(data, null, 2)); } catch (e) { console.warn('[settings] save fail:', e.message); }
