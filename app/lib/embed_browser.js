@@ -45,19 +45,6 @@ const SITES = {
     ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
     hint: '还没截获到视频流：请先在窗口里播放要归档的视频，再点【📥 归档】',
   },
-  // 抖音桌面页：DOM 取标题/作者/视频 id（桌面页详情走 API 无静态数据，DOM 元素兜底）
-  douyin: `(function(){
-    var out = {};
-    try {
-      var el = document.querySelector('[data-e2e="video-desc"], [class*="video-info-dv"] .title, h1');
-      out.title = el ? el.textContent.trim().slice(0, 120) : (document.title || '').replace(/ - 抖音$/, '');
-      var a = document.querySelector('[data-e2e="video-author"] [class*="nickname"], a[href^="/user/"] span');
-      out.uploader = a ? a.textContent.trim().slice(0, 60) : '';
-      var m = location.href.match(/\/video\/(\d+)/) || location.href.match(/modal_id=(\d+)/);
-      out.vid = m ? m[1] : '';
-    } catch (e) {}
-    return JSON.stringify(out);
-  })()`,
 };
 
 // DOM 元数据抓取脚本（浮条点击后执行）：按站点取标题/作者/笔记 ID + 小红书图组/视频直链。
@@ -133,6 +120,19 @@ const META_JS = {
     } catch (e) {}
     return JSON.stringify(out);
   })()`,
+  // 抖音桌面页：DOM 取标题/作者/视频 id（桌面页详情走 API 无静态数据，DOM 元素兜底）
+  douyin: `(function(){
+    var out = {};
+    try {
+      var el = document.querySelector('[data-e2e="video-desc"], [class*="video-info-dv"] .title, h1');
+      out.title = el ? el.textContent.trim().slice(0, 120) : (document.title || '').replace(/ - 抖音$/, '');
+      var a = document.querySelector('[data-e2e="video-author"] [class*="nickname"], a[href^="/user/"] span');
+      out.uploader = a ? a.textContent.trim().slice(0, 60) : '';
+      var m = location.href.match(/\/video\/(\d+)/) || location.href.match(/modal_id=(\d+)/);
+      out.vid = m ? m[1] : '';
+    } catch (e) {}
+    return JSON.stringify(out);
+  })()`,
 };
 
 const IMG_RE = /\.(jpg|jpeg|png|webp|heic|gif|ico|svg|css|js|woff2?|ts|json)(\?|$)/i;
@@ -196,7 +196,9 @@ class EmbedBrowserManager {
     // 尾锚 $|[/?#]：无锚时 weixin.qq.com.evil.com 这类同前缀伪造域也能通过，等于没有域名锁
     const hostRe = siteKey === 'channels'
       ? /^https:\/\/([a-z0-9-]+\.)*(weixin|qq)\.com($|[/?#])/i
-      : /^https:\/\/([a-z0-9-]+\.)*(xiaohongshu|xhslink|xhscdn)\.com($|[/?#])/i;
+      : siteKey === 'douyin'
+        ? /^https:\/\/([a-z0-9-]+\.)*(douyin|iesdouyin|douyinvod|snssdk|zjcdn)\.com($|[/?#])/i   // snssdk=验证码中间页域，必须放行否则登录/验证流程走不通
+        : /^https:\/\/([a-z0-9-]+\.)*(xiaohongshu|xhslink|xhscdn)\.com($|[/?#])/i;
     const w = this._wins[siteKey];
     if (w && !w.isDestroyed()) {
       w.show(); w.focus();

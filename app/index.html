@@ -3504,11 +3504,12 @@ function renderLibrary() {
       '</div>' +
     '</article>';
   };
-  // 组内视图：点组卡进入，平铺该组全部内容（仍保留 400 上限防超大组卡死）；订阅主页下钻与搜索穿透共用
-  if (!kw && libKind === 'all' && libGroup) {
+  // 组内视图：点组卡进入，平铺该组内容（类型分段在组内继续生效：list 已按 kind/manual/only 过滤）；
+  // 仍保留 400 上限防超大组卡死；订阅主页下钻与搜索穿透共用
+  if (!kw && libGroup) {
     const g = libData.groups.find(x => x.key === libGroup);
     if (!g) { libGroup = null; renderLibrary(); return; }
-    const gItems = items.filter(it => it.g === g);
+    const gItems = list.filter(it => it.g === g).sort((a, b) => (b.f.mtime || 0) - (a.f.mtime || 0));
     const truncated = gItems.length > LIMIT;
     const shownG = truncated ? gItems.slice(0, LIMIT) : gItems;
     el.innerHTML = '<div class="libgrid">' + shownG.map((it, i) => cardHTML(it, i)).join('') + '</div>' +
@@ -3540,13 +3541,18 @@ function syncLibHead() {
   const t = $('libTitle'), s2 = $('libSub');
   if (!t || !s2) return;
   const seg = $('libKindSeg'); if (seg) seg.style.display = (libView === 'subs' && !libKw && !libGroup) ? 'none' : '';   // 订阅主页顶层藏类型分段；搜索/下钻穿透后恢复
-  const bk = $('libBackBtn'); if (bk) bk.style.display = (libGroup && !libKw && libKind === 'all') ? '' : 'none';
+  const bk = $('libBackBtn'); if (bk) bk.style.display = (libGroup && !libKw) ? '' : 'none';   // 组内切类型后返回钮不再消失（2026-11-29 反馈）
   if (libView === 'subs' && !libGroup) { t.textContent = '订阅'; s2.textContent = ''; const k = $('subKpi'); if (k) k.style.display = ''; return; }
   const kOff = $('subKpi'); if (kOff) kOff.style.display = 'none';
   // 组内视图：页头切组名 + 统计副标题（订阅主页下钻与其他归档进入共用）
-  if (libGroup && !libKw && libKind === 'all' && libData && Array.isArray(libData.groups)) {
+  if (libGroup && !libKw && libData && Array.isArray(libData.groups)) {
     const g = libData.groups.find(x => x.key === libGroup);
-    if (g) { t.textContent = g.uploader; s2.textContent = siteLabel(g.site) + ' · ' + g.fileCount + ' 条 · ' + (g.sizeText || '') + ' · 最近更新 ' + timeAgo(g.lastMtime); return; }
+    if (g) {
+      const kt = libKind === 'all' ? '' : ' · ' + (libKind === 'video' ? '视频' : '图文');
+      t.textContent = g.uploader + kt;
+      s2.textContent = siteLabel(g.site) + ' · ' + g.fileCount + ' 条 · ' + (g.sizeText || '') + ' · 最近更新 ' + timeAgo(g.lastMtime);
+      return;
+    }
   }
   if (libKw) { t.textContent = '搜索结果'; s2.textContent = '关键词「' + libKw + '」的命中内容'; return; }
   if (libView === 'manual') { t.textContent = '手动添加'; s2.textContent = '单独保存的内容，收在这里'; }
@@ -3557,7 +3563,11 @@ function syncLibHead() {
 }
 // ===== 组内视图导航 + 点卡直接打开（2026-11-23 拍板）=====
 function enterLibGroup(key) { libGroup = key; try { renderP2(); } catch (e) {} try { renderLibrary(); } catch (e) {} window.scrollTo(0, 0); const mc = document.querySelector('.main'); if (mc) mc.scrollTop = 0; }
-function backLibGroup() { libGroup = null; try { renderP2(); } catch (e) {} try { renderLibrary(); } catch (e) {} }
+function backLibGroup() {
+  libGroup = null;
+  libKind = 'all'; try { syncKindSeg(); } catch (e) {}   // 返回 = 回上一层顶层（组内可能停在视频/图文分段，顶层订阅卡网格只在「全部」渲染）
+  try { renderP2(); } catch (e) {} try { renderLibrary(); } catch (e) {}
+}
 async function openMediaFile(p, kind) {
   if (kind === 'article') { openArticle(p); return; }
   const r = await window.keepsake.openFileLocal(p);
@@ -4357,7 +4367,8 @@ $('libKindSeg').addEventListener('click', e => {
   const b = e.target.closest('.libseg-item');
   if (!b) return;
   libKind = b.dataset.kind;
-  if (libKind !== 'all') libGroup = null;   // 切类型分段 = 跨主页看类型，退出组内视图避免视图叠加
+  // 2026-11-29 反馈修复：组内切类型不再弹出组——旧行为强制 libGroup=null 导致点视频/图文
+  // 显示的是全站内容且丢失返回按钮。现在组内继续过滤该订阅的类型；组外（订阅顶层）行为不变
   syncKindSeg();
   try { renderLibrary(); } catch (err) {}
 });
