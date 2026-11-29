@@ -348,6 +348,8 @@
   .st.queued { background:var(--panel2); color:var(--txt2); }
   .st.downloading { background:var(--accbg); color:var(--acc2); }
   .st.held { background:var(--yellowbg); color:var(--yellow); }
+  /* B 级错误码状态行（2026-11-29）：凹面底 + 彩色小图标 + 一句人话 + 右侧下一步按钮 */
+  .errrow { display:inline-flex; gap:5px; align-items:center; min-width:0; max-width:100%; background:var(--panel2); padding:3px 8px; border-radius:6px; font-size:12px; }
   .st.interrupted { background:var(--yellowbg); color:var(--yellow); }
   .st.done { background:var(--greenbg); color:var(--green); }
   .st.error, .st.canceled { background:var(--redbg); color:var(--red-strong); }
@@ -1453,6 +1455,29 @@ function translateError(e) {
   return s.length > 80 ? s.slice(0, 80) + '…' : s;
 }
 
+// ===== B 级错误码渲染表（2026-11-29）：码在主进程 queue.errCodeOf 生成，这里只管人话 + 下一步动作 =====
+// 任务卡带 errCode 时走这张表（凹面底 + 彩色小图标 + 一句人话 + 右侧下一步按钮）；无码/老快照回落 translateError。
+const ERR_UI = {
+  DY_LOGIN:   { ico:'warn', tone:'yellow', title:'抖音需要登录', hint:'登录一次，高清捕获自动生效', act:'douyin', label:'打开抖音登录' },
+  DY_BLOCKED: { ico:'warn', tone:'yellow', title:'被抖音风控拦截', hint:'已自动重试多次仍未放行，过段时间再试', act:'retry', label:'现在重试' },
+  DY_CAPTCHA: { ico:'warn', tone:'yellow', title:'抖音没给出视频信息', hint:'可能弹出了验证，稍后重试', act:'retry', label:'现在重试' },
+  GONE:       { ico:'x', tone:'red', title:'作品已删除或不可见', hint:'原链接已失效，无法下载', act:null, label:'' },
+  PRIVATE:    { ico:'warn', tone:'yellow', title:'内容需要登录或会员', hint:'左下角扫码登录后再试', act:null, label:'' },
+  RATE:       { ico:'warn', tone:'yellow', title:'请求太快被限流', hint:'稍等几分钟会自动重试', act:null, label:'' },
+  DENIED:     { ico:'warn', tone:'yellow', title:'站点拒绝访问', hint:'可能需要登录，或链接已失效', act:null, label:'' },
+  NOTFOUND:   { ico:'x', tone:'red', title:'链接失效或暂不支持', hint:'确认链接能在浏览器里打开', act:null, label:'' },
+  NET:        { ico:'warn', tone:'red', title:'网络连不上', hint:'检查网络或代理后重试', act:'retry', label:'现在重试' },
+  SERVER:     { ico:'warn', tone:'red', title:'站点服务器开小差了', hint:'稍后重试', act:'retry', label:'现在重试' },
+};
+// 由码构造状态行 HTML（doneCard / 组内任务卡共用；errCode 无匹配返回 null 由调用方回落）
+function errLineHtml(t) {
+  const e = t.error && t.errCode && ERR_UI[t.errCode];
+  if (!e) return null;
+  const act = e.act === 'douyin' ? `<span class="act" style="cursor:pointer;flex:none;color:var(--acc);font-weight:600" onclick="openDouyinWin()">${esc(e.label)}</span>`
+    : e.act === 'retry' ? `<span class="act" style="cursor:pointer;flex:none;color:var(--acc);font-weight:600" onclick="retryTask('${t.id}')">${esc(e.label)}</span>` : '';
+  return `<span class="errrow"><span style="color:var(--${e.tone});flex:none;display:inline-flex">${ico(e.ico,13)}</span><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(e.title)}——${esc(e.hint)}</span>${act}</span>`;
+}
+
 // ===== pick 胶囊选项（v0.6 纯胶囊：状态即 .on class；旧双元素模式引用了不存在的 checkbox id，曾致顶层脚本崩溃）=====
 const PICKS = [['pickSubs','subs'],['pickAudio','audio'],['pickTrans','trans']];
 function togglePick(pickId) {
@@ -1708,15 +1733,16 @@ function render() {
   const activeCard = t => {
     const openPath = t.filePath || t._destPath;   // gallery-dl 首批落盘文件 / yt-dlp Destination 行——下载途中就能打开所在位置
     if (openPath) _filePathMap.set(t.id, openPath);
-    const heldNote = t.status === 'held' ? `<span style="color:var(--yellow)">${ico('warn',13)} 站点限流冷却，约 ${heldMin(t.heldRemainMs||0)} 分钟后自动重试</span>` : '';
+    const heldNote = t.status === 'held' ? `<span style="color:var(--yellow)">${ico('warn',13)} 站点限流冷却，约 ${heldMin(t.heldRemainMs||0)} 分钟后自动再试，<span class="act" style="cursor:pointer;text-decoration:underline" onclick="retryTask('${t.id}')">也可以现在重试</span></span>` : '';
+    const probingNote = (t.status === 'downloading' && t._probing && !t.progress) ? `<span style="color:var(--txt3)">${ico('dl',13)} 正在读取视频信息…</span>` : '';
     const badge = siteBadgeOf(t);
     return `
     <div class="task">
       <div class="t-thumb">${engIcon(t.engine)}<span class="eng">${engName(t.engine)}</span></div>
       <div class="t-info">
         <div class="name" style="display:flex;align-items:center;gap:6px"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(prettyTitle(t))}</span>${srcIc(t.url)}</div>
-        <div class="meta">${badge ? `<span class="st flat">${badge}</span>` : ''}<span>${stName[t.status]} ${t.progress ? '· ' + t.progress.toFixed(0) + '%' : ''}</span>${t.fileCount ? `<span>已收 ${t.fileCount} 个文件</span>` : ''}${t._audio ? `<span>${ico('headphone',13)} 音频</span>` : ''}${t._subs ? `<span>${ico('dl',13)} 字幕</span>` : ''}${t._transcribe ? `<span>${ico('text',13)} ${asrStatus(t) || '待转写'}</span>` : ''}${heldNote}</div>
-        <div class="bar"><i style="width:${t.status==='held'||t.status==='queued'?2:t.progress}%"></i></div>
+        <div class="meta">${badge ? `<span class="st flat">${badge}</span>` : ''}<span>${stName[t.status]} ${t.progress ? '· ' + t.progress.toFixed(0) + '%' : ''}</span>${t.fileCount ? `<span>已收 ${t.fileCount} 个文件</span>` : ''}${t._audio ? `<span>${ico('headphone',13)} 音频</span>` : ''}${t._subs ? `<span>${ico('dl',13)} 字幕</span>` : ''}${t._transcribe ? `<span>${ico('text',13)} ${asrStatus(t) || '待转写'}</span>` : ''}${heldNote}${probingNote}</div>
+        <div class="bar${(t.status === 'downloading' && t._probing && !t.progress) ? ' indet' : ''}"><i style="width:${t.status==='held'||t.status==='queued'?2:t.progress}%"></i></div>
         ${t._transcribe && asrStates[t.filePath] ? (asrStates[t.filePath].state === 'running' && asrStates[t.filePath].pct != null ? `<div class="bar"><i style="width:${asrStates[t.filePath].pct}%"></i></div>` : (asrStates[t.filePath].state === 'preparing' ? `<div class="bar indet"><i></i></div>` : '')) : ''}
       </div>
       ${openPath ? `<button type="button" class="x" onclick="openFileFolderById('${t.id}')" title="打开文件位置" aria-label="打开文件位置">📂</button>` : ''}
@@ -1734,7 +1760,7 @@ function render() {
       <div class="t-thumb">${engIcon(t.engine)}<span class="eng">${engName(t.engine)}</span></div>
       <div class="t-info">
         <div class="name" style="display:flex;align-items:center;gap:6px"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(prettyTitle(t))}</span>${srcIc(t.url)}</div>
-        <div class="meta" title="${t.error ? esc(t.error) : ''}">${badge ? `<span class="st flat">${badge}</span>` : ''}${t.error ? esc(translateError(t.error)) : (t.filePath ? esc(t.filePath) : '')}</div>
+        <div class="meta" title="${t.error ? esc(t.error) : ''}">${badge ? `<span class="st flat">${badge}</span>` : ''}${t.error ? (errLineHtml(t) || esc(translateError(t.error))) : (t.filePath ? esc(t.filePath) : '')}</div>
       </div>
       ${cbzPath ? `<button type="button" class="x" onclick="openFileFolderById('${t.id}|cbz')" title="打开漫画册所在文件夹" aria-label="打开漫画册文件夹">${ico('box',14)}</button>` : ''}
       ${openPath ? `<button type="button" class="x" onclick="openFileFolderById('${t.id}')" title="打开文件位置" aria-label="打开文件位置">${ico('folder-open',14)}</button>` : ''}

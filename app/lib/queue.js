@@ -24,6 +24,25 @@ let COOKIE_BROWSER = '';   // 浏览器登录态来源（''=用 cookies.txt 文�
 let BILI_LINE = '';   // B站 CDN/线路手动选线（''=自动；baidu/tencent/aliyun/wscloud/huawei=国内 CDN 线路枚举，经 --extractor-args "bilibili:cdn=<值>" 透传）
 let AUTO_CBZ = false;   // gallery-dl/direct 图组任务完成后自动把图片目录打包 CBZ（#37）
 const cbz = require('./cbz');   // #37 CBZ 打包核心：目录选取/阈值/ComicInfo/bsdtar 全在 lib/cbz.js（与媒体库手动成册共用）
+
+// ===== B 级错误码映射（2026-11-29）：主进程分类一次给码，前端 ERR_UI 表只管渲染 =====
+// 码表改动两端要同步：码在此生成，title/hint/下一步按钮在 index.html ERR_UI。
+// 没匹配上返回 null，前端回落 translateError 原文案（老任务快照无 errCode 同样回落）。
+function errCodeOf(msg) {
+  const s = String(msg || '');
+  if (/抖音要求登录|抖音需登录/.test(s)) return 'DY_LOGIN';
+  if (/抖音风控连续拦截/.test(s)) return 'DY_BLOCKED';
+  if (/抖音页面连续.*未给出视频信息|站点可能弹了验证/.test(s)) return 'DY_CAPTCHA';
+  if (/private|members-only|付费|登录.*观看/i.test(s)) return 'PRIVATE';   // 须在 GONE 前：Private video=要登录不是已删
+  if (/已被发布者删除|已删除|removed by the uploader|视频不存在|作品不可见/i.test(s)) return 'GONE';
+  if (/\b412\b|-352|请求过于频繁|Precondition|\b429\b|Too Many Requests|rate.?limit/i.test(s)) return 'RATE';
+  if (/\b403\b/.test(s)) return 'DENIED';
+  if (/timeout|timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|网络|unable to download/i.test(s)) return 'NET';   // yt-dlp 的 unable to download video data 多是网络/超时
+  if (/\b404\b|not found|Unsupported URL/i.test(s)) return 'NOTFOUND';
+  if (/HTTP Error 5\d\d/i.test(s)) return 'SERVER';
+  return null;
+}
+
 function configure({ binDir, cookiePath, outDir, proxy, minFreeMB, enginesDir, watchdogTotalMin, watchdogStallMin, maxConcurrent, rateLimitMB }) {
   if (binDir) BIN = binDir;
   if (cookiePath) COOKIE = cookiePath;
@@ -401,6 +420,7 @@ class DownloadQueue {
     it.status = 'downloading';
     it._startedAt = Date.now();   // 看门狗：总时长基准（恢复的重试任务重新计时）
     it._lastOutput = Date.now();  // 看门狗：无输出判定基准
+    it._probing = true;           // B 级探测阶段文案：还没拿到真实进度时任务卡显示「正在读取视频信息」（_runDirectDownload 入口清除）
     if (!Array.isArray(it._files)) it._files = [];   // 本次尝试产出的文件清单（跨重试累积；重试时引擎会跳过已存在文件）
     this.active++;
     it._wasActive = true;
@@ -635,7 +655,7 @@ class DownloadQueue {
       if (it._directReq) { try { it._directReq.destroy(); } catch (e) {} it._directReq = null; }
       if (seq !== it._runSeq || !it._wasActive || it.status === 'canceled') return;
       const st = strategy.reportFailure(it.url, false);
-      done(strategy.isBreakered(it.url) ? 'held' : 'error', { error: String(msg).slice(0, 300), level: st.level });
+      done(strategy.isBreakered(it.url) ? 'held' : 'error', { error: String(msg).slice(0, 300), level: st.level, errCode: errCodeOf(msg) });
     };
 
     // 免嗅探直落：载荷里已有截获直链/图组，直接进入下载（载荷时效签名是现取的，绝不复用旧值）
@@ -803,6 +823,7 @@ class DownloadQueue {
 
   // 直连下载公共段：站点归名 / vid / 目录拼装，按 kind 分流到单文件流式或图组批量下载
   _runDirectDownload(it, done, seq, r, dp, fail, clearDiskTimer) {
+    it._probing = false;   // 真实下载开始，任务卡的「正在读取视频信息」阶段文案撤掉
     const site = r.site || dp.siteOf(it.url) || 'other';
     // 内容 id：URL 里能抓就抓（媒体库溯源用），抓不到用任务 id 兜底
     const vid = r.vid || dp.vidOf(it.url) || it.id;
@@ -1016,7 +1037,7 @@ class DownloadQueue {
           }
         }
         const m = line.match(/\[download\]\s+([\d.]+)%/);
-        if (m) it.progress = Math.max(it.progress, parseFloat(m[1]));
+        if (m) { it.progress = Math.max(it.progress, parseFloat(m[1])); it._probing = false; }
         if (line.startsWith('ERROR')) it.error = line;
       } else if (it.engine === 'gallery-dl') {
         // 实测输出格式："# D:\Downloads\...\1.jpg"（# 前缀+绝对路径）；旧版本是 "./相对路径"
@@ -1025,6 +1046,7 @@ class DownloadQueue {
           it.filePath = line.startsWith('# ') ? line.slice(2).trim() : path.join(OUTDIR, line.slice(2));
           if (!it._files.includes(it.filePath)) it._files.push(it.filePath);
           it.progress = Math.min(99, it.fileCount * 10);
+          it._probing = false;
         }
         if (/^ERROR/i.test(line)) it.error = line;
         // gallery-dl 的限速等待也是风控信号

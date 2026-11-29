@@ -170,6 +170,31 @@ const TOOLBAR_JS = `(function(){
   } catch (e) {}
 })()`;
 
+// B 级登录信任工具条（2026-11-29）：抖音受控窗顶部实底条（不做玻璃）——锁图标 + 域名全称 +
+// 一句话说明 + 取消/完成。两个按钮都只是关窗：登录态在 persist:douyin 分区已落盘，如实告知。
+const TRUST_BAR_JS = `(function(){
+  try {
+    if (document.getElementById('keepsake-trust')) return;
+    var bar = document.createElement('div');
+    bar.id = 'keepsake-trust';
+    bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483647;display:flex;gap:8px;align-items:center;background:#17181c;color:#e8e8ec;padding:9px 14px;font:500 13px/1.4 system-ui,sans-serif;border-bottom:1px solid rgba(255,255,255,.12)';
+    var lk = document.createElement('span'); lk.textContent = '\ud83d\udd12';
+    var host = document.createElement('b'); host.textContent = 'douyin.com';
+    host.style.cssText = 'font-weight:700;color:#fff;flex:none';
+    var tip = document.createElement('span');
+    tip.textContent = '· 登录只保存在这台电脑的 Keepsake 里，用于高清归档；登录完成后点「完成」';
+    tip.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.8';
+    var cancel = document.createElement('button'); cancel.textContent = '取消';
+    cancel.style.cssText = 'border:none;background:rgba(255,255,255,.12);color:#fff;font-weight:600;padding:5px 12px;border-radius:8px;cursor:pointer';
+    cancel.onclick = function(){ window.close(); };
+    var ok = document.createElement('button'); ok.textContent = '完成';
+    ok.style.cssText = 'border:none;background:#007AFF;color:#fff;font-weight:700;padding:5px 14px;border-radius:8px;cursor:pointer';
+    ok.onclick = function(){ window.close(); };
+    bar.appendChild(lk); bar.appendChild(host); bar.appendChild(tip); bar.appendChild(cancel); bar.appendChild(ok);
+    (document.body || document.documentElement).appendChild(bar);
+  } catch (e) {}
+})()`;
+
 class EmbedBrowserManager {
   /** 管理视频号/小红书两个平台各一个前台窗口单例与持久会话。 */
   constructor() {
@@ -226,7 +251,10 @@ class EmbedBrowserManager {
       win.webContents.setUserAgent(cfg.ua);
     }
     this._setupInterception(win, siteKey, cfg);
-    win.webContents.on('did-finish-load', () => this._injectToolbar(win, siteKey));
+    win.webContents.on('did-finish-load', () => {
+      this._injectToolbar(win, siteKey);
+      if (siteKey === 'douyin') { try { win.webContents.executeJavaScript(TRUST_BAR_JS).catch(() => {}); } catch (e) {} }
+    });
     win.on('closed', () => {
       this._wins[siteKey] = null;
       if (this._pollTimer[siteKey]) { clearInterval(this._pollTimer[siteKey]); this._pollTimer[siteKey] = null; }

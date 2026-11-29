@@ -655,6 +655,28 @@ document.addEventListener('DOMContentLoaded', () => {
   });
 
   console.log('\n=== J. 运行时无 JS 报错 ===');
+  // B 级（2026-11-29）：错误码映射 + held 句式升级 + 登录信任工具条 + 探测阶段文案
+  const idxSrcB = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'index.html'), 'utf8');
+  const ebSrcB = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'embed_browser.js'), 'utf8');
+  ok('B 级错误码：主进程 errCodeOf 分类 + fail 携带 errCode + 前端 ERR_UI 表/errrow 状态行', () => {
+    assert(/function errCodeOf\(msg\)/.test(qSrcDy), 'queue 缺 errCodeOf');
+    assert(/errCode: errCodeOf\(msg\)/.test(qSrcDy), 'fail 未携带 errCode');
+    assert(/DY_LOGIN[\s\S]*DY_CAPTCHA[\s\S]*GONE[\s\S]*NET/.test(idxSrcB), 'index 缺 ERR_UI 码表');
+    assert(/function errLineHtml\(t\)/.test(idxSrcB), 'index 缺 errLineHtml');
+    assert(/\.errrow \{/.test(idxSrcB), 'index 缺 errrow 样式');
+    assert(/errLineHtml\(t\) \|\| esc\(translateError/.test(idxSrcB), 'doneCard 未接 errLineHtml 回落');
+  });
+  ok('B 级 held 句式升级（也可以现在重试）+ 探测阶段文案（正在读取视频信息）', () => {
+    assert(/也可以现在重试/.test(idxSrcB), 'held 句式未升级');
+    assert(/正在读取视频信息/.test(idxSrcB), '缺探测阶段文案');
+    assert(/_probing = true/.test(qSrcDy) && /it\._probing = false/.test(qSrcDy), 'queue 缺探测阶段标记');
+    assert(/t\._probing/.test(idxSrcB), '前端未消费 _probing');
+  });
+  ok('B 级登录信任工具条：douyin 受控窗顶部实底条（锁 + douyin.com + 说明 + 取消/完成）', () => {
+    assert(/TRUST_BAR_JS/.test(ebSrcB), 'embed_browser 缺信任工具条');
+    assert(/keepsake-trust/.test(ebSrcB) && /douyin\.com/.test(ebSrcB) && /取消/.test(ebSrcB) && /完成/.test(ebSrcB), '信任条文案不全');
+    assert(/executeJavaScript\(TRUST_BAR_JS\)/.test(ebSrcB), '信任条未注入');
+  });
   ok('pageerror 为空', () => assert(errors.length === 0, errors.slice(0, 3).join(' | ')));
 
   await browser.close();
