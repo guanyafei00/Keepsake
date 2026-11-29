@@ -17,6 +17,16 @@ const BLOCKED_ENOUGH = 2;    // 本页被拦计数止损线
 const POLL_MS = 700;         // 钩子结果轮询间隔
 const PAGE_TIMEOUT = 15000;  // 单页等待上限
 
+// ---- 拦截率统计（问题④）：每次 probe 终局追加一行 JSONL，静默失败不影响主流程 ----
+// 分析：读 <statsDir>/douyin-stats.jsonl 按 outcome 分组算比例（ok/captcha/blocked/timeout/badformat/skip）
+function recordStats(statsDir, entry) {
+  if (!statsDir) return;
+  try {
+    fs.mkdirSync(statsDir, { recursive: true });
+    fs.appendFileSync(path.join(statsDir, 'douyin-stats.jsonl'), JSON.stringify(entry) + '\n', 'utf-8');
+  } catch (e) { /* 统计绝不干扰下载 */ }
+}
+
 // ---- 短链跟跳（纯 Node，无 electron）：返回落地的最终 URL ----
 function followShortUrl(url) {
   return new Promise(resolve => {
@@ -41,7 +51,7 @@ function followShortUrl(url) {
 }
 
 // ---- 捕获一个视频的详情 ----
-function probe(url, { electron, note } = {}) {
+function probe(url, { electron, note, statsDir } = {}) {
   return new Promise(async resolve => {
     const { BrowserWindow } = electron;
     // 解析 id：直接取 → 短链跟跳再取
@@ -50,12 +60,22 @@ function probe(url, { electron, note } = {}) {
       const landed = await followShortUrl(url);
       if (landed) id = dy.videoId(landed);
     }
-    if (!id) return resolve({ ok: false, skip: true, error: '非抖音视频链接（图集/直播/其他）' });
-
+    if (!id) {
+      recordStats(statsDir, { ts: Date.now(), url: String(url).slice(0, 120), outcome: 'skip' });
+      return resolve({ ok: false, skip: true, error: '非抖音视频链接（图集/直播/其他）' });
+    }
+    const t0 = Date.now();
     const pageUrl = 'https://www.douyin.com/video/' + id;
     let win = null;
     let settled = false;
-    const finish = (val) => { if (settled) return; settled = true; try { if (win && !win.isDestroyed()) win.destroy(); } catch (e) {} resolve(val); };
+    let prevPageCaptcha = false;   // 连续两页都落验证码墙 → 未登录会话，提前止损不再重试
+    let pageCaptchaSeen = false;   // 当前页是否见过验证码墙（重开时归档到 prevPageCaptcha）
+    const finish = (val, outcome) => {
+      if (settled) return; settled = true;
+      recordStats(statsDir, { ts: Date.now(), id, outcome: outcome || (val && val.ok ? 'ok' : 'unknown'), ms: Date.now() - t0 });
+      try { if (win && !win.isDestroyed()) win.destroy(); } catch (e) {}
+      resolve(val);
+    };
 
     let attempt = 0;
     const openPage = () => {
@@ -71,6 +91,8 @@ function probe(url, { electron, note } = {}) {
           javascript: true,
         },
       });
+      if (pageCaptchaSeen) prevPageCaptcha = true;   // 上一页见过验证码墙：本页再见即止损
+      pageCaptchaSeen = false;
       win.webContents.session.setUserAgent(UA_DESKTOP);
       let pageDone = false;
       const deadline = Date.now() + PAGE_TIMEOUT;
@@ -81,13 +103,24 @@ function probe(url, { electron, note } = {}) {
         if (Date.now() > deadline) {
           clearInterval(timer); pageDone = true;
           if (attempt < ATTEMPTS) { setTimeout(openPage, 1200); }
-          else finish({ ok: false, error: '抖音页面连续 ' + ATTEMPTS + ' 次未给出视频信息（可能触发风控验证）——回落备用通道' });
+          else finish({ ok: false, error: '抖音页面连续 ' + ATTEMPTS + ' 次未给出视频信息（可能触发风控验证）——回落备用通道' }, 'timeout');
           return;
         }
         let raw = null;
-        try { raw = await win.webContents.executeJavaScript('JSON.stringify(window.__ksDyHook||null)', true); } catch (e) { return; }
-        let hook = null;
-        try { hook = raw ? JSON.parse(raw) : null; } catch (e) {}
+        try { raw = await win.webContents.executeJavaScript("JSON.stringify({u:location.href.slice(0,200),k:!!document.querySelector('[class*=captcha],[class*=verify],[id*=captcha],.captcha_verify_container]'),h:window.__ksDyHook||null})", true); } catch (e) { return; }
+        let snap = null;
+        try { snap = raw ? JSON.parse(raw) : null; } catch (e) {}
+        if (!snap) return;
+        // 问题①：验证码中间页（无 cookie 会话必落）——连续两页即判定未登录，提前止损
+        //（不再空耗 3 次重试 × 15s；登录态在受控窗里一次性解决）
+        if (/verify\.snssdk\.com|\/verify\//i.test(snap.u || '') || snap.k) {
+          clearInterval(timer); pageDone = true; pageCaptchaSeen = true;
+          if (prevPageCaptcha || attempt >= ATTEMPTS) {
+            return finish({ ok: false, needLogin: true, error: '抖音要求登录/验证（未登录会话被风控拦）——在 设置→本土平台受控浏览器 打开抖音登录一次即可' }, 'captcha');
+          }
+          return setTimeout(openPage, 1200);
+        }
+        const hook = snap.h;
         if (!hook || !Array.isArray(hook.items)) return;
         // judge：只认本视频的详情请求（页面还会请求推荐视频的详情）
         for (const it of hook.items) {
@@ -104,7 +137,7 @@ function probe(url, { electron, note } = {}) {
           if (blocked >= BLOCKED_ENOUGH) {
             clearInterval(timer); pageDone = true;
             if (attempt < ATTEMPTS) return setTimeout(openPage, 1200);
-            return finish({ ok: false, error: '抖音风控连续拦截（' + ATTEMPTS + ' 次尝试均未放行）——稍后重试或登录抖音账号' });
+            return finish({ ok: false, error: '抖音风控连续拦截（' + ATTEMPTS + ' 次尝试均未放行）——稍后重试或登录抖音账号' }, 'blocked');
           }
         }
       }, POLL_MS);
@@ -217,10 +250,13 @@ function detailToInfo(detail, pageUrl) {
 
 // ---- 捕获 → 落盘 info JSON 一条龙（queue 调用入口）----
 function captureToInfoFile(url, { electron, tmpDir } = {}) {
-  return probe(url, { electron }).then(r => {
+  return probe(url, { electron, statsDir: tmpDir }).then(r => {
     if (!r || r.ok === false || r.skip) return r;   // skip=非视频链接：上层直接回落
     const info = detailToInfo(r.detail, r.pageUrl);
-    if (!info) return { ok: false, error: '详情拿到了但格式解析为空（可能仅剩不支持的编码）——回落备用通道' };
+    if (!info) {
+      recordStats(tmpDir, { ts: Date.now(), id: r.id, outcome: 'badformat' });
+      return { ok: false, needLogin: r.needLogin, error: '详情拿到了但格式解析为空（可能仅剩不支持的编码）——回落备用通道' };
+    }
     fs.mkdirSync(tmpDir, { recursive: true });
     const f = path.join(tmpDir, 'douyin-' + r.id + '.info.json');
     fs.writeFileSync(f, JSON.stringify(info), 'utf-8');
@@ -228,4 +264,4 @@ function captureToInfoFile(url, { electron, tmpDir } = {}) {
   });
 }
 
-module.exports = { probe, detailToInfo, captureToInfoFile, followShortUrl, UA_DESKTOP, ATTEMPTS };
+module.exports = { probe, detailToInfo, captureToInfoFile, followShortUrl, recordStats, UA_DESKTOP, ATTEMPTS };

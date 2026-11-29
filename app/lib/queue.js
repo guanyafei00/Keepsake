@@ -661,9 +661,10 @@ class DownloadQueue {
     if (dp.siteOf(it.url) === 'douyin' && !it._directPayload) {
       const dyc = require('./douyincapture');
       const tmpDir = path.join(electron.app ? electron.app.getPath('userData') : require('os').tmpdir(), 'work', 'douyin');
+      let dyNote = '';   // 捕获层判定需要登录时，最终失败文案带上引导（正常下载/回落成功不出现）
       const fallbackProbe = () => dp.probe(it.url, { electron }).then(r2 => {
         if (seq !== it._runSeq) return;
-        if (!r2 || r2.ok === false || r2.error) return fail((r2 && r2.error) || '探测失败');
+        if (!r2 || r2.ok === false || r2.error) return fail(((r2 && r2.error) || '探测失败') + dyNote);
         if (r2.kind === 'video' && r2.url && /\.m3u8/i.test(r2.url)) {
           it.engine = 'yt-dlp';
           if (r2.title && (/^https?:\/\//i.test(it.title || '') || !it.title)) it.title = r2.title;
@@ -689,6 +690,7 @@ class DownloadQueue {
           setTimeout(() => { if (it.status !== 'canceled' && it._wasActive === false) this.run(it); }, 50);
           return;
         }
+        if (r && r.needLogin) dyNote = '（抖音需登录：设置 → 本土平台受控浏览器 → 打开抖音，登录一次后高清捕获自动生效）';
         return fallbackProbe();   // 失败/skip：回落截流通道
       }).catch(() => fallbackProbe());
       return;
