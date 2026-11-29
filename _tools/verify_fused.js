@@ -447,7 +447,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }));
   ok('点 ⓘ 打开单文件详情抽屉（2026-11-25：标题=文件名 a，四行信息：类型/大小/归档时间/所在文件夹，无整组文件列表）', () => assert(st.open && st.title === 'a' && st.rows === 4 && st.files === 0, JSON.stringify(st)));
   const dOps = await page.evaluate(() => document.querySelectorAll('#libDrawerBody .d-actions .x').length);
-  ok('单文件抽屉带操作挂点（a.mp4：转写/双语/烧字幕/AI + 来源/文件夹/删除 = 7 个）', () => assert(dOps === 7, 'ops=' + dOps));
+  ok('单文件抽屉带操作挂点（a.mp4：发给AI/转写/双语/烧字幕/AI + 来源/文件夹/删除 = 8 个，2026-11-29 增「发给 AI」）', () => assert(dOps === 8, 'ops=' + dOps));
   // 2026-11-25 反馈「点 ℹ 不知道转写的是哪个文件」：类型行 + 单文件作用域提示 + SVG 图标
   const dCtx = await page.evaluate(() => ({
     rows: [...document.querySelectorAll('#libDrawerBody .d-row')].map(x => x.textContent).join('|'),

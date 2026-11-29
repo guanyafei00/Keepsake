@@ -70,6 +70,7 @@ function set(patch) {
     p.backfillParallel = Math.min(6, Math.max(1, Number.isFinite(n) ? Math.floor(n) : 3));
   }
   if (p.autoCbz !== undefined) p.autoCbz = !!p.autoCbz;
+  if (p.mcpOn !== undefined) p.mcpOn = !!p.mcpOn;   // R1.7 MCP 总开关（默认关：AI 治理，开是用户主动行为）
   if (p.autoSubtitle !== undefined) p.autoSubtitle = !!p.autoSubtitle;
   if (p.clipboardWatch !== undefined) p.clipboardWatch = !!p.clipboardWatch;
   if (p.wereadEnabled !== undefined) p.wereadEnabled = !!p.wereadEnabled;

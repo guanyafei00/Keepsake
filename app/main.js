@@ -1,3 +1,14 @@
+// ===== MCP 服务器入口分流（2026-11-29 功能②，必须在任何 app 逻辑之前）=====
+// AI 客户端（Claude Desktop/Cursor）以 stdio spawn：env KEEPSAKE_MCP=1 走 mcp-entry 独立进程逻辑
+// （不建窗口、不请求单实例锁），结束时 process.exit，不会落回下方主逻辑。
+// 不用命令行参数：Electron 运行时会报 bad option 或把首个参数当 app 路径（实测）
+const _mcpMode = process.env.KEEPSAKE_MCP === '1' || process.argv.includes('--mcp');
+try { fs.writeFileSyncSync ? null : null; require("fs").writeFileSync(process.env.TEMP + "\ks-mcp-main-probe.txt", "mode=" + _mcpMode + " env=" + JSON.stringify(process.env.KEEPSAKE_MCP) + " argv=" + process.argv.slice(2).join(",")); } catch (e) {}
+if (_mcpMode) require('./mcp-entry.js');
+if (_mcpMode) {
+  // mcp-entry 在 app.exit(0) 前不会返回到这里；保险兜底防止异步竞态走到 GUI 初始化
+} else {
+
 const { app, BrowserWindow, ipcMain, shell, Tray, Menu, Notification, dialog, clipboard, protocol } = require('electron');
 
 // ★ Pixiv 授权深链接管（必须在 app ready 前、且全局只能调一次）：把 pixiv 注册为内部标准协议，
@@ -1464,6 +1475,69 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('pixiv:state', () => pixivauth.pixivState(userData));
 
+  // ===== MCP 设置与配置片段（功能②）=====
+  ipcMain.handle('settings:setMcp', (e, { on }) => { settings.set({ mcpOn: !!on }); return { ok: true, on: !!on }; });
+  ipcMain.handle('mcp:conf', () => {
+    const exePath = process.execPath;   // 打包态=Keepsake.exe；开发态=electron.exe（配置里带 env KEEPSAKE_MCP=1）
+    const conf = JSON.stringify({ mcpServers: { keepsake: { command: exePath, args: [], env: { KEEPSAKE_MCP: '1' } } } }, null, 2);
+    return { conf, exePath, mcpOn: !!settings.get().mcpOn };
+  });
+
+  // ===== MCP trigger_check 消费（2026-11-29 功能②）：MCP 进程写 mcp-trigger.json 请求，主进程轮询取走执行 =====
+  setInterval(() => {
+    try {
+      const f = path.join(userData, 'mcp-trigger.json');
+      if (!fs.existsSync(f)) return;
+      const req = JSON.parse(fs.readFileSync(f, 'utf-8'));
+      fs.unlinkSync(f);   // 先取走再执行：防重复消费
+      checkAllSubs(req.subId || null).catch(() => {});
+      if (win && !win.isDestroyed()) win.webContents.send('toast:event', { msg: 'AI 助手请求了订阅检查：已执行（走站点错峰闸）' });
+    } catch (e) {}
+  }, 30 * 1000);
+
+  // ===== 发给 AI（2026-11-29 功能⑤，借鉴 Captae share_video 思路 clean-room）：文字稿/原文案/关键帧组装进剪贴板 =====
+  ipcMain.handle('ai:pack', async (e, { filePath }) => {
+    try {
+      if (!filePath || !fs.existsSync(filePath)) return { ok: false, reason: '文件不存在' };
+      const name = path.basename(filePath);
+      const stem = name.replace(/\.[^.]+$/, '');
+      const isVid = /\.(mp4|mkv|webm|mov|avi|flv)$/i.test(name);
+      const parts = ['# ' + stem, '文件: ' + filePath];
+      // 关键帧：视频均分 4 张（-ss 均分点抽帧，复用 buildSnap 的 ffmpeg 通道）；图片直接引用原图
+      const frames = [];
+      if (isVid && fs.existsSync(_SNAP_FFMPEG)) {
+        const dur = await probeDuration(filePath);
+        const tdir = path.join(userData, 'ai-pack', require('crypto').createHash('md5').update(filePath).digest('hex').slice(0, 12));
+        fs.mkdirSync(tdir, { recursive: true });
+        for (let i = 0; i < 4; i++) {
+          const out = path.join(tdir, 'frame_' + (i + 1) + '.jpg');
+          if (!fs.existsSync(out)) {
+            const ss = dur ? Math.max(1, Math.floor(dur * (i + 0.5) / 4)) : 1 + i * 10;
+            await new Promise(res => {
+              const { spawn } = require('child_process');
+              const p = spawn(_SNAP_FFMPEG, ['-y', '-ss', String(ss), '-i', filePath, '-frames:v', '1', '-q:v', '4', out], { windowsHide: true });
+              let fin = false; const done = () => { if (!fin) { fin = true; res(); } };
+              p.on('close', done); p.on('error', done);
+              setTimeout(done, 15000);
+            });
+          }
+          if (fs.existsSync(out)) frames.push(out);
+        }
+      } else if (/\.(jpe?g|png|webp|gif|bmp)$/i.test(name)) frames.push(filePath);
+      if (frames.length) parts.push('关键帧:\n' + frames.map(f => '- ' + f).join('\n') + '\n（能读本地文件的 AI 工具可直接打开这些路径看画面）');
+      // 文字稿优先级：同名 .txt（转写产物）→ .srt → 目录 note.md（小红书/X 原文案）→ 同名 .md
+      let script = '', scriptSrc = '';
+      for (const cand of [filePath.replace(/\.[^.]+$/, '') + '.txt', filePath.replace(/\.[^.]+$/, '') + '.srt', path.join(path.dirname(filePath), 'note.md'), filePath.replace(/\.[^.]+$/, '') + '.md']) {
+        try { if (fs.existsSync(cand) && fs.statSync(cand).size > 0) { script = fs.readFileSync(cand, 'utf-8'); scriptSrc = cand; break; } } catch (err) {}
+      }
+      if (script) parts.push('文字稿/原文（来自 ' + scriptSrc + '）:\n\n' + script.slice(0, 8000));
+      else if (isVid) parts.push('（该视频暂无文字稿——在档案抽屉点「本地转写」生成后再发，或让 AI 直接读关键帧路径）');
+      const md = parts.join('\n\n');
+      require('electron').clipboard.writeText(md);
+      return { ok: true, chars: md.length, frames: frames.length, hasScript: !!script };
+    } catch (err) { return { ok: false, reason: err.message }; }
+  });
+
   // ===== 媒体库（只读索引，永不删除文件）=====
   ipcMain.handle('library:scan', async () => {
     const r = await library.scan();
@@ -2587,3 +2661,5 @@ app.on('before-quit', () => {
   try { store.flushNow(); } catch (e) {}   // 防抖中的任务状态强制落盘
 });
 }   // 单实例锁 else 分支闭合：只有拿到锁的实例才注册以上生命周期
+
+}   // MCP 分流 else 闭合：只有非 --mcp 模式才执行 GUI 主逻辑

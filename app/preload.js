@@ -5,6 +5,9 @@ contextBridge.exposeInMainWorld('keepsake', {
   winCtrl: (act) => ipcRenderer.invoke('win:ctrl', act),
   probe: () => ipcRenderer.invoke('engine:probe'),
   checkUpdate: () => ipcRenderer.invoke('engine:checkUpdate'),
+  aiPack: (filePath) => ipcRenderer.invoke('ai:pack', { filePath }),   // 功能⑤ 发给 AI：文字稿+关键帧进剪贴板
+  mcpSet: (on) => ipcRenderer.invoke('settings:setMcp', { on }),   // 功能② MCP 总开关
+  mcpConf: () => ipcRenderer.invoke('mcp:conf'),   // MCP 客户端配置片段（含 exe 路径）
   applyUpdate: (engine, channel) => ipcRenderer.invoke('engine:applyUpdate', { engine, channel: channel || 'stable' }),   // R1.6：url/哈希以主进程受信清单为准，渲染层只传通道意图
   pickLocalEngine: (engine) => ipcRenderer.invoke('engine:pickLocal', { engine }),
   strategySnapshot: () => ipcRenderer.invoke('strategy:snapshot'),

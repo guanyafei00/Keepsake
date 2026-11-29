@@ -1207,6 +1207,26 @@
       <div style="margin-top:12px;padding:8px 12px;border-radius:var(--r-sm,6px);background:var(--accbg,#F0F9FF);border-left:3px solid var(--acc,#0369A1);font-size:12px;color:var(--txt2,#5C6470)">🔒 Key 只存本机 <code style="font-family:Consolas,monospace">settings.json</code>，摘要 / 翻译结果存为同名 <code style="font-family:Consolas,monospace">.ai.md</code>，不经任何第三方。</div>
     </div>
 
+    <div class="card" style="border-left:3px solid var(--acc,#0369A1)">
+      <h3>🤖 AI 助手接入 (MCP) <span class="rec">实验功能</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:#fff;margin-left:6px">本地 AI</span></h3>
+      <div class="desc">让 <b>Claude Desktop / Cursor</b> 等 AI 助手直接查询本地归档（关键词搜库、字幕全文检索、订阅状态、导出文件路径），并可请求触发订阅检查（走站点错峰闸，AI 无法绕过限流）。每次调用都记入本机审计日志；<b>AI 永远拿不到 Cookie 等凭据</b>。</div>
+      <div class="row">
+        <label>启用 MCP 服务器</label>
+        <input type="checkbox" id="mcpOnChk" onchange="saveMcpOn(this.checked)" style="transform:scale(1.2)">
+        <span style="font-size:12px;color:var(--txt2)">关闭时 AI 连上后也看不到任何工具</span>
+      </div>
+      <div class="row" style="margin-bottom:0">
+        <label>Claude Desktop 配置</label>
+        <div style="flex:1">
+          <div style="font-size:12px;color:var(--txt2);margin-bottom:6px">在 Claude Desktop → 设置 → 开发者 → 编辑配置的 <code style="font-family:Consolas,monospace">claude_desktop_config.json</code> 里加：</div>
+          <textarea id="mcpConfBox" readonly rows="5" style="width:100%;font-family:Consolas,monospace;font-size:12px;background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:var(--r-md);padding:8px;box-sizing:border-box"></textarea>
+          <button class="btn-mini" onclick="copyMcpConf()" style="margin-top:6px">📋 复制配置</button>
+          <span id="mcpExePath" style="font-size:12px;color:var(--txt2);margin-left:8px"></span>
+        </div>
+      </div>
+      <div class="note" style="margin:6px 0 0">Cursor 用户在 MCP 设置里加同一条 stdio 命令即可。「AI 最近做了什么」看本机 <code style="font-family:Consolas,monospace">mcp-calls.jsonl</code>。触发检查需主程序正在运行（30 秒内被取走执行）。</div>
+    </div>
+
     <div class="card">
       <h3>⬆️ 软件更新 <span class="cnt" id="appVer" style="font-size:12px"></span></h3>
       <div class="desc">手动点「检查更新」；新版发布后每天启动时也会自动提醒（任务队列空闲时才装，不会打断下载）。更新源是一个 JSON 地址，格式：<code>{"version":"0.2.0","url":"新版安装包下载地址"}</code></div>
@@ -2250,6 +2270,13 @@ async function pickLocalEngine() {
   toast('引擎已安装 ✓ ' + (r.dest || ''));
   loadEngines();
 }
+async function aiPackFile(p) {
+  toast('正在组装…');
+  const r = await window.keepsake.aiPack(p);
+  if (!r || !r.ok) return toast('发给 AI 失败：' + ((r && r.reason) || '未知原因'));
+  toast(`已复制 ✓ ${r.chars} 字${r.frames ? ' · ' + r.frames + ' 张关键帧路径' : ''}${r.hasScript ? ' · 含文字稿' : ''}——贴进 AI 对话即可`);
+}
+
 async function applyEngineUpdate(engine, channel) {
   const prog = $('engProg-' + engine), bar = $('engProgBar-' + engine), txt = $('engProgTxt-' + engine);
   const btns = $('engBtns-' + engine);
@@ -2288,10 +2315,11 @@ async function saveEngineAuto(on) {
 window.keepsake.onToast(d => toast(d.msg));
 // ★★#5 剪贴板监听回填：主进程检测到新链接 → 填进输入框（绝不自动入队，入队必须点按钮）
 window.keepsake.onClipboardUrl(({ url }) => {
-  const box = $('urls');
-  if (box.value.includes(url)) return;   // 已在输入框里，不重复填
+  // v4 双粘贴框：优先当前页可见的顶栏框（tbUrl），任务页填批量粘贴台（urls）
+  const box = $('tbUrl') && $('tbUrl').offsetParent !== null ? $('tbUrl') : $('urls');
+  if (!box || box.value.includes(url)) return;   // 已在输入框里，不重复填
   box.value = (box.value.trim() ? box.value.trimEnd() + '\n' : '') + url;
-  toast('📋 检测到剪贴板链接，已填入——确认后点「加入队列」');
+  toast('📋 检测到剪贴板链接，已填入——确认后点「归档」');
 });
 // ★★#6 输入框探测：停止输入 600ms 后识别首条链接亮预览
 function bindUrlsProbe() {
@@ -2302,6 +2330,25 @@ function bindUrlsProbe() {
 bindUrlsProbe();
 // 浏览器登录态来源：引擎 --cookies-from-browser 直读，改完即时生效。
 // 主进程会顺带检测浏览器状态（未安装/正在运行会被 Windows 锁 Cookie），有警告优先展示警告
+// ===== MCP 设置（功能②）：开关 + Claude Desktop 配置片段 =====
+async function saveMcpOn(on) {
+  await window.keepsake.mcpSet(on);
+  toast(on ? 'MCP 服务器已启用——AI 客户端连接后即可使用' : 'MCP 服务器已关闭——AI 客户端看不到任何工具');
+}
+async function copyMcpConf() {
+  const r = await window.keepsake.mcpConf();
+  await navigator.clipboard.writeText(r.conf);
+  toast('配置已复制 ✓ 粘贴进 claude_desktop_config.json 的顶层 {} 内');
+}
+async function initMcpCard() {
+  const r = await window.keepsake.mcpConf();
+  const chk = $('mcpOnChk');
+  if (chk) chk.checked = !!r.mcpOn;
+  const box = $('mcpConfBox');
+  if (box) box.value = r.conf;
+}
+initMcpCard();
+
 async function saveCookieBrowser() {
   const r = await window.keepsake.settingsSetCookieBrowser($('cookieBrowserSel').value);
   if (r.warning) { toast(r.warning); refreshCookieUI(); return; }
@@ -3702,6 +3749,7 @@ const ADV_GROUPS = [   // 高级页
   { name: '本地 AI', hint: '离线转写与自备 Key 的文稿助理', items: [
     ['set-asr', '📝', '本地转写', 'Whisper'],
     ['set-ai', '✨', 'AI 文稿助理', 'BYOK'],
+    ['set-mcp', '🤖', 'AI 助手接入 (MCP)', 'Claude/Cursor'],
   ]},
   { name: '维护', hint: '备份与迁移', items: [
     ['set-data', '💾', '数据安全', '备份迁移'],
@@ -4018,6 +4066,7 @@ function dFileOps(f) {
   const btn = (ic, fn, tip, extra) => `<button type="button" class="x" onclick="event.stopPropagation();${fn}('${escAttr(f.path)}')" title="${tip}" aria-label="${escAttr(tip)}"${extra || ''}>${ic}</button>`;
   const isAv = /\.(mp4|mkv|webm|mov|avi|flv|m4a|mp3|wav)$/i.test(f.name);
   let h = '';
+  h += btn(ico('spark',14), 'aiPackFile', '发给 AI：文字稿/原文案/关键帧组装进剪贴板，贴进 AI 对话即可');   // 功能⑤：所有类型都能发
   if (f.kind === 'article') h += btn(ico('doc',14), 'openArticle', '阅读（浏览器打开本地存档，离线可看）') + btn(ico('retry',14), 'recheckArticle', '重新检查原文：是否被删除或编辑') + btn(ico('spark',14), 'aiPanel', 'AI 摘要（对归档正文 article.md）');
   if (isAv) h += btn(ico('text',14), 'transcribeFile', '本地转写出 SRT 字幕') + btn(ico('globe',14), 'translateFile', '生成中英双语字幕（无字幕会先自动转写；需在设置页配置 AI）') + btn(ico('video',14), 'burnFile', '把字幕硬烧进视频（生成新视频文件）') + btn(ico('spark',14), 'aiPanel', 'AI 文稿助理（摘要/翻译）');
   if (f.kind === 'image') h += btn(ico('doc',14), 'makeCbz', '把该图片所在目录的散图打包成 .cbz 漫画册（含 ComicInfo 元数据）');
