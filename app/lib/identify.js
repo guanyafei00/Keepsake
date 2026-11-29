@@ -37,6 +37,9 @@ const DIRECT_PATTERNS = [
   /(?:^|\.)xiaohongshu\.com\/(?:explore|discovery\/item)\//i,   // 小红书笔记页（图文/视频笔记）
   /(?:^|\.|\/\/)xhslink\.com\//i,    // 小红书分享短链（裸域 xhslink.com/...，协议后无子域需容许 // 前缀）
 ];
+// HLS/DASH 分段流直链（2026-11-29 功能⑧）：.m3u8/.mpd 不是文件本体是索引——必须走 yt-dlp
+// （generic extractor 原生支持 HLS 下载+ffmpeg 合并），绝不能落 direct 引擎当普通文件下（下出来是播不了的索引文本）
+const HLS_PATTERNS = [/\.m3u8(\?|$)/i, /\.mpd(\?|$)/i];
 
 const VIDEO_HINTS = [
   /bilibili\.com\/video\//i,
@@ -90,6 +93,7 @@ function classify(url) {
   // 播放后点窗口内【📥 归档】即可截获媒体流入队（embed_browser.js）
   if (/channels\.weixin\.qq\.com/i.test(u))
     return { engine: 'invalid', reason: '微信视频号请在界面中点击【视频号】通过受控浏览器浏览并一键归档' };
+  if (HLS_PATTERNS.some(re => re.test(u))) return { engine: 'yt-dlp' };   // 功能⑧：HLS/DASH 索引流先于 direct 判定
   if (DIRECT_PATTERNS.some(re => re.test(u))) return { engine: 'direct' };
   if (GALLERY_PATTERNS.some(re => re.test(u))) return { engine: 'gallery-dl' };
   if (VIDEO_HINTS.some(re => re.test(u))) return { engine: 'yt-dlp' };
@@ -126,6 +130,7 @@ function probe(url, timeoutMs = 30000) {
           thumbnail: j.thumbnail || null,   // #41 确认卡片封面（主进程拉取转 dataURL，遵守 CSP img-src）
           isPlaylist: !!j._type || (j.entries && j.entries.length > 0),
           entryCount: j.entries ? j.entries.length : 1,
+          entries: (j.entries || []).slice(0, 200).map(en => ({ title: en.title || null, id: en.id || null, url: en.url || null, duration: en.duration || null })),   // 功能⑨ 分P挑选（flat-playlist 条目，截断 200）
           extractor: j.extractor_key || null
         });
       } catch (e) {
@@ -184,6 +189,7 @@ function confirmCard(url, meta = {}) {
       cover: meta.thumbnail || null,
       isPlaylist: !!meta.isPlaylist,
       entryCount: meta.entryCount || 1,
+      entries: Array.isArray(meta.entries) && meta.entries.length ? meta.entries : null,   // 功能⑨：分P挑选数据源
     };
   }
   return { mode: 'fail', domain, reason: (meta && meta.reason) || '无法解析此链接' };

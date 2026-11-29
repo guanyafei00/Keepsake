@@ -1283,7 +1283,7 @@ app.whenReady().then(() => {
       }
       // 自动字幕总开关：全局开着时，手动下载默认也抓官方字幕（用户可再手动取消胶囊）
       const autoSubOn = !!settings.get().autoSubtitle;
-      const item = queue.add(url.trim(), { ...meta, _subs: !!(opts && opts.subs) || autoSubOn, _audio: !!(opts && opts.audio), _transcribe: !!(opts && opts.trans) });
+      const item = queue.add(url.trim(), { ...meta, _subs: !!(opts && opts.subs) || autoSubOn, _audio: !!(opts && opts.audio), _transcribe: !!(opts && opts.trans), _playlistItems: (opts && opts.playlistItems) || null });
       if (!item) continue;
       if (item.duplicate) duplicates.push(url.trim());
       else added.push(item.id);

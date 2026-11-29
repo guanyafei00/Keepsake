@@ -1503,7 +1503,7 @@ async function addUrls(fromId) {
       toast('无法识别：' + (card.reason || '不支持的链接'));
       return;
     }
-    _confirm = { url, opts: currentOpts() };
+    _confirm = { url, opts: currentOpts(), entries: card.entries || null };
     renderConfirmCard(card);
   } catch (err) {
     toast('加入队列失败：' + (err && err.message ? err.message : '未知错误'));
@@ -1545,15 +1545,57 @@ function renderConfirmCard(card) {
         <div style="font-size:12px;color:var(--txt2);margin-top:6px">${badge}${metaBits.length ? ' · ' + metaBits.join(' · ') : ''}</div>
         <div style="font-size:12px;color:var(--txt2);word-break:break-all;margin-top:8px">${esc(url || '')}</div>
       </div>
-    </div>${note}
+    </div>${_plPickerHTML(card)}${note}
     <div style="text-align:right;margin-top:14px;display:flex;gap:8px;justify-content:flex-end">
       ${btns}
       <button class="btn-mini" onclick="cancelConfirm()">取消</button>
     </div>`);
 }
+// 功能⑨ 分P挑选：确认卡在合集/多P时插入勾选列表（默认全选，可反选/只选前10）；
+// 不勾任何项=整个合集不下（按钮提示）；_plSel 存勾选的序号集合，doConfirmAdd 组装 --playlist-items
+let _plSel = null;
+function _plPickerHTML(card) {
+  if (!card.isPlaylist || !card.entries || !card.entries.length) return '';
+  _plSel = new Set(card.entries.map((_, i) => i + 1));   // 默认全选
+  const rows = card.entries.map((en, i) => {
+    const t = en.title ? String(en.title).slice(0, 60) : ('第 ' + (i + 1) + ' 项');
+    const dur = en.duration ? ' · ' + Math.round(en.duration / 60) + '分钟' : '';
+    return `<label style="display:flex;gap:7px;align-items:center;padding:3px 2px;cursor:pointer;font-size:12px;color:var(--txt)"><input type="checkbox" data-pl="${i + 1}" checked onchange="_plToggle(${i + 1},this.checked)"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${i + 1}. ${esc(t)}${dur}</span></label>`;
+  }).join('');
+  return `
+    <div style="margin-top:12px;border:1px solid var(--line);border-radius:var(--r-md);padding:8px 10px;background:var(--panel2)">
+      <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">
+        <b style="font-size:13px">挑选分P</b>
+        <span id="plCount" style="font-size:12px;color:var(--acc)">已选 ${card.entries.length} 项</span>
+        <span style="flex:1"></span>
+        <button class="btn-mini" onclick="_plAll(true)">全选</button>
+        <button class="btn-mini" onclick="_plAll(false)">全不选</button>
+        <button class="btn-mini" onclick="_plFirst10()">前 10</button>
+      </div>
+      <div style="max-height:180px;overflow-y:auto">${rows}</div>
+    </div>`;
+}
+function _plBoxes() { return [...document.querySelectorAll('input[data-pl]')]; }
+function _plToggle(n, on) { if (!_plSel) return; on ? _plSel.add(n) : _plSel.delete(n); const el = document.getElementById('plCount'); if (el) el.textContent = '已选 ' + _plSel.size + ' 项'; }
+function _plAll(on) { _plBoxes().forEach(c => { c.checked = on; _plToggle(+c.dataset.pl, on); }); }
+function _plFirst10() { _plBoxes().forEach(c => { const on = +c.dataset.pl <= 10; c.checked = on; _plToggle(+c.dataset.pl, on); }); }
 async function doConfirmAdd() {
   if (!_confirm) return closeModal();
-  const { url, opts } = _confirm;
+  const { url, opts, entries } = _confirm;
+  if (entries && entries.length) {
+    if (!_plSel || !_plSel.size) { toast('没勾任何分P——勾选要下载的项，或点取消'); return; }
+    if (_plSel.size < entries.length) {   // 部分勾选才裁剪；全选不传 --playlist-items，保持整单语义（entries 探测截断 200，全选裁剪会丢后续分P）
+      const nums = [..._plSel].sort((a, b) => a - b);
+      // 连续段压缩成 yt-dlp 区间表达式（1,2,3,7 → 1-3,7）
+      const parts = []; let s = nums[0], p = nums[0];
+      for (let i = 1; i <= nums.length; i++) {
+        if (i < nums.length && nums[i] === p + 1) { p = nums[i]; continue; }
+        parts.push(s === p ? String(s) : s + '-' + p);
+        if (i < nums.length) { s = nums[i]; p = nums[i]; }
+      }
+      opts.playlistItems = parts.join(',');
+    }
+  }
   _confirm = null;
   try { await _doAddTasks([url], opts); } catch (err) { toast('加入队列失败：' + (err && err.message ? err.message : '未知错误')); }
   closeModal();

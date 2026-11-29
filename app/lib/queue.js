@@ -156,7 +156,7 @@ class DownloadQueue {
           id: it.id, url: it.url, engine: it.engine, status: it.status,
           progress: it.progress, title: it.title, uploader: it.uploader,
           filePath: it.filePath, fileCount: it.fileCount, error: it.error, addedAt: it.addedAt,
-          _range: it._range, _subs: it._subs, _audio: it._audio, _transcribe: it._transcribe, _subId: it._subId,
+          _range: it._range, _subs: it._subs, _audio: it._audio, _transcribe: it._transcribe, _subId: it._subId, _playlistItems: it._playlistItems,
           duplicate: true,
         };
       }
@@ -168,6 +168,7 @@ class DownloadQueue {
       progress: 0, title: meta.title || u, uploader: meta.uploader || null,
       filePath: null, fileCount: 0, error: null, addedAt: Date.now(),
       _range: meta._range || null,
+      _playlistItems: meta._playlistItems || null,   // 功能⑨：分P挑选（yt-dlp --playlist-items 表达式，如 '1-3,5'）
       _subs: !!meta._subs, _audio: !!meta._audio, _transcribe: !!meta._transcribe,
       _subId: meta._subId || null,   // 订阅来源任务：改名后标题同步用
       _directPayload: meta._directPayload || null,   // #32 受控浏览器/一键归档预填充载荷（免嗅探直落；快照/落盘时剔除）
@@ -540,7 +541,9 @@ class DownloadQueue {
         '--merge-output-format', 'mp4',
         ...(hasFfmpeg ? ['--ffmpeg-location', pick(exe('ffmpeg'))] : []),
         '-o', outTpl,
-        '--newline', '--no-playlist', '--windows-filenames',
+        '--newline', '--windows-filenames',
+        // 功能⑨ 分P挑选：指定项时必须去掉 --no-playlist（否则只下第一项）；未指定保持单帖语义
+        ...(it._playlistItems ? ['--playlist-items', String(it._playlistItems)] : ['--no-playlist']),
         '--concurrent-fragments', '4',   // DASH 分段 4 路并行（B站/YouTube 视频皆分段下发），实测提速 2~4 倍
         '--encoding', 'utf-8',   // 管道默认 ANSI(GBK)，韩文/emoji 等字符直接丢——强制 UTF-8 保住完整文件名
         '--mtime',   // 用 HTTP Last-Modified 设文件时间＝发帖时间，媒体库才能按帖子发布时间排序
@@ -634,7 +637,18 @@ class DownloadQueue {
     dp.probe(it.url, { electron }).then(r => {
       if (seq !== it._runSeq) return;   // 旧 run 的探测晚到，丢弃
       if (!r || r.ok === false || r.error) return fail((r && r.error) || '探测失败');
-      if (r.kind === 'video' && r.url && /\.m3u8/i.test(r.url)) return fail('仅探测到分段流(m3u8)，暂不支持自动下载：请在页面内直接观看或稍后重试');
+      if (r.kind === 'video' && r.url && /\.m3u8/i.test(r.url)) {
+        // 2026-11-29 功能⑧（HLS）：分段流不再拒绝——转 yt-dlp 引擎重跑（generic extractor 原生支持 HLS，
+        // ffmpeg 合并 ts 分段；--concurrent-fragments 4 已在 buildArgs）。
+        // 引擎切换用 run 重入：旧 run 计数/守卫先按 done() 同款回退，新 run 重新维护
+        it.engine = 'yt-dlp';
+        if (r.title && (/^https?:\/\//i.test(it.title || '') || !it.title)) it.title = r.title;
+        clearDiskTimer();
+        it._wasActive = false; it._done = true;
+        this.active = Math.max(0, this.active - 1);
+        setTimeout(() => { if (it.status !== 'canceled' && it._wasActive === false) this.run(it); }, 50);
+        return;
+      }
       this._runDirectDownload(it, done, seq, r, dp, fail, clearDiskTimer);
     }).catch(e => fail(e && e.message || e));
   }
