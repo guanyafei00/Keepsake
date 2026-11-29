@@ -7,6 +7,15 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'">
 <title>Keepsake — 媒体下载与订阅</title>
 <style>
+  /* ===== 字体升级（2026-11-29 主理人拍板先做）：内嵌 Geist 可变字体（OFL 开源，Captae 同款），
+     拉丁字母/数字/符号走 Geist，中文字符 Geist 无字形自然回落到苹方/微软雅黑——只换西文不动中文 */
+  @font-face {
+    font-family: "Geist";
+    src: url("fonts/Geist-Variable.woff2") format("woff2");
+    font-weight: 100 900;
+    font-style: normal;
+    font-display: swap;
+  }
   /* ===== UI 期3 融合版骨架（2026-11-22）：毛玻璃工具栏 + 侧栏 + ⌘K 面板 + 详情抽屉 =====
      视觉/结构迁移：沿用 --acc（data-accent 三选）与 data-theme 三档变量体系，融合版系统蓝写入
      html[data-accent="brand"] 的 --acc；紫 / 绿继续生效。
@@ -14,7 +23,7 @@
      卡片角标、徽章、toast、模态一律实底（半透明纯色），零 backdrop-filter。
      167 个业务函数、102 条 IPC、38 处平台来源注释坑位全部原样保留。 */
   :root {
-    --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+    --font: "Geist", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
     /* 品牌蓝（融合版系统蓝）写入 --acc 变量体系 */
     --acc:#007AFF; --acc2:#0062CC; --accbg:rgba(0,122,255,.10);
     --acc-bright:#3D95FF; --acc-soft:#8FBFFF; --acc-border:rgba(0,122,255,.32);
@@ -39,7 +48,7 @@
   html[data-accent="green"]  { --acc:#2F7A55; --acc2:#245F42; --accbg:rgba(47,122,85,.12); --acc-bright:#469A72; --acc-soft:#6FB791; --acc-border:rgba(47,122,85,.32); }
   html[data-theme="dark"] {
     --acc:#0A84FF; --acc2:#409CFF; --accbg:rgba(10,132,255,.20); --acc-bright:#409CFF; --acc-soft:#7DB8FF; --acc-border:rgba(10,132,255,.40);
-    --bg:#000000; --panel:#1C1C1E; --panel2:rgba(120,120,128,.16);
+    --bg:#141416; --panel:#1C1C1E; --panel2:rgba(120,120,128,.16);   /* 主理人反馈：纯黑 #000 太扎眼，上调为柔和暗灰 */
     --line:rgba(255,255,255,.11); --line-strong:rgba(255,255,255,.19);
     --txt:#F5F5F7; --txt2:#A1A1A6; --txt3:#8E8E93;
     --green:#30D158; --greenbg:rgba(48,209,88,.16);
@@ -60,7 +69,7 @@
   body.platform-win {
     --r: 10px;            /* 卡片圆角：Win 收小（Mac 保持 14px） */
     --r-md: 8px;
-    --font: "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+    --font: "Geist", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
     --win-close-hover: #E81123;
   }
   :root {
