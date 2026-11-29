@@ -302,7 +302,6 @@ async function updateEngine(engine, url, onProgress, expectSha) {
   // 已暂存的新版（上次下载完但没换成）且够新 → 跳过重复下载，直接进替换
   let staged = false;
   try { staged = fs.existsSync(tmp) && Date.now() - fs.statSync(tmp).mtimeMs < 30 * 60000 && fs.statSync(tmp).size > 1_000_000; } catch (e) {}
-  let hashChecked = false;
   if (!staged) {
     try { await download(url, tmp, onProgress); }
     catch (e) {
@@ -312,29 +311,40 @@ async function updateEngine(engine, url, onProgress, expectSha) {
     }
     const size = fs.existsSync(tmp) ? fs.statSync(tmp).size : 0;
     if (size < 1_000_000) { try { fs.unlinkSync(tmp); } catch (e) {} throw new Error('downloaded file too small: ' + size); }
-    // SHA-256 校验（外部引擎是被 spawn 的可执行文件，官方提供校验和就必须验
-    const sumsUrl = sumsUrlFor(engine, url);
-    if (sumsUrl) {
-      const sumsText = await getTextMirrored(sumsUrl).catch(() => null);
-      const expect = sumsText ? parseEngineSha(sumsText, engine) : null;
-      if (expect) {
-        const got = await sha256File(tmp);
-        if (got !== expect) {
-          try { fs.unlinkSync(tmp); } catch (e) {}
-          throw new Error('SHA-256 校验失败（期望 ' + expect.slice(0, 12) + '…，实得 ' + got.slice(0, 12) + '…），已丢弃下载');
-        }
-        hashChecked = true;
-      }
+  }
+  // R1.6 供应链 fail-closed（2026-11-29 收口）：校验和是硬闸不是加分项——
+  //   yt-dlp 官方 SUMS 拉不到 = 拒绝安装（不再静默跳过）；无官方 SUMS 的引擎清单必须带 sha256。
+  //   校验对暂存快路径同样执行（暂存文件可能来自中断的旧下载）
+  let hashChecked = false;
+  const sumsUrl = sumsUrlFor(engine, url);
+  let expect = null;
+  if (sumsUrl) {
+    const sumsText = await getTextMirrored(sumsUrl).catch(() => null);
+    expect = sumsText ? parseEngineSha(sumsText, engine) : null;
+    if (!expect) {
+      try { fs.unlinkSync(tmp); } catch (e) {}
+      throw new Error('官方 SHA2-256SUMS 拉取失败——拒绝安装未校验的引擎更新（防供应链劫持），请稍后重试');
     }
   }
-  // dev 构建自建哈希校验：暂存快路径也要验（暂存文件可能来自中断的旧下载）
-  if (expectSha) {
+  if (expect) {
+    const got = await sha256File(tmp);
+    if (got !== expect) {
+      try { fs.unlinkSync(tmp); } catch (e) {}
+      throw new Error('SHA-256 校验失败（期望 ' + expect.slice(0, 12) + '…，实得 ' + got.slice(0, 12) + '…），已丢弃下载');
+    }
+    hashChecked = true;
+  }
+  if (!hashChecked && expectSha) {
     const got = await sha256File(tmp);
     if (got !== String(expectSha).toLowerCase()) {
       try { fs.unlinkSync(tmp); } catch (e) {}
       throw new Error('SHA-256 校验失败（期望 ' + String(expectSha).slice(0, 12) + '…，实得 ' + got.slice(0, 12) + '…），已丢弃下载');
     }
     hashChecked = true;
+  }
+  if (!hashChecked) {
+    try { fs.unlinkSync(tmp); } catch (e) {}
+    throw new Error('无法获得可信校验和（该引擎无官方 SUMS 且清单缺 sha256）——拒绝安装未校验的引擎，请反馈修复清单');
   }
   // 替换（含占用重试）：unlink 成功但 rename 失败的窗口里必须回滚旧版——
   // 留空档期会让正在跑的下载任务 ENOENT（引擎文件凭空消失）

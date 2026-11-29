@@ -2235,11 +2235,10 @@ async function loadEngines() {
   }
 }
 async function applyEngineUpdateSel(engine) {
-  const pool = (window._engineCh || {})[engine] || {};
   const sel = $('engSel-' + engine);
-  const pick = sel && pool[sel.value];
-  if (!pick) return toast('先在下拉框里选一个版本');
-  return applyEngineUpdate(engine, pick.url, pick.sha256);
+  if (!sel) return toast('先在下拉框里选一个版本');
+  // R1.6：url/哈希以主进程受信清单为准，渲染层只传通道意图（stable/dev）
+  return applyEngineUpdate(engine, sel.value);
 }
 async function checkEngines() { toast('检查引擎版本中…'); loadEngines(); }
 async function pickLocalEngine() {
@@ -2251,14 +2250,14 @@ async function pickLocalEngine() {
   toast('引擎已安装 ✓ ' + (r.dest || ''));
   loadEngines();
 }
-async function applyEngineUpdate(engine, url, sha256) {
+async function applyEngineUpdate(engine, channel) {
   const prog = $('engProg-' + engine), bar = $('engProgBar-' + engine), txt = $('engProgTxt-' + engine);
   const btns = $('engBtns-' + engine);
   if (btns) btns.style.display = 'none';         // 防连点重复触发更新
   if (prog) prog.style.display = 'block';
   if (txt) txt.textContent = '正在下载新引擎…';
   try {
-    const r = await window.keepsake.applyUpdate(engine, url, sha256 || undefined);
+    const r = await window.keepsake.applyUpdate(engine, channel);
     if (prog) prog.style.display = 'none';
     if (!r || !r.ok) {
       if (btns) btns.style.display = '';
@@ -3597,7 +3596,7 @@ async function doUpdate() {
     toast('正在更新 ' + u.engine + ' …');
     try {
       // applyUpdate 失败返回 {ok:false,reason} 而非抛异常，必须判 r.ok，否则失败也提示成功
-      const r = await window.keepsake.applyUpdate(u.engine, u.url);
+      const r = await window.keepsake.applyUpdate(u.engine, 'stable');
       if (!r || !r.ok) return toast('更新失败：' + ((r && r.reason) || '未知原因'));
       toast(u.engine + ' 已更新到 ' + u.remote);
     }

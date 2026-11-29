@@ -1,0 +1,81 @@
+{
+  "version": "2026-10-05",
+  "updatedBy": "Keepsake 基线",
+  "note": "Keepsake 规则文件。软件启动与每 6 小时读取一次。",
+  "rules": [
+    {
+      "host": "bilibili.com",
+      "sleep": 3,
+      "breakerThreshold": 3,
+      "breakerCooldownMs": 600000,
+      "backoffLevels": [
+        3,
+        6,
+        15,
+        40
+      ],
+      "note": "B站：请求失败后退避重试"
+    },
+    {
+      "host": "pixiv.net",
+      "sleep": 1,
+      "breakerThreshold": 4,
+      "breakerCooldownMs": 900000,
+      "backoffLevels": [
+        1,
+        3,
+        8,
+        20
+      ]
+    },
+    {
+      "host": "x.com",
+      "sleep": 2,
+      "breakerThreshold": 3,
+      "breakerCooldownMs": 900000,
+      "backoffLevels": [
+        2,
+        5,
+        12,
+        30
+      ]
+    },
+    {
+      "host": "twitter.com",
+      "sleep": 2,
+      "breakerThreshold": 3,
+      "breakerCooldownMs": 900000,
+      "backoffLevels": [
+        2,
+        5,
+        12,
+        30
+      ]
+    },
+    {
+      "host": "instagram.com",
+      "sleep": 2,
+      "breakerThreshold": 3,
+      "breakerCooldownMs": 1200000,
+      "backoffLevels": [
+        2,
+        6,
+        15,
+        40
+      ]
+    },
+    {
+      "host": "weibo.com",
+      "sleep": 2,
+      "breakerThreshold": 3,
+      "breakerCooldownMs": 600000,
+      "backoffLevels": [
+        2,
+        5,
+        12,
+        30
+      ]
+    }
+  ],
+  "sig": "aSAQuaCM+ObiYGh717uvqArvjQWCPlvTG+CvmFycfRaspQPge0zzJW+BYgF1/nEBqrzq3pbZfAfMQ6klbA+lCA=="
+}

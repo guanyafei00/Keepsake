@@ -128,6 +128,7 @@ let win = null;
 let queue = null;
 let booted = false;   // #39：whenReady 初始化完成后置 true——before-quit 只在真实运行过的实例写干净退出标记（重复启动实例拿不到锁提前退出，booted=false 不写，防误报异常退出）
 let embed = null;   // #32 受控内嵌浏览器管理器（whenReady 里创建，before-quit 关窗）
+let credClean = null;   // R1.4b 凭据收编+清理（whenReady 注入，before-quit 调：密文为唯一持久态，临时明文退出即删）
 let tray = null;
 let quitting = false;   // 托盘模式：关窗≠退出，仅托盘菜单「退出」置位
 let minimizeNotices = 0;   // 关窗到托盘的提示只弹前 2 次
@@ -369,12 +370,18 @@ app.whenReady().then(() => {
   const outDir = settings.get().outDir;   // 下载目录：settings.json 可覆盖默认 userData/downloads
   fs.mkdirSync(outDir, { recursive: true });
 
-  // cookie 文件：登录后写 userData/cookies.txt（打包态 resources 在 asar 内不可写）。
-  // 旧版 resources/cookies.txt 存在则一次性迁移。configure 传固定路径——登录成功后文件出现，下游引擎自动带上（existsSync 动态判断）。
-  const cookiePath = path.join(userData, 'cookies.txt');
+  // cookie 文件（R1.4b 凭据加密）：明文不再落 userData 根——密文为唯一持久态（cookies.enc，DPAPI），
+  // 引擎读的 cookies.txt 在运行时临时区 work/auth/，退出即删；明文老数据启动时一次性加密迁移。
+  // configure 传临时区固定路径——登录成功后文件出现，下游引擎自动带上（existsSync 动态判断）。
+  const cred = require('./lib/credfile');
+  const _credReport = cred.migrateAndEnsure(userData);
+  if (_credReport.migrated.length) log.info('subs', `凭据加密迁移完成：${_credReport.migrated.join(', ')}`);
+  if (_credReport.degraded) log.warn('subs', 'safeStorage 不可用，凭据仅明文保留（检查系统 keyring）');
+  credClean = () => cred.collectAndClean(userData);
+  const cookiePath = cred.tempCookies(userData);
   const legacyCookie = path.join(__dirname, 'resources', 'cookies.txt');
-  if (!fs.existsSync(cookiePath) && fs.existsSync(legacyCookie)) {
-    try { fs.copyFileSync(legacyCookie, cookiePath); } catch (e) {}
+  if (!fs.existsSync(cred.tempCookies(userData)) && !fs.existsSync(path.join(userData, 'cookies.enc')) && fs.existsSync(legacyCookie)) {
+    try { fs.copyFileSync(legacyCookie, cred.tempCookies(userData)); cred.collect(userData); } catch (e) {}   // 旧包内明文一并收编加密
   }
 
   const enginesDir = path.join(userData, 'engines');   // 可写引擎目录：自更新落这里，spawn 优先取新版
@@ -840,18 +847,31 @@ app.whenReady().then(() => {
 
   // 引擎更新（风控对抗第一防线）
   ipcMain.handle('engine:checkUpdate', async () => autoupdate.checkAll());
-  ipcMain.handle('engine:applyUpdate', async (e, { engine, url, sha256 }) => {
-    // 进度直达渲染层（下载 20~30MB 要几十秒，没进度条用户以为卡死）。
-    // 不再拿「队列运行中」挡更新：下载随时可点，只让替换阶段等正被 spawn 的引擎文件解锁
-    // （Windows 锁文件，updateEngine 内部重试等，见 autoupdate.js）
+  ipcMain.handle('engine:applyUpdate', async (e, { engine, channel }) => {
+    // R1.6 供应链收口（2026-11-29）：渲染层只传「更新哪个引擎哪个通道」的意图——
+    // url/sha256 以主进程 checkAll 受信清单为准，不再信任渲染层回传（清单劫持时可诱导装任意 exe）
+    if (!engine) return { ok: false, reason: '缺少引擎名' };
     const onProgress = (received, total) => {
       if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine, received, total, pct: total ? Math.round(received / total * 100) : null });
     };
+    let src;
+    try {
+      const list = await autoupdate.checkAll();
+      if (!list || !list.length) throw new Error('引擎清单不可得');
+      const u = list.find(x => x.engine === engine);
+      if (!u) throw new Error('清单中无 ' + engine);
+      src = channel === 'dev' ? u.dev : (u.stable || { url: u.url, sha256: '' });
+      if (!src || !src.url) throw new Error(channel === 'dev' ? 'dev 通道清单不可得（无 dev 构建）' : 'stable 清单不可得');
+    } catch (err) {
+      return { ok: false, reason: '拒绝更新：受信清单获取失败（' + (err.message || err) + '）' };
+    }
     try {
       // ok:true 必须带上：渲染层以 r.ok 判成败——以前裸返 updateEngine 结果（无 ok 字段），
       // 更新成功也报「引擎更新失败：未知原因」（实测实锤：重启后才发现其实装上了）
-      const r = await autoupdate.updateEngine(engine, url, onProgress, sha256);
+      const r = await autoupdate.updateEngine(engine, src.url, onProgress, src.sha256 || '');
       return { ok: true, ...r };
+    } catch (err) {
+      return { ok: false, reason: err.message || String(err) };
     } finally {
       if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine, done: true });
     }
@@ -873,7 +893,7 @@ app.whenReady().then(() => {
       const c = autoupdate.cmpVer(u.remote, u.local);
       if (c === null || c <= 0) continue;
       try {
-        const r = await autoupdate.updateEngine(u.engine, u.url);
+        const r = await autoupdate.updateEngine(u.engine, u.url, null, (u.stable && u.stable.sha256) || '');   // R1.6：无官方 SUMS 的引擎必须带清单哈希（fail-closed）
         toastMsg(`${u.engine.replace('.exe', '')} 引擎已自动更新 → ${r.newVersion}`);
       } catch (e) { /* 静默失败，下轮再试 */ }
     }
@@ -1338,8 +1358,8 @@ app.whenReady().then(() => {
     return { ok: true, proxy: p };
   });
 
-  // ===== Cookie 管理（多站点通用，Netscape 格式合并导入）=====
-  function cookieFile() { return path.join(userData, 'cookies.txt'); }
+  // ===== Cookie 管理（多站点通用，Netscape 格式合并导入；R1.4b 后明文只在临时区，退出即收编加密）=====
+  function cookieFile() { return cred.tempCookies(userData); }
   ipcMain.handle('cookie:info', () => {
     const domains = new Set();
     try {
@@ -1374,12 +1394,13 @@ app.whenReady().then(() => {
     try { fs.writeFileSync(target, [...map.values()].join('\n') + '\n'); }
     catch (e) { return { ok: false, reason: e.message }; }
     subs.resetCookieCache();   // 域清单缓存失效：订阅添加时的「需要 cookie」提醒要按最新文件判断
+    cred.collect(userData);   // R1.4b：导入后立即收编加密（密文为唯一持久态）
     return { ok: true, count: map.size };
   });
   ipcMain.handle('cookie:openDir', () => {
     const f = cookieFile();
-    if (!fs.existsSync(f)) { fs.writeFileSync(f, '# Netscape HTTP Cookie File\n'); }
-    shell.showItemInFolder(f);
+    if (!fs.existsSync(f)) { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, '# Netscape HTTP Cookie File\n'); }
+    shell.showItemInFolder(f);   // 临时区文件：退出时收编加密后删除，手工编辑也会被同步
     return { ok: true };
   });
   // ===== 浏览器登录态一键读取闭环（#12，不做 VSS）=====
@@ -1426,6 +1447,7 @@ app.whenReady().then(() => {
         const hasBili = fs.existsSync(target) && /bilibili\.com/i.test(fs.readFileSync(target, 'utf-8'));
         if (after > before || hasBili) {
           try { subs.resetCookieCache(); } catch (e) {}   // 域清单缓存失效：订阅添加时的「需要 cookie」提醒按最新文件判断
+          cred.collect(userData);   // R1.4b：yt-dlp dump 落临时区后立即收编加密
           return resolve({ ok: true, count: countCookies(target) });
         }
         if (code !== 0) return resolve({ ok: false, reason: (err.split('\n').find(l => /error/i.test(l)) || ('yt-dlp 退出码 ' + code)).slice(0, 120) });
@@ -1437,7 +1459,7 @@ app.whenReady().then(() => {
   // ===== Pixiv OAuth 授权（gallery-dl 的 Pixiv 通道只认 refresh-token，cookie 完全无效——2026-10-17 实测）=====
   ipcMain.handle('pixiv:login', async () => {
     const r = await pixivauth.pixivLogin(userData, { cookieFile: cookieFile(), proxy: settings.get().proxy });
-    if (r.ok) log.info('subs', `Pixiv 授权成功：${r.userName || ''}`);
+    if (r.ok) { log.info('subs', `Pixiv 授权成功：${r.userName || ''}`); cred.collect(userData); }   // R1.4b：授权产物立即收编加密
     return r;
   });
   ipcMain.handle('pixiv:state', () => pixivauth.pixivState(userData));
@@ -2560,6 +2582,7 @@ app.on('before-quit', () => {
     if (queue) queue.killRunning();
   } catch (e) {}
   try { if (embed) embed.closeAll(); } catch (e) {}   // #32 退出前关受控窗口与轮询（persist 会话保留在磁盘）
+  try { if (credClean) credClean(); } catch (e) {}   // R1.4b：凭据收编加密 + 临时明文删除（明文不过夜）
   try { killEngineSubprocesses(); } catch (e) {}   // 双保险：清掉残留的引擎子进程树
   try { store.flushNow(); } catch (e) {}   // 防抖中的任务状态强制落盘
 });

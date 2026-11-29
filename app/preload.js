@@ -5,7 +5,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   winCtrl: (act) => ipcRenderer.invoke('win:ctrl', act),
   probe: () => ipcRenderer.invoke('engine:probe'),
   checkUpdate: () => ipcRenderer.invoke('engine:checkUpdate'),
-  applyUpdate: (engine, url, sha256) => ipcRenderer.invoke('engine:applyUpdate', { engine, url, sha256 }),
+  applyUpdate: (engine, channel) => ipcRenderer.invoke('engine:applyUpdate', { engine, channel: channel || 'stable' }),   // R1.6：url/哈希以主进程受信清单为准，渲染层只传通道意图
   pickLocalEngine: (engine) => ipcRenderer.invoke('engine:pickLocal', { engine }),
   strategySnapshot: () => ipcRenderer.invoke('strategy:snapshot'),
   strategyRefresh: () => ipcRenderer.invoke('strategy:refresh'),

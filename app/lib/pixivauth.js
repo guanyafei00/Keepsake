@@ -4,7 +4,8 @@
 // 授权契约来自 gppt 5.1.0 源码逆向：浏览器完成 OAuth 登录 → 深链 pixiv://account/login?code=...
 // → 用 code + code_verifier 换 token（端点已探针验证：假 code 返回 HTTP 400 invalid_request，契约正确）。
 // 登录窗注入 cookies.txt 里的 PHPSESSID：已登录用户大概率免输密码，直接跳到授权确认。
-// token 只存本机 userData/pixiv-auth.json；gallery-dl 配置独立写 userData/gdl-pixiv.json——
+// token 只存本机运行时临时区 work/auth/pixiv-auth.json（R1.4b：持久态是同目录密文 pixiv-auth.enc，
+// 由 main.js credfile 收编加密，退出时临时明文删除）；gallery-dl 配置独立写 work/auth/gdl-pixiv.json——
 // 不并进 gdl-utf8.json，因为 subs.js 和 queue.js 都会写那个文件，谁后写谁生效，独立才不被互相覆盖。
 const crypto = require('crypto');
 const fs = require('fs');
@@ -22,8 +23,8 @@ const PARTITION = 'persist:pixiv-login';   // 持久 session：浏览器侧登�
 // Electron 默认 UA 带 Electron 字样，Pixiv 登录页前面的云盾可能拦——伪装成普通 Chrome
 const BROWSER_UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
-function authFile(userData) { return path.join(userData, 'pixiv-auth.json'); }
-function gdlCfgFile(userData) { return path.join(userData, 'gdl-pixiv.json'); }
+function authFile(userData) { return path.join(userData, 'work', 'auth', 'pixiv-auth.json'); }
+function gdlCfgFile(userData) { return path.join(userData, 'work', 'auth', 'gdl-pixiv.json'); }
 
 // PKCE（RFC 7636 S256）：verifier = base64url(32 随机字节)，challenge = base64url(sha256(verifier))
 function pkce() {
