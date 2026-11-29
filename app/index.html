@@ -200,14 +200,8 @@
     -webkit-app-region:drag; user-select:none;
     background:var(--toolbar-bg); border-bottom:1px solid var(--line);
   }
-  /* C1+ 拍板：K 标改快捷方式样式——品牌方块 K + 左下 Win 快捷方式角标（白底小方块+蓝箭头） */
-  .wt-gem { position:relative; width:18px; height:18px; border-radius:5px; background:var(--txt); color:#fff; display:inline-grid; place-items:center; font-size:10px; font-weight:800; flex:none; }
-  html[data-theme="dark"] .wt-gem { background:var(--acc); }
-  .wt-gem::after {
-    content:""; position:absolute; left:-4px; bottom:-4px; width:10px; height:10px;
-    border-radius:2.5px; background:#fff url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><path d="M7 8.4V5.4Q7 3.2 4.9 3.2H3.6M5.3 1.3 3.4 3.2l1.9 1.9" fill="none" stroke="%23007AFF" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/></svg>') center/8px no-repeat;
-    box-shadow:0 0 0 .5px rgba(0,0,0,.14), 0 1px 2px rgba(0,0,0,.18);
-  }
+  /* 主理人纠偏（2026-11-29）：撤掉快捷方式箭头角标，标题栏直接用真应用图标（resources/app.ico 32px 帧，base64 内嵌） */
+  .wt-gem { width:18px; height:18px; flex:none; border-radius:4.5px; background:url('data:image/png;base64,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') center/contain no-repeat; }
   .wt-name { font-size:12px; font-weight:600; color:var(--txt2); }
   .wt-btns { margin-left:auto; display:flex; -webkit-app-region:no-drag; }
   .wt-btn { width:44px; height:34px; display:grid; place-items:center; color:var(--txt2); border-radius:0; }
@@ -864,7 +858,7 @@
 
   <!-- ============ Win 自绘标题栏（UI v4 §2.1：左图标+应用名，右最小化/最大化/关闭；仅 platform-win 显示） ============ -->
   <div class="win-titlebar" id="winTitlebar">
-    <span class="wt-gem">K</span><span class="wt-name">Keepsake · 个人媒体归档台</span>
+    <span class="wt-gem" aria-hidden="true"></span><span class="wt-name">Keepsake · 个人媒体归档台</span>
     <span class="wt-btns">
       <button class="wt-btn" onclick="keepsake.winCtrl('min')" title="最小化" aria-label="最小化"><svg viewBox="0 0 10 10"><path d="M0 5h10" stroke="currentColor" stroke-width="1"/></svg></button>
       <button class="wt-btn" onclick="keepsake.winCtrl('max')" title="最大化 / 还原" aria-label="最大化或还原"><svg viewBox="0 0 10 10"><rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor"/></svg></button>
