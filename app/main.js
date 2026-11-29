@@ -1324,9 +1324,13 @@ app.whenReady().then(() => {
   ipcMain.handle('xhs:open', (e, { url } = {}) => { _xhsExpiredToasted = false; return embed.open('xhs', url); });   // 打开受控窗即复位登录失效提示（重新扫码后下一轮检查自然恢复）
   ipcMain.handle('xhs:state', () => embed.state('xhs'));
   ipcMain.handle('xhs:clearSession', () => embed.clearSession('xhs').then(ok => ({ ok })));
-  // 统一会话清理入口：{ site: 'channels' | 'xhs' }
+  // 功能⑦：抖音受控窗（persist:douyin 与 douyincapture 隐形捕获窗共享登录态）
+  ipcMain.handle('douyin:open', (e, { url } = {}) => embed.open('douyin', url));
+  ipcMain.handle('douyin:state', () => embed.state('douyin'));
+  ipcMain.handle('douyin:clearSession', () => embed.clearSession('douyin').then(ok => ({ ok })));
+  // 统一会话清理入口：{ site: 'channels' | 'xhs' | 'douyin' }
   ipcMain.handle('nativeSession:clear', (e, { site } = {}) => {
-    const key = site === 'xhs' ? 'xhs' : site === 'channels' ? 'channels' : null;
+    const key = site === 'xhs' ? 'xhs' : site === 'channels' ? 'channels' : site === 'douyin' ? 'douyin' : null;
     if (!key) return Promise.resolve({ ok: false, reason: '未知会话: ' + site });
     return embed.clearSession(key).then(ok => ({ ok, reason: ok ? null : '清理失败（会话可能被占用）' }));
   });

@@ -637,6 +637,22 @@ document.addEventListener('DOMContentLoaded', () => {
   ok('source.js configure 含 via 自愈迁移（按 subId 纠正存量）', () => {
     assert(/自愈迁移/.test(srcSrc) && /r\.subId \? 'sub' : 'task'/.test(srcSrc), '迁移缺失');
   });
+  // 功能⑦（2026-11-29 P2）：抖音捕获引擎——隐形窗 hook detail API → info JSON → yt-dlp 重入
+  const qSrcDy = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'queue.js'), 'utf8');
+  ok('抖音捕获链：douyincapture 捕获/转换纯函数 + queue 接入（hook 优先、失败回落截流）+ dyhook 注入脚本', () => {
+    const capSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'douyincapture.js'), 'utf8');
+    assert(/function probe\(/.test(capSrc), 'douyincapture 缺 probe');
+    assert(/function detailToInfo\(/.test(capSrc), 'douyincapture 缺 detailToInfo');
+    assert(/ATTEMPTS = 3/.test(capSrc), '捕获缺整页重试上限');
+    assert(/BLOCKED_ENOUGH = 2/.test(capSrc), '捕获缺被拦止损线');
+    assert(/captureToInfoFile/.test(qSrcDy), 'queue 未接捕获入口');
+    assert(/--load-info-json/.test(qSrcDy), 'buildArgs 缺 info JSON 模式');
+    assert(/fallbackProbe\(\)/.test(qSrcDy), '捕获失败缺回落');
+    assert(/_directPayload\)/.test(qSrcDy), '免嗅探直落未跳过捕获');
+    const hookSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'dyhook.js'), 'utf8');
+    assert(/__ksDyHook/.test(hookSrc), 'dyhook 缺注入标记');
+    assert(/aweme\/v1\/web\/aweme\/detail/.test(hookSrc), 'dyhook 缺 detail API 匹配');
+  });
 
   console.log('\n=== J. 运行时无 JS 报错 ===');
   ok('pageerror 为空', () => assert(errors.length === 0, errors.slice(0, 3).join(' | ')));

@@ -111,6 +111,9 @@ contextBridge.exposeInMainWorld('keepsake', {
   openXhs: (url) => ipcRenderer.invoke('xhs:open', { url }),          // 打开小红书持久化受控窗口（可带初始页面）
   xhsState: () => ipcRenderer.invoke('xhs:state'),
   clearXhsSession: () => ipcRenderer.invoke('xhs:clearSession'),
+  openDouyin: (url) => ipcRenderer.invoke('douyin:open', { url }),    // 功能⑦：抖音受控窗（登录态与隐形捕获窗共享）
+  douyinState: () => ipcRenderer.invoke('douyin:state'),
+  clearDouyinSession: () => ipcRenderer.invoke('douyin:clearSession'),
   clearNativeSession: (site) => ipcRenderer.invoke('nativeSession:clear', { site }),  // 统一会话清理入口
   addDirect: (payload) => ipcRenderer.invoke('queue:addDirect', { payload }),         // 归档载荷免嗅探直落入队
   // ===== M-A5 公众号追更 =====

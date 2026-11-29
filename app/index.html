@@ -1087,8 +1087,10 @@
         <label>受控浏览器</label>
         <div style="flex:1;display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn-mini" onclick="openXhsWin()">📕 打开小红书</button>
+          <button class="btn-mini" onclick="openDouyinWin()">🎵 打开抖音</button>
         </div>
       </div>
+      <div class="note">抖音窗口内登录一次后，粘贴框添加的抖音视频/分享短链会自动用登录态在后台捕获全量清晰度（未登录时自动回落备用通道，成功率会下降）。</div>
     <!-- 视频号分享链接归档暂时下架（2026-11-19 拍板）：分享短链网页端不播放是微信设计，入口撤下，IPC 保留 -->
     <!-- <div class="row">
       <label>分享链接归档</label>
@@ -1102,6 +1104,7 @@
         <label>登录会话</label>
         <div style="flex:1;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
           <button class="btn-mini" onclick="clearNativeSession('xhs')">清理小红书会话</button>
+          <button class="btn-mini" onclick="clearNativeSession('douyin')">清理抖音会话</button>
           <span class="note">换号/登出时使用；清理后需重新登录</span>
         </div>
       </div>
@@ -1830,8 +1833,15 @@ async function openXhsWin() {
     else toast((r && r.reason) || '打开失败');
   } catch (e) { toast('打开失败：' + (e && e.message || '未知错误')); }
 }
+async function openDouyinWin() {
+  try {
+    const r = await window.keepsake.openDouyin();
+    if (r && r.ok) toast(r.reused ? '抖音受控浏览器已唤起（登录态已保留）' : '抖音受控浏览器已打开：建议先登录，播放后点【📥 归档】或直接回粘贴框加链接');
+    else toast((r && r.reason) || '打开失败');
+  } catch (e) { toast('打开失败：' + (e && e.message || '未知错误')); }
+}
 async function clearNativeSession(site) {
-  const name = site === 'xhs' ? '小红书' : '视频号';
+  const name = site === 'xhs' ? '小红书' : site === 'douyin' ? '抖音' : '视频号';
   if (!confirm('清理 ' + name + ' 受控浏览器的登录会话？清理后需要重新登录。')) return;
   try {
     const r = await window.keepsake.clearNativeSession(site);

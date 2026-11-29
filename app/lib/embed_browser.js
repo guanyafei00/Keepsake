@@ -31,9 +31,34 @@ const SITES = {
     ua: XHS_UA,   // Electron 默认 UA 带 Electron 字样会被小红书风控
     hint: '未取到内容：请先打开笔记页（图文/视频均可），再点【📥 归档】',
   },
+  // 功能⑦（2026-11-29）：抖音受控窗——双职责：
+  //   ① 窗内浏览/登录（persist:douyin 与 douyincapture 隐形窗共享登录态，风控放行率命门）；
+  //   ② 播放后截获 douyinvod CDN 直链一键归档（与视频号/小红书同款交互）
+  douyin: {
+    site: 'douyin',
+    partition: 'persist:douyin',
+    home: 'https://www.douyin.com/',
+    title: '抖音 · 受控浏览器',
+    width: 960, height: 640,            // 桌面版布局，竖屏窄窗会被重定向到分享页壳
+    mediaRe: /douyinvod\.com|zjcdn\.com\/aweme|aweme\/v1\/play|\.mp4(\?|$)/i,
+    referer: 'https://www.douyin.com/',
+    ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    hint: '还没截获到视频流：请先在窗口里播放要归档的视频，再点【📥 归档】',
+  },
+  // 抖音桌面页：DOM 取标题/作者/视频 id（桌面页详情走 API 无静态数据，DOM 元素兜底）
+  douyin: `(function(){
+    var out = {};
+    try {
+      var el = document.querySelector('[data-e2e="video-desc"], [class*="video-info-dv"] .title, h1');
+      out.title = el ? el.textContent.trim().slice(0, 120) : (document.title || '').replace(/ - 抖音$/, '');
+      var a = document.querySelector('[data-e2e="video-author"] [class*="nickname"], a[href^="/user/"] span');
+      out.uploader = a ? a.textContent.trim().slice(0, 60) : '';
+      var m = location.href.match(/\/video\/(\d+)/) || location.href.match(/modal_id=(\d+)/);
+      out.vid = m ? m[1] : '';
+    } catch (e) {}
+    return JSON.stringify(out);
+  })()`,
 };
-
-const IMG_RE = /\.(jpg|jpeg|png|webp|heic|gif|ico|svg|css|js|woff2?|ts|json)(\?|$)/i;
 
 // DOM 元数据抓取脚本（浮条点击后执行）：按站点取标题/作者/笔记 ID + 小红书图组/视频直链。
 // 全程 try/catch 返回纯文本 JSON——站点改版只降级为空字段，绝不抛错卡住归档流程。
@@ -109,6 +134,8 @@ const META_JS = {
     return JSON.stringify(out);
   })()`,
 };
+
+const IMG_RE = /\.(jpg|jpeg|png|webp|heic|gif|ico|svg|css|js|woff2?|ts|json)(\?|$)/i;
 
 // 浮条注入脚本：固定悬浮操作条 + 「📥 归档当前内容」按钮（点击置 window.__ksArchiveReq 标记，
 // 主进程 900ms 轮询消费——页面主世界与 preload 隔离，走标记轮询最稳，不受 CSP/contextBridge 限制）

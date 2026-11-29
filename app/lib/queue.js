@@ -531,10 +531,31 @@ class DownloadQueue {
     if (it.engine === 'yt-dlp') {
       // 媒体库物理目录：{站点}/{UP主}/{标题} [id].ext（与 gallery-dl 的 bilibili/{作者}/ 结构对齐）
       const site = /bilibili\.com/i.test(it.url) ? 'bilibili'
-        : /youtube\.com|youtu\.be/i.test(it.url) ? 'youtube' : 'other';
+        : /youtube\.com|youtu\.be/i.test(it.url) ? 'youtube'
+        : /douyin\.com|iesdouyin/i.test(it.url) || it._infoJson ? 'douyin' : 'other';
       const outTpl = path.join(OUTDIR, site, '%(uploader|Unknown)s', '%(title)s [%(id)s].%(ext)s');
       // ffmpeg 可能尚未就绪（首启在线引导下载中）→ 降级为单文件流，不合并、不抽轨，保住可用性
       const hasFfmpeg = fs.existsSync(pick(exe('ffmpeg')));
+      // 功能⑦：抖音捕获路径——info JSON 模式（capture 层现取的带时效信息，yt-dlp 只负责选档下载）。
+      // 图集 playlist 不传 -f/-S（图片 entry 无 av 格式可选，加了反而报错），视频照常组合选档
+      if (it._infoJson) {
+        const argsIj = [
+          ...(it._infoPlaylist ? [] : ['-f', it._audio ? 'bestaudio/best' : (!hasFfmpeg ? 'b' : 'bv*[vcodec^=avc1]+ba[acodec^=mp4a]/bv*+ba/b'),
+            '-S', it._audio ? 'abr' : 'res:1080',
+            '--merge-output-format', 'mp4']),
+          ...(hasFfmpeg && !it._infoPlaylist ? ['--ffmpeg-location', pick(exe('ffmpeg'))] : []),
+          '-o', outTpl,
+          '--newline', '--windows-filenames',
+          '--no-playlist',   // info JSON 单帖语义；playlist 的逐图下截不靠 --playlist-items
+          '--encoding', 'utf-8',
+          '--mtime',
+          '--print', 'after_move:filepath',
+        ];
+        if (PROXY) argsIj.push('--proxy', PROXY);
+        if (RATE_LIMIT > 0) argsIj.push('--limit-rate', Math.floor(RATE_LIMIT / (1024 * 1024)) + 'M');
+        argsIj.push('-P', OUTDIR, '--load-info-json', it._infoJson);
+        return { exe: ytdlp, args: argsIj };
+      }
     const args = [
         '-f', it._audio ? 'bestaudio/best' : (!hasFfmpeg ? 'b' : 'bv*[vcodec^=avc1]+ba[acodec^=mp4a]/bv*+ba/b'),
         '-S', it._audio ? 'abr' : 'res:1080',
@@ -632,6 +653,45 @@ class DownloadQueue {
         headers: p.headers || {},
       };
       return this._runDirectDownload(it, done, seq, r, dp, fail, clearDiskTimer);
+    }
+
+    // 功能⑦（抖音捕获）：视频直链/短链先走隐形窗 hook detail API → info JSON → yt-dlp 引擎重入
+    // （与 HLS 转引擎同款模式）；skip（图集/直播/非视频链接）或捕获失败回落 directprobe 截流。
+    // 订阅批量场景的风控节奏由 subs 错峰闸（checkGapMs）兜底，此处不再加频控。
+    if (dp.siteOf(it.url) === 'douyin' && !it._directPayload) {
+      const dyc = require('./douyincapture');
+      const tmpDir = path.join(electron.app ? electron.app.getPath('userData') : require('os').tmpdir(), 'work', 'douyin');
+      const fallbackProbe = () => dp.probe(it.url, { electron }).then(r2 => {
+        if (seq !== it._runSeq) return;
+        if (!r2 || r2.ok === false || r2.error) return fail((r2 && r2.error) || '探测失败');
+        if (r2.kind === 'video' && r2.url && /\.m3u8/i.test(r2.url)) {
+          it.engine = 'yt-dlp';
+          if (r2.title && (/^https?:\/\//i.test(it.title || '') || !it.title)) it.title = r2.title;
+          clearDiskTimer();
+          it._wasActive = false; it._done = true;
+          this.active = Math.max(0, this.active - 1);
+          setTimeout(() => { if (it.status !== 'canceled' && it._wasActive === false) this.run(it); }, 50);
+          return;
+        }
+        this._runDirectDownload(it, done, seq, r2, dp, fail, clearDiskTimer);
+      }).catch(e => fail(e && e.message || e));
+      dyc.captureToInfoFile(it.url, { electron, tmpDir }).then(r => {
+        if (seq !== it._runSeq) return;   // 旧 run 的捕获晚到，丢弃
+        if (r && r.ok) {
+          it.engine = 'yt-dlp';
+          it._infoJson = r.infoPath;
+          it._infoPlaylist = !!r.isPlaylist;
+          if (r.title && (/^https?:\/\//i.test(it.title || '') || !it.title)) it.title = r.title;
+          if (r.uploader && !it.uploader) it.uploader = r.uploader;
+          clearDiskTimer();
+          it._wasActive = false; it._done = true;
+          this.active = Math.max(0, this.active - 1);
+          setTimeout(() => { if (it.status !== 'canceled' && it._wasActive === false) this.run(it); }, 50);
+          return;
+        }
+        return fallbackProbe();   // 失败/skip：回落截流通道
+      }).catch(() => fallbackProbe());
+      return;
     }
 
     dp.probe(it.url, { electron }).then(r => {
