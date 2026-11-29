@@ -573,6 +573,13 @@ app.whenReady().then(() => {
   const _errLogged = new Set();   // 已记过失败日志的任务 id（snapshot 是副本，标记存任务对象上无效）
   let _batchDone = [];   // batch 通知模式：累积本轮下载周期完成的任务标题，队列全部空闲时统一弹一条
 
+  // 回溯补位状态：必须声明在队列构造之前——queue.push()（启动恢复）会同步触发回调调
+  // drainBackfills()，若声明留在下方回溯段则闭包引用时仍是 TDZ（实测 UnhandledPromiseRejection）
+  const _pendingBackfills = [];   // sub id FIFO（去重）
+  // 回溯并发数（设置页可调，持久化到 settings；默认 3、范围 1-6）
+  const MAX_BACKFILL_PARALLEL = () => { const v = settings.get().backfillParallel; return Number.isInteger(v) && v >= 1 && v <= 6 ? v : 3; };
+  let _runningBackfills = 0;
+
   queue = new DownloadQueue(snapshot => {
     if (win && !win.isDestroyed()) win.webContents.send('queue:snapshot', snapshot);
     store.save(snapshot);          // 每次状态变化持久化
@@ -2166,10 +2173,8 @@ app.whenReady().then(() => {
   // 回溯本身只是「拉清单 + 入队」（gdl/x 一次请求搞定，bilibili 全量翻页较重），
   // 下载并发/风控由队列自己管，没道理串行。改为并发 3 个回溯（bilibili 全量翻页 3 路并行是
   // 探测风控与等待时长的平衡点），其余进 FIFO 排队，有回溯结束即补位。
-  const _pendingBackfills = [];   // sub id FIFO（去重）
-  // 回溯并发数（设置页可调，持久化到 settings；默认 3、范围 1-6）
-  const MAX_BACKFILL_PARALLEL = () => { const v = settings.get().backfillParallel; return Number.isInteger(v) && v >= 1 && v <= 6 ? v : 3; };
-  let _runningBackfills = 0;
+  // （_pendingBackfills / MAX_BACKFILL_PARALLEL / _runningBackfills 已上提到队列构造前——
+  //   2026-11-29 TDZ 修复；此处不再重复声明）
   async function _runBackfillNow(real) {
     if ((real.name || '').startsWith('订阅 ') || real._auto) { try { await subs.refreshName(real.id); } catch (e) {} }   // 回溯标题也别带「订阅 N」占位名/URL 兜底名
     let added = 0, skipped = 0;
