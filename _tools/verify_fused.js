@@ -707,6 +707,22 @@ document.addEventListener('DOMContentLoaded', () => {
     assert(/port: bridge\.state\(\)\.port/.test(mSrcD2), 'statusFn 缺 port（扩展 baseUrl 自愈依赖）');
     assert(/127\.0\.0\.1:' \+ s\.port/.test(idxSrcB), '设置卡缺端口显示');
   });
+  ok('D3 popup：default_popup 挂接 + 三态文案（未配对橙/离线红/正常绿）+ 历史渲染 + /focus 唤起 + bridge onFocus', () => {
+    const extDir = require('path').join(__dirname, '..', 'extension');
+    const mf = JSON.parse(require('fs').readFileSync(require('path').join(extDir, 'manifest.json'), 'utf8'));
+    assert(mf.action && mf.action.default_popup === 'popup.html', 'manifest 缺 default_popup');
+    const popSrc = require('fs').readFileSync(require('path').join(extDir, 'popup.js'), 'utf8');
+    assert(/未配对/.test(popSrc) && /未连接/.test(popSrc) && /已连接/.test(popSrc), 'popup 三态文案缺');
+    assert(/ksHistory/.test(popSrc) && /最近保存/.test(require('fs').readFileSync(require('path').join(extDir, 'popup.html'), 'utf8')), '历史区缺');
+    assert(/\/focus/.test(popSrc), 'popup 缺 /focus');
+    const bgSrc = require('fs').readFileSync(require('path').join(extDir, 'background.js'), 'utf8');
+    assert(/pushHistory/.test(bgSrc) && /slice\(0, 20\)/.test(bgSrc), 'background 缺历史记录');
+    assert(!/action\.onClicked/.test(bgSrc), 'background 残留 onClicked（default_popup 后不触发）');
+    const brSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'bridge.js'), 'utf8');
+    assert(/'\/focus'/.test(brSrc) && /onFocus/.test(brSrc), 'bridge 缺 /focus');
+    const mSrcD3 = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'main.js'), 'utf8');
+    assert(/onFocus: \(\) =>/.test(mSrcD3) && /win\.isMinimized\(\)\) win\.restore\(\)/.test(mSrcD3), 'main 缺 onFocus');
+  });
   ok('pageerror 为空', () => assert(errors.length === 0, errors.slice(0, 3).join(' | ')));
 
   await browser.close();

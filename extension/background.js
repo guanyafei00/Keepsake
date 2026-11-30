@@ -56,18 +56,50 @@ async function rediscoverPort() {
 }
 
 // ---------- 推送一条 URL ----------
+// 错误文案三态（D3）：未配对 / Keepsake 未运行或桥关闭（离线）/ 其他透传
+const ERR_COPY = {
+  UNPAIRED: '还没配对——点下方按钮去配对页，粘 Keepsake 设置页生成的配对码',
+  OFFLINE: 'Keepsake 没连上——确认主程序在运行、设置页「浏览器插件桥」开关已打开',
+};
+
+async function pushHistory(entry) {
+  try {
+    const { ksHistory } = await get(['ksHistory']);
+    const list = Array.isArray(ksHistory) ? ksHistory : [];
+    list.unshift(entry);
+    await set({ ksHistory: list.slice(0, 20) });
+  } catch (e) {}
+}
+
 async function sendAdd(url, title) {
   if (!url || !/^https?:\/\//i.test(url)) return { ok: false, error: '这不是能保存的链接' };
+  const { deviceKey } = await get(['deviceKey']);
+  if (!deviceKey) {
+    badge('✕', '#FF9500', 3500);   // 未配对用橙色：和离线区分开
+    await pushHistory({ t: Date.now(), url, title: title || null, ok: false, err: ERR_COPY.UNPAIRED, kind: 'unpaired' });
+    await set({ lastError: ERR_COPY.UNPAIRED });
+    return { ok: false, error: ERR_COPY.UNPAIRED, kind: 'unpaired' };
+  }
   try {
     const { code, json } = await apiFetch('/add', { method: 'POST', body: { url, title: title || null } });
-    if (code === 200 && json.ok) return { ok: true, id: json.id };
+    if (code === 200 && json.ok) {
+      await pushHistory({ t: Date.now(), url, title: title || null, ok: true });
+      await set({ lastError: null });
+      return { ok: true, id: json.id };
+    }
     // 明确的桥层错误（401/403/400）说明端口没漂，直接透传
-    return { ok: false, error: json.error || ('HTTP ' + code) };
+    const err = json.error || ('HTTP ' + code);
+    await pushHistory({ t: Date.now(), url, title: title || null, ok: false, err, kind: code === 401 ? 'unpaired' : 'bridge' });
+    await set({ lastError: err });
+    return { ok: false, error: err, kind: code === 401 ? 'unpaired' : 'bridge' };
   } catch (e) {
     // 网络层失败（桥没开 / 端口漂了 / Keepsake 没运行）→ 先试自愈
     const nb = await rediscoverPort().catch(() => null);
     if (nb) return sendAdd(url, title);   // 端口找回，重推一次
-    throw new Error('OFFLINE');
+    badge('✕', '#FF3B30', 3500);
+    await pushHistory({ t: Date.now(), url, title: title || null, ok: false, err: ERR_COPY.OFFLINE, kind: 'offline' });
+    await set({ lastError: ERR_COPY.OFFLINE });
+    return { ok: false, error: ERR_COPY.OFFLINE, kind: 'offline' };
   }
 }
 
@@ -86,32 +118,10 @@ chrome.contextMenus.onClicked.addListener(async (info, tab) => {
   else { url = info.pageUrl; title = (tab && tab.title) || null; }
   if (info.selectionText) { title = info.selectionText.slice(0, 80); url = url || info.pageUrl; }
 
-  try {
-    const r = await sendAdd(url, title);
-    if (r.ok) { badge('✓', '#34C759', 2200); await set({ lastError: null }); }
-    else { badge('✕', '#FF3B30', 3500); await set({ lastError: r.error }); }
-  } catch (e) {
-    if (e.message === 'OFFLINE') {
-      badge('✕', '#FF3B30', 3500);
-      await set({ lastError: 'Keepsake 没连上——确认主程序在运行、设置页已开启浏览器插件桥' });
-      if (tab && tab.id) chrome.tabs.sendMessage(tab.id, { type: 'ks-toast', text: 'Keepsake 没连上——确认主程序在运行并已开启插件桥' }).catch(() => {});
-    } else {
-      badge('✕', '#FF3B30', 3500);
-      await set({ lastError: String(e.message || e) });
-    }
-  }
+  const r = await sendAdd(url, title);
+  if (r.ok) { badge('✓', '#34C759', 2200); }
+  else if (r.kind === 'offline') { /* badge/历史已在 sendAdd 里处理 */ }
+  else if (r.kind !== 'unpaired') { badge('✕', '#FF3B30', 3500); }
 });
 
-// ---------- 工具栏点击：未配对/没连上 → 打开配对页；已配对 → 打开配对页看状态 ----------
-chrome.action.onClicked.addListener(async (tab) => {
-  const { deviceKey } = await get(['deviceKey']);
-  let online = false;
-  if (deviceKey) {
-    try { const { code, json } = await apiFetch('/status'); online = code === 200 && json.ok; } catch (e) {
-      const nb = await rediscoverPort().catch(() => null);
-      online = !!nb;
-    }
-  }
-  if (!online) await set({ lastError: deviceKey ? 'Keepsake 没连上——确认主程序在运行、桥已开启' : '还没配对——打开 Keepsake 设置页生成配对码' });
-  chrome.runtime.openOptionsPage();
-});
+// 工具栏点击交给 popup（manifest default_popup）；未配对/离线时 popup 内给引导文案

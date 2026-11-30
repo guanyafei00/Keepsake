@@ -139,6 +139,17 @@ async function handle(req, res) {
     }
   }
 
+  if (req.method === 'POST' && urlPath === '/focus') {
+    // 插件 popup「查看队列」：唤起主窗到前台（restore+show+focus），无窗口副作用、不写业务数据
+    try {
+      const out = _cfg.onFocus ? await _cfg.onFocus() : { ok: false, error: '未配置 onFocus' };
+      audit({ ep: '/focus', origin, status: out && out.ok ? 'ok' : 'error', ms: Date.now() - t0 });
+      return done(200, out);
+    } catch (e) {
+      return done(500, { ok: false, error: String(e && e.message || e).slice(0, 120) });
+    }
+  }
+
   if (req.method === 'GET' && urlPath === '/status') {
     try {
       const st = await _cfg.statusFn();

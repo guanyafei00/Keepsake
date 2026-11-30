@@ -11,7 +11,8 @@
     "128": "icons/icon128.png"
   },
   "action": {
-    "default_title": "Keepsake — 点这里完成配对/查看状态"
+    "default_title": "Keepsake",
+    "default_popup": "popup.html"
   },
   "background": {
     "service_worker": "background.js"

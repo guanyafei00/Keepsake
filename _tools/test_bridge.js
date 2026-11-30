@@ -27,8 +27,10 @@ const cfg = {
     added.push({ url, title });
     return { ok: true, taskId: 't-' + added.length };
   },
-  statusFn: async () => ({ active: 2, doneToday: 5 }),
+  statusFn: async () => ({ active: 2, doneToday: 5, port: 7357 }),
+  onFocus: async () => { focusCalls++; return { ok: true }; },
 };
+let focusCalls = 0;
 
 function req(method, p, { body, token, origin } = {}) {
   return new Promise((resolve, reject) => {
@@ -121,9 +123,16 @@ function req(method, p, { body, token, origin } = {}) {
     assert(r4.code === 400, '空 body 未拒');
   });
 
-  await ok('/status 只读统计', async () => {
+  await ok('/status 只读统计（含 port）', async () => {
     const r = await req('GET', '/status', { origin: ORIGIN, token: deviceKey });
-    assert(r.code === 200 && r.json.ok && r.json.active === 2 && r.json.doneToday === 5, JSON.stringify(r));
+    assert(r.code === 200 && r.json.ok && r.json.active === 2 && r.json.doneToday === 5 && r.json.port === 7357, JSON.stringify(r.json));
+  });
+  await ok('/focus 唤起回调（同闸：错 origin 拒 / 正确 origin 调 onFocus）', async () => {
+    const bad = await req('POST', '/focus', { body: {}, origin: 'chrome-extension://other', token: deviceKey });
+    assert(bad.code === 403, 'focus 未拦未登记 origin');
+    const r = await req('POST', '/focus', { body: {}, origin: ORIGIN, token: deviceKey });
+    assert(r.code === 200 && r.json.ok === true, JSON.stringify(r));
+    assert(focusCalls === 1, 'onFocus 未被调');
   });
 
   await ok('审计落盘：bridge-calls.jsonl 有记录（端点/origin/状态）', async () => {

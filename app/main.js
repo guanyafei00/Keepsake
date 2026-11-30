@@ -1522,6 +1522,11 @@ app.whenReady().then(() => {
       }
       return { active, doneToday, port: bridge.state().port };   // port 供扩展 baseUrl 自愈（端口冲突 +1 后配对页/插件感知实际端口）
     },
+    // 插件 popup「查看队列」：主窗唤到前台（与托盘「显示 Keepsake」/second-instance 同款处理）
+    onFocus: () => {
+      if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); return { ok: true }; }
+      return { ok: false, error: '主窗口不可用' };
+    },
   });
   ipcMain.handle('bridge:state', () => bridge.state());
   ipcMain.handle('bridge:pairToken', () => bridge.newPairToken());
