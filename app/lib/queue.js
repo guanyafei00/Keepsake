@@ -429,6 +429,7 @@ class DownloadQueue {
       if (it._done) return;         // 幂等守卫（#20）：spawn 的 error+close 双触发只算一次
       it._done = true;
       it.status = status;
+      if (status === 'done') it._doneAt = Date.now();   // 完成时间戳：bridge /status「今日完成」统计用
       if (status === 'done') it._watchdogRetries = 0;   // 成功即清零看门狗重试计数（避免历史失败拖累后续重试额度）
       Object.assign(it, extra);
       if (status === 'done') {

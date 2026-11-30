@@ -69,6 +69,7 @@ const enginesBoot = require('./lib/engines_boot');
 const updateSign = require('./lib/update_sign');
 const log = require('./lib/log');
 const source = require('./lib/source');
+const bridge = require('./lib/bridge');   // 功能① D1：浏览器插件回环 HTTP 桥（默认关）
 const srtLib = require('./lib/srt');
 const backup = require('./lib/backup');
 const textindex = require('./lib/textindex');
@@ -1493,6 +1494,51 @@ app.whenReady().then(() => {
     const conf = JSON.stringify({ mcpServers: { keepsake: { command: exePath, args: [], env: { KEEPSAKE_MCP: '1' } } } }, null, 2);
     return { conf, exePath, mcpOn: !!settings.get().mcpOn };
   });
+
+  // ===== 功能① D1 浏览器插件桥（2026-11-30）：回环 HTTP + 配对 token，默认关，治理口径同 MCP =====
+  bridge.configure({
+    getSettings: () => settings.get(),
+    setSettings: (p) => settings.set(p),
+    userData,
+    log: (tag, msg) => log.info(tag, msg),
+    // 扩展推 URL：复用 queue:add 同款识别管线（invalid/feed 提前拦下），页面标题优先，via 标插件
+    onAdd: async ({ url, title }) => {
+      const meta = await identify.identify(url);
+      if (meta.engine === 'invalid') return { ok: false, error: meta.reason || '无法识别这个链接' };
+      if (meta.engine === 'feed') return { ok: false, error: '这是 RSS 订阅源：请在 Keepsake 订阅页添加' };
+      if (title) meta.title = title;
+      const autoSubOn = !!settings.get().autoSubtitle;
+      const item = queue.add(url, Object.assign({}, meta, { _subs: autoSubOn, _via: 'extension' }));
+      if (!item) return { ok: false, error: '入队失败（队列不可用）' };
+      if (item.duplicate) return { ok: true, duplicate: true, taskId: item.id, message: '已在队列或库里，未重复添加' };
+      return { ok: true, taskId: item.id };
+    },
+    statusFn: async () => {
+      let active = 0, doneToday = 0;
+      const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+      for (const it of queue.items.values()) {
+        if (it.status === 'queued' || it.status === 'downloading' || it.status === 'held') active++;
+        if (it.status === 'done' && it._doneAt && it._doneAt >= d0.getTime()) doneToday++;
+      }
+      return { active, doneToday };
+    },
+  });
+  ipcMain.handle('bridge:state', () => bridge.state());
+  ipcMain.handle('bridge:pairToken', () => bridge.newPairToken());
+  ipcMain.handle('bridge:revoke', () => { bridge.revoke(); return { ok: true }; });
+  ipcMain.handle('bridge:setOn', async (e, { on }) => {
+    settings.set({ bridgeOn: !!on });
+    if (on) {
+      const r = await bridge.start();
+      return { ok: r.ok, port: r.port || null, reason: r.reason || null };
+    }
+    await bridge.stop();
+    return { ok: true, stopped: true };
+  });
+  // 启动自启：settings.bridgeOn 开着就直接拉起（队列在下方已就绪——本注册点在 queue 构造之后）
+  if (settings.get().bridgeOn) {
+    bridge.start().then(r => { if (!r.ok) log.warn('bridge', '自启失败: ' + (r.reason || '')); });
+  }
 
   // ===== MCP trigger_check 消费（2026-11-29 功能②）：MCP 进程写 mcp-trigger.json 请求，主进程轮询取走执行 =====
   setInterval(() => {

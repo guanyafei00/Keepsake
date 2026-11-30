@@ -1283,6 +1283,29 @@
       <div class="note" style="margin:6px 0 0">Cursor 用户在 MCP 设置里加同一条 stdio 命令即可。「AI 最近做了什么」看本机 <code style="font-family:Consolas,monospace">mcp-calls.jsonl</code>。触发检查需主程序正在运行（30 秒内被取走执行）。</div>
     </div>
 
+    <div class="card" style="border-left:3px solid var(--acc,#0369A1)">
+      <h3>🔗 浏览器插件 <span class="rec">实验功能</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:#fff;margin-left:6px">本地插件</span></h3>
+      <div class="desc">在 Chrome / Edge 里刷到内容，右键「保存到 Keepsake」一键推进队列，不用切窗口复制粘贴。只监听本机回环地址，需配对码配对一次；每次调用都记入本机审计日志；<b>插件拿不到 Cookie 等凭据</b>，只是推链接。</div>
+      <div class="row">
+        <label>启用浏览器插件桥</label>
+        <input type="checkbox" id="bridgeOnChk" onchange="saveBridgeOn(this.checked)" style="transform:scale(1.2)">
+        <span style="font-size:12px;color:var(--txt2)" id="bridgeStateTxt">默认关闭——插件推链接会被拒收</span>
+      </div>
+      <div class="row" style="margin-bottom:0">
+        <label>配对</label>
+        <div style="flex:1">
+          <div style="font-size:12px;color:var(--txt2);margin-bottom:6px">开启后点「生成配对码」，在浏览器插件的配对框里粘贴（10 分钟有效，只能用一次）：</div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <button class="btn-mini" onclick="newBridgePairToken()">🔑 生成配对码</button>
+            <code id="bridgeTokenBox" style="display:none;font-family:Consolas,monospace;font-size:13px;background:var(--panel2);border:1px solid var(--line);border-radius:var(--r-sm);padding:5px 10px;user-select:all"></code>
+          </div>
+          <div id="bridgeMeta" style="font-size:12px;color:var(--txt2);margin-top:8px"></div>
+          <button class="btn-mini" onclick="bridgeRevokeNow()" style="margin-top:8px">🚫 撤销已配对的浏览器</button>
+        </div>
+      </div>
+      <div class="note" style="margin:6px 0 0">插件包（zip，开发者模式加载）在发布页附件。「插件做了什么」看本机 <code style="font-family:Consolas,monospace">bridge-calls.jsonl</code>。</div>
+    </div>
+
     <div class="card">
       <h3>⬆️ 软件更新 <span class="cnt" id="appVer" style="font-size:12px"></span></h3>
       <div class="desc">手动点「检查更新」；新版发布后每天启动时也会自动提醒（任务队列空闲时才装，不会打断下载）。更新源是一个 JSON 地址，格式：<code>{"version":"0.2.0","url":"新版安装包下载地址"}</code></div>
@@ -2485,6 +2508,39 @@ async function initMcpCard() {
   if (box) box.value = r.conf;
 }
 initMcpCard();
+
+// ===== 浏览器插件桥设置（功能① D1）：开关 + 一次性配对码 + 撤销 =====
+async function saveBridgeOn(on) {
+  const r = await window.keepsake.bridgeSetOn(on);
+  if (on && !r.ok) { toast('桥接启动失败：' + (r.reason || '未知原因')); refreshBridgeCard(); return; }
+  toast(on ? '浏览器插件桥已开启（127.0.0.1:' + r.port + '）——生成配对码给插件 ✓' : '浏览器插件桥已关闭——插件推链接会被拒收');
+  refreshBridgeCard();
+}
+async function newBridgePairToken() {
+  const r = await window.keepsake.bridgePairToken();
+  const box = $('bridgeTokenBox');
+  if (box) { box.textContent = r.token; box.style.display = ''; }
+  toast('配对码已生成，10 分钟内有效——粘进浏览器插件配对框');
+  refreshBridgeCard();
+}
+async function bridgeRevokeNow() {
+  if (!confirm('撤销已配对的浏览器？\n所有已配对插件的凭据立即失效，需要重新配对。')) return;
+  await window.keepsake.bridgeRevoke();
+  toast('已撤销——已配对浏览器全部失效');
+  refreshBridgeCard();
+}
+async function refreshBridgeCard() {
+  const s = await window.keepsake.bridgeState();
+  const chk = $('bridgeOnChk');
+  if (chk) chk.checked = !!s.on;
+  const txt = $('bridgeStateTxt');
+  if (txt) txt.textContent = s.on
+    ? (s.running ? '运行中 · 127.0.0.1:' + s.port : '已开启但未监听（重启应用或重新开关）')
+    : '默认关闭——插件推链接会被拒收';
+  const meta = $('bridgeMeta');
+  if (meta) meta.textContent = (s.paired ? '已配对 ✓ ' + (s.origins.length ? '来源：' + s.origins.join('、') : '') : '尚未配对') + (s.hasPairToken ? ' · 配对码待使用' : '');
+}
+refreshBridgeCard();
 
 async function saveCookieBrowser() {
   const r = await window.keepsake.settingsSetCookieBrowser($('cookieBrowserSel').value);
@@ -3897,6 +3953,9 @@ const ADV_GROUPS = [   // 高级页
     ['set-asr', '📝', '本地转写', 'Whisper'],
     ['set-ai', '✨', 'AI 文稿助理', 'BYOK'],
     ['set-mcp', '🤖', 'AI 助手接入 (MCP)', 'Claude/Cursor'],
+  ]},
+  { name: '本地连接', hint: '浏览器与本地设备的联动入口', items: [
+    ['set-bridge', '🔗', '浏览器插件', '配对 / 一键保存'],
   ]},
   { name: '维护', hint: '备份与迁移', items: [
     ['set-data', '💾', '数据安全', '备份迁移'],

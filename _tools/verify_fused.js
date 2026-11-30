@@ -492,7 +492,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const inSettings = ['set-engines', 'set-proxy', 'set-cookies', 'set-asr', 'set-ai', 'set-data', 'set-native', 'set-weread'].filter(id => { const c = document.getElementById(id); return c && c.closest('#page-settings'); }).length;
     return { grpHeads, single, grp, inSettings };
   });
-  ok('高级页=8 卡 4 组（引擎与网络/账号与登录/本地 AI/维护），且这些卡已从设置页迁出', () => assert(setAdv.grpHeads.join(',') === '引擎与网络,账号与登录,本地 AI,维护' && setAdv.single === 1 && setAdv.grp === 2 && setAdv.inSettings === 0, JSON.stringify(setAdv)));
+  ok('高级页=9 卡 5 组（引擎与网络/账号与登录/本地 AI/本地连接(D1 插件桥)/维护），且这些卡已从设置页迁出', () => assert(setAdv.grpHeads.join(',') === '引擎与网络,账号与登录,本地 AI,本地连接,维护' && setAdv.single === 1 && setAdv.grp === 2 && setAdv.inSettings === 0, JSON.stringify(setAdv)));
   const obGoAdv = await page.evaluate(() => { switchPage('tasks'); obGo('set-cookies'); const on = (document.querySelector('.page.on') || {}).id; const vis = document.getElementById('set-cookies').style.display !== 'none'; switchPage('tasks'); return { on, vis }; });
   ok('obGo(set-cookies)：先反查所在页再切页，直达高级页 Cookie 卡（落在隐藏页=真 bug）', () => assert(obGoAdv.on === 'page-adv' && obGoAdv.vis, JSON.stringify(obGoAdv)));
   ok('源码保留 makeCbz / aiPanel / 仅文件名 / 删帖挂点', () => {
@@ -676,6 +676,18 @@ document.addEventListener('DOMContentLoaded', () => {
     assert(/TRUST_BAR_JS/.test(ebSrcB), 'embed_browser 缺信任工具条');
     assert(/keepsake-trust/.test(ebSrcB) && /douyin\.com/.test(ebSrcB) && /取消/.test(ebSrcB) && /完成/.test(ebSrcB), '信任条文案不全');
     assert(/executeJavaScript\(TRUST_BAR_JS\)/.test(ebSrcB), '信任条未注入');
+  });
+  ok('D1 浏览器插件桥：bridge.js 四闸齐 + main 接线 + preload 暴露 + 设置卡配对码入口', () => {
+    const brSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'bridge.js'), 'utf8');
+    assert(/127\.0\.0\.1/.test(brSrc) && /bridge-calls\.jsonl/.test(brSrc), '回环绑定/审计缺');
+    assert(/timingSafeEqual/.test(brSrc), 'deviceKey 校验非常量时间');
+    assert(/OPTIONS/.test(brSrc) && /Access-Control-Allow-Headers/.test(brSrc), 'CORS 预检缺');
+    assert(/EADDRINUSE/.test(brSrc), '端口冲突递增缺');
+    const mSrcB = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'main.js'), 'utf8');
+    assert(/bridge\.configure\(/.test(mSrcB) && /bridge:pairToken/.test(mSrcB) && /bridge:setOn/.test(mSrcB), 'main 接线缺');
+    const preSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'preload.js'), 'utf8');
+    assert(/bridgeState/.test(preSrc) && /bridgeSetOn/.test(preSrc), 'preload 缺 bridge API');
+    assert(/bridgeOnChk/.test(idxSrcB) && /生成配对码/.test(idxSrcB) && /set-bridge/.test(idxSrcB), '设置卡/分组缺');
   });
   ok('pageerror 为空', () => assert(errors.length === 0, errors.slice(0, 3).join(' | ')));
 
