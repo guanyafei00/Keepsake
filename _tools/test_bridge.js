@@ -23,9 +23,10 @@ const cfg = {
   setSettings: (p) => Object.assign(store, p),
   userData,
   onAdd: async ({ url, title }) => {
-    if (/dup\.example/.test(url)) return { ok: true, duplicate: true, taskId: 't-dup', message: '已在队列或库里，未重复添加' };
+    if (/dup\.example/.test(url)) return { ok: true, duplicate: true, taskId: 't-dup', message: '这条已在队列里了，未重复添加' };
+    if (/sub\.example/.test(url)) return { ok: false, error: '「某 UP」已在你的订阅里，新内容更新时会自动下载，不用手动收藏', kind: 'sub' };   // D4 订阅主页去重形态
     added.push({ url, title });
-    return { ok: true, taskId: 't-' + added.length };
+    return { ok: true, taskId: 't-' + added.length, engine: /gallery\.example/.test(url) ? 'gallery' : 'video' };   // D4：engine 回传供插件历史标注
   },
   statusFn: async () => ({ active: 2, doneToday: 5, port: 7357 }),
   onFocus: async () => { focusCalls++; return { ok: true }; },
@@ -113,10 +114,12 @@ function req(method, p, { body, token, origin } = {}) {
     const r0 = await req('POST', '/add', { body: { url: 'https://b.example/v' }, origin: 'moz-extension://zzz', token: deviceKey });
     assert(r0.code === 403, 'moz 未登记未拒');
     const r1 = await req('POST', '/add', { body: { url: 'https://a.example/v', title: '页面标题' }, origin: ORIGIN, token: deviceKey });
-    assert(r1.code === 200 && r1.json.ok && r1.json.taskId === 't-1', JSON.stringify(r1));
+    assert(r1.code === 200 && r1.json.ok && r1.json.taskId === 't-1' && r1.json.engine === 'video', JSON.stringify(r1));
     assert(added.length === 1 && added[0].title === '页面标题', 'onAdd 参数不对');
     const r2 = await req('POST', '/add', { body: { url: 'https://dup.example/v' }, origin: ORIGIN, token: deviceKey });
     assert(r2.code === 200 && r2.json.duplicate === true, '重复未标记');
+    const r2b = await req('POST', '/add', { body: { url: 'https://sub.example/user' }, origin: ORIGIN, token: deviceKey });
+    assert(r2b.code === 200 && r2b.json.ok === false && r2b.json.kind === 'sub', JSON.stringify(r2b));   // D4：订阅去重错误透传（语义失败非网关失败）
     const r3 = await req('POST', '/add', { body: { url: 'not-a-url' }, origin: ORIGIN, token: deviceKey });
     assert(r3.code === 400, '非法 URL 未拒');
     const r4 = await req('POST', '/add', { body: {}, origin: ORIGIN, token: deviceKey });

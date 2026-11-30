@@ -69,6 +69,7 @@ const enginesBoot = require('./lib/engines_boot');
 const updateSign = require('./lib/update_sign');
 const log = require('./lib/log');
 const source = require('./lib/source');
+const urlnorm = require('./lib/urlnorm');   // 功能① D4：订阅主页去重的 URL 归一化
 const bridge = require('./lib/bridge');   // 功能① D1：浏览器插件回环 HTTP 桥（默认关）
 const srtLib = require('./lib/srt');
 const backup = require('./lib/backup');
@@ -1506,12 +1507,16 @@ app.whenReady().then(() => {
       const meta = await identify.identify(url);
       if (meta.engine === 'invalid') return { ok: false, error: meta.reason || '无法识别这个链接' };
       if (meta.engine === 'feed') return { ok: false, error: '这是 RSS 订阅源：请在 Keepsake 订阅页添加' };
+      // D4 订阅主页去重：右键收藏到 UP 主/作者主页时指路订阅，不收进队列（新内容本来就会自动下载）
+      const sameSub = subs.list().find(s => urlnorm.samePage(url, s.url));
+      if (sameSub) return { ok: false, error: '「' + (sameSub.name || '这个源') + '」已在你的订阅里，新内容更新时会自动下载，不用手动收藏', kind: 'sub' };
       if (title) meta.title = title;
       const autoSubOn = !!settings.get().autoSubtitle;
       const item = queue.add(url, Object.assign({}, meta, { _subs: autoSubOn, _via: 'extension' }));
       if (!item) return { ok: false, error: '入队失败（队列不可用）' };
-      if (item.duplicate) return { ok: true, duplicate: true, taskId: item.id, message: '已在队列或库里，未重复添加' };
-      return { ok: true, taskId: item.id };
+      // queue.add 的查重只覆盖「队列中的活跃任务」——文案如实，不夸大说「库里」
+      if (item.duplicate) return { ok: true, duplicate: true, taskId: item.id, message: '这条已在队列里了，未重复添加' };
+      return { ok: true, taskId: item.id, engine: meta.engine };   // engine 回传：插件历史按类型标注（视频/图集/文章…）
     },
     statusFn: async () => {
       let active = 0, doneToday = 0;

@@ -723,6 +723,19 @@ document.addEventListener('DOMContentLoaded', () => {
     const mSrcD3 = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'main.js'), 'utf8');
     assert(/onFocus: \(\) =>/.test(mSrcD3) && /win\.isMinimized\(\)\) win\.restore\(\)/.test(mSrcD3), 'main 缺 onFocus');
   });
+  ok('D4 边界打磨：订阅主页去重（urlnorm.samePage）+ engine 回传 + 文案如实 + 插件历史类型标注', () => {
+    const unSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'urlnorm.js'), 'utf8');
+    assert(/function normalize/.test(unSrc) && /function samePage/.test(unSrc), 'urlnorm 缺');
+    const mSrcD4 = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'main.js'), 'utf8');
+    assert(/urlnorm\.samePage\(url, s\.url\)/.test(mSrcD4), 'onAdd 缺订阅主页去重');
+    assert(/已在你的订阅里/.test(mSrcD4), '订阅去重指路文案缺');
+    assert(/已在队列里了，未重复添加/.test(mSrcD4) && !/已在队列或库里/.test(mSrcD4), '查重文案未如实修正');
+    assert(/engine: meta\.engine/.test(mSrcD4), 'onAdd 响应缺 engine');
+    const bgSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'extension', 'background.js'), 'utf8');
+    assert(/eng: json\.engine/.test(bgSrc), 'background 历史缺 engine');
+    const popSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'extension', 'popup.js'), 'utf8');
+    assert(/ENG_LABEL/.test(popSrc) && /视频/.test(popSrc) && /图集/.test(popSrc) && /文章/.test(popSrc), 'popup 缺类型标签');
+  });
   ok('pageerror 为空', () => assert(errors.length === 0, errors.slice(0, 3).join(' | ')));
 
   await browser.close();

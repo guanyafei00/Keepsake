@@ -14,6 +14,8 @@ const fmtTime = (t) => {
   return d.toDateString() === now.toDateString() ? hm : (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hm;
 };
 const shortUrl = (u) => { try { const x = new URL(u); return x.hostname.replace(/^www\./, '') + (x.pathname.length > 1 ? x.pathname.slice(0, 22) : ''); } catch (e) { return u.slice(0, 30); } };
+// 内容类型中文标签（identify 引擎分类回传，D4）
+const ENG_LABEL = { video: '视频', gallery: '图集', article: '文章', direct: '直链', hls: '直播流', generic: '文件' };
 
 async function api(path, opts = {}) {
   const { baseUrl, deviceKey } = await get(['baseUrl', 'deviceKey']);
@@ -39,7 +41,7 @@ async function render() {
       const ico = h.ok ? '<span style="color:var(--ok)">✓</span>' : '<span style="color:var(--err)">✕</span>';
       const main = h.ok ? shortUrl(h.url || '') : (h.err || '失败');
       const cls = h.ok ? 't' : 'e';
-      return `<div class="hitem"><span class="hico">${ico}</span><div class="htxt"><div class="${cls}" title="${h.ok ? '' : String(h.err || '').replace(/"/g, '&quot;')}">${main}</div><div class="time">${fmtTime(h.t)}${h.ok ? ' · ' + shortUrl(h.url || '') : ''}</div></div></div>`;
+      return `<div class="hitem"><span class="hico">${ico}</span><div class="htxt"><div class="${cls}" title="${h.ok ? '' : String(h.err || '').replace(/"/g, '&quot;')}">${main}</div><div class="time">${fmtTime(h.t)}${h.ok ? ' · ' + (ENG_LABEL[h.eng] || '内容') + (h.dup ? ' · 重复未入队' : '') + ' · ' + shortUrl(h.url || '') : ''}</div></div></div>`;
     }).join('');
   }
 

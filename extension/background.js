@@ -83,7 +83,7 @@ async function sendAdd(url, title) {
   try {
     const { code, json } = await apiFetch('/add', { method: 'POST', body: { url, title: title || null } });
     if (code === 200 && json.ok) {
-      await pushHistory({ t: Date.now(), url, title: title || null, ok: true });
+      await pushHistory({ t: Date.now(), url, title: title || null, ok: true, eng: json.engine || null, dup: !!json.duplicate });
       await set({ lastError: null });
       return { ok: true, id: json.id };
     }
