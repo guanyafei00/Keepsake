@@ -1,0 +1,72 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>Keepsake 插件 · 配对</title>
+<style>
+  :root { --bg:#f5f5f7; --card:#fff; --txt:#1d1d1f; --txt2:#6e6e73; --line:#d2d2d7; --acc:#0369A1; --ok:#34C759; --err:#FF3B30; --yellow:#B45309; }
+  * { box-sizing:border-box; margin:0; }
+  body { font:14px/1.6 -apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif; background:var(--bg); color:var(--txt); padding:28px 20px; display:flex; justify-content:center; }
+  .wrap { width:520px; }
+  .head { display:flex; align-items:center; gap:10px; margin-bottom:4px; }
+  .head img { width:28px; height:28px; border-radius:7px; }
+  h1 { font-size:17px; font-weight:700; }
+  .sub { color:var(--txt2); font-size:12.5px; margin-bottom:18px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:18px; margin-bottom:14px; }
+  .card h2 { font-size:13.5px; margin-bottom:10px; }
+  .step { display:flex; gap:10px; margin:8px 0; color:var(--txt2); font-size:13px; }
+  .step b { flex:none; width:20px; height:20px; border-radius:50%; background:var(--acc); color:#fff; font-size:12px; display:grid; place-items:center; }
+  label { display:block; font-size:12.5px; font-weight:600; margin:12px 0 5px; }
+  input { width:100%; padding:9px 12px; border:1px solid var(--line); border-radius:9px; font:13px/1.4 ui-monospace,Consolas,monospace; outline:none; }
+  input:focus { border-color:var(--acc); }
+  button { border:none; background:var(--acc); color:#fff; font-weight:700; font-size:13.5px; padding:9px 18px; border-radius:9px; cursor:pointer; margin-top:14px; }
+  button.ghost { background:none; color:var(--txt2); font-weight:600; border:1px solid var(--line); }
+  button:disabled { opacity:.5; cursor:default; }
+  .msg { margin-top:12px; font-size:13px; padding:10px 12px; border-radius:9px; display:none; }
+  .msg.ok { display:block; background:#EDFBF0; color:#1B7A33; }
+  .msg.err { display:block; background:#FFF0F0; color:#B3261E; }
+  .state { display:flex; gap:8px; align-items:center; font-size:13px; }
+  .dot { width:9px; height:9px; border-radius:50%; background:var(--line); flex:none; }
+  .dot.on { background:var(--ok); } .dot.off { background:#C7C7CC; }
+  .kv { display:flex; justify-content:space-between; font-size:13px; padding:7px 0; border-bottom:1px solid #eee; }
+  .kv:last-child { border:none; }
+  .kv span:first-child { color:var(--txt2); }
+  code { font:12px ui-monospace,Consolas,monospace; background:#f0f0f2; padding:1px 6px; border-radius:5px; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="head"><img src="icons/icon32.png" alt=""><h1>Keepsake 收藏按钮</h1></div>
+  <div class="sub">右键「保存到 Keepsake」把链接推进归档队列。只推链接，不读页面内容，不碰 Cookie。</div>
+
+  <div class="card">
+    <h2>当前状态</h2>
+    <div class="state"><span class="dot" id="dot"></span><span id="stateTxt">检查中…</span></div>
+    <div id="statBox" style="display:none;margin-top:10px">
+      <div class="kv"><span>队列进行中</span><b id="stActive">—</b></div>
+      <div class="kv"><span>今日已完成</span><b id="stDone">—</b></div>
+    </div>
+    <button class="ghost" id="btnCheck" style="margin-top:12px">↻ 检查连接</button>
+  </div>
+
+  <div class="card" id="pairCard">
+    <h2>与 Keepsake 配对</h2>
+    <div class="step"><b>1</b><span>打开 Keepsake → 设置 → 高级 → 「🔗 浏览器插件」，<b style="display:inline">开启开关</b>，点「🔑 生成配对码」</span></div>
+    <div class="step"><b>2</b><span>把生成的配对码粘到下面（10 分钟有效，只能用一次）</span></div>
+    <label for="port">端口（Keepsake 设置卡上有显示，一般不用改）</label>
+    <input id="port" type="number" min="7357" max="7377" value="7357">
+    <label for="token">配对码</label>
+    <input id="token" placeholder="如 a1b2c3d4e5f6a7b8" autocomplete="off">
+    <button id="btnPair">配对</button>
+    <button class="ghost" id="btnReset" style="display:none">解除配对（清掉本机凭据）</button>
+    <div class="msg" id="msg"></div>
+  </div>
+
+  <div class="card" style="color:var(--txt2);font-size:12.5px">
+    配对后这台浏览器拿到一个专用凭据（只存在本机），每次右键保存都会在 Keepsake 的
+    <code>bridge-calls.jsonl</code> 审计日志留痕。在 Keepsake 设置页点「撤销」可让这里立即失效。
+  </div>
+</div>
+<script src="options.js"></script>
+</body>
+</html>

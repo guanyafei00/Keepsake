@@ -689,6 +689,24 @@ document.addEventListener('DOMContentLoaded', () => {
     assert(/bridgeState/.test(preSrc) && /bridgeSetOn/.test(preSrc), 'preload 缺 bridge API');
     assert(/bridgeOnChk/.test(idxSrcB) && /生成配对码/.test(idxSrcB) && /set-bridge/.test(idxSrcB), '设置卡/分组缺');
   });
+  ok('D2 扩展骨架：manifest 固定 key + 右键菜单 + background 推送/端口自愈 + 配对页 /pair 流程', () => {
+    const extDir = require('path').join(__dirname, '..', 'extension');
+    const rd = require('fs').readdirSync;
+    assert(rd(extDir).includes('manifest.json') && rd(extDir).includes('background.js') && rd(extDir).includes('options.html'), '扩展文件不全');
+    const mf = JSON.parse(require('fs').readFileSync(require('path').join(extDir, 'manifest.json'), 'utf8'));
+    assert(mf.manifest_version === 3 && mf.key && mf.key.length > 200, 'manifest 非 MV3 或缺固定 key');
+    assert(/contextMenus/.test(mf.permissions.join(',')) && /storage/.test(mf.permissions.join(',')), 'manifest 权限缺');
+    assert(mf.host_permissions.some(h => /^http:\/\/127\.0\.0\.1\/\*/.test(h)), 'host_permissions 缺回环');
+    const bgSrc = require('fs').readFileSync(require('path').join(extDir, 'background.js'), 'utf8');
+    assert(/contextMenus\.create/.test(bgSrc) && /保存到 Keepsake/.test(bgSrc), '右键菜单缺');
+    assert(/apiFetch\('\/add'/.test(bgSrc) || /\/add/.test(bgSrc), 'background 缺 /add 推送');
+    assert(/rediscoverPort/.test(bgSrc), 'background 缺端口自愈');
+    const opSrc = require('fs').readFileSync(require('path').join(extDir, 'options.js'), 'utf8');
+    assert(/\/pair/.test(opSrc) && /deviceKey/.test(opSrc), '配对页缺 /pair 流程');
+    const mSrcD2 = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'main.js'), 'utf8');
+    assert(/port: bridge\.state\(\)\.port/.test(mSrcD2), 'statusFn 缺 port（扩展 baseUrl 自愈依赖）');
+    assert(/127\.0\.0\.1:' \+ s\.port/.test(idxSrcB), '设置卡缺端口显示');
+  });
   ok('pageerror 为空', () => assert(errors.length === 0, errors.slice(0, 3).join(' | ')));
 
   await browser.close();

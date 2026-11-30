@@ -1520,7 +1520,7 @@ app.whenReady().then(() => {
         if (it.status === 'queued' || it.status === 'downloading' || it.status === 'held') active++;
         if (it.status === 'done' && it._doneAt && it._doneAt >= d0.getTime()) doneToday++;
       }
-      return { active, doneToday };
+      return { active, doneToday, port: bridge.state().port };   // port 供扩展 baseUrl 自愈（端口冲突 +1 后配对页/插件感知实际端口）
     },
   });
   ipcMain.handle('bridge:state', () => bridge.state());

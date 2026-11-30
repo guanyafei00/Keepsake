@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "Keepsake 收藏按钮",
+  "version": "0.1.0",
+  "description": "刷到视频/图文，右键一键保存到 Keepsake 归档队列。只推链接，不读页面内容，不碰 Cookie。",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA3vEpaIJmXiPv8UML/q1TF1vbz7De6kNLzUKoSsmkRhRTNmZ3BlTSzrSg/jWdIhNDdGXgn57e0oLF2N6kXGQe8eY/sK+LzxQeCBsk5mOSjX2kbiDFdnYfPBHj2Nfo+HsyJ7DgOCwtFUcb6Kal22/3DIaw50PO3f4yIoSbjIaz1ll9V5XidsSVvexEeNV7ZTO4C1Fu3KhlHT4uFsrLlrBzsxpm51Q9f16LiggwLl90+h84k8zAO8zn0AL86lG125F6aBCrAhFzyOVvidJiwM58o9qWg7ILML1GIj0OzA5lbmbZBlyfXXvbi7sKSZVy7cz00S4Kai9tR/Do0eDAH4VkCQIDAQAB",
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "action": {
+    "default_title": "Keepsake — 点这里完成配对/查看状态"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
+  },
+  "permissions": ["contextMenus", "storage"],
+  "host_permissions": ["http://127.0.0.1/*"]
+}

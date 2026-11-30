@@ -2538,7 +2538,7 @@ async function refreshBridgeCard() {
     ? (s.running ? '运行中 · 127.0.0.1:' + s.port : '已开启但未监听（重启应用或重新开关）')
     : '默认关闭——插件推链接会被拒收';
   const meta = $('bridgeMeta');
-  if (meta) meta.textContent = (s.paired ? '已配对 ✓ ' + (s.origins.length ? '来源：' + s.origins.join('、') : '') : '尚未配对') + (s.hasPairToken ? ' · 配对码待使用' : '');
+  if (meta) meta.textContent = '监听 127.0.0.1:' + s.port + '（配对页端口填这个）· ' + (s.paired ? '已配对 ✓ ' + (s.origins.length ? '来源：' + s.origins.join('、') : '') : '尚未配对') + (s.hasPairToken ? ' · 配对码待使用' : '');
 }
 refreshBridgeCard();
 
