@@ -361,6 +361,17 @@
   .try-d { font-size:12px; color:var(--txt2); margin:4px 0 10px; line-height:1.5; }
   .try-btn { font-size:12px; font-weight:700; color:var(--acc); }
   .try-card:hover .try-btn { text-decoration:underline; }
+  /* --- C2 上手清单（侧栏底部，逐项打勾，整卡可关闭不纠缠）--- */
+  .obc { margin:10px 4px 0; padding:12px 13px; background:var(--panel); border:1px solid var(--line); border-radius:var(--r-md); }
+  .obc-t { display:flex; align-items:center; font-size:12px; font-weight:700; color:var(--txt2); margin-bottom:8px; }
+  .obc-i { display:flex; align-items:center; gap:7px; padding:4px 0; font-size:12.5px; color:var(--txt); }
+  .obc-i .mk { flex:none; width:16px; height:16px; display:inline-grid; place-items:center; font-size:11px; border-radius:50%; border:1.5px solid var(--line); color:var(--txt3); }
+  .obc-i.done .mk { background:var(--accbg, rgba(3,105,161,.12)); border-color:transparent; color:var(--acc); }
+  .obc-i.now .mk { border-color:var(--acc); color:var(--acc); animation:obcBreath 1.8s var(--ease-inout-cubic, ease-in-out) infinite; }
+  .obc-i.done .lb { color:var(--txt3); text-decoration:line-through; }
+  .obc-i .lb { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .obc-i .go { flex:none; font-size:11px; font-weight:700; color:var(--acc); cursor:pointer; }
+  @keyframes obcBreath { 0%,100% { opacity:1 } 50% { opacity:.45 } }
   /* B 级错误码状态行（2026-11-29）：凹面底 + 彩色小图标 + 一句人话 + 右侧下一步按钮 */
   .errrow { display:inline-flex; gap:5px; align-items:center; min-width:0; max-width:100%; background:var(--panel2); padding:3px 8px; border-radius:6px; font-size:12px; }
   .st.interrupted { background:var(--yellowbg); color:var(--yellow); }
@@ -926,6 +937,11 @@
   <div class="nav" onclick="openChannelsWin()" title="打开微信视频号受控浏览器：官方页面正常登录浏览，播放后点窗口内【📥 归档】一键保存">📹 视频号</div> -->
   <div class="nav" data-page="settings" onclick="switchPage('settings')" title="主题、保存位置、通知等常用偏好"><svg viewBox="0 0 256 256" fill="currentColor"><path d="M128,80a48,48,0,1,0,48,48A48.05,48.05,0,0,0,128,80Zm0,80a32,32,0,1,1,32-32A32,32,0,0,1,128,160Zm88-29.84q.06-2.16,0-4.32l14.92-18.64a8,8,0,0,0,1.48-7.06,107.21,107.21,0,0,0-10.88-26.25,8,8,0,0,0-6-3.93l-23.72-2.64q-1.48-1.56-3-3L186,40.54a8,8,0,0,0-3.94-6,107.71,107.71,0,0,0-26.25-10.87,8,8,0,0,0-7.06,1.49L130.16,40Q128,40,125.84,40L107.2,25.11a8,8,0,0,0-7.06-1.48A107.6,107.6,0,0,0,73.89,34.51a8,8,0,0,0-3.93,6L67.32,64.27q-1.56,1.49-3,3L40.54,70a8,8,0,0,0-6,3.94,107.71,107.71,0,0,0-10.87,26.25,8,8,0,0,0,1.49,7.06L40,125.84Q40,128,40,130.16L25.11,148.8a8,8,0,0,0-1.48,7.06,107.21,107.21,0,0,0,10.88,26.25,8,8,0,0,0,6,3.93l23.72,2.64q1.49,1.56,3,3L70,215.46a8,8,0,0,0,3.94,6,107.71,107.71,0,0,0,26.25,10.87,8,8,0,0,0,7.06-1.49L125.84,216q2.16.06,4.32,0l18.64,14.92a8,8,0,0,0,7.06,1.48,107.21,107.21,0,0,0,26.25-10.88,8,8,0,0,0,3.93-6l2.64-23.72q1.56-1.48,3-3L215.46,186a8,8,0,0,0,6-3.94,107.71,107.71,0,0,0,10.87-26.25,8,8,0,0,0-1.49-7.06Zm-16.1-6.5a73.93,73.93,0,0,1,0,8.68,8,8,0,0,0,1.74,5.48l14.19,17.73a91.57,91.57,0,0,1-6.23,15L187,173.11a8,8,0,0,0-5.1,2.64,74.11,74.11,0,0,1-6.14,6.14,8,8,0,0,0-2.64,5.1l-2.51,22.58a91.32,91.32,0,0,1-15,6.23l-17.74-14.19a8,8,0,0,0-5-1.75h-.48a73.93,73.93,0,0,1-8.68,0,8,8,0,0,0-5.48,1.74L100.45,215.8a91.57,91.57,0,0,1-15-6.23L82.89,187a8,8,0,0,0-2.64-5.1,74.11,74.11,0,0,1-6.14-6.14,8,8,0,0,0-5.1-2.64L46.43,170.6a91.32,91.32,0,0,1-6.23-15l14.19-17.74a8,8,0,0,0,1.74-5.48,73.93,73.93,0,0,1,0-8.68,8,8,0,0,0-1.74-5.48L40.2,100.45a91.57,91.57,0,0,1,6.23-15L69,82.89a8,8,0,0,0,5.1-2.64,74.11,74.11,0,0,1,6.14-6.14A8,8,0,0,0,82.89,69L85.4,46.43a91.32,91.32,0,0,1,15-6.23l17.74,14.19a8,8,0,0,0,5.48,1.74,73.93,73.93,0,0,1,8.68,0,8,8,0,0,0,5.48-1.74L155.55,40.2a91.57,91.57,0,0,1,15,6.23L173.11,69a8,8,0,0,0,2.64,5.1,74.11,74.11,0,0,1,6.14,6.14,8,8,0,0,0,5.1,2.64l22.58,2.51a91.32,91.32,0,0,1,6.23,15l-14.19,17.74A8,8,0,0,0,199.87,123.66Z"/></svg>设置</div>
   <div class="nav" data-page="adv" onclick="switchPage('adv')" title="引擎、代理、登录凭据、本地 AI、数据维护"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" style="fill:none"><line x1="4" y1="7.5" x2="20" y2="7.5"/><circle cx="9.5" cy="7.5" r="2.3"/><line x1="4" y1="16" x2="20" y2="16"/><circle cx="15" cy="16" r="2.3"/></svg>高级</div>
+  <!-- C2 上手清单（2026-12-01）：四步状态全走现有数据；整卡可关闭，关后不再出现 -->
+  <div class="obc" id="obCard" style="display:none">
+    <div class="obc-t">上手清单<span class="act" style="margin-left:auto;cursor:pointer;color:var(--txt3)" onclick="dismissOnboard()" title="关闭后不再出现">✕</span></div>
+    <div id="obcItems"></div>
+  </div>
   <div class="side-foot">
     <div class="frow"><svg viewBox="0 0 256 256" fill="currentColor"><path d="M224,144v64a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8V144a8,8,0,0,1,16,0v56H208V144a8,8,0,0,1,16,0Zm-101.66,5.66a8,8,0,0,0,11.32,0l40-40a8,8,0,0,0-11.32-11.32L136,124.69V32a8,8,0,0,0-16,0v92.69L93.66,98.34a8,8,0,0,0-11.32,11.32Z"/></svg><span id="loginBadge" class="act" onclick="openLogin()">登录 B 站</span></div>
     <div class="frow"><svg viewBox="0 0 256 256" fill="currentColor"><path d="M208,40H48A16,16,0,0,0,32,56v56c0,52.72,25.52,84.67,46.93,102.19,23.06,18.86,46,25.27,47,25.53a8,8,0,0,0,4.2,0c1-.26,23.91-6.67,47-25.53C198.48,196.67,224,164.72,224,112V56A16,16,0,0,0,208,40Zm0,72c0,37.07-13.66,67.16-40.6,89.42A129.3,129.3,0,0,1,128,223.62a128.25,128.25,0,0,1-38.92-21.81C61.82,179.51,48,149.3,48,112l0-56,160,0Z"/></svg>限流规则 <span class="act" onclick="refreshRules()" id="rulesVer">自动更新</span></div>
@@ -2676,6 +2692,59 @@ async function pixivAuthorize() {
 let subsItems = [];
 let _goneFilesMap = {};   // subId -> { goneId: [本地文件路径...] }
 let _goneFilesKey = {};   // subId -> 缓存键（gone 清单未变则跳过重扫，防 renderSubs 并发重复走查）
+// ===== C2 上手清单（侧栏底部四步；状态全走现有数据，不新增后端接口；关后不纠缠）=====
+const OBC_OFF_KEY = 'keepsake-obc-off';        // 关闭标记（与 onboarded 同走 localStorage）
+const OBC_ENGINE_KEY = 'ks-obc-engine-ok';     // 引擎就绪缓存：probe 要 spawn 三个 exe（~1s），就绪是稳定态只探一次
+const OBC_STEPS = [
+  { id: 'engine', lb: '下载引擎就绪' },
+  { id: 'login',  lb: '登录一个平台', go: 'openLogin()' },
+  { id: 'sub',    lb: '添加第一个订阅', go: "libViewGo('subs')" },
+  { id: 'back',   lb: '完成第一次回溯' },
+];
+function dismissOnboard() {
+  try { localStorage.setItem(OBC_OFF_KEY, '1'); } catch (e) {}
+  const c = $('obCard'); if (c) c.style.display = 'none';
+}
+async function renderOnboard() {
+  const card = $('obCard'); if (!card) return;
+  try { if (localStorage.getItem(OBC_OFF_KEY) === '1') return; } catch (e) { return; }
+  // ① 引擎就绪
+  let stEngine = false;
+  try { stEngine = localStorage.getItem(OBC_ENGINE_KEY) === '1'; } catch (e) {}
+  if (!stEngine) {
+    try {
+      const p = await window.keepsake.probe();
+      stEngine = !!(p && p.ytDlp && p.ytDlp.ok && p.galleryDl && p.galleryDl.ok && p.ffmpeg && p.ffmpeg.ok);
+      if (stEngine) { try { localStorage.setItem(OBC_ENGINE_KEY, '1'); } catch (e) {} }
+    } catch (e) {}
+  }
+  // ② 登录：B 站 cookie（loginState）或任一受控窗归档过（hasCaptured 隐含登录过）
+  let stLogin = false;
+  try { const ls = await window.keepsake.loginState(); stLogin = !!(ls && ls.loggedIn); } catch (e) {}
+  if (!stLogin) {
+    try {
+      const r = await Promise.allSettled([window.keepsake.douyinState(), window.keepsake.xhsState(), window.keepsake.channelsState()]);
+      stLogin = r.some(x => x.status === 'fulfilled' && x.value && x.value.hasCaptured);
+    } catch (e) {}
+  }
+  // ③ 订阅 / ④ 回溯：subsList 现有数据（lastCheck 只在成功检查后写入）
+  let subs = [], stBack = false;
+  try {
+    subs = await window.keepsake.subsList() || [];
+    stBack = subs.some(s => s && s.lastCheck > 0);
+  } catch (e) {}
+  const done = { engine: stEngine, login: stLogin, sub: subs.length > 0, back: stBack };
+  const states = OBC_STEPS.map(s => done[s.id] ? 'done' : '');
+  const firstTodo = states.findIndex(s => !s);
+  if (firstTodo >= 0) states[firstTodo] = 'now';
+  const html = OBC_STEPS.map((s, i) => {
+    const cls = states[i] || 'wait';
+    const mk = cls === 'done' ? '✓' : cls === 'now' ? '●' : '○';
+    return `<div class="obc-i ${cls}"><span class="mk">${mk}</span><span class="lb">${s.lb}</span>${cls === 'now' && s.go ? `<span class="go" onclick="${s.go}">去完成</span>` : ''}</div>`;
+  }).join('');
+  $('obcItems').innerHTML = html;
+  card.style.display = 'block';
+}
 async function loadSubs() {
   subsItems = await window.keepsake.subsList();
   await refreshSubsObservability();
@@ -3915,7 +3984,7 @@ async function refreshLoginBadge() {
 async function openLogin() {
   toast('已打开登录窗口，用 B 站 App 扫码或直接登录');
   const r = await window.keepsake.openLogin();
-  if (r.ok) { toast('登录成功！下载走账号通道，更高清也更稳定'); refreshLoginBadge(); }
+  if (r.ok) { toast('登录成功！下载走账号通道，更高清也更稳定'); refreshLoginBadge(); try { renderOnboard(); } catch (e) {} }   // C2：登录态变了刷清单
   else if (r.reason && r.reason !== '已取消') toast('登录失败：' + r.reason);
 }
 async function logoutBili() {
@@ -4186,6 +4255,8 @@ try {
   // 首次启动（无订阅且未看过引导）→ 稍候等首屏渲染完再弹，避免抢在初始快照/toast 前
   if (!_onb && !_legacy) setTimeout(obShow, 700);
 } catch (e) {}
+// C2：上手清单启动首刷（probe 要 spawn 引擎 ~1s，延迟到首屏安静后跑；后续由 loadSubs/登录钩子刷新）
+setTimeout(() => { try { renderOnboard(); } catch (e) {} }, 1800);
 // ===== 融合版骨架挂点（2026-11-22）：⌘K 万能指令面板 + 媒体库详情抽屉 + 工具栏主题/侧栏 =====
 // 纯视觉挂点适配：动作全部映射到既有函数（switchPage / p2FocusUrls / p2FocusSub / loadLibrary /
 // setLibKw / refreshRules / saveUiAppearance / renderLibrary / toggleGroup / transcribeGroup /
