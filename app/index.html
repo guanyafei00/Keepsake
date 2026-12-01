@@ -392,6 +392,17 @@
   .obc-i .lb { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .obc-i .go { flex:none; font-size:11px; font-weight:700; color:var(--acc); cursor:pointer; }
   @keyframes obcBreath { 0%,100% { opacity:1 } 50% { opacity:.45 } }
+  /* --- C1 任务步骤时间线 v1（横向紧凑行，任务卡内；识别步已接真实推断）--- */
+  .tl { display:flex; align-items:center; gap:5px; margin-top:7px; font-size:11px; min-width:0; }
+  .tl-s { display:inline-flex; align-items:center; gap:3px; color:var(--txt3); flex:none; }
+  .tl-s b { font-weight:600; }
+  .tl-s em { font-style:normal; font-weight:400; color:var(--txt2); }
+  .tl-d { width:9px; height:9px; border-radius:50%; border:1.5px solid var(--line); flex:none; box-sizing:border-box; }
+  .tl-s.done { color:var(--txt2); } .tl-s.done .tl-d { background:var(--acc); border-color:var(--acc); }
+  .tl-s.now { color:var(--acc); } .tl-s.now .tl-d { border-color:var(--acc); animation:obcBreath 1.8s ease-in-out infinite; }
+  .tl-s.fail { color:#e5484d; } .tl-s.fail .tl-d { background:#e5484d; border-color:#e5484d; }
+  .tl-l { flex:1; height:1.5px; background:var(--line); min-width:8px; }
+  .tl-l.on { background:var(--acc); }
   /* B 级错误码状态行（2026-11-29）：凹面底 + 彩色小图标 + 一句人话 + 右侧下一步按钮 */
   .errrow { display:inline-flex; gap:5px; align-items:center; min-width:0; max-width:100%; background:var(--panel2); padding:3px 8px; border-radius:6px; font-size:12px; }
   .st.interrupted { background:var(--yellowbg); color:var(--yellow); }
@@ -1331,7 +1342,8 @@
           <span id="mcpExePath" style="font-size:12px;color:var(--txt2);margin-left:8px"></span>
         </div>
       </div>
-      <div class="note" style="margin:6px 0 0">Cursor 用户在 MCP 设置里加同一条 stdio 命令即可。「AI 最近做了什么」看本机 <code style="font-family:Consolas,monospace">mcp-calls.jsonl</code>。触发检查需主程序正在运行（30 秒内被取走执行）。</div>
+      <div class="note" style="margin:6px 0 0">Cursor 用户在 MCP 设置里加同一条 stdio 命令即可。触发检查需主程序正在运行（30 秒内被取走执行）。</div>
+      <div id="mcpRecent" style="margin-top:10px;font-size:12px;color:var(--txt2)"></div>
     </div>
 
     <div class="card" style="border-left:3px solid var(--acc,#0369A1)">
@@ -1543,6 +1555,31 @@ const ERR_UI = {
   NET:        { ico:'warn', tone:'red', title:'网络连不上', hint:'检查网络或代理后重试', act:'retry', label:'现在重试' },
   SERVER:     { ico:'warn', tone:'red', title:'站点服务器开小差了', hint:'稍后重试', act:'retry', label:'现在重试' },
 };
+// ===== C1 任务步骤时间线 v1（2026-12-01 主理人拍板先做识别步）=====
+// 后端无逐阶段事件流（v4 交接降级口径的延续）：前端用任务现有字段推断。
+// v1 只接「识别」步精细三态：engine 有值=完成（em 显示识别出的类型）；queued 无 engine=进行中；
+// error 且无 engine=失败。其余四步占位灰点——探测(_probing)/下载(progress)/落盘(filePath)/
+// 后处理(_transcribe) 字段已备好，后续增量接入换推断，UI 不重做。
+// done 任务五步全亮兜底（成功任务显示一排灰点会被当成 bug）。
+const TL_STEPS = ['识别', '探测', '下载', '落盘', '后处理'];
+function taskTimeline(t) {
+  const st = ['wait', 'wait', 'wait', 'wait', 'wait'];
+  if (t.status === 'done') {
+    st[0] = st[1] = st[2] = st[3] = 'done';
+    if (t._transcribe) st[4] = 'done';
+  } else if (t.engine) {
+    st[0] = 'done';   // v1 范围：识别完成即亮识别步；探测/下载进行中态暂由进度条表达（不重复推断）
+  } else if (t.status === 'queued') {
+    st[0] = 'now';
+  } else if (t.status === 'error' || t.error) {
+    st[0] = 'fail';
+  }
+  return `<div class="tl">${TL_STEPS.map((lb, i) => {
+    const cls = st[i];
+    const em = (i === 0 && cls === 'done' && t.engine) ? `<em>${esc(engName(t.engine))}</em>` : '';
+    return `<span class="tl-s ${cls}"><i class="tl-d"></i><b>${lb}</b>${em}</span>${i < TL_STEPS.length - 1 ? `<i class="tl-l ${cls === 'done' ? 'on' : ''}"></i>` : ''}`;
+  }).join('')}</div>`;
+}
 // 由码构造状态行 HTML（doneCard / 组内任务卡共用；errCode 无匹配返回 null 由调用方回落）
 function errLineHtml(t) {
   const e = t.error && t.errCode && ERR_UI[t.errCode];
@@ -1817,6 +1854,7 @@ function render() {
         <div class="name" style="display:flex;align-items:center;gap:6px"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(prettyTitle(t))}</span>${srcIc(t.url)}</div>
         <div class="meta">${badge ? `<span class="st flat">${badge}</span>` : ''}<span>${stName[t.status]} ${t.progress ? '· ' + t.progress.toFixed(0) + '%' : ''}</span>${t.fileCount ? `<span>已收 ${t.fileCount} 个文件</span>` : ''}${t._audio ? `<span>${ico('headphone',13)} 音频</span>` : ''}${t._subs ? `<span>${ico('dl',13)} 字幕</span>` : ''}${t._transcribe ? `<span>${ico('text',13)} ${asrStatus(t) || '待转写'}</span>` : ''}${heldNote}${probingNote}</div>
         <div class="bar${(t.status === 'downloading' && t._probing && !t.progress) ? ' indet' : ''}"><i style="width:${t.status==='held'||t.status==='queued'?2:t.progress}%"></i></div>
+        ${taskTimeline(t)}
         ${t._transcribe && asrStates[t.filePath] ? (asrStates[t.filePath].state === 'running' && asrStates[t.filePath].pct != null ? `<div class="bar"><i style="width:${asrStates[t.filePath].pct}%"></i></div>` : (asrStates[t.filePath].state === 'preparing' ? `<div class="bar indet"><i></i></div>` : '')) : ''}
       </div>
       ${openPath ? `<button type="button" class="x" onclick="openFileFolderById('${t.id}')" title="打开文件位置" aria-label="打开文件位置">📂</button>` : ''}
@@ -1835,6 +1873,7 @@ function render() {
       <div class="t-info">
         <div class="name" style="display:flex;align-items:center;gap:6px"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(prettyTitle(t))}</span>${srcIc(t.url)}</div>
         <div class="meta" title="${t.error ? esc(t.error) : ''}">${badge ? `<span class="st flat">${badge}</span>` : ''}${t.error ? (errLineHtml(t) || esc(translateError(t.error))) : (t.filePath ? esc(t.filePath) : '')}</div>
+        ${taskTimeline(t)}
       </div>
       ${cbzPath ? `<button type="button" class="x" onclick="openFileFolderById('${t.id}|cbz')" title="打开漫画册所在文件夹" aria-label="打开漫画册文件夹">${ico('box',14)}</button>` : ''}
       ${openPath ? `<button type="button" class="x" onclick="openFileFolderById('${t.id}')" title="打开文件位置" aria-label="打开文件位置">${ico('folder-open',14)}</button>` : ''}
@@ -2557,6 +2596,23 @@ async function initMcpCard() {
   if (chk) chk.checked = !!r.mcpOn;
   const box = $('mcpConfBox');
   if (box) box.value = r.conf;
+  // C6 降级版：最近调用几行（审计日志尾部，最新在前；详情仍在 mcp-calls.jsonl）
+  try {
+    const rec = await window.keepsake.mcpRecent();
+    const el = $('mcpRecent');
+    if (el) {
+      if (!rec.ok) { el.textContent = '最近调用读取失败'; }
+      else if (!rec.calls.length) { el.innerHTML = '<b style="font-weight:600">AI 最近做了什么</b> · 暂无调用记录'; }
+      else {
+        const stColor = s => s === 'ok' ? 'var(--acc)' : s === 'denied' ? 'var(--txt3)' : '#e5484d';
+        el.innerHTML = '<b style="font-weight:600">AI 最近做了什么</b>（详情见本机 mcp-calls.jsonl）<br>' + rec.calls.slice(0, 5).map(c => {
+          const t = c.at ? new Date(c.at).toLocaleTimeString('zh-CN', { hour12: false }) : '';
+          const args = c.args && Object.keys(c.args).length ? ' · ' + JSON.stringify(c.args).slice(0, 30) : '';
+          return `<span style="white-space:nowrap">${t} · ${esc(String(c.tool || '?'))}${args} · <b style="color:${stColor(c.status)};font-weight:600">${c.status || '?'}</b>${c.ms != null ? ' · ' + c.ms + 'ms' : ''}</span>`;
+        }).join('<br>');
+      }
+    }
+  } catch (e) {}
 }
 initMcpCard();
 

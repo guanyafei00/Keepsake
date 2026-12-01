@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   aiPack: (filePath) => ipcRenderer.invoke('ai:pack', { filePath }),   // 功能⑤ 发给 AI：文字稿+关键帧进剪贴板
   mcpSet: (on) => ipcRenderer.invoke('settings:setMcp', { on }),   // 功能② MCP 总开关
   mcpConf: () => ipcRenderer.invoke('mcp:conf'),   // MCP 客户端配置片段（含 exe 路径）
+  mcpRecent: () => ipcRenderer.invoke('mcp:recent'),   // C6 降级版：审计日志尾部最近调用
   bridgeState: () => ipcRenderer.invoke('bridge:state'),           // 功能① D1 浏览器插件桥
   bridgePairToken: () => ipcRenderer.invoke('bridge:pairToken'),
   bridgeRevoke: () => ipcRenderer.invoke('bridge:revoke'),

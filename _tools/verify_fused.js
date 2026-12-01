@@ -763,6 +763,21 @@ document.addEventListener('DOMContentLoaded', () => {
     assert(/\.15s var\(--ease-out-quart\)/.test(idxSrcB) && /\.2s var\(--ease-out-quint\)/.test(idxSrcB), '滑入收起曲线未用 A 级令牌');
     assert(/sidebar-collapsed'\)/.test(idxSrcB), '桌面 collapse 分支丢失');
   });
+  ok('C1 时间线 v1：五步框架 + 识别步三态推断（engine/queued/error）+ done 兜底全亮', () => {
+    assert(/TL_STEPS/.test(idxSrcB) && /function taskTimeline/.test(idxSrcB), '时间线函数缺');
+    assert(/taskTimeline\(t\)/g.test(idxSrcB) && (idxSrcB.match(/taskTimeline\(t\)/g) || []).length >= 2, 'activeCard/doneCard 挂点不全');
+    assert(/t\.status === 'queued'\) {\s*\n?\s*st\[0\] = 'now'/.test(idxSrcB.replace(/\r/g, '')), '识别步 queued 态缺');
+    assert(/st\[0\] = 'fail'/.test(idxSrcB) && /st\[0\] = 'done'/.test(idxSrcB), '识别步 done/fail 态缺');
+    assert(/status === 'done'\) {\s*\n?\s*st\[0\] = st\[1\] = st\[2\] = st\[3\] = 'done'/.test(idxSrcB.replace(/\r/g, '')), 'done 兜底全亮缺');
+    assert(/tl-l on/.test(idxSrcB) || /tl-l \$\{/.test(idxSrcB), '连接线亮灭缺');
+  });
+  ok('C6 降级版：mcp:recent 尾读（64KB 掐半行）+ 设置卡「AI 最近做了什么」', () => {
+    const mSrcC6 = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'main.js'), 'utf8');
+    const plSrcC6 = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'preload.js'), 'utf8');
+    assert(/'mcp:recent'/.test(mSrcC6) && /64 \* 1024/.test(mSrcC6) && /indexOf\('\\n'\) \+ 1/.test(mSrcC6), 'IPC 尾读逻辑缺');
+    assert(/mcpRecent/.test(plSrcC6), 'preload 未暴露');
+    assert(/mcpRecent/.test(idxSrcB) && /AI 最近做了什么/.test(idxSrcB), '设置卡渲染缺');
+  });
   ok('pageerror 为空', () => assert(errors.length === 0, errors.slice(0, 3).join(' | ')));
 
   await browser.close();

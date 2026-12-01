@@ -1504,6 +1504,29 @@ app.whenReady().then(() => {
     const conf = JSON.stringify({ mcpServers: { keepsake: { command: exePath, args: [], env: { KEEPSAKE_MCP: '1' } } } }, null, 2);
     return { conf, exePath, mcpOn: !!settings.get().mcpOn };
   });
+  // C6 降级版（2026-12-01 主理人拍板）：设置卡「最近调用」读审计日志尾部。
+  // 页化等 AI 总结解锁（U1/U2/U3）落地、调用暴增再立项——现阶段几张行就够。
+  ipcMain.handle('mcp:recent', () => {
+    try {
+      const f = path.join(userData, 'mcp-calls.jsonl');
+      let txt = '';
+      try {
+        const st = fs.statSync(f);
+        if (st.size > 64 * 1024) {   // 日志可能长期增长：只尾读 64KB，掐掉开头半行
+          const fd = fs.openSync(f, 'r');
+          const buf = Buffer.alloc(64 * 1024);
+          fs.readSync(fd, buf, 0, buf.length, st.size - buf.length);
+          fs.closeSync(fd);
+          txt = buf.toString('utf8');
+          txt = txt.slice(txt.indexOf('\n') + 1);
+        } else txt = fs.readFileSync(f, 'utf8');
+      } catch (e) { return { ok: true, calls: [] }; }   // 文件不存在 = AI 还没调用过
+      const calls = txt.trim().split('\n').filter(Boolean).slice(-8)
+        .map(l => { try { return JSON.parse(l); } catch (e) { return null; } })
+        .filter(Boolean).reverse();   // 最新在前
+      return { ok: true, calls };
+    } catch (e) { return { ok: false, calls: [], reason: String(e) }; }
+  });
 
   // ===== 功能① D1 浏览器插件桥（2026-11-30）：回环 HTTP + 配对 token，默认关，治理口径同 MCP =====
   bridge.configure({
