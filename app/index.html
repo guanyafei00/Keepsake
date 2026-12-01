@@ -348,6 +348,19 @@
   .st.queued { background:var(--panel2); color:var(--txt2); }
   .st.downloading { background:var(--accbg); color:var(--acc2); }
   .st.held { background:var(--yellowbg); color:var(--yellow); }
+  /* --- C3 空订阅页示例卡片（一键试订）--- */
+  .try-row { display:flex; gap:10px; margin-top:14px; flex-wrap:wrap; }
+  .try-card {
+    flex:1; min-width:170px; padding:14px 15px; cursor:pointer;
+    background:var(--panel); border:1.5px solid var(--line); border-radius:var(--r-md);
+    transition:border-color var(--ease-out-quad) .2s, transform var(--ease-out-quad) .12s, box-shadow .2s;
+  }
+  .try-card:hover { border-color:var(--acc); transform:translateY(-2px); box-shadow:var(--shadow); }
+  .try-card:active { transform:scale(.98); }
+  .try-name { font-weight:700; font-size:14px; color:var(--txt); }
+  .try-d { font-size:12px; color:var(--txt2); margin:4px 0 10px; line-height:1.5; }
+  .try-btn { font-size:12px; font-weight:700; color:var(--acc); }
+  .try-card:hover .try-btn { text-decoration:underline; }
   /* B 级错误码状态行（2026-11-29）：凹面底 + 彩色小图标 + 一句人话 + 右侧下一步按钮 */
   .errrow { display:inline-flex; gap:5px; align-items:center; min-width:0; max-width:100%; background:var(--panel2); padding:3px 8px; border-radius:6px; font-size:12px; }
   .st.interrupted { background:var(--yellowbg); color:var(--yellow); }
@@ -934,7 +947,7 @@
     <div class="hint">支持多行同时粘贴 · 视频→yt-dlp（最高 1080P，游客）· 图文→gallery-dl · 公众号/知乎/B站专栏等文章→自动存档可离线阅读 · UP 主动态页会抓取全部图片和视频 · B 站音视频由 ffmpeg 自动合并</div>
 
     <div class="sec-t"><svg class="ico" style="width:15px;height:15px" aria-hidden="true"><use href="#i-dl"></use></svg> 任务队列 <span class="cnt" id="q-cnt2">0</span></div>
-    <div id="queue"><div class="empty">队列空空如也——贴个链接试试，比如 B 站视频或 UP 主主页</div></div>
+    <div id="queue"></div>   <!-- C3：内容由 render() 填充，空态给双入口按钮 -->
     <div class="hint" style="margin:-2px 0 12px">站点限流冷却中的任务不占下载名额：其他站点的任务会继续下载，同站点任务等冷却结束自动重试（卡片上的限流标记是倒计时）</div>
 
     <div class="sec-t"><svg class="ico" style="width:15px;height:15px" aria-hidden="true"><use href="#i-check"></use></svg> 已完成 / 失败 <span class="cnt" id="d-cnt">0</span> <button type="button" class="x" style="margin-left:auto;cursor:pointer;font-size:12px" onclick="clearFinishedTasks()" title="清空全部已完/失败记录（不删磁盘文件）" aria-label="清空记录"><svg class="ico" style="width:13px;height:13px" aria-hidden="true"><use href="#i-broom"></use></svg> 清空记录</button></div>
@@ -1819,7 +1832,7 @@ function render() {
     ${open ? `<div class="task-open" style="margin:0 0 8px 28px">${(kind === 'active' ? ts.map(activeCard) : ts.map(doneCard)).join('')}<div style="text-align:right;margin-top:6px"><span class="act" style="cursor:pointer;font-size:12px" onclick="toggleTaskGroup('${kind}','${escAttr(g)}')">⌃ 收起该组</span></div></div>` : ''}`;
   };
   $('queue').innerHTML = active.length ? groupTasks(active).map(e => groupBlock(e, 'active')).join('')
-    : `<div class="empty">队列空空如也——贴个链接试试，比如 B 站视频或 UP 主主页</div>`;
+    : EMPTY_QUEUE_CTA;   // C3：空任务页双入口
   const doneAll = done.concat(failed);
   $('doneList').innerHTML = doneAll.length ? groupTasks(doneAll).map(e => groupBlock(e, 'done')).join('')
     : `<div class="empty">下载完成的媒体会出现在这里</div>`;
@@ -3371,6 +3384,36 @@ const SUB_KIND_LABEL = { bilibili: 'B站', 'bili-collection': '合集', x: 'X', 
 const subKindLabel = k => SUB_KIND_LABEL[String(k).toLowerCase()] || '订阅';
 const subKindPlat = k => ({ 'xhs-user': 'xiaohongshu', 'bili-collection': 'bilibili', weread: 'weread' })[k] || k;
 const SUB_SUBBOX = '';   // UI v4 §6：添加订阅走顶栏粘贴识别，订阅主页不再放页内粘贴框（回溯条数上限在订阅抽屉设置里）
+
+// ===== C3 空状态直接可试入口（2026-12-01）：空订阅页示例卡片 + 空任务页双入口 =====
+// 示例选稳定源：两个 RSS（公开稳定无需登录）+ 一个 B 站 UP（游客可下 ≤1080P，登录后更高清）。
+// 点卡片直接走现有 addSubFromUrl 流程——试订成功 loadSubs() 重渲染，卡片自然消失。
+const EMPTY_SUB_TRY = `<div class="empty" style="text-align:left;max-width:560px">还没有订阅主页——在顶栏粘贴主页地址开始追更，或点下面任一示例一键试订：
+  <div class="try-row">
+    <div class="try-card" onclick="addSubFromUrl('https://sspai.com/feed',0)" title="少数派的公开 RSS feed，订阅后自动收新文章">
+      <div class="try-name">📰 少数派</div><div class="try-d">数字生活好物 · RSS 文章，无需登录</div>
+      <span class="try-btn">一键试订</span>
+    </div>
+    <div class="try-card" onclick="addSubFromUrl('https://www.ruanyifeng.com/blog/atom.xml',0)" title="阮一峰的网络日志 Atom feed，每周五科技爱好者周刊">
+      <div class="try-name">🗞️ 阮一峰周刊</div><div class="try-d">科技爱好者周刊 · RSS 文章，无需登录</div>
+      <span class="try-btn">一键试订</span>
+    </div>
+    <div class="try-card" onclick="addSubFromUrl('https://space.bilibili.com/94697492',0)" title="影视飓风的 B 站主页，游客可收 ≤1080P，登录后更清晰">
+      <div class="try-name">🎬 影视飓风</div><div class="try-d">B 站视频 · 游客可收，登录更清晰</div>
+      <span class="try-btn">一键试订</span>
+    </div>
+  </div></div>`;
+const EMPTY_QUEUE_CTA = `<div class="empty">队列空空如也
+  <div style="display:flex;gap:10px;justify-content:center;margin-top:12px">
+    <button type="button" class="btn-mini" onclick="libViewGo('subs')">去添加订阅（自动追更）</button>
+    <button type="button" class="btn-mini" onclick="focusPasteBox()">粘贴一条链接</button>
+  </div></div>`;
+// 空任务页「粘贴一条链接」：聚焦顶栏粘贴框（任务页时顶栏就是粘贴识别；兜底批量粘贴台）
+function focusPasteBox() {
+  const i = document.getElementById('tbUrl') || document.getElementById('urls');
+  if (!i) return;
+  i.focus(); i.scrollIntoView({ block: 'center', behavior: 'smooth' });
+}
 // 订阅名 ↔ 归档组匹配（2026-11-25 放宽：先精确，再双向包含 ≥2 字符，取文件数最多的组）
 function findGroupForSub(s) {
   const groups = (typeof libData !== 'undefined' && libData && Array.isArray(libData.groups)) ? libData.groups : [];
@@ -3386,7 +3429,7 @@ function findGroupForSub(s) {
 function renderSubsGallery() {
   const el = $('libList'); if (!el) return;
   const subs = (subsItems || []).slice().sort((a, b) => (b.lastCheck || 0) - (a.lastCheck || 0));
-  if (!subs.length) { el.innerHTML = SUB_SUBBOX + '<div class="empty">还没有订阅主页——粘贴主页地址，追更一位创作者试试</div>'; return; }
+  if (!subs.length) { el.innerHTML = SUB_SUBBOX + EMPTY_SUB_TRY; return; }   // C3：空订阅页给示例卡片一键试订
   // UI v4 §6：KPI 一行细条（订阅 N · 已归档 N · 本周新增 N · 源头已删 N）——粘贴识别已上顶栏，页内粘贴框撤除
   const kpi = $('subKpi');
   if (kpi) {
