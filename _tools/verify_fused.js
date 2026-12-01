@@ -736,6 +736,33 @@ document.addEventListener('DOMContentLoaded', () => {
     const popSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'extension', 'popup.js'), 'utf8');
     assert(/ENG_LABEL/.test(popSrc) && /视频/.test(popSrc) && /图集/.test(popSrc) && /文章/.test(popSrc), 'popup 缺类型标签');
   });
+
+  // C 级 UI 专项（2026-12-01）：C2 上手清单 / C3 空状态入口 / C4 剪贴板三闸 / C5 窄窗断点
+  ok('C3 空状态：示例卡片一键试订 + 空任务页双入口', () => {
+    assert(/EMPTY_SUB_TRY/.test(idxSrcB) && /addSubFromUrl\('https:\/\/sspai\.com\/feed'/, '订阅空态缺示例卡');
+    assert(/EMPTY_QUEUE_CTA/.test(idxSrcB) && /libViewGo\('subs'\)/.test(idxSrcB) && /focusPasteBox/.test(idxSrcB), '任务空态缺双入口');
+  });
+  ok('C4 剪贴板三闸：getText 层不聚焦不读（哨兵 null）+ 门控双保险 + 设置卡文案', () => {
+    const mSrcC4 = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'main.js'), 'utf8');
+    const cwSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'clipwatch.js'), 'utf8');
+    assert(/!win\.isFocused\(\)\) return null/.test(mSrcC4), 'getText 缺不聚焦不读');
+    assert(!/isFocused\(\) \|\| win\.isMinimized\(\)/.test(mSrcC4), '旧后台监听口径残留');
+    assert(/C4/.test(cwSrc), 'clipwatch 注释未同步');
+    assert(/后台\/最小化完全不读/.test(idxSrcB), '设置卡文案未更新');
+  });
+  ok('C2 上手清单：四步卡（引擎缓存/登录/订阅/回溯 lastCheck）+ 可关闭不纠缠', () => {
+    assert(/OBC_STEPS/.test(idxSrcB) && /renderOnboard/.test(idxSrcB) && /dismissOnboard/.test(idxSrcB), 'C2 JS 缺');
+    assert(/obCard/.test(idxSrcB) && /obcItems/.test(idxSrcB), 'C2 DOM 缺');
+    assert(/keepsake-obc-off/.test(idxSrcB) && /lastCheck > 0/.test(idxSrcB), '关闭标记/回溯判定缺');
+    assert(/ks-obc-engine-ok/.test(idxSrcB), '引擎 probe 缓存缺');
+  });
+  ok('C5 窄窗断点 <900px：侧栏浮层 + scrim + 汉堡 + 桌面 collapse 不受影响', () => {
+    assert(/@media \(max-width:900px\)/.test(idxSrcB) && /translateX\(-104%\)/.test(idxSrcB), '缺浮层媒体查询');
+    assert(/side-scrim/.test(idxSrcB) && /var\(--scrim\)/.test(idxSrcB), '缺遮罩');
+    assert(/sidebar-open/.test(idxSrcB) && /toggleSideSheet/.test(idxSrcB), '缺浮层开关 JS');
+    assert(/\.15s var\(--ease-out-quart\)/.test(idxSrcB) && /\.2s var\(--ease-out-quint\)/.test(idxSrcB), '滑入收起曲线未用 A 级令牌');
+    assert(/sidebar-collapsed'\)/.test(idxSrcB), '桌面 collapse 分支丢失');
+  });
   ok('pageerror 为空', () => assert(errors.length === 0, errors.slice(0, 3).join(' | ')));
 
   await browser.close();

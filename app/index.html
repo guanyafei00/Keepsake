@@ -202,6 +202,26 @@
   }
   .app.sidebar-collapsed .sidebar { width:0; opacity:0; padding-left:0; padding-right:0; border-right-width:0; overflow:hidden; }
 
+  /* --- C5 窄窗断点（<900px，2026-12-01）：侧栏改浮层 + 中灰遮罩（A 级 --scrim 令牌）。
+     桌面 collapse 逻辑（width:0）不动；窄窗下 disabled（见媒体查询内重置）。滑入 200ms quint / 收起 150ms quart。 --- */
+  #sidebarToggle { display:none; }
+  .side-scrim { display:none; position:absolute; inset:0; z-index:55; background:var(--scrim); }
+  @media (max-width:900px) {
+    #sidebarToggle { display:inline-flex; align-items:center; justify-content:center; }
+    .sidebar {
+      position:absolute; left:0; top:0; bottom:0; z-index:60;
+      width:var(--sidebar-w); opacity:1; overflow-y:auto; overflow-x:hidden;
+      transform:translateX(-104%); transition:transform .15s var(--ease-out-quart);
+      box-shadow:0 10px 40px rgba(0,0,0,.28);
+    }
+    /* 桌面 collapse 效果在窄窗下禁用（避免残留 collapsed 类时侧栏永远收死） */
+    .app.sidebar-collapsed .sidebar { width:var(--sidebar-w); opacity:1; padding-left:18px; padding-right:12px; border-right-width:1px; overflow-y:auto; }
+    .app.sidebar-open .sidebar { transform:translateX(0); transition:transform .2s var(--ease-out-quint); }
+    .app.sidebar-open .side-scrim { display:block; animation:scrimIn .15s var(--ease-out-quad) both; }
+    .main { overflow-x:hidden; }
+  }
+  @keyframes scrimIn { from { opacity:0 } to { opacity:1 } }
+
   /* --- Win 自绘标题栏（UI v4 §2.1：整条拖拽区，按钮区除外；非 Win 平台隐藏） --- */
   .win-titlebar { display:none; }
   body.platform-win .win-titlebar {
@@ -904,6 +924,7 @@
   <!-- ============ 工具栏（毛玻璃固定面 1/4）：UI v4 §4 定稿——粘贴框+归档+Ctrl+K+状态簇；
        媒体库页切搜索框（§6 搜索入口），其余页显示粘贴识别 ============ -->
   <header class="toolbar" id="topbar">
+    <button type="button" class="tb-burger" id="sidebarToggle" title="侧栏" aria-label="切换侧栏"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6.5" x2="20" y2="6.5"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17.5" x2="20" y2="17.5"/></svg></button>
     <div class="tb-paste" id="tbPasteWrap">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
       <input id="tbUrl" placeholder="粘贴链接：单帖进队列，主页建订阅，自动识别" autocomplete="off" spellcheck="false" onkeydown="if(event.key==='Enter')addUrls('tb')">
@@ -921,6 +942,7 @@
 
   <!-- ============ 工作区：侧栏 + 主内容 + 详情抽屉 ============ -->
   <div class="workspace">
+<div class="side-scrim" id="sideScrim" onclick="toggleSideSheet(false)" aria-hidden="true"></div>
 <aside class="sidebar">
   <!-- UI v4：侧栏 logo 块撤销（品牌已在自绘标题栏，§3 定稿侧栏直接从导航开始） -->
   <!-- ★ 侧栏排序（UI v4 定稿 2026-11-27）：任务队列 → 订阅主页 → 手动保存 → 仅文件名 → 小红书 →（分隔线）工具
@@ -4533,7 +4555,26 @@ setInterval(renderTbStatus, 1000);
 // 工具栏挂点：搜索触发框 / 主题切换 / 侧栏折叠 / 抽屉关闭
 // UI v4：主题钮/侧栏折叠钮已从顶栏撤除（定稿顶栏只有粘贴框+归档+Ctrl+K+状态簇），挂点判空保留兼容
 if ($('themeToggleBtn')) $('themeToggleBtn').addEventListener('click', cycleUiTheme);
-if ($('sidebarToggle')) $('sidebarToggle').addEventListener('click', () => document.getElementById('app').classList.toggle('sidebar-collapsed'));
+if ($('sidebarToggle')) $('sidebarToggle').addEventListener('click', () => {
+  // C5：窄窗切浮层（sidebar-open），桌面维持原 collapse 行为
+  if (window.innerWidth <= 900) toggleSideSheet();
+  else document.getElementById('app').classList.toggle('sidebar-collapsed');
+});
+// C5：窄窗浮层开关（true=开，false=关，缺省翻转）；遮罩点击关闭也走这里
+function toggleSideSheet(force) {
+  const app = document.getElementById('app');
+  if (force === true) { app.classList.add('sidebar-open'); return; }
+  if (force === false) { app.classList.remove('sidebar-open'); return; }
+  app.classList.toggle('sidebar-open');
+}
+// C5：窄窗下点导航项选完即收（浮层不该占着主内容区）
+(function () {
+  const sb = document.querySelector('.sidebar');
+  if (!sb) return;
+  sb.addEventListener('click', e => {
+    if (e.target.closest('.nav') && window.innerWidth <= 900) toggleSideSheet(false);
+  });
+})();
 if ($('tbCmdk')) $('tbCmdk').addEventListener('click', openCmdk);
 $('libDrawerClose').addEventListener('click', closeLibDrawer);
 $('libDrawerScrim').addEventListener('click', closeLibDrawer);
