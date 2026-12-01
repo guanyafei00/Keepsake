@@ -435,7 +435,15 @@ app.whenReady().then(() => {
   function applyClipboardWatch(on) {
     if (on && !clipWatcher) {
       clipWatcher = new ClipWatcher(
-        () => { try { return clipboard.readText(); } catch (e) { return ''; } },   // 剪贴板被占等异常静默跳过
+        () => {   // C4 第一闸（2026-12-01）：不聚焦就不读——真正的「不读」必须在这一层，
+          // 门控回调在读之后拦不住隐私。后台/最小化/托盘期间返回 null（哨兵），
+          // 剪贴板内容（含密码等敏感文本）完全不进进程内存；回前台后下一轮才读，
+          // 内容若为新则提示一次（24h 去重兑底）。
+          try {
+            if (!win || win.isDestroyed() || !win.isFocused()) return null;
+            return clipboard.readText();
+          } catch (e) { return ''; }   // 剪贴板被占等异常静默跳过
+        },
         url => {
           try {
             const key = String(url).toLowerCase();
@@ -452,10 +460,11 @@ app.whenReady().then(() => {
             if (win && !win.isDestroyed()) win.webContents.send('clipboard:url', { url, engine: c.engine });
           } catch (e) {}
         },
-        () => {   // 活跃门控：焦点中 或 已最小化/隐藏到托盘（后台静默监听）才检测
+        () => {   // C4 第二闸（与上闸同口径，双保险）：仅聚焦才检测。watcher 在读后调本回调，
+          // 防御 getText 注入方（如测试）不受焦点的实现差异影响
           try {
             if (!win || win.isDestroyed()) return false;
-            return win.isFocused() || win.isMinimized() || !win.isVisible();
+            return win.isFocused();
           } catch (e) { return false; }
         }
       );

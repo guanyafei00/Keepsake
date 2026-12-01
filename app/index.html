@@ -1170,7 +1170,7 @@
       <div class="row" style="margin:12px 0 0">
         <label>剪贴板监听</label>
         <input type="checkbox" id="clipChk" onchange="saveClipboardWatch(this.checked)">
-        <span class="note">复制链接后自动填入任务输入框（只填框，加入队列仍需手动点按钮确认；默认开启）</span>
+        <span class="note">只在窗口聚焦时读取剪贴板并识别链接（后台/最小化完全不读，复制密码等敏感内容不会被触碰）；只填框，加入队列仍需手动点按钮确认；默认开启</span>
       </div>
       <div class="row" style="margin:12px 0 0">
         <label>Pixiv 授权</label>

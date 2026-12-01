@@ -3,8 +3,9 @@
 //   ① 只读文本，绝不自动入队——URL 交给 UI 填进输入框，入队必须用户点按钮确认
 //   ② 启动瞬间的剪贴板内容算基线，不当「新检测」弹出来骚扰
 //   ③ getText 抛错（个别环境剪贴板被占用）静默跳过本轮，绝不影响主流程
-//   ④ isActive 门控（#40）：仅当窗口获得焦点或最小化/隐藏到托盘时才检测，
-//      非活跃期间只静默更新基线（不把用户在别处复制的旧内容当「新检测」补弹）
+//   ④ isActive 门控（#40；C4 2026-12-01 收紧）：仅当窗口聚焦才读剪贴板，
+//      后台/最小化期间完全不读（连基线都不更新）——敏感内容后台永不被触碰；
+//      回前台后下一轮才读，此刻若为新内容则提示一次（24h 去重防骚扰）
 class ClipWatcher {
   constructor(getText, onUrl, isActive) {
     this.getText = getText;   // () => string：注入剪贴板读取（Electron clipboard.readText 的薄封装）
@@ -29,8 +30,8 @@ class ClipWatcher {
       try { t = this.getText(); } catch (e) { return; }
       if (t === this._last) return;   // 没变化：绝大多数轮询走这里，零开销
       this._last = t;
-      // 活跃门控：窗口既无焦点又在前台可见（用户正在别的窗口工作）→ 本轮不检测，
-      // 只把基线跟上，避免恢复活跃后把旧剪贴板当新链接补弹
+      // 活跃门控：isActive() 为 false → 本轮不检测。C4（2026-12-01）后 getText 注入方在
+      // 不聚焦时直接返回 null（内容根本不读），本门控是第二道防线（双保险）。
       if (this.isActive && !this.isActive()) return;
       const url = ClipWatcher.extractUrl(t);
       if (url && this.onUrl) { try { this.onUrl(url); } catch (e) {} }
