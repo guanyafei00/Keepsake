@@ -197,9 +197,8 @@ function fetchRemoteRules(url, timeoutMs = 10000) {
         res.on('end', () => {
           try {
             const j = JSON.parse(d);
-            const v = verifyRulesSig(j);   // R1.5：签名坏 = 整体拒收，绝不把可疑参数放进策略层
+            const v = verifyRulesSig(j);   // R1.5：签名坏/无 sig = 整体拒收，绝不把可疑参数放进策略层
             if (!v.ok) return reject(new Error('规则文件验签失败，已拒绝应用: ' + v.reason));
-            if (v.unsigned) console.warn('[strategy] 远程规则未签名（当前容忍；规则站部署签名版后建议收紧为强制验签）');
             if (!Array.isArray(j.rules)) return reject(new Error('rules 字段缺失'));
             resolve(j);
           } catch (e) { reject(new Error('bad json')); }
@@ -214,9 +213,10 @@ function snapshot() { return { defaults: DEFAULTS, learned: state._hosts }; }
 
 // ===== R1.5 远程规则验签（Ed25519）：rules.json 顶层可选 sig 字段 =====
 // 签名对象 = { version, rules } 的规范化序列化（JSON.stringify 固定字段顺序）。
-// 无 sig → 放行 + 警告（线上 rules.json 还没部署签名版，直接拒绝会断所有用户的规则更新；
-//          签名版上线后可把容忍开关收紧）。有 sig 但验签失败 → 整体拒绝：
-//          规则源被劫持/挂马时改 sleep/breaker 参数就是改请求行为，必须挡在 applyRemoteRules 之前。
+// 无 sig → 拒绝（2026-12-02 收紧：签名版已在线上 rules.json 生效，老用户本地缓存的无 sig 旧规则
+//          会验签失败自动回落内置策略，下次拉取即更新为签名版，无断供风险）。
+// 有 sig 但验签失败 → 整体拒绝：规则源被劫持/挂马时改 sleep/breaker 参数就是改请求行为，
+//          必须挡在 applyRemoteRules 之前。
 const RULES_PUBKEY_SPKI_DER_HEX = '302a300506032b65700321004e69b18a8ea96ef5fe577d407fde9c1363db4d24b34c62852d514600eeb365ff';
 let _rulesPubkey = null;
 function rulesPubkey() {
@@ -225,7 +225,7 @@ function rulesPubkey() {
 }
 function verifyRulesSig(j, pubDerHex) {
   if (!j || typeof j !== 'object' || Array.isArray(j)) return { ok: false, reason: '规则文件不是对象' };
-  if (j.sig === undefined) return { ok: true, unsigned: true };
+  if (j.sig === undefined) return { ok: false, reason: '规则文件未签名（签名版已上线，无 sig 一律拒绝）' };
   if (typeof j.sig !== 'string' || !j.sig.length) return { ok: false, reason: 'sig 字段非法' };
   try {
     const pub = pubDerHex

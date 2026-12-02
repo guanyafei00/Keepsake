@@ -792,6 +792,12 @@ document.addEventListener('DOMContentLoaded', () => {
     assert(/host: 'reddit\.com', sleep: 2/.test(stSrc), 'strategy 缺 Reddit 档');
     assert(/host: 'lofter\.com', sleep: 1/.test(stSrc), 'strategy 缺 Lofter 档');
   });
+  ok('R1.5 收紧 2026-12-02：无 sig 一律拒绝（签名版已在线上 rules.json 生效，验签 PASS）', () => {
+    const stSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'strategy.js'), 'utf8');
+    assert(stSrc.includes('无 sig 一律拒绝'), 'strategy 缺收紧注释');
+    assert(!stSrc.includes('unsigned: true'), 'verifyRulesSig 仍放行无 sig');
+    assert(!stSrc.includes('当前容忍'), '容忍警告未删');
+  });
   ok('C1 时间线 v2：五步全推断（识别/探测/下载/落盘/后处理）+ skip 态 + done 兜底', () => {
     assert(/TL_STEPS/.test(idxSrcB) && /function taskTimeline/.test(idxSrcB), '时间线函数缺');
     assert(/taskTimeline\(t\)/g.test(idxSrcB) && (idxSrcB.match(/taskTimeline\(t\)/g) || []).length >= 2, 'activeCard/doneCard 挂点不全');
