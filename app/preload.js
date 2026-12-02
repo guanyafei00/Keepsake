@@ -9,6 +9,10 @@ contextBridge.exposeInMainWorld('keepsake', {
   mcpSet: (on) => ipcRenderer.invoke('settings:setMcp', { on }),   // 功能② MCP 总开关
   mcpConf: () => ipcRenderer.invoke('mcp:conf'),   // MCP 客户端配置片段（含 exe 路径）
   mcpRecent: () => ipcRenderer.invoke('mcp:recent'),   // C6 降级版：审计日志尾部最近调用
+  mcpPage: () => ipcRenderer.invoke('mcp:page'),       // C6 页化：全量按天归组（5MB 上限）
+  mcpClear: () => ipcRenderer.invoke('mcp:clear'),     // C6 页化：清空审计日志
+  mcpExport: () => ipcRenderer.invoke('mcp:export'),   // C6 页化：导出 jsonl（另存对话框）
+  settingsSetAutoSummary: (on) => ipcRenderer.invoke('settings:setAutoSummary', { on }),   // 归档后自动 AI 总结（默认关）
   bridgeState: () => ipcRenderer.invoke('bridge:state'),           // 功能① D1 浏览器插件桥
   bridgePairToken: () => ipcRenderer.invoke('bridge:pairToken'),
   bridgeRevoke: () => ipcRenderer.invoke('bridge:revoke'),

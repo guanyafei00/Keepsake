@@ -205,4 +205,39 @@ async function runStdio({ userData, clientName = 'unknown' }) {
   return done;
 }
 
-module.exports = { TOOLS, toolVisible, runStdio, dispatch };
+// ---- C6 页化（2026-12-02 主理人拍板）：审计日志读取/归组纯函数（主进程 IPC 消费，可单测）----
+// 全量读有上限：>maxBytes 掐头保留尾部（防 jsonl 长期增长撑爆渲染层），掐头产生的半行丢弃
+function readLogSlice(f, maxBytes = 5 * 1024 * 1024) {
+  const fs = require('fs');
+  let txt = '', truncated = false;
+  try {
+    const st = fs.statSync(f);
+    if (st.size > maxBytes) {
+      const fd = fs.openSync(f, 'r');
+      const buf = Buffer.alloc(maxBytes);
+      fs.readSync(fd, buf, 0, buf.length, st.size - maxBytes);
+      fs.closeSync(fd);
+      txt = buf.toString('utf8');
+      txt = txt.slice(txt.indexOf('\n') + 1);   // 掐掉开头半行
+      truncated = true;
+    } else txt = fs.readFileSync(f, 'utf8');
+  } catch (e) { /* 文件不存在 = AI 还没调用过 */ }
+  const calls = txt.split('\n').filter(Boolean)
+    .map(l => { try { return JSON.parse(l); } catch (e) { return null; } })
+    .filter(Boolean).reverse();   // 最新在前
+  return { calls, truncated };
+}
+// 按本地日期（YYYY-MM-DD）归组；组间按最新出现顺序排列，组内保持「最新在前」
+function groupByDay(calls) {
+  const groups = [];
+  const byDay = new Map();
+  for (const c of calls) {
+    const d = new Date(c.at);
+    const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+    if (!byDay.has(day)) { byDay.set(day, { day, calls: [] }); groups.push(byDay.get(day)); }
+    byDay.get(day).calls.push(c);
+  }
+  return groups;
+}
+
+module.exports = { TOOLS, toolVisible, runStdio, dispatch, readLogSlice, groupByDay };

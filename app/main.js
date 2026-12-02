@@ -3,7 +3,6 @@
 // （不建窗口、不请求单实例锁），结束时 process.exit，不会落回下方主逻辑。
 // 不用命令行参数：Electron 运行时会报 bad option 或把首个参数当 app 路径（实测）
 const _mcpMode = process.env.KEEPSAKE_MCP === '1' || process.argv.includes('--mcp');
-try { fs.writeFileSyncSync ? null : null; require("fs").writeFileSync(process.env.TEMP + "\ks-mcp-main-probe.txt", "mode=" + _mcpMode + " env=" + JSON.stringify(process.env.KEEPSAKE_MCP) + " argv=" + process.argv.slice(2).join(",")); } catch (e) {}
 if (_mcpMode) require('./mcp-entry.js');
 if (_mcpMode) {
   // mcp-entry 在 app.exit(0) 前不会返回到这里；保险兜底防止异步竞态走到 GUI 初始化
@@ -56,6 +55,7 @@ const store = require('./lib/store');
 const subs = require('./lib/subs');
 const weread = require('./lib/weread');   // M-A5 公众号追更（微信读书接口路线，内部封装不对外宣传）
 const xhs = require('./lib/xhs');   // B 落地小红书主页订阅：受控会话隐藏窗口抓清单/解析笔记媒体
+const mcp = require('./lib/mcp');   // 功能② MCP 工具治理 + C6 页化审计读取纯函数
 const kuaishou = require('./lib/kuaishou');   // 2026-12-02 平台扩展：快手主页订阅（受控会话隐藏窗抓 visionProfilePhotoList 清单）
 const { browserState, cookieBrowserWarning } = require('./lib/browsercookies');   // 浏览器登录态预警（Windows 文件锁根因见该文件头注释）
 const library = require('./lib/library');
@@ -495,6 +495,11 @@ app.whenReady().then(() => {
     })).then(r => {
       if (win && !win.isDestroyed()) win.webContents.send('asr:done', { filePath: mediaPath, ...r });
       if (win && !win.isDestroyed()) win.webContents.send('library:changed');
+      // 自动摘要链尾：转写产出 .txt 后视频终于有文本源，autoSummary 开着就自动接上（补下载时立即可摘的 .srt/.md 场景）
+      if (settings.get().autoSummary) {
+        const aiMd = mediaPath.replace(/\.[^.]+$/, '') + '.ai.md';
+        if (aiTextSource(mediaPath) && !fs.existsSync(aiMd)) enqueueSummary(mediaPath);
+      }
       // 即时 textindex.reindex 已移除——library:scan 里的 reindex 用媒体库分组的
       // g.uploader 作权威 up；此处按父目录猜 up 在三级目录结构下会错记且 mtime 不变永不修正
       // 通知分支补 win 存活守卫（对齐同块其余分支）
@@ -509,6 +514,34 @@ app.whenReady().then(() => {
       return null;
     });
     return asrChain;
+  }
+
+  // 归档后自动 AI 总结（2026-12-02 主理人拍板：默认关，设置「任务与磁盘」卡开关）：
+  // AI 串行链（同 asrChain 思路，防并发打爆接口）；文本源复用 U1 的 aiTextSource（.txt/.srt/.md），
+  // 产物同名 .ai.md（与手动「AI 摘要」同格式）；无文本源/未配 AI/.ai.md 已存在都静默跳过不报错。
+  let aiChain = Promise.resolve();
+  function enqueueSummary(mediaPath) {
+    aiChain = aiChain.then(async () => {
+      try {
+        if (!ai.ready()) return;   // 未配 AI 接口：静默跳过，开关开着也不骚扰
+        const src = aiTextSource(mediaPath);
+        if (!src) return;
+        const base = mediaPath.replace(/\.[^.]+$/, '');
+        const out = base + '.ai.md';
+        if (fs.existsSync(out)) return;   // 已有摘要不重跑（防对旧摘要再摘要）
+        const text = fs.readFileSync(src, 'utf-8');
+        const md = await ai.run('summary', text);
+        fs.writeFileSync(out, md);
+        if (win && !win.isDestroyed()) win.webContents.send('library:changed');
+        if (win && !win.isDestroyed() && (!win.isVisible() || win.isMinimized()) && Notification.isSupported()) {
+          const n = new Notification({ title: 'AI 总结完成 ✓', body: path.basename(mediaPath), silent: true });
+          n.on('click', () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); } });
+          n.show();
+        }
+      } catch (e) { log.warn('ai', '自动摘要失败 ' + mediaPath + ': ' + e.message); }   // 失败不打扰，下次任务完成会重试（.ai.md 不存在）
+      return null;
+    });
+    return aiChain;
   }
 
   // ===== 阶段一：双语字幕 / 烧字幕（媒体库 🌐 🎬）=====
@@ -651,6 +684,14 @@ app.whenReady().then(() => {
         if (needTranscribe) {
           t._transcribed = true;   // 防重复
           enqueueTranscribe(t.filePath, 'task');
+        }
+        // 归档后自动 AI 总结（2026-12-02 主理人拍板立项，默认关）：有文本源且无旧摘要才跑；
+        // 已有官方 .srt 的视频立即可摘，纯视频无文本源等转写完成后在 asr 链尾自动接上
+        if (settings.get().autoSummary && t.filePath && !t._summarized) {
+          if (aiTextSource(t.filePath) && !fs.existsSync(t.filePath.replace(/\.[^.]+$/, '') + '.ai.md')) {
+            t._summarized = true;
+            enqueueSummary(t.filePath);
+          }
         }
       }
     }
@@ -1065,6 +1106,11 @@ app.whenReady().then(() => {
   ipcMain.handle('settings:setAutoSubtitle', (e, { on }) => {
     const r = settings.set({ autoSubtitle: !!on });
     return { ok: true, autoSubtitle: r.autoSubtitle };
+  });
+  // 归档后自动 AI 总结（2026-12-02 立项，默认关）：开→新归档有文本源时自动生成 .ai.md
+  ipcMain.handle('settings:setAutoSummary', (e, { on }) => {
+    const r = settings.set({ autoSummary: !!on });
+    return { ok: true, autoSummary: r.autoSummary };
   });
   // U6 外观设置（theme/accent；layout 留给 U6.2）。渲染层负责即时生效，主进程只持久化
   ipcMain.handle('settings:setUi', (e, ui) => {
@@ -1529,6 +1575,35 @@ app.whenReady().then(() => {
         .filter(Boolean).reverse();   // 最新在前
       return { ok: true, calls };
     } catch (e) { return { ok: false, calls: [], reason: String(e) }; }
+  });
+
+  // ===== C6 页化（2026-12-02 主理人拍板）：AI 调用记录完整管理——全量归组 / 清空 / 导出 =====
+  // 读取/归组纯函数在 lib/mcp.js（可单测）；>5MB 掐头保留最近部分
+  ipcMain.handle('mcp:page', () => {
+    try {
+      const { calls, truncated } = mcp.readLogSlice(path.join(userData, 'mcp-calls.jsonl'));
+      return { ok: true, groups: mcp.groupByDay(calls), total: calls.length, truncated, file: 'mcp-calls.jsonl' };
+    } catch (e) { return { ok: false, groups: [], total: 0, truncated: false, reason: String(e) }; }
+  });
+  ipcMain.handle('mcp:clear', () => {
+    try {
+      fs.writeFileSync(path.join(userData, 'mcp-calls.jsonl'), '');
+      return { ok: true };
+    } catch (e) { return { ok: false, reason: String(e) }; }
+  });
+  ipcMain.handle('mcp:export', async () => {
+    try {
+      const src = path.join(userData, 'mcp-calls.jsonl');
+      if (!fs.existsSync(src) || !fs.statSync(src).size) return { ok: false, reason: '还没有调用记录' };
+      const r = await dialog.showSaveDialog(win, {
+        title: '导出 AI 调用记录',
+        defaultPath: path.join(app.getPath('documents'), `keepsake-mcp-calls-${new Date().toISOString().slice(0, 10)}.jsonl`),
+        filters: [{ name: 'JSONL', extensions: ['jsonl'] }],
+      });
+      if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+      fs.copyFileSync(src, r.filePath);
+      return { ok: true, path: r.filePath };
+    } catch (e) { return { ok: false, reason: String(e) }; }
   });
 
   // ===== 功能① D1 浏览器插件桥（2026-11-30）：回环 HTTP + 配对 token，默认关，治理口径同 MCP =====

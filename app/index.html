@@ -1219,6 +1219,11 @@
         <span class="note">开启后，新下载的视频自动抓平台官方字幕；若没有字幕则本地转写出 .srt 兜底（whisper 串行、较吃 CPU，默认关闭）。媒体库点 📝 随时可单独转写</span>
       </div>
       <div class="row" style="margin:12px 0 0">
+        <label>自动 AI 总结</label>
+        <input type="checkbox" id="autoSummaryChk" onchange="saveAutoSummary(this.checked)">
+        <span class="note">开启后，新归档的内容若有文本源（转写稿/字幕/正文 .md）则自动生成 .ai.md 结构化摘要（AI 接口串行调用、默认关闭）；未配 AI 接口时静默跳过。媒体库点 🤖 随时可单独总结</span>
+      </div>
+      <div class="row" style="margin:12px 0 0">
         <label>剪贴板监听</label>
         <input type="checkbox" id="clipChk" onchange="saveClipboardWatch(this.checked)">
         <span class="note">只在窗口聚焦时读取剪贴板并识别链接（后台/最小化完全不读，复制密码等敏感内容不会被触碰）；只填框，加入队列仍需手动点按钮确认；默认开启</span>
@@ -2376,6 +2381,7 @@ async function loadSettings() {
   $('backfillParallelSel').value = String(Math.min(6, Math.max(1, s.backfillParallel || 3)));
   $('autoCbzChk').checked = !!s.autoCbz;
   $('autoSubtitleChk').checked = !!s.autoSubtitle;
+  $('autoSummaryChk').checked = !!s.autoSummary;
   $('clipChk').checked = !!s.clipboardWatch;
   loadAiConfig();
   $('engineAutoChk').checked = s.engineAutoUpdate !== false;
@@ -2631,23 +2637,46 @@ async function initMcpCard() {
   if (chk) chk.checked = !!r.mcpOn;
   const box = $('mcpConfBox');
   if (box) box.value = r.conf;
-  // C6 降级版：最近调用几行（审计日志尾部，最新在前；详情仍在 mcp-calls.jsonl）
+  // C6 页化（2026-12-02 主理人拍板）：全量按天归组 + 清空/导出；>5MB 掐头提示，行数上限内渲染
   try {
-    const rec = await window.keepsake.mcpRecent();
+    const rec = await window.keepsake.mcpPage();
     const el = $('mcpRecent');
     if (el) {
-      if (!rec.ok) { el.textContent = '最近调用读取失败'; }
-      else if (!rec.calls.length) { el.innerHTML = '<b style="font-weight:600">AI 最近做了什么</b> · 暂无调用记录'; }
+      if (!rec.ok) { el.textContent = '调用记录读取失败'; }
+      else if (!rec.groups.length) { el.innerHTML = '<b style="font-weight:600">AI 调用记录</b> · 暂无调用记录'; }
       else {
         const stColor = s => s === 'ok' ? 'var(--acc)' : s === 'denied' ? 'var(--txt3)' : '#e5484d';
-        el.innerHTML = '<b style="font-weight:600">AI 最近做了什么</b>（详情见本机 mcp-calls.jsonl）<br>' + rec.calls.slice(0, 5).map(c => {
+        const line = c => {
           const t = c.at ? new Date(c.at).toLocaleTimeString('zh-CN', { hour12: false }) : '';
-          const args = c.args && Object.keys(c.args).length ? ' · ' + JSON.stringify(c.args).slice(0, 30) : '';
+          const args = c.args && Object.keys(c.args).length ? ' · ' + esc(JSON.stringify(c.args).slice(0, 30)) : '';
           return `<span style="white-space:nowrap">${t} · ${esc(String(c.tool || '?'))}${args} · <b style="color:${stColor(c.status)};font-weight:600">${c.status || '?'}</b>${c.ms != null ? ' · ' + c.ms + 'ms' : ''}</span>`;
-        }).join('<br>');
+        };
+        el.innerHTML = '<b style="font-weight:600">AI 调用记录</b> · 共 ' + rec.total + ' 条' + (rec.truncated ? '（文件超 5MB，只显示最近部分）' : '') +
+          '<div style="max-height:220px;overflow-y:auto;margin-top:6px;border:1px solid var(--line);border-radius:var(--r-md);padding:8px;background:var(--panel2)">' +
+          rec.groups.map(g =>
+            `<div style="font-weight:600;margin:6px 0 3px;color:var(--txt)">${esc(g.day)} · ${g.calls.length} 条</div>` +
+            g.calls.map(line).join('<br>')
+          ).join('<div style="height:4px"></div>') +
+          '</div>' +
+          '<div style="margin-top:6px;display:flex;gap:8px;align-items:center">' +
+          '<button class="btn-mini" onclick="mcpExportLog()">📤 导出记录</button>' +
+          '<button class="btn-mini" style="color:#e5484d" onclick="mcpClearLog()">🗑 清空记录</button>' +
+          '<span style="font-size:11px;color:var(--txt3)">原始日志在本机 mcp-calls.jsonl</span></div>';
       }
     }
   } catch (e) {}
+}
+// C6 页化操作：导出（另存对话框）/ 清空（二次确认）
+async function mcpExportLog() {
+  const r = await window.keepsake.mcpExport();
+  if (r.ok) toast('已导出到 ' + r.path + ' ✓');
+  else if (!r.canceled) toast('导出失败：' + (r.reason || '未知错误'));
+}
+async function mcpClearLog() {
+  if (!confirm('确定清空全部 AI 调用记录？此操作不可恢复（建议先导出留底）。')) return;
+  const r = await window.keepsake.mcpClear();
+  toast(r.ok ? '调用记录已清空 ✓' : '清空失败：' + (r.reason || '未知错误'));
+  initMcpCard();
 }
 initMcpCard();
 
@@ -2699,6 +2728,11 @@ async function saveAutoCbz(on) {
 async function saveAutoSubtitle(on) {
   await window.keepsake.settingsSetAutoSubtitle(on);
   toast(on ? '已开启：新视频自动抓字幕，无字幕则本地转写 ✓' : '已关闭自动字幕');
+}
+// 归档后自动 AI 总结（默认关）：有文本源才跑，产物 .ai.md
+async function saveAutoSummary(on) {
+  await window.keepsake.settingsSetAutoSummary(on);
+  toast(on ? '已开启：新归档自动生成 .ai.md 摘要（需已配 AI 接口）' : '已关闭自动 AI 总结');
 }
 // 剪贴板监听（复制链接自动填输入框，不自动入队）
 async function saveClipboardWatch(on) {

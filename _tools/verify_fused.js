@@ -798,6 +798,36 @@ document.addEventListener('DOMContentLoaded', () => {
     assert(!stSrc.includes('unsigned: true'), 'verifyRulesSig 仍放行无 sig');
     assert(!stSrc.includes('当前容忍'), '容忍警告未删');
   });
+  ok('自动 AI 总结 2026-12-02：默认关 + 设置开关 + 下载/转写双触发点 + aiChain 串行', () => {
+    const mSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'main.js'), 'utf8');
+    const iSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'index.html'), 'utf8');
+    const pSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'preload.js'), 'utf8');
+    assert(mSrc.includes('settings:setAutoSummary') && mSrc.includes('autoSummary: !!on'), 'settings IPC 缺');
+    assert(mSrc.includes('function enqueueSummary') && mSrc.includes('let aiChain'), '摘要串行链缺');
+    assert(mSrc.includes("ai.run('summary', text)"), 'summary prompt 调用缺');
+    assert(mSrc.includes('.ai.md'), '落盘 .ai.md 缺');
+    assert(mSrc.includes('settings.get().autoSummary') && (mSrc.match(/autoSummary/g) || []).length >= 3, '触发点不足（下载完成+转写尾）');
+    assert(iSrc.includes('autoSummaryChk') && iSrc.includes('saveAutoSummary'), '设置开关 UI 缺');
+    assert(pSrc.includes('settingsSetAutoSummary'), 'preload 通道缺');
+    // 调试探针防回归（a346ec5 遗留的 ks-mcp-main-probe 已删，别再回来）
+    assert(!mSrc.includes('ks-mcp-main-probe'), 'MCP 调试探针又混进来了');
+  });
+  ok('C6 页化 2026-12-02：mcp:page 全量按天归组 + 清空/导出 + 5MB 掐头', () => {
+    const mSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'main.js'), 'utf8');
+    const iSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'index.html'), 'utf8');
+    const pSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'preload.js'), 'utf8');
+    const mjs = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'mcp.js'), 'utf8');
+    const { readLogSlice, groupByDay } = require(require('path').join(__dirname, '..', 'app', 'lib', 'mcp.js'));
+    assert(mSrc.includes("ipcMain.handle('mcp:page'") && mSrc.includes("ipcMain.handle('mcp:clear'") && mSrc.includes("ipcMain.handle('mcp:export'"), '三 IPC 缺');
+    assert(mSrc.includes('mcp.readLogSlice') && mSrc.includes('mcp.groupByDay'), 'main 未走 lib/mcp 纯函数');
+    assert(mjs.includes('function readLogSlice') && mjs.includes('function groupByDay'), 'mcp.js 纯函数缺');
+    // 行为级抽查：空文件不炸 + 归组正确
+    assert(Array.isArray(groupByDay([])) && groupByDay([]).length === 0, 'groupByDay 空输入炸');
+    const g1 = groupByDay([{ at: new Date(2026, 0, 5).getTime(), tool: 'x' }]);
+    assert(g1.length === 1 && g1[0].day === '2026-01-05', 'groupByDay 日期错');
+    assert(iSrc.includes('mcpExportLog') && iSrc.includes('mcpClearLog') && iSrc.includes('AI 调用记录'), '前端页化 UI 缺');
+    assert(pSrc.includes('mcpPage') && pSrc.includes('mcpClear') && pSrc.includes('mcpExport'), 'preload 三通道缺');
+  });
   ok('C1 时间线 v2：五步全推断（识别/探测/下载/落盘/后处理）+ skip 态 + done 兜底', () => {
     assert(/TL_STEPS/.test(idxSrcB) && /function taskTimeline/.test(idxSrcB), '时间线函数缺');
     assert(/taskTimeline\(t\)/g.test(idxSrcB) && (idxSrcB.match(/taskTimeline\(t\)/g) || []).length >= 2, 'activeCard/doneCard 挂点不全');
@@ -817,7 +847,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const plSrcC6 = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'preload.js'), 'utf8');
     assert(/'mcp:recent'/.test(mSrcC6) && /64 \* 1024/.test(mSrcC6) && /indexOf\('\\n'\) \+ 1/.test(mSrcC6), 'IPC 尾读逻辑缺');
     assert(/mcpRecent/.test(plSrcC6), 'preload 未暴露');
-    assert(/mcpRecent/.test(idxSrcB) && /AI 最近做了什么/.test(idxSrcB), '设置卡渲染缺');
+    assert(/mcpRecent/.test(idxSrcB) && /AI 调用记录/.test(idxSrcB) && /mcpPage/.test(idxSrcB), '设置卡渲染缺');
   });
   ok('pageerror 为空', () => assert(errors.length === 0, errors.slice(0, 3).join(' | ')));
 
