@@ -38,6 +38,17 @@ const DEFAULTS = [
     backoffLevels: [2, 6, 15, 40] },
   { host: 'weibo.com', sleep: 2, breakerThreshold: 3, breakerCooldownMs: 10 * 60 * 1000,
     backoffLevels: [2, 5, 12, 30] },
+  // 2026-12-02 平台扩展：Reddit/Pinterest/Tumblr/Lofter（温和起步，出错自适应退避会自动收紧）
+  { host: 'reddit.com', sleep: 2, breakerThreshold: 4, breakerCooldownMs: 10 * 60 * 1000,
+    backoffLevels: [2, 5, 12, 30], note: 'Reddit：429 限流常见，退避宜保守' },
+  { host: 'redd.it', sleep: 2, breakerThreshold: 4, breakerCooldownMs: 10 * 60 * 1000,
+    backoffLevels: [2, 5, 12, 30] },
+  { host: 'pinterest.com', sleep: 2, breakerThreshold: 4, breakerCooldownMs: 10 * 60 * 1000,
+    backoffLevels: [2, 5, 12, 30] },
+  { host: 'tumblr.com', sleep: 1, breakerThreshold: 4, breakerCooldownMs: 10 * 60 * 1000,
+    backoffLevels: [1, 3, 8, 20] },
+  { host: 'lofter.com', sleep: 1, breakerThreshold: 4, breakerCooldownMs: 10 * 60 * 1000,
+    backoffLevels: [1, 3, 8, 20] },
 ];
 const FALLBACK = { sleep: 1, breakerThreshold: 5, breakerCooldownMs: 5 * 60 * 1000, backoffLevels: [1, 3, 8, 20] };
 

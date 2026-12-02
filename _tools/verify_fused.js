@@ -763,6 +763,17 @@ document.addEventListener('DOMContentLoaded', () => {
     assert(/\.15s var\(--ease-out-quart\)/.test(idxSrcB) && /\.2s var\(--ease-out-quint\)/.test(idxSrcB), '滑入收起曲线未用 A 级令牌');
     assert(/sidebar-collapsed'\)/.test(idxSrcB), '桌面 collapse 分支丢失');
   });
+  ok('平台扩展 2026-12-02：Reddit/Pinterest/Tumblr/Lofter 进 gallery-dl + 站点策略 + X 裸域修复', () => {
+    const idSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'identify.js'), 'utf8');
+    const stSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'strategy.js'), 'utf8');
+    assert(idSrc.includes('reddit\\.com') && idSrc.includes('redd\\.it'), 'identify 缺 Reddit 模式');
+    assert(idSrc.includes('pinterest') && idSrc.includes('pin\\.it'), 'identify 缺 Pinterest/pin.it 模式');
+    assert(idSrc.includes('tumblr\\.com'), 'identify 缺 Tumblr 模式');
+    assert(idSrc.includes('lofter\\.com'), 'identify 缺 Lofter 模式');
+    assert(idSrc.includes('|\\/\\/)x\\.com'), 'X 裸域边界未修（缺 // 先例）');
+    assert(/host: 'reddit\.com', sleep: 2/.test(stSrc), 'strategy 缺 Reddit 档');
+    assert(/host: 'lofter\.com', sleep: 1/.test(stSrc), 'strategy 缺 Lofter 档');
+  });
   ok('C1 时间线 v2：五步全推断（识别/探测/下载/落盘/后处理）+ skip 态 + done 兜底', () => {
     assert(/TL_STEPS/.test(idxSrcB) && /function taskTimeline/.test(idxSrcB), '时间线函数缺');
     assert(/taskTimeline\(t\)/g.test(idxSrcB) && (idxSrcB.match(/taskTimeline\(t\)/g) || []).length >= 2, 'activeCard/doneCard 挂点不全');

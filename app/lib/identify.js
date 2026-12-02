@@ -17,12 +17,16 @@ const GALLERY_PATTERNS = [
   /space\.bilibili\.com\/\d+/i,        // B站 UP 主页（动态图片流）
   /bilibili\.com\/opus\/\d+/i,         // B站图文动态
   /pixiv\.net/i,
-  /twitter\.com\//i, /(?:^|\.)x\.com\//i,
+  /twitter\.com\//i, /(?:^|\.|\/\/)x\.com\//i,   // X/Twitter（裸域 https://x.com/... 也要命中，域边界含 //）
   /instagram\.com/i,
   /weibo\.com/i, /weibo\.cn/i,
   /huashi6\.com/i, /artstation\.com/i,
   /danbooru\.donmai\.us/i, /gelbooru\.com/i, /yande\.re/i, /konachan\.com/i,
   /imgur\.com/i, /flickr\.com/i,
+  /(?:^|\.|\/\/)(?:reddit\.com|redd\.it)\//i,   // Reddit 帖子/用户/版面（裸域 redd.it 短链，域边界含 // 仿 xhslink 先例）
+  /(?:^|\.|\/\/)pinterest\.[a-z.]+\//i, /(?:^|\.|\/\/)pin\.it\//i,   // Pinterest（含 pin.it 短链与地区域）
+  /(?:^|\.|\/\/)tumblr\.com\//i,             // Tumblr 博客/帖子
+  /(?:^|\.|\/\/)lofter\.com\//i,             // Lofter（BLOG.lofter.com / i.lofter.com 等子域）
 ];
 
 // 直连探测站：yt-dlp 已无法解析（抖音 a_bogus JSVMP 签名 / 快手 GraphQL+cookie），
