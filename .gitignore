@@ -91,3 +91,21 @@ _gdl_test/Keepsake.Setup.*
 # 测试 profile 凭据残留（2026-11-26 硬闸）
 _tools/dev-profile/
 _tools/staging-sidebar2/lib/browsercookies.js
+
+# G3（2026-12-02）未跟踪归属拍板：
+# 1) 过程产物不入库（热换临时包/截图/staging 残留；被锁的 asar 物理删除留待解锁）
+/_tools/new-*.asar
+/_tools/staging-*/
+/_tools/skin-shots/
+# 2) 宣传素材与红线文案留本地不进公开仓库（只做不说）
+/DGO视频_脚本/
+/Keepsake宣传片二_*
+/Keepsake图标/
+/Keepsake功能设计_视频号下载.md
+/删帖检测_*
+/发布帖_*
+/图文站归档_*
+/video-outline-*.md
+/video-plan-*.md
+/清单.md
+/deliverables/

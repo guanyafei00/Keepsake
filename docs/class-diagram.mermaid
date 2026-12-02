@@ -1,0 +1,140 @@
+classDiagram
+    direction TB
+
+    class Identify {
+        +RegExp[] GALLERY_PATTERNS
+        +RegExp[] DIRECT_PATTERNS
+        +RegExp[] VIDEO_HINTS
+        +RegExp[] ARTICLE_PATTERNS
+        +RegExp[] FEED_PATTERNS
+        +classify(url: string) ClassifyResult
+        +probe(url: string, timeoutMs: number) Promise~ProbeResult~
+        +identify(url: string) Promise~IdentifyResult~
+        +isFeedUrl(url: string) boolean
+    }
+
+    class ClassifyResult {
+        +string engine
+        +string reason
+    }
+
+    class DirectProbeResult {
+        +boolean ok
+        +string site
+        +string kind
+        +string url
+        +string[] urls
+        +string title
+        +string uploader
+        +string vid
+        +Record~string, string~ headers
+        +string error
+    }
+
+    class DirectProbe {
+        +RegExp MEDIA_URL_RE
+        +RegExp IMG_RE
+        +sanitizeName(s: string, fallback: string) string
+        +probe(pageUrl: string, opts: ProbeOptions) Promise~DirectProbeResult~
+        -_probeDouyin(win: BrowserWindow) Promise~DirectProbeResult~
+        -_probeXiaohongshu(win: BrowserWindow) Promise~DirectProbeResult~
+        -_extractXhsState(win: BrowserWindow) Promise~DirectProbeResult~
+    }
+
+    class EmbedBrowserManager {
+        -BrowserWindow channelsWin
+        -BrowserWindow xhsWin
+        -Map~string, CapturedMedia~ lastCaptured
+        +openChannelsWindow(userData: string) BrowserWindow
+        +openXhsWindow(userData: string) BrowserWindow
+        +closeWindow(site: string) void
+        +getCaptured(site: string) CapturedMedia
+        +clearSession(site: string) Promise~boolean~
+        -_setupChannelsInterception(win: BrowserWindow) void
+        -_setupXhsInterception(win: BrowserWindow) void
+        -_injectToolbar(win: BrowserWindow, site: string) void
+    }
+
+    class CapturedMedia {
+        +string site
+        +string kind
+        +string mediaUrl
+        +string[] mediaUrls
+        +string title
+        +string uploader
+        +string coverUrl
+        +Record~string, string~ headers
+        +number timestamp
+    }
+
+    class DownloadQueue {
+        -Map~string, QueueItem~ items
+        -string[] order
+        -number active
+        -number MAX_CONCURRENT
+        -number RATE_LIMIT
+        +add(url: string, meta: QueueMeta) QueueItem
+        +cancel(id: string) boolean
+        +retry(id: string) boolean
+        +remove(id: string) boolean
+        +tick() void
+        +run(item: QueueItem) void
+        +runDirect(item: QueueItem, done: Function, seq: number) void
+        -_downloadDirectStream(url: string, destPath: string, headers: object, item: QueueItem, done: Function) void
+        -_downloadDirectImages(urls: string[], destDir: string, headers: object, item: QueueItem, done: Function) void
+        -_maybeCbz(item: QueueItem) Promise~void~
+    }
+
+    class QueueItem {
+        +string id
+        +string url
+        +string engine
+        +string status
+        +number progress
+        +string title
+        +string uploader
+        +string filePath
+        +number fileCount
+        +string error
+        +number addedAt
+        +DirectPayload _directPayload
+        +boolean _wasActive
+        +number _runSeq
+    }
+
+    class DirectPayload {
+        +string site
+        +string kind
+        +string directUrl
+        +string[] directUrls
+        +string title
+        +string uploader
+        +Record~string, string~ headers
+    }
+
+    class MediaLibrary {
+        +string OUTDIR
+        +configure(opts: object) void
+        +scan() Promise~LibraryScanResult~
+        -walk(dir: string, base: string, out: Array, ctx: object) Promise~void~
+        -readArticleEntry(dir: string, rel: string) Promise~object~
+    }
+
+    class MainController {
+        +createWindow() BrowserWindow
+        +registerIpcHandlers() void
+        +setupChannelsIPC() void
+        +setupXhsIPC() void
+        +setupQueueIPC() void
+    }
+
+    Identify ..> ClassifyResult : returns
+    Identify ..> DirectProbe : delegates direct
+    DirectProbe ..> DirectProbeResult : returns
+    EmbedBrowserManager ..> CapturedMedia : manages
+    EmbedBrowserManager ..> DownloadQueue : enqueues via IPC
+    DownloadQueue "1" *-- "many" QueueItem : contains
+    QueueItem o-- DirectPayload : optional payload
+    MainController --> EmbedBrowserManager : coordinates
+    MainController --> DownloadQueue : coordinates
+    MediaLibrary ..> QueueItem : indexes output

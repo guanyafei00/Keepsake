@@ -1,0 +1,79 @@
+sequenceDiagram
+    autonumber
+    actor User as 用户 (User)
+    participant UI as 渲染进程 (index.html / UI)
+    participant Main as 主进程 (main.js)
+    participant EmbedMgr as 内嵌窗口管理器 (embed_browser.js)
+    participant Identify as 链接识别模块 (identify.js)
+    participant Probe as 直连探针 (directprobe.js)
+    participant Queue as 下载队列 (queue.js)
+    participant Disk as 本地文件系统 (outDir)
+
+    %% 场景一：微信视频号内嵌窗口归档
+    rect rgb(240, 248, 255)
+    note over User, Disk: 【场景一】微信视频号（Channels）内嵌浏览与一键归档
+    User->>UI: 点击侧边栏/设置页「📹 视频号」
+    UI->>Main: IPC 调用 channels:open
+    Main->>EmbedMgr: openChannelsWindow(userData)
+    EmbedMgr->>EmbedMgr: 创建 BrowserWindow (partition: 'persist:channels')
+    EmbedMgr->>EmbedMgr: 注册 webRequest.onBeforeRequest 拦截媒体流
+    EmbedMgr->>User: 展示视频号官方页面 (首次微信扫码登录，持久保存)
+    User->>EmbedMgr: 浏览并播放目标视频
+    EmbedMgr->>EmbedMgr: 捕获 finder.video.qq.com 带签名 CDN 视频直链
+    EmbedMgr->>EmbedMgr: executeJavaScript 提取 DOM 视频标题、作者(@昵称)
+    EmbedMgr->>EmbedMgr: 激活窗口浮条「📥 归档当前视频」
+    User->>EmbedMgr: 点击「📥 归档当前视频」
+    EmbedMgr->>Main: IPC 发送 queue:addDirect(payload)
+    Main->>Queue: queue.add(payload.url, { engine: 'direct', _directPayload })
+    Queue->>UI: 推送 queue:snapshot (状态: queued)
+    Queue->>Queue: runDirect(item) -> 检测到 _directPayload，跳过二次嗅探
+    Queue->>Disk: http/https 流式写入 {outDir}/weixin_channels/{作者}/{标题}.mp4
+    Queue->>UI: 实时推送进度 (downloading -> done)
+    Queue->>Disk: 写入完成，触发 mediaLibrary 索引与通知
+    end
+
+    %% 场景二：小红书单篇链接粘贴归档
+    rect rgb(255, 245, 245)
+    note over User, Disk: 【场景二】小红书（Xiaohongshu）单篇链接粘贴与探针提取
+    User->>UI: 在任务框粘贴小红书链接 (xhslink.com/... 或 explore/...)
+    UI->>Main: IPC 调用 link:identify(url)
+    Main->>Identify: identify(url)
+    Identify->>Identify: DIRECT_PATTERNS 命中 xhs 规则 -> classify 返回 { engine: 'direct' }
+    Identify-->>Main: 返回 { engine: 'direct', ok: true }
+    Main-->>UI: 识别成功，展示「直连/图文」标识
+    User->>UI: 点击「加入队列」
+    UI->>Main: IPC 调用 queue:add(url, { engine: 'direct' })
+    Main->>Queue: queue.add(url, { engine: 'direct' })
+    Queue->>UI: 推送 queue:snapshot (状态: queued)
+    Queue->>Queue: runDirect(item) -> 无 _directPayload，调度 dp.probe(url)
+    Queue->>Probe: probe(url, { site: 'xiaohongshu' })
+    Probe->>Probe: 隐藏 BrowserWindow 访问页面 (跟随短链重定向)
+    Probe->>Probe: executeJavaScript 读取 window.__INITIAL_STATE__
+    alt 视频笔记
+        Probe->>Probe: 提取无水印 MP4 直链、标题、作者
+        Probe-->>Queue: 返回 { ok: true, kind: 'video', url, title, uploader, headers }
+        Queue->>Disk: 流式下载写入 {outDir}/xiaohongshu/{作者}/{标题} [{id}].mp4
+    else 图文笔记
+        Probe->>Probe: 提取高清无水印图片组 URL 列表、标题、作者
+        Probe-->>Queue: 返回 { ok: true, kind: 'images', urls: [...], title, uploader, headers }
+        Queue->>Disk: 并发分块下载图组写入 {outDir}/xiaohongshu/{作者}/{标题} [{id}]/01.jpg...
+        opt 开启自动 CBZ 打包
+            Queue->>Disk: 调用系统 tar.exe 打包为 {标题}.cbz
+        end
+    end
+    Queue->>UI: 推送 queue:snapshot (状态: done)
+    end
+
+    %% 场景三：抖音单篇统一直接归档
+    rect rgb(245, 255, 245)
+    note over User, Disk: 【场景三】抖音（Douyin）探测与统一目录归档
+    User->>UI: 粘贴抖音短链或视频链接 (v.douyin.com / douyin.com/video/...)
+    UI->>Main: IPC 触发 queue:add
+    Main->>Queue: queue.add(url, { engine: 'direct' })
+    Queue->>Probe: probe(url, { site: 'douyin' })
+    Probe->>Probe: 移动端 UA + 隐藏窗口播放器网络截获
+    Probe->>Probe: DOM 解析提取作者名与视频描述
+    Probe-->>Queue: 返回 { ok: true, kind: 'video', url, title, uploader, headers }
+    Queue->>Disk: 统一下载写入 {outDir}/douyin/{作者}/{标题} [{id}].mp4
+    Queue->>UI: 推送 queue:snapshot (状态: done)
+    end
