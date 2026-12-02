@@ -45,6 +45,18 @@ const SITES = {
     ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
     hint: '还没截获到视频流：请先在窗口里播放要归档的视频，再点【📥 归档】',
   },
+  // 2026-12-02 平台扩展：快手受控窗——登录态与 kuaishou.js 订阅检查隐藏窗共享 persist:kuaishou
+  kuaishou: {
+    site: 'kuaishou',
+    partition: 'persist:kuaishou',
+    home: 'https://www.kuaishou.com/',
+    title: '快手 · 受控浏览器',
+    width: 960, height: 640,
+    mediaRe: /taiyuan\.kuaishou\.com|\.mp4(\?|$)/i,
+    referer: 'https://www.kuaishou.com/',
+    ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    hint: '还没截获到视频流：请先在窗口里播放要归档的视频，再点【📥 归档】',
+  },
 };
 
 // DOM 元数据抓取脚本（浮条点击后执行）：按站点取标题/作者/笔记 ID + 小红书图组/视频直链。

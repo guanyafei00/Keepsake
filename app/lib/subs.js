@@ -51,6 +51,8 @@ let _wereadFetch = null;
 function setWereadFetcher(fn) { _wereadFetch = typeof fn === 'function' ? fn : null; }
 let _xhsFetch = null;
 function setXhsFetcher(fn) { _xhsFetch = typeof fn === 'function' ? fn : null; }
+let _ksFetch = null;
+function setKsFetcher(fn) { _ksFetch = typeof fn === 'function' ? fn : null; }
 
 function configure({ binDir, cookiePath, file }) {
   BIN = binDir; COOKIE = cookiePath; FILE = file;
@@ -128,6 +130,10 @@ function classify(url) {
   // 分享链接带的 xsec_token 时效不明 → 归一化裸 URL（登录态分区裸链可达，探针实测）
   const xh = url.match(/xiaohongshu\.com\/user\/profile\/([\w-]+)/i);
   if (xh) return { kind: 'xhs-user', uid: xh[1], url: 'https://www.xiaohongshu.com/user/profile/' + xh[1] };
+  // 快手主页 → 'kuaishou-user' 订阅（2026-12-02 平台扩展）：persist:kuaishou 隐藏窗抓 visionProfilePhotoList 清单；
+  // 单作品页 short-video/{id} 走 direct 引擎（directprobe 快手分支现成）
+  const ks = url.match(/kuaishou\.com\/profile\/(\w+)/i);
+  if (ks) return { kind: 'kuaishou-user', uid: ks[1], url: 'https://www.kuaishou.com/profile/' + ks[1] };
   // RSS/Atom feed → 'rss' 订阅：HTTP 直拉 XML 追更（公开内容，不需要浏览器窗口/cookie/引擎进程）。
   // 放在平台规则之后：B站/YouTube 等自家 URL 若撞上不会误判；判定在 gdl 通用规则之前（feed 不是图站用户页）
   if (isFeedUrl(url)) return { kind: 'rss', url: url.trim() };
@@ -253,7 +259,7 @@ function addWeread({ mpId, biz, url, name } = {}) {
 
 function add(url, name, maxBackfill) {
   const c = classify(url.trim());
-  if (!c) return { ok: false, reason: '支持 B站UP主/合集、YouTube频道、X用户、Pixiv/微博/Reddit/Instagram/Danbooru 等图站用户页（部分站点需先导入 cookie）' };
+  if (!c) return { ok: false, reason: '支持 B站UP主/合集、YouTube频道、X用户、快手主页、Pixiv/微博/Reddit/Instagram/Danbooru 等图站用户页（部分站点需先导入 cookie）' };
   const auto = name ? null : fallbackName(c.url, c.kind, c.handle);   // 用户没起名 → URL 兜底名（_auto 可被真名替换）
   const sub = {
     id: 's' + Date.now().toString(36), url: c.url || url.trim(),
@@ -263,7 +269,7 @@ function add(url, name, maxBackfill) {
     lastCheck: 0, lastNew: 0, known: [], checked: 0,
     autoBackfill: false,   // 是否回溯历史由添加后的确认弹窗决定（用户拒绝必须生效，不许 10 分钟后偷跑）
     group: '',             // #70②：分组名（空=未分组）
-    intervalMin: c.kind === 'xhs-user' ? 30 : 0,   // #70②：检查频率档位（0=跟随全局 10 分钟；可选 10/30/60）。小红书强制 30 起步：检查走隐藏窗加载页面，高频风控风险高
+    intervalMin: (c.kind === 'xhs-user' || c.kind === 'kuaishou-user') ? 30 : 0,   // #70②：检查频率档位（0=跟随全局 10 分钟；可选 10/30/60）。小红书/快手强制 30 起步：检查走隐藏窗加载页面，高频风控风险高
     userPaused: false,     // #70②：用户手动暂停（与连续失败自动暂停 paused 区分）
     autoTranscribe: false, // #70④：新下载自动转写出字幕（本地 whisper）
     autoSubs: false,       // U1b：新下载抓平台官方字幕（yt-dlp --write-subs，B站/YouTube 有字幕源才有效）
@@ -397,7 +403,7 @@ function update(id, patch) {
       if (n !== s.name) { s.name = n; s._auto = false; renamed = n; }   // 用户起名后自动认领永不再覆盖
     }
     else if (k === 'intervalMin') {
-      if (s.kind === 'weread' || s.kind === 'xhs-user') {
+      if (s.kind === 'weread' || s.kind === 'xhs-user' || s.kind === 'kuaishou-user') {
         // M-A5：weread 频率白名单收紧为 {30,60}，10 分钟档拒绝（读书接口频率红线）；
         // 小红书同红线待遇（隐藏窗检查风控风险高，2026-11-19 拍板）
         s[k] = [30, 60].includes(Number(patch[k])) ? Number(patch[k]) : s[k];
@@ -691,6 +697,13 @@ async function checkSub(sub, onNew) {
     items = xr.items;
     if (xr.mpName) items.mpName = xr.mpName;   // 作者昵称走 adoptName 通道（同 weread mpName）
   }
+  // 快手主页：受控会话隐藏窗抓 visionProfilePhotoList 清单（游客态可看部分主页；被跳登录拋 e.ksExpired 由 main 短路）
+  else if (sub.kind === 'kuaishou-user') {
+    if (!_ksFetch) throw new Error('快手模块未就绪');
+    const kr = await _ksFetch(sub);
+    items = kr.items;
+    if (kr.mpName) items.mpName = kr.mpName;
+  }
   // 合集订阅：flat-playlist 全量秒回（实测 119 项几秒），必须拉全量——合集按时间正序追加，
   // 只看前 N 条永远看不到新集（新内容在尾部）；known 集合本身有去重，全量不炸
   else if (sub.kind === 'bili-collection') items = await fetchViaYtDlp(sub.url, 0);
@@ -699,6 +712,7 @@ async function checkSub(sub, onNew) {
   // 只在自动兜底名/占位名时认领，用户手起的名不动（adoptName 内部判 _auto）。
   if (sub.kind === 'weread' && items.mpName) adoptName(sub.id, items.mpName);
   if (sub.kind === 'xhs-user' && items.mpName) adoptName(sub.id, items.mpName);   // 小红书：主页昵称回填订阅名
+  if (sub.kind === 'kuaishou-user' && items.mpName) adoptName(sub.id, items.mpName);   // 快手：主页昵称回填订阅名
   // 浏览器登录态预警：选了浏览器且（未安装/正在运行）→ 本次 gdl/yt-dlp 检查大概率按游客态跑
   // （gallery-dl 静默回落，结果看着正常实则没带登录态）或直接失败。塞进返回值的 warning
   // 字段透传（前端订阅卡片已会显示）；检查频率低（默认 10 分钟一轮），无需做去重
@@ -826,6 +840,11 @@ async function backfill(id, onItem) {
     if (!_xhsFetch) throw new Error('小红书模块未就绪');
     items = (await _xhsFetch(sub)).items;
   }
+  else if (sub.kind === 'kuaishou-user') {
+    // 快手回溯：与检查共用一页窗口（~10-24 条，诚实边界）
+    if (!_ksFetch) throw new Error('快手模块未就绪');
+    items = (await _ksFetch(sub)).items;
+  }
   else if (sub.kind === 'weread') {
     // 公众号回溯：限 5 页（~100 条窗口，设计 §3.1）——60s 节流闸下约 5 分钟完成，手动触发可接受
     if (!_wereadFetch) throw new Error('微信读书模块未就绪');
@@ -843,6 +862,7 @@ async function backfill(id, onItem) {
 function itemUrl(sub, it) {
   if (sub.kind === 'weread') return it.url || null;   // 公众号条目自带 mp.weixin 链接（走 article 引擎）
   if (sub.kind === 'xhs-user') return it.url || null;   // 小红书条目自带带 xsec_token 的笔记页链接
+  if (sub.kind === 'kuaishou-user') return it.url || null;   // 快手条目自带单作品页链接（direct 引擎）
   if (sub.kind === 'bilibili') return it.type === 'video'
     ? `https://www.bilibili.com/video/${it.id}`
     : `https://www.bilibili.com/opus/${it.id}`;
@@ -853,4 +873,4 @@ function itemUrl(sub, it) {
   return null;
 }
 
-module.exports = { configure, list, get, add, addWeread, remove, update, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost };
+module.exports = { configure, list, get, add, addWeread, remove, update, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost };

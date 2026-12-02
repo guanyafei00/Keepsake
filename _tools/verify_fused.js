@@ -763,6 +763,24 @@ document.addEventListener('DOMContentLoaded', () => {
     assert(/\.15s var\(--ease-out-quart\)/.test(idxSrcB) && /\.2s var\(--ease-out-quint\)/.test(idxSrcB), '滑入收起曲线未用 A 级令牌');
     assert(/sidebar-collapsed'\)/.test(idxSrcB), '桌面 collapse 分支丢失');
   });
+  ok('快手订阅 2026-12-02：主页清单抓取模块 + subs 三分支 + main 接线 + 受控窗', () => {
+    const APP = require('path').join(__dirname, '..', 'app');
+    const rd = f => require('fs').readFileSync(require('path').join(APP, f), 'utf8');
+    const ksSrc = rd('lib/kuaishou.js');
+    const subsSrc = rd('lib/subs.js');
+    const mainSrcK = rd('main.js');
+    const preSrc = rd('preload.js');
+    const idxK = rd('index.html');
+    const embSrc = rd('lib/embed_browser.js');
+    assert(ksSrc.includes('visionProfilePhotoList') && ksSrc.includes('fetchProfile') && ksSrc.includes('__APOLLO_STATE__'), 'kuaishou.js 缺核心机制（GraphQL hook + SSR 兜底）');
+    assert(ksSrc.includes('ksExpired') && ksSrc.includes('persist:kuaishou'), 'kuaishou.js 缺登录失效语义/分区');
+    assert(subsSrc.includes("'kuaishou-user'") && subsSrc.includes('setKsFetcher') && subsSrc.includes('_ksFetch'), 'subs.js 缺 kind 分支/fetcher');
+    assert(/kuaishou-user'\) \? 30/.test(subsSrc), 'subs.js 缺 intervalMin 30 强制');
+    assert(mainSrcK.includes('setKsFetcher') && mainSrcK.includes('e.ksExpired') && mainSrcK.includes("'ks:open'"), 'main.js 缺接线/短路/IPC');
+    assert(preSrc.includes('openKuaishou'), 'preload 缺 openKuaishou');
+    assert(idxK.includes('kuaishou-user') && idxK.includes('openKuaishouWin'), '前端缺 kind 标签/受控窗入口');
+    assert(embSrc.includes("kuaishou: {") && embSrc.includes('persist:kuaishou'), 'embed_browser 缺快手受控窗配置');
+  });
   ok('平台扩展 2026-12-02：Reddit/Pinterest/Tumblr/Lofter 进 gallery-dl + 站点策略 + X 裸域修复', () => {
     const idSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'identify.js'), 'utf8');
     const stSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'strategy.js'), 'utf8');

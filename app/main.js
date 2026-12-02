@@ -56,6 +56,7 @@ const store = require('./lib/store');
 const subs = require('./lib/subs');
 const weread = require('./lib/weread');   // M-A5 公众号追更（微信读书接口路线，内部封装不对外宣传）
 const xhs = require('./lib/xhs');   // B 落地小红书主页订阅：受控会话隐藏窗口抓清单/解析笔记媒体
+const kuaishou = require('./lib/kuaishou');   // 2026-12-02 平台扩展：快手主页订阅（受控会话隐藏窗抓 visionProfilePhotoList 清单）
 const { browserState, cookieBrowserWarning } = require('./lib/browsercookies');   // 浏览器登录态预警（Windows 文件锁根因见该文件头注释）
 const library = require('./lib/library');
 const login = require('./lib/login');
@@ -409,6 +410,7 @@ app.whenReady().then(() => {
   store.configure({ userData });
   subs.configure({ binDir: binDir(), cookiePath, file: path.join(userData, 'subs.json') });
   subs.setXhsFetcher(sub => xhs.fetchPosted(sub.uid));   // B 落地：小红书主页订阅清单抓取（受控会话隐藏窗口）
+  subs.setKsFetcher(sub => kuaishou.fetchProfile(sub.uid));   // 快手主页订阅清单抓取（persist:kuaishou 隐藏窗，与受控浏览器共享登录态）
   // 浏览器登录态与 CBZ 开关：settings.json 单一来源，引擎参数层即时生效
   const { setCookieBrowser, setAutoCbz } = require('./lib/queue');
   setCookieBrowser(settings.get().cookieBrowser);
@@ -1344,11 +1346,12 @@ app.whenReady().then(() => {
   ipcMain.handle('xhs:clearSession', () => embed.clearSession('xhs').then(ok => ({ ok })));
   // 功能⑦：抖音受控窗（persist:douyin 与 douyincapture 隐形捕获窗共享登录态）
   ipcMain.handle('douyin:open', (e, { url } = {}) => embed.open('douyin', url));
+  ipcMain.handle('ks:open', (e, { url } = {}) => { _ksExpiredToasted = false; return embed.open('kuaishou', url); });   // 快手受控窗：打开即复位登录失效提示
   ipcMain.handle('douyin:state', () => embed.state('douyin'));
   ipcMain.handle('douyin:clearSession', () => embed.clearSession('douyin').then(ok => ({ ok })));
-  // 统一会话清理入口：{ site: 'channels' | 'xhs' | 'douyin' }
+  // 统一会话清理入口：{ site: 'channels' | 'xhs' | 'douyin' | 'kuaishou' }
   ipcMain.handle('nativeSession:clear', (e, { site } = {}) => {
-    const key = site === 'xhs' ? 'xhs' : site === 'channels' ? 'channels' : site === 'douyin' ? 'douyin' : null;
+    const key = site === 'xhs' ? 'xhs' : site === 'channels' ? 'channels' : site === 'douyin' ? 'douyin' : site === 'kuaishou' ? 'kuaishou' : null;
     if (!key) return Promise.resolve({ ok: false, reason: '未知会话: ' + site });
     return embed.clearSession(key).then(ok => ({ ok, reason: ok ? null : '清理失败（会话可能被占用）' }));
   });
@@ -1858,6 +1861,7 @@ app.whenReady().then(() => {
   // M-A5 公众号登录失效提示去重：同批次多公众号订阅失效只弹一次托盘，重新登录成功后复位
   let _wereadExpiredToasted = false;
   let _xhsExpiredToasted = false;   // 小红书登录失效提示只弹一次（打开受控窗重新扫码后复位）
+  let _ksExpiredToasted = false;    // 快手登录失效提示只弹一次（同语义）
   // 小红书标题带发帖日期（文件名/任务列表可按发帖时间对齐）；time 为 unix 秒，无则返回空串
   const xhsDate = (it) => {
     if (!it || !it.time) return '';
@@ -1972,6 +1976,14 @@ app.whenReady().then(() => {
               if (!url2) return false;
               return enqueueXhsNote(url2, `[订阅] ${s.name} · ${xhsDate(it)}${(it.text || '新笔记').slice(0, 40)}`, s);
             }
+            // 快手新作品：单作品页直接入队——classify 命中 DIRECT_PATTERNS 走 direct 引擎（directprobe 快手分支现成），无需预解析
+            if (s.kind === 'kuaishou-user') {
+              const url2 = subs.itemUrl(s, it);
+              if (!url2) return false;
+              const t3 = queue.add(url2, { title: `[订阅] ${s.name} · ${(it.text || '新作品').slice(0, 40)}`, _subId: s.id, _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
+              if (t3 && t3.duplicate) return false;   // 同 URL 已在队列：不记 known，下轮重查防吞
+              return true;
+            }
             const engine = it.type === 'video' ? 'yt-dlp' : 'gallery-dl';
             // #70④ 自动转写 / U1b 抓官方字幕：订阅开关透传到队列标记（下载完自动转写；yt-dlp 抓平台字幕）
             const t = queue.add(subs.itemUrl(s, it), { engine, title: `[订阅] ${s.name} · ${it.text || it.type}`, _subId: s.id, _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
@@ -2025,6 +2037,15 @@ app.whenReady().then(() => {
               _xhsExpiredToasted = true;
             }
             results.push({ id: sub.id, name: sub.name, ok: false, reason: '小红书未登录/已过期，请打开受控浏览器扫码' });
+            continue;
+          }
+          // 快手登录态失效（fetchProfile 抛 e.ksExpired）——同 xhsExpired 语义：不计 failStreak、不自动暂停
+          if (e && e.ksExpired) {
+            if (!_ksExpiredToasted) {
+              notifyTray('快手订阅 · 需要重新登录', sub.name + ' 的检查已跳过，请打开快手受控浏览器重新登录');
+              _ksExpiredToasted = true;
+            }
+            results.push({ id: sub.id, name: sub.name, ok: false, reason: '快手未登录/已过期，请打开受控浏览器登录' });
             continue;
           }
           // M-A5：公众号登录会话在检查中途失效（fetchForSub 抛 e.wereadExpired）——

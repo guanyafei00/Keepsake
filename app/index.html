@@ -1156,6 +1156,7 @@
         <div style="flex:1;display:flex;gap:8px;flex-wrap:wrap">
           <button class="btn-mini" onclick="openXhsWin()">📕 打开小红书</button>
           <button class="btn-mini" onclick="openDouyinWin()">🎵 打开抖音</button>
+          <button class="btn-mini" onclick="openKuaishouWin()">⚡ 打开快手</button>
         </div>
       </div>
       <div class="note">抖音窗口内登录一次后，粘贴框添加的抖音视频/分享短链会自动用登录态在后台捕获全量清晰度（未登录时自动回落备用通道，成功率会下降）。</div>
@@ -2009,8 +2010,15 @@ async function openDouyinWin() {
     else toast((r && r.reason) || '打开失败');
   } catch (e) { toast('打开失败：' + (e && e.message || '未知错误')); }
 }
+async function openKuaishouWin() {
+  try {
+    const r = await window.keepsake.openKuaishou();
+    if (r && r.ok) toast(r.reused ? '快手受控浏览器已唤起（登录态已保留）' : '快手受控浏览器已打开：建议先登录，播放后点【📥 归档】或直接回粘贴框加链接');
+    else toast((r && r.reason) || '打开失败');
+  } catch (e) { toast('打开失败：' + (e && e.message || '未知错误')); }
+}
 async function clearNativeSession(site) {
-  const name = site === 'xhs' ? '小红书' : site === 'douyin' ? '抖音' : '视频号';
+  const name = site === 'xhs' ? '小红书' : site === 'douyin' ? '抖音' : site === 'kuaishou' ? '快手' : '视频号';
   if (!confirm('清理 ' + name + ' 受控浏览器的登录会话？清理后需要重新登录。')) return;
   try {
     const r = await window.keepsake.clearNativeSession(site);
@@ -3554,9 +3562,9 @@ const platColor = s2 => PLAT_COLOR[String(s2).toLowerCase()] || '#8E8E93';
 const SITE_LABEL = { bilibili: 'B站', xhs: '小红书', xiaohongshu: '小红书', youtube: 'YouTube', weread: '公众号', weixin: '公众号', rss: 'RSS', pixiv: 'Pixiv', x: 'X', twitter: 'X' };
 const siteLabel = s2 => SITE_LABEL[String(s2).toLowerCase()] || s2;
 // 订阅主页视图：kind → 平台标签/色点映射（与订阅页 kindLabel 同口径）
-const SUB_KIND_LABEL = { bilibili: 'B站', 'bili-collection': '合集', x: 'X', youtube: 'YouTube', rss: 'RSS', weread: '公众号', 'xhs-user': '小红书', gdl: '图站' };
+const SUB_KIND_LABEL = { bilibili: 'B站', 'bili-collection': '合集', x: 'X', youtube: 'YouTube', rss: 'RSS', weread: '公众号', 'xhs-user': '小红书', 'kuaishou-user': '快手', gdl: '图站' };
 const subKindLabel = k => SUB_KIND_LABEL[String(k).toLowerCase()] || '订阅';
-const subKindPlat = k => ({ 'xhs-user': 'xiaohongshu', 'bili-collection': 'bilibili', weread: 'weread' })[k] || k;
+const subKindPlat = k => ({ 'xhs-user': 'xiaohongshu', 'kuaishou-user': 'kuaishou', 'bili-collection': 'bilibili', weread: 'weread' })[k] || k;
 const SUB_SUBBOX = '';   // UI v4 §6：添加订阅走顶栏粘贴识别，订阅主页不再放页内粘贴框（回溯条数上限在订阅抽屉设置里）
 
 // ===== C3 空状态直接可试入口（2026-12-01）：空订阅页示例卡片 + 空任务页双入口 =====
