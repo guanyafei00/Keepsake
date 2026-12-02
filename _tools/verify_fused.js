@@ -71,7 +71,7 @@ document.addEventListener('DOMContentLoaded', () => {
 `;
 
 (async () => {
-  const browser = await chromium.launch({ headless: true });
+  const browser = await chromium.launch({ headless: true, executablePath: process.env.PW_CHROME_PATH || undefined });
   const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   await ctx.addInitScript(MOCK);
   const page = await ctx.newPage();
@@ -763,13 +763,19 @@ document.addEventListener('DOMContentLoaded', () => {
     assert(/\.15s var\(--ease-out-quart\)/.test(idxSrcB) && /\.2s var\(--ease-out-quint\)/.test(idxSrcB), '滑入收起曲线未用 A 级令牌');
     assert(/sidebar-collapsed'\)/.test(idxSrcB), '桌面 collapse 分支丢失');
   });
-  ok('C1 时间线 v1：五步框架 + 识别步三态推断（engine/queued/error）+ done 兜底全亮', () => {
+  ok('C1 时间线 v2：五步全推断（识别/探测/下载/落盘/后处理）+ skip 态 + done 兜底', () => {
     assert(/TL_STEPS/.test(idxSrcB) && /function taskTimeline/.test(idxSrcB), '时间线函数缺');
     assert(/taskTimeline\(t\)/g.test(idxSrcB) && (idxSrcB.match(/taskTimeline\(t\)/g) || []).length >= 2, 'activeCard/doneCard 挂点不全');
-    assert(/t\.status === 'queued'\) {\s*\n?\s*st\[0\] = 'now'/.test(idxSrcB.replace(/\r/g, '')), '识别步 queued 态缺');
+    assert(/t\.status === 'queued'\) st\[0\] = 'now'/.test(idxSrcB), '识别步 queued 态缺');
     assert(/st\[0\] = 'fail'/.test(idxSrcB) && /st\[0\] = 'done'/.test(idxSrcB), '识别步 done/fail 态缺');
-    assert(/status === 'done'\) {\s*\n?\s*st\[0\] = st\[1\] = st\[2\] = st\[3\] = 'done'/.test(idxSrcB.replace(/\r/g, '')), 'done 兜底全亮缺');
-    assert(/tl-l on/.test(idxSrcB) || /tl-l \$\{/.test(idxSrcB), '连接线亮灭缺');
+    assert(/st\[0\] = st\[1\] = st\[2\] = st\[3\] = 'done'/.test(idxSrcB), 'done 兜底全亮缺');
+    assert(/t\._probing && prog <= 0\) st\[1\] = 'now'/.test(idxSrcB) && /prog > 0 \|\| t\._probing === false\) st\[1\] = 'done'/.test(idxSrcB), '探测步 now/done 推断缺');
+    assert(/prog >= 100\) st\[2\] = 'done'/.test(idxSrcB) && /st\[2\] = 'fail'/.test(idxSrcB), '下载步 done/fail 推断缺');
+    assert(/st\[2\] === 'done' && t\.filePath\) st\[3\] = 'done'/.test(idxSrcB), '落盘步 filePath 推断缺');
+    assert(/asrStates\[t\.filePath\]/.test(idxSrcB) && /asr\.state === 'done' \? 'done' : \(asr\.state === 'error' \? 'fail'/.test(idxSrcB), '后处理步 asrStates 推断缺');
+    assert(/st\[4\] = 'skip'/.test(idxSrcB), '无转写 skip 态缺');
+    assert(/\.tl-s\.skip/.test(idxSrcB), 'skip 态 CSS 缺');
+    assert(/tl-l \$\{/.test(idxSrcB), '连接线亮灭缺');
   });
   ok('C6 降级版：mcp:recent 尾读（64KB 掐半行）+ 设置卡「AI 最近做了什么」', () => {
     const mSrcC6 = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'main.js'), 'utf8');

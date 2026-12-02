@@ -401,6 +401,7 @@
   .tl-s.done { color:var(--txt2); } .tl-s.done .tl-d { background:var(--acc); border-color:var(--acc); }
   .tl-s.now { color:var(--acc); } .tl-s.now .tl-d { border-color:var(--acc); animation:obcBreath 1.8s ease-in-out infinite; }
   .tl-s.fail { color:#e5484d; } .tl-s.fail .tl-d { background:#e5484d; border-color:#e5484d; }
+  .tl-s.skip { opacity:.4; } .tl-s.skip .tl-d { border-style:dashed; }
   .tl-l { flex:1; height:1.5px; background:var(--line); min-width:8px; }
   .tl-l.on { background:var(--acc); }
   /* B 级错误码状态行（2026-11-29）：凹面底 + 彩色小图标 + 一句人话 + 右侧下一步按钮 */
@@ -1555,28 +1556,54 @@ const ERR_UI = {
   NET:        { ico:'warn', tone:'red', title:'网络连不上', hint:'检查网络或代理后重试', act:'retry', label:'现在重试' },
   SERVER:     { ico:'warn', tone:'red', title:'站点服务器开小差了', hint:'稍后重试', act:'retry', label:'现在重试' },
 };
-// ===== C1 任务步骤时间线 v1（2026-12-01 主理人拍板先做识别步）=====
+// ===== C1 任务步骤时间线 v2（2026-12-02 主理人拍板接入其余四步）=====
 // 后端无逐阶段事件流（v4 交接降级口径的延续）：前端用任务现有字段推断。
-// v1 只接「识别」步精细三态：engine 有值=完成（em 显示识别出的类型）；queued 无 engine=进行中；
-// error 且无 engine=失败。其余四步占位灰点——探测(_probing)/下载(progress)/落盘(filePath)/
-// 后处理(_transcribe) 字段已备好，后续增量接入换推断，UI 不重做。
-// done 任务五步全亮兜底（成功任务显示一排灰点会被当成 bug）。
+// 识别：engine 有值=done / queued 无 engine=now / error 无 engine=fail。
+// 探测：_probing 且无进度=now（正在读取视频信息）；progress>0 或 _probing===false=done；
+//       error 且无进度=fail 落这步（识别已完成，失败发生在探测/下载初期）。
+// 下载：downloading 且进度>0=now；>=100=done；error 且有进度=fail 落这步。
+// 落盘：filePath 出现即 done（下载流只在真实文件路径确定后才写入）。
+// 后处理：仅 _transcribe 任务参与——asrStates preparing/running=now，done=done，error=fail，
+//         任务完成但转写未启动=now（待转写）；无转写需求=skip（淡灰，避免误读成 bug）。
 const TL_STEPS = ['识别', '探测', '下载', '落盘', '后处理'];
 function taskTimeline(t) {
   const st = ['wait', 'wait', 'wait', 'wait', 'wait'];
+  const prog = t.progress || 0;
+  const asr = t._transcribe ? asrStates[t.filePath] : null;
   if (t.status === 'done') {
     st[0] = st[1] = st[2] = st[3] = 'done';
-    if (t._transcribe) st[4] = 'done';
-  } else if (t.engine) {
-    st[0] = 'done';   // v1 范围：识别完成即亮识别步；探测/下载进行中态暂由进度条表达（不重复推断）
-  } else if (t.status === 'queued') {
-    st[0] = 'now';
+    if (t._transcribe) st[4] = asr ? (asr.state === 'done' ? 'done' : (asr.state === 'error' ? 'fail' : 'now')) : 'now';
+    else st[4] = 'skip';
   } else if (t.status === 'error' || t.error) {
-    st[0] = 'fail';
+    if (t.engine) {
+      st[0] = 'done';
+      if (prog > 0) { st[1] = 'done'; st[2] = 'fail'; }
+      else st[1] = 'fail';
+      if (t.filePath) st[3] = 'done';
+    } else {
+      st[0] = 'fail';
+    }
+  } else {
+    if (t.engine) st[0] = 'done';
+    else if (t.status === 'queued') st[0] = 'now';
+    if (st[0] === 'done') {
+      if (t._probing && prog <= 0) st[1] = 'now';
+      else if (prog > 0 || t._probing === false) st[1] = 'done';
+    }
+    if (st[1] === 'done') {
+      if (prog >= 100) st[2] = 'done';
+      else if (t.status === 'downloading') st[2] = 'now';
+    }
+    if (st[2] === 'done' && t.filePath) st[3] = 'done';
+    if (st[3] === 'done' && t._transcribe) {
+      st[4] = asr ? (asr.state === 'done' ? 'done' : (asr.state === 'error' ? 'fail' : 'now')) : 'now';
+    } else if (st[3] === 'done' && !t._transcribe) st[4] = 'skip';
   }
   return `<div class="tl">${TL_STEPS.map((lb, i) => {
     const cls = st[i];
-    const em = (i === 0 && cls === 'done' && t.engine) ? `<em>${esc(engName(t.engine))}</em>` : '';
+    let em = '';
+    if (i === 0 && cls === 'done' && t.engine) em = `<em>${esc(engName(t.engine))}</em>`;
+    else if (i === 4 && t._transcribe && asr && (cls === 'now' || cls === 'fail')) em = `<em>${esc(asrStatus(t)) || (cls === 'now' ? '待转写' : '失败')}</em>`;
     return `<span class="tl-s ${cls}"><i class="tl-d"></i><b>${lb}</b>${em}</span>${i < TL_STEPS.length - 1 ? `<i class="tl-l ${cls === 'done' ? 'on' : ''}"></i>` : ''}`;
   }).join('')}</div>`;
 }
