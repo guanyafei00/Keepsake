@@ -1017,6 +1017,8 @@ app.whenReady().then(() => {
   // url/sha256 一律取自主进程留存验签后的清单，忽略渲染层回传（防渲染层失守被静默装包）
   let _verifiedUpdate = null;
   ipcMain.handle('app:applyUpdate', async () => {
+    // mac：无 NSIS，应用内静默更新不适用 → 引导手动下载 dmg（ad-hoc 签名包无 sparkle 框架）
+    if (process.platform !== 'win32') return { ok: false, reason: 'Mac 版暂不支持应用内自动更新，请到 GitHub Releases 页手动下载 dmg 替换' };
     // 安装前强制重新拉一次清单：_verifiedUpdate 是内存变量，app 长期驻留托盘时
     // 会拿着发版当天之前的旧清单去校验新 exe——线上改对了也照样报「哈希校验失败」
     //（0.2.0 用户实锤：今天上午拉的清单，下午修好线上后没重启就点安装，永远失败）

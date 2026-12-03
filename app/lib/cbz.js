@@ -109,10 +109,13 @@ async function makeCbzFromDir(dir, meta = {}, opts = {}) {
     if (typeof opts.tarFn === 'function') {
       await opts.tarFn({ dir, out, staging, args });   // 注入路径：单测断言参数/staging 状态
     } else {
-      // 必须用绝对路径调系统 bsdtar——Git Bash 环境的 GNU tar 在 PATH 里优先且不支持 zip
-      const tarExe = path.join(process.env.SystemRoot || 'C:/Windows', 'System32', 'tar.exe');
+      // 必须调系统 bsdtar——Git Bash 环境的 GNU tar 在 PATH 里优先且不支持 zip；
+      // win 用 System32 绝对路径（同上原因），mac 用 /usr/bin/tar（自带 bsdtar，原生支持 zip）
+      const tarExe = process.platform === 'win32'
+        ? path.join(process.env.SystemRoot || 'C:/Windows', 'System32', 'tar.exe')
+        : '/usr/bin/tar';
       await new Promise((resolve, reject) => {
-        const child = spawn(tarExe, args, { windowsHide: true });
+        const child = spawn(tarExe, args, { windowsHide: process.platform === 'win32' });
         let err = '';
         // 看门狗：10 分钟超时杀进程防永久挂死。定时器必须及时清除——挂着会让 node 进程
         // 活到超时点（打包失败/进程早退场景下 main 进程退出被无故拖住）

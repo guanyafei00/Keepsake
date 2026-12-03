@@ -61,3 +61,39 @@ jobs:
           files: |
             app/dist/*.exe
             app/dist/SHA256SUMS.txt
+
+  build-mac:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies
+        working-directory: app
+        run: npm install
+
+      # universal dmg（Intel+M 一包）；identity null + CSC_IDENTITY_AUTO_DISCOVERY=false
+      # = ad-hoc 签名不公证（拍板不买 Apple Developer，用户首开右键→打开）
+      - name: Build dmg
+        working-directory: app
+        run: npx electron-builder --mac
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+
+      - name: Generate SHA256SUMS (mac)
+        working-directory: app
+        run: |
+          cd dist
+          shasum -a 256 *.dmg > SHA256SUMS-mac.txt
+          cat SHA256SUMS-mac.txt
+
+      - name: Attach to draft release
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          files: |
+            app/dist/*.dmg
+            app/dist/SHA256SUMS-mac.txt

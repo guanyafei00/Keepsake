@@ -9,6 +9,8 @@ let detected = false;
 function detect() {
   if (detected) return ENC;
   detected = true;
+  // 非 Windows：终端默认 UTF-8，无 chcp 可探
+  if (process.platform !== 'win32') { ENC = 'utf-8'; return ENC; }
   try {
     const c = spawn('cmd.exe', ['/c', 'chcp'], { windowsHide: true });
     let o = '';

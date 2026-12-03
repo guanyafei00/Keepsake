@@ -799,6 +799,24 @@ document.addEventListener('DOMContentLoaded', () => {
     const embZ = rd('lib/embed_browser.js');
     assert(embZ.includes("zhihu: {") && embZ.includes('persist:zhihu'), 'embed_browser 缺知乎受控窗配置');
   });
+  ok('Mac 端适配 2026-12-03：平台分支替换 + electron-builder mac 配置', () => {
+    const APP = require('path').join(__dirname, '..', 'app');
+    const rd = f => require('fs').readFileSync(require('path').join(APP, f), 'utf8');
+    const pkg = JSON.parse(rd('package.json'));
+    assert(Array.isArray(pkg.build.mac.target) && JSON.stringify(pkg.build.mac.target).includes('"universal"'), 'mac target 缺 universal');
+    assert(pkg.build.mac.identity === null, 'mac identity 必须显式 null（ad-hoc）');
+    const cbzSrc = rd('lib/cbz.js');
+    assert(cbzSrc.includes("'/usr/bin/tar'") && cbzSrc.includes("process.platform === 'win32'"), 'cbz.js 缺 mac tar 分支');
+    const encSrc = rd('lib/enc.js');
+    assert(encSrc.includes("process.platform !== 'win32'") && encSrc.includes("ENC = 'utf-8'"), 'enc.js 缺非 win UTF-8 早退');
+    const bcSrc = rd('lib/browsercookies.js');
+    assert(bcSrc.includes("'Library', 'Application Support'") && bcSrc.includes('pgrep -x'), 'browsercookies 缺 mac 路径/进程检测');
+    assert(bcSrc.includes('if (IS_MAC) return null;'), 'cookieBrowserWarning 缺 mac 免锁早退');
+    const mainSrcM = rd('main.js');
+    assert(mainSrcM.includes("process.platform !== 'win32') return { ok: false, reason: 'Mac 版暂不支持应用内自动更新"), 'main.js applyUpdate 缺 mac 限位');
+    const ci = require('fs').readFileSync(require('path').join(__dirname, '..', '.github', 'workflows', 'release.yml'), 'utf8');
+    assert(ci.includes('build-mac:') && ci.includes('macos-latest') && ci.includes('--mac'), 'release.yml 缺 mac job');
+  });
   ok('平台扩展 2026-12-02：Reddit/Pinterest/Tumblr/Lofter 进 gallery-dl + 站点策略 + X 裸域修复', () => {
     const idSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'identify.js'), 'utf8');
     const stSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'strategy.js'), 'utf8');

@@ -27,7 +27,14 @@
       "lib/**/*"
     ],
     "mac": {
-      "target": "dmg",
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "universal"
+          ]
+        }
+      ],
       "category": "public.app-category.utilities",
       "icon": "resources/app.png",
       "extraResources": [
@@ -47,7 +54,9 @@
           "from": "../THIRD-PARTY-NOTICES.md",
           "to": "THIRD-PARTY-NOTICES.md"
         }
-      ]
+      ],
+      "identity": null,
+      "darkModeSupport": true
     },
     "win": {
       "target": "nsis",
