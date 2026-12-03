@@ -73,7 +73,10 @@ jobs:
 
       - name: Install dependencies
         working-directory: app
-        run: npm install
+        run: |
+          npm install
+          # dmg-license 在新 macos runner 上不在 electron-builder 的可选依赖安装链里，缺它 Build dmg 直接挂
+          npm install dmg-license
 
       # universal dmg（Intel+M 一包）；identity null + CSC_IDENTITY_AUTO_DISCOVERY=false
       # = ad-hoc 签名不公证（拍板不买 Apple Developer，用户首开右键→打开）
