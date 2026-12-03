@@ -306,6 +306,10 @@ function add(url, name, maxBackfill) {
     }
   }
   // B 站：异步拿真实 UP 主昵称（card 公开接口）；x/gdl：猜主页名（oEmbed / -K 元数据）——拿到就替换占位名
+  if (c.kind === 'zhihu-user') {
+    // 知乎游客态实测被拦（2026-12-03 headless/headed Chrome 均跳 unhuman 风控页）——登录态存 persist:zhihu 分区（app 内受控窗），不读 cookies.txt
+    warning = '知乎订阅建议先在受控浏览器登录一次（游客态可能被风控拦截）：设置 → 本土平台受控浏览 → 打开知乎';
+  }
   if ((c.kind === 'bilibili' || c.kind === 'bili-articles') && c.uid && !name) {
     biliName(c.uid).then(n => adoptName(sub.id, n)).catch(() => {});
   } else if ((c.kind === 'gdl' || c.kind === 'x') && !name) {
