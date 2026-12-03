@@ -57,6 +57,7 @@ const weread = require('./lib/weread');   // M-A5 公众号追更（微信读书
 const xhs = require('./lib/xhs');   // B 落地小红书主页订阅：受控会话隐藏窗口抓清单/解析笔记媒体
 const mcp = require('./lib/mcp');   // 功能② MCP 工具治理 + C6 页化审计读取纯函数
 const kuaishou = require('./lib/kuaishou');   // 2026-12-02 平台扩展：快手主页订阅（受控会话隐藏窗抓 visionProfilePhotoList 清单）
+const zhihu = require('./lib/zhihu');         // 2026-12-03 图文源扩展：知乎用户订阅（persist:zhihu 隐藏窗真实渲染抓文章/回答清单）
 const { browserState, cookieBrowserWarning } = require('./lib/browsercookies');   // 浏览器登录态预警（Windows 文件锁根因见该文件头注释）
 const library = require('./lib/library');
 const login = require('./lib/login');
@@ -411,6 +412,7 @@ app.whenReady().then(() => {
   subs.configure({ binDir: binDir(), cookiePath, file: path.join(userData, 'subs.json') });
   subs.setXhsFetcher(sub => xhs.fetchPosted(sub.uid));   // B 落地：小红书主页订阅清单抓取（受控会话隐藏窗口）
   subs.setKsFetcher(sub => kuaishou.fetchProfile(sub.uid));   // 快手主页订阅清单抓取（persist:kuaishou 隐藏窗，与受控浏览器共享登录态）
+  subs.setZhihuFetcher(sub => zhihu.fetchProfile(sub.uid));   // 知乎用户订阅清单抓取（persist:zhihu 隐藏窗真实渲染，与受控浏览器共享登录态）
   // 浏览器登录态与 CBZ 开关：settings.json 单一来源，引擎参数层即时生效
   const { setCookieBrowser, setAutoCbz } = require('./lib/queue');
   setCookieBrowser(settings.get().cookieBrowser);
@@ -1393,11 +1395,12 @@ app.whenReady().then(() => {
   // 功能⑦：抖音受控窗（persist:douyin 与 douyincapture 隐形捕获窗共享登录态）
   ipcMain.handle('douyin:open', (e, { url } = {}) => embed.open('douyin', url));
   ipcMain.handle('ks:open', (e, { url } = {}) => { _ksExpiredToasted = false; return embed.open('kuaishou', url); });   // 快手受控窗：打开即复位登录失效提示
+  ipcMain.handle('zhihu:open', (e, { url } = {}) => { _zhihuExpiredToasted = false; return embed.open('zhihu', url); });   // 知乎受控窗：打开即复位登录/风控失效提示
   ipcMain.handle('douyin:state', () => embed.state('douyin'));
   ipcMain.handle('douyin:clearSession', () => embed.clearSession('douyin').then(ok => ({ ok })));
-  // 统一会话清理入口：{ site: 'channels' | 'xhs' | 'douyin' | 'kuaishou' }
+  // 统一会话清理入口：{ site: 'channels' | 'xhs' | 'douyin' | 'kuaishou' | 'zhihu' }
   ipcMain.handle('nativeSession:clear', (e, { site } = {}) => {
-    const key = site === 'xhs' ? 'xhs' : site === 'channels' ? 'channels' : site === 'douyin' ? 'douyin' : site === 'kuaishou' ? 'kuaishou' : null;
+    const key = site === 'xhs' ? 'xhs' : site === 'channels' ? 'channels' : site === 'douyin' ? 'douyin' : site === 'kuaishou' ? 'kuaishou' : site === 'zhihu' ? 'zhihu' : null;
     if (!key) return Promise.resolve({ ok: false, reason: '未知会话: ' + site });
     return embed.clearSession(key).then(ok => ({ ok, reason: ok ? null : '清理失败（会话可能被占用）' }));
   });
@@ -1937,6 +1940,7 @@ app.whenReady().then(() => {
   let _wereadExpiredToasted = false;
   let _xhsExpiredToasted = false;   // 小红书登录失效提示只弹一次（打开受控窗重新扫码后复位）
   let _ksExpiredToasted = false;    // 快手登录失效提示只弹一次（同语义）
+  let _zhihuExpiredToasted = false; // 知乎登录/风控失效提示只弹一次（同语义）
   // 小红书标题带发帖日期（文件名/任务列表可按发帖时间对齐）；time 为 unix 秒，无则返回空串
   const xhsDate = (it) => {
     if (!it || !it.time) return '';
@@ -2059,7 +2063,8 @@ app.whenReady().then(() => {
               if (t3 && t3.duplicate) return false;   // 同 URL 已在队列：不记 known，下轮重查防吞
               return true;
             }
-            const engine = it.type === 'video' ? 'yt-dlp' : 'gallery-dl';
+            // 知乎/B站专栏新文章：type=article，链接走 article 引擎（identify 已判 zhihu /p/、question/answer、bilibili read/cv）
+            const engine = it.type === 'video' ? 'yt-dlp' : (it.type === 'article' ? 'article' : 'gallery-dl');
             // #70④ 自动转写 / U1b 抓官方字幕：订阅开关透传到队列标记（下载完自动转写；yt-dlp 抓平台字幕）
             const t = queue.add(subs.itemUrl(s, it), { engine, title: `[订阅] ${s.name} · ${it.text || it.type}`, _subId: s.id, _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
             if (t && t.duplicate) return false;   // 同 URL 任务已在队列（可能失败/被取消）→ 不记 known，下轮仍算 fresh 重查，防增量被永久吞掉
@@ -2121,6 +2126,15 @@ app.whenReady().then(() => {
               _ksExpiredToasted = true;
             }
             results.push({ id: sub.id, name: sub.name, ok: false, reason: '快手未登录/已过期，请打开受控浏览器登录' });
+            continue;
+          }
+          // 知乎游客态被拦（fetchProfile 抛 e.zhihuExpired）——同 ksExpired 语义：不计 failStreak、不自动暂停
+          if (e && e.zhihuExpired) {
+            if (!_zhihuExpiredToasted) {
+              notifyTray('知乎订阅 · 需要登录', sub.name + ' 的检查已跳过，请打开知乎受控浏览器登录知乎');
+              _zhihuExpiredToasted = true;
+            }
+            results.push({ id: sub.id, name: sub.name, ok: false, reason: '知乎被风控拦截，请打开受控浏览器登录知乎' });
             continue;
           }
           // M-A5：公众号登录会话在检查中途失效（fetchForSub 抛 e.wereadExpired）——
@@ -2387,8 +2401,8 @@ app.whenReady().then(() => {
         return;
       }
       if ([...queue.items.values()].some(x => x.url === url)) { skipped++; return; }
-      // RSS feed 条目回溯：同样按链接分流引擎（与增量检查同一套规则）
-      const engine = it.type === 'feed' ? engineForFeedItem(url) : (it.type === 'video' ? 'yt-dlp' : 'gallery-dl');
+      // RSS feed 条目回溯：同样按链接分流引擎（与增量检查同一套规则）；知乎/B站专栏文章 type=article → article 引擎
+      const engine = it.type === 'feed' ? engineForFeedItem(url) : (it.type === 'video' ? 'yt-dlp' : (it.type === 'article' ? 'article' : 'gallery-dl'));
       queue.add(url, { engine, title: `[订阅回溯] ${s.name} · ${(it.text || it.type || '').slice(0, 30)}`, _subId: s.id });
       added++;
     });

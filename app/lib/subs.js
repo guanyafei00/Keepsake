@@ -53,6 +53,8 @@ let _xhsFetch = null;
 function setXhsFetcher(fn) { _xhsFetch = typeof fn === 'function' ? fn : null; }
 let _ksFetch = null;
 function setKsFetcher(fn) { _ksFetch = typeof fn === 'function' ? fn : null; }
+let _zhihuFetch = null;
+function setZhihuFetcher(fn) { _zhihuFetch = typeof fn === 'function' ? fn : null; }
 
 function configure({ binDir, cookiePath, file }) {
   BIN = binDir; COOKIE = cookiePath; FILE = file;
@@ -61,7 +63,7 @@ function configure({ binDir, cookiePath, file }) {
   // 10 分钟一轮风控风险高（报告评估 2026-11-19），与 weread 读书接口同红线待遇
   let migrated = false;
   for (const s of subs) {
-    if (s.kind === 'xhs-user' && (!Number.isFinite(s.intervalMin) || s.intervalMin < 30)) { s.intervalMin = 30; migrated = true; }
+    if ((s.kind === 'xhs-user' || s.kind === 'kuaishou-user' || s.kind === 'zhihu-user') && (!Number.isFinite(s.intervalMin) || s.intervalMin < 30)) { s.intervalMin = 30; migrated = true; }
   }
   if (migrated) save();
   // 生成/刷新 gallery-dl 配置文件（随 subs.json 同目录）
@@ -120,6 +122,10 @@ function classify(url) {
   const col = url.match(/space\.bilibili\.com\/(\d+)\/lists\/(\d+)/i)
     || url.match(/space\.bilibili\.com\/(\d+)\/channel\/(?:collectiondetail|seriesdetail)\?[^#]*?sid=(\d+)/i);
   if (col) return { kind: 'bili-collection', uid: col[1], sid: col[2], url: url.trim() };
+  // B站 UP 主专栏订阅（2026-12-03 图文源扩展）：必须放在 space.bilibili.com 通用分支之前，
+  //   否则会被吃进 bilibili 动态订阅；/read 是专栏列表页，/posts 兜底（B站两个 tab 均有出现）
+  const bz = url.match(/space\.bilibili\.com\/(\d+)\/(?:read|posts)/i);
+  if (bz) return { kind: 'bili-articles', uid: bz[1], url: 'https://space.bilibili.com/' + bz[1] + '/read' };
   const m = url.match(/space\.bilibili\.com\/(\d+)/i);
   if (m) return { kind: 'bilibili', uid: m[1] };
   // X/Twitter 用户主页（不含单条推文 status 链接——那是任务队列的事）
@@ -134,6 +140,10 @@ function classify(url) {
   // 单作品页 short-video/{id} 走 direct 引擎（directprobe 快手分支现成）
   const ks = url.match(/kuaishou\.com\/profile\/(\w+)/i);
   if (ks) return { kind: 'kuaishou-user', uid: ks[1], url: 'https://www.kuaishou.com/profile/' + ks[1] };
+  // 知乎用户 → 'zhihu-user' 订阅（2026-12-03 图文源扩展）：persist:zhihu 隐藏窗真实渲染抓文章/回答链接
+  // （curl 级游客态 403 实测被接口风控闸拦死，必须浏览器环境）；单篇 /p/ 与 /question/ 已是 article 引擎的事
+  const zh = url.match(/zhihu\.com\/people\/([\w.-]+)/i);
+  if (zh) return { kind: 'zhihu-user', uid: zh[1], url: 'https://www.zhihu.com/people/' + zh[1] + '/posts' };
   // RSS/Atom feed → 'rss' 订阅：HTTP 直拉 XML 追更（公开内容，不需要浏览器窗口/cookie/引擎进程）。
   // 放在平台规则之后：B站/YouTube 等自家 URL 若撞上不会误判；判定在 gdl 通用规则之前（feed 不是图站用户页）
   if (isFeedUrl(url)) return { kind: 'rss', url: url.trim() };
@@ -193,6 +203,11 @@ function fallbackName(url, kind, handle) {
   try { u = new URL(url); } catch (e) { return null; }
   const segs = u.pathname.split('/').filter(Boolean).map(s => { try { return decodeURIComponent(s); } catch (e) { return s; } });
   if (kind === 'x') return handle ? '@' + handle : null;
+  if (kind === 'zhihu-user') {
+    // 知乎用户兜底名：people/{token} 取 urlToken（真名由隐藏窗页头昵称 adoptName 回填）
+    const zh = u.pathname.match(/people\/([\w.-]+)/);
+    return zh ? '知乎 · ' + zh[1] : null;
+  }
   if (kind === 'rss') {
     // feed URL 兜底名：域名本身（首检拉到 feed 后会被 feed 标题替换，_auto 标记可覆盖）
     return u.hostname.replace(/^www\./i, '');
@@ -259,7 +274,7 @@ function addWeread({ mpId, biz, url, name } = {}) {
 
 function add(url, name, maxBackfill) {
   const c = classify(url.trim());
-  if (!c) return { ok: false, reason: '支持 B站UP主/合集、YouTube频道、X用户、快手主页、Pixiv/微博/Reddit/Instagram/Danbooru 等图站用户页（部分站点需先导入 cookie）' };
+  if (!c) return { ok: false, reason: '支持 B站UP主/合集/专栏、知乎用户、YouTube频道、X用户、快手主页、Pixiv/微博/Reddit/Instagram/Danbooru 等用户页（部分站点需先导入 cookie）' };
   const auto = name ? null : fallbackName(c.url, c.kind, c.handle);   // 用户没起名 → URL 兜底名（_auto 可被真名替换）
   const sub = {
     id: 's' + Date.now().toString(36), url: c.url || url.trim(),
@@ -269,7 +284,7 @@ function add(url, name, maxBackfill) {
     lastCheck: 0, lastNew: 0, known: [], checked: 0,
     autoBackfill: false,   // 是否回溯历史由添加后的确认弹窗决定（用户拒绝必须生效，不许 10 分钟后偷跑）
     group: '',             // #70②：分组名（空=未分组）
-    intervalMin: (c.kind === 'xhs-user' || c.kind === 'kuaishou-user') ? 30 : 0,   // #70②：检查频率档位（0=跟随全局 10 分钟；可选 10/30/60）。小红书/快手强制 30 起步：检查走隐藏窗加载页面，高频风控风险高
+    intervalMin: (c.kind === 'xhs-user' || c.kind === 'kuaishou-user' || c.kind === 'zhihu-user') ? 30 : 0,   // #70②：检查频率档位（0=跟随全局 10 分钟；可选 10/30/60）。小红书/快手/知乎强制 30 起步：检查走隐藏窗加载页面，高频风控风险高
     userPaused: false,     // #70②：用户手动暂停（与连续失败自动暂停 paused 区分）
     autoTranscribe: false, // #70④：新下载自动转写出字幕（本地 whisper）
     autoSubs: false,       // U1b：新下载抓平台官方字幕（yt-dlp --write-subs，B站/YouTube 有字幕源才有效）
@@ -291,7 +306,7 @@ function add(url, name, maxBackfill) {
     }
   }
   // B 站：异步拿真实 UP 主昵称（card 公开接口）；x/gdl：猜主页名（oEmbed / -K 元数据）——拿到就替换占位名
-  if (c.kind === 'bilibili' && c.uid && !name) {
+  if ((c.kind === 'bilibili' || c.kind === 'bili-articles') && c.uid && !name) {
     biliName(c.uid).then(n => adoptName(sub.id, n)).catch(() => {});
   } else if ((c.kind === 'gdl' || c.kind === 'x') && !name) {
     guessName(sub.id);
@@ -438,6 +453,35 @@ function latestCut(items, latestN, newestAtTail) {
 // B站订阅检查：bili-probe.exe 探针（wbi 签名 + 每次刷新游客指纹）拉动态列表（投稿视频+图文动态）。
 // 背景：直接 Node 调 API 被 TLS 指纹风控 -352；探针是 PyInstaller 独立 exe（Python 指纹可过），只读列表不下载。
 // pages：翻页数。登录态下充电专属图文会占满动态列表前排，多翻页才能看到穿插其中的投稿视频。
+// B站专栏清单（2026-12-03 图文源扩展）：公开接口未登录直连（实测 code 0），仿 biliName 走 getJson。
+// pages='all' 回溯翻页（30 页上限 ~600 篇，每页 400ms 间隔防风控）；增量检查翻 2 页
+async function fetchBiliArticles(uid, pages = 1) {
+  const items = [];
+  const seen = new Set();
+  const maxPage = pages === 'all' ? 30 : Math.max(1, Number(pages) || 1);
+  for (let pn = 1; pn <= maxPage; pn++) {
+    let j;
+    try { j = await getJson(`https://api.bilibili.com/x/space/article?mid=${uid}&pn=${pn}&ps=20&sort=publish_time`); }
+    catch (e) { if (pn === 1) throw new Error('B站专栏接口请求失败: ' + e.message); break; }
+    if (j.code !== 0) { if (pn === 1) throw new Error('B站专栏接口风控 code=' + j.code + '（稍后自动重试）'); break; }
+    const arts = (j.data && j.data.articles) || [];
+    for (const a of arts) {
+      const id = String(a.id || '');
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      items.push({
+        id, type: 'article',
+        time: Number(a.publish_time) || 0,
+        text: String(a.title || '').replace(/\s+/g, ' ').trim().slice(0, 80) || ('B站专栏 cv' + id),
+        url: 'https://www.bilibili.com/read/cv' + id,
+      });
+    }
+    if (arts.length < 20) break;
+    if (maxPage > 1) await new Promise(r => setTimeout(r, 400));
+  }
+  return items;
+}
+
 function fetchBiliDynamic(uid, pages = 1) {
   return new Promise((resolve, reject) => {
     const args = [uid];
@@ -667,7 +711,7 @@ function refreshName(id) {
   const s = get(id);
   if (!s) return null;
   if (!(s.name || '').startsWith('订阅 ') && !s._auto) return null;
-  if (s.kind === 'bilibili' && s.uid) return biliName(s.uid).then(n => adoptName(id, n)).catch(() => {});
+  if (s.kind === 'bilibili' || s.kind === 'bili-articles') { if (s.uid) return biliName(s.uid).then(n => adoptName(id, n)).catch(() => {}); }
   if (s.kind === 'gdl' || s.kind === 'x') return guessName(id);
   return null;
 }
@@ -704,6 +748,15 @@ async function checkSub(sub, onNew) {
     items = kr.items;
     if (kr.mpName) items.mpName = kr.mpName;
   }
+  // 知乎用户：受控会话隐藏窗真实渲染抓文章/回答链接（游客态可看最近窗口；被跳登录/风控页拋 e.zhihuExpired 由 main 短路）
+  else if (sub.kind === 'zhihu-user') {
+    if (!_zhihuFetch) throw new Error('知乎模块未就绪');
+    const zr = await _zhihuFetch(sub);
+    items = zr.items;
+    if (zr.mpName) items.mpName = zr.mpName;
+  }
+  // B站专栏：公开 API 直连（未登录实测可用 2026-12-03），无需浏览器窗口
+  else if (sub.kind === 'bili-articles') items = await fetchBiliArticles(sub.uid, 2);
   // 合集订阅：flat-playlist 全量秒回（实测 119 项几秒），必须拉全量——合集按时间正序追加，
   // 只看前 N 条永远看不到新集（新内容在尾部）；known 集合本身有去重，全量不炸
   else if (sub.kind === 'bili-collection') items = await fetchViaYtDlp(sub.url, 0);
@@ -713,6 +766,7 @@ async function checkSub(sub, onNew) {
   if (sub.kind === 'weread' && items.mpName) adoptName(sub.id, items.mpName);
   if (sub.kind === 'xhs-user' && items.mpName) adoptName(sub.id, items.mpName);   // 小红书：主页昵称回填订阅名
   if (sub.kind === 'kuaishou-user' && items.mpName) adoptName(sub.id, items.mpName);   // 快手：主页昵称回填订阅名
+  if (sub.kind === 'zhihu-user' && items.mpName) adoptName(sub.id, items.mpName);   // 知乎：主页昵称回填订阅名
   // 浏览器登录态预警：选了浏览器且（未安装/正在运行）→ 本次 gdl/yt-dlp 检查大概率按游客态跑
   // （gallery-dl 静默回落，结果看着正常实则没带登录态）或直接失败。塞进返回值的 warning
   // 字段透传（前端订阅卡片已会显示）；检查频率低（默认 10 分钟一轮），无需做去重
@@ -845,6 +899,12 @@ async function backfill(id, onItem) {
     if (!_ksFetch) throw new Error('快手模块未就绪');
     items = (await _ksFetch(sub)).items;
   }
+  else if (sub.kind === 'zhihu-user') {
+    // 知乎回溯：与检查共用一页窗口（游客态可见范围，诚实边界）
+    if (!_zhihuFetch) throw new Error('知乎模块未就绪');
+    items = (await _zhihuFetch(sub)).items;
+  }
+  else if (sub.kind === 'bili-articles') items = await fetchBiliArticles(sub.uid, 'all');   // 专栏回溯：公开 API 翻页全量（30 页上限）
   else if (sub.kind === 'weread') {
     // 公众号回溯：限 5 页（~100 条窗口，设计 §3.1）——60s 节流闸下约 5 分钟完成，手动触发可接受
     if (!_wereadFetch) throw new Error('微信读书模块未就绪');
@@ -863,6 +923,8 @@ function itemUrl(sub, it) {
   if (sub.kind === 'weread') return it.url || null;   // 公众号条目自带 mp.weixin 链接（走 article 引擎）
   if (sub.kind === 'xhs-user') return it.url || null;   // 小红书条目自带带 xsec_token 的笔记页链接
   if (sub.kind === 'kuaishou-user') return it.url || null;   // 快手条目自带单作品页链接（direct 引擎）
+  if (sub.kind === 'zhihu-user') return it.url || null;   // 知乎条目自带 /p/ 文章或 /question/answer 回答链接（article 引擎）
+  if (sub.kind === 'bili-articles') return it.url || null;   // B站专栏条目自带 read/cv 链接（article 引擎）
   if (sub.kind === 'bilibili') return it.type === 'video'
     ? `https://www.bilibili.com/video/${it.id}`
     : `https://www.bilibili.com/opus/${it.id}`;
@@ -873,4 +935,4 @@ function itemUrl(sub, it) {
   return null;
 }
 
-module.exports = { configure, list, get, add, addWeread, remove, update, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost };
+module.exports = { configure, list, get, add, addWeread, remove, update, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles };

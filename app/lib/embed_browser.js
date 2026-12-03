@@ -57,6 +57,19 @@ const SITES = {
     ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
     hint: '还没截获到视频流：请先在窗口里播放要归档的视频，再点【📥 归档】',
   },
+  // 2026-12-03 图文源扩展：知乎受控窗——登录态与 zhihu.js 订阅检查隐藏窗共享 persist:zhihu；
+  // 主要职责是登录（游客态被风控拦时打开登录，检查自然恢复）；文章归档走队列粘贴链接（article 引擎）
+  zhihu: {
+    site: 'zhihu',
+    partition: 'persist:zhihu',
+    home: 'https://www.zhihu.com/',
+    title: '知乎 · 受控浏览器',
+    width: 960, height: 640,
+    mediaRe: /pic\d?\.zhimg\.com|vct-zh-cn\.com/i,   // 知乎图床（兜底截获，浮条归档对图文页只提供降级能力）
+    referer: 'https://www.zhihu.com/',
+    ua: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36',
+    hint: '知乎内容归档：复制内容链接粘贴到订阅页输入框即可（文章引擎）',
+  },
 };
 
 // DOM 元数据抓取脚本（浮条点击后执行）：按站点取标题/作者/笔记 ID + 小红书图组/视频直链。

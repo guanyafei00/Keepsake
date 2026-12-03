@@ -122,6 +122,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   clearXhsSession: () => ipcRenderer.invoke('xhs:clearSession'),
   openDouyin: (url) => ipcRenderer.invoke('douyin:open', { url }),    // 功能⑦：抖音受控窗（登录态与隐形捕获窗共享）
   openKuaishou: (url) => ipcRenderer.invoke('ks:open', { url }),     // 平台扩展：快手受控窗（登录态与订阅检查隐藏窗共享 persist:kuaishou）
+  openZhihu: (url) => ipcRenderer.invoke('zhihu:open', { url }),     // 图文源扩展：知乎受控窗（登录态与订阅检查隐藏窗共享 persist:zhihu）
   douyinState: () => ipcRenderer.invoke('douyin:state'),
   clearDouyinSession: () => ipcRenderer.invoke('douyin:clearSession'),
   clearNativeSession: (site) => ipcRenderer.invoke('nativeSession:clear', { site }),  // 统一会话清理入口

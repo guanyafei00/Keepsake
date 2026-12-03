@@ -775,11 +775,29 @@ document.addEventListener('DOMContentLoaded', () => {
     assert(ksSrc.includes('visionProfilePhotoList') && ksSrc.includes('fetchProfile') && ksSrc.includes('__APOLLO_STATE__'), 'kuaishou.js 缺核心机制（GraphQL hook + SSR 兜底）');
     assert(ksSrc.includes('ksExpired') && ksSrc.includes('persist:kuaishou'), 'kuaishou.js 缺登录失效语义/分区');
     assert(subsSrc.includes("'kuaishou-user'") && subsSrc.includes('setKsFetcher') && subsSrc.includes('_ksFetch'), 'subs.js 缺 kind 分支/fetcher');
-    assert(/kuaishou-user'\) \? 30/.test(subsSrc), 'subs.js 缺 intervalMin 30 强制');
+    assert(/kuaishou-user' \|\| c\.kind === 'zhihu-user'\) \? 30/.test(subsSrc), 'subs.js 缺 intervalMin 30 强制');   // 2026-12-03 图文源扩展：知乎并入同款强制
     assert(mainSrcK.includes('setKsFetcher') && mainSrcK.includes('e.ksExpired') && mainSrcK.includes("'ks:open'"), 'main.js 缺接线/短路/IPC');
     assert(preSrc.includes('openKuaishou'), 'preload 缺 openKuaishou');
     assert(idxK.includes('kuaishou-user') && idxK.includes('openKuaishouWin'), '前端缺 kind 标签/受控窗入口');
     assert(embSrc.includes("kuaishou: {") && embSrc.includes('persist:kuaishou'), 'embed_browser 缺快手受控窗配置');
+  });
+  ok('图文源扩展 2026-12-03：知乎用户 + B站专栏订阅（classify/checkSub/回溯/article 引擎分流/受控窗）', () => {
+    const APP = require('path').join(__dirname, '..', 'app');
+    const rd = f => require('fs').readFileSync(require('path').join(APP, f), 'utf8');
+    const zhSrc = rd('lib/zhihu.js');
+    const subsSrcZ = rd('lib/subs.js');
+    const mainSrcZ = rd('main.js');
+    const idxZ = rd('index.html');
+    assert(zhSrc.includes('parseZhihuAnchors') && zhSrc.includes('fetchProfile') && zhSrc.includes('persist:zhihu'), 'zhihu.js 缺核心机制（DOM 链接收集 + 纯函数归一）');
+    assert(zhSrc.includes('zhihuExpired') && zhSrc.includes('unhuman|'), 'zhihu.js 缺登录/风控失效语义');
+    assert(subsSrcZ.includes("'zhihu-user'") && subsSrcZ.includes('setZhihuFetcher') && subsSrcZ.includes('fetchBiliArticles'), 'subs.js 缺知乎/B站专栏 kind 分支');
+    assert(subsSrcZ.includes('x/space/article?mid=') && subsSrcZ.includes("read/cv' + id"), 'subs.js 缺 B站专栏 API 抓取');
+    assert(subsSrcZ.includes("people\\/(["), 'subs.js 缺知乎 people 识别');
+    assert(mainSrcZ.includes("require('./lib/zhihu')") && mainSrcZ.includes('e.zhihuExpired') && mainSrcZ.includes("'zhihu:open'"), 'main.js 缺知乎接线/短路/IPC');
+    assert(mainSrcZ.includes("it.type === 'article' ? 'article'"), 'main.js 增量/回溯缺 article 引擎分流');
+    assert(idxZ.includes("'zhihu-user': '知乎'") && idxZ.includes("'bili-articles': 'B站专栏'"), '前端缺 kind 标签');
+    const embZ = rd('lib/embed_browser.js');
+    assert(embZ.includes("zhihu: {") && embZ.includes('persist:zhihu'), 'embed_browser 缺知乎受控窗配置');
   });
   ok('平台扩展 2026-12-02：Reddit/Pinterest/Tumblr/Lofter 进 gallery-dl + 站点策略 + X 裸域修复', () => {
     const idSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'identify.js'), 'utf8');
