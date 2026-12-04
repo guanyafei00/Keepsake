@@ -56,6 +56,7 @@ const subs = require('./lib/subs');
 const weread = require('./lib/weread');   // M-A5 公众号追更（微信读书接口路线，内部封装不对外宣传）
 const xhs = require('./lib/xhs');   // B 落地小红书主页订阅：受控会话隐藏窗口抓清单/解析笔记媒体
 const mcp = require('./lib/mcp');   // 功能② MCP 工具治理 + C6 页化审计读取纯函数
+const notify = require('./lib/notify');   // 2026-12-04 通知渠道增强：远程推送出口（Server酱/PushPlus/Webhook）
 const kuaishou = require('./lib/kuaishou');   // 2026-12-02 平台扩展：快手主页订阅（受控会话隐藏窗抓 visionProfilePhotoList 清单）
 const zhihu = require('./lib/zhihu');         // 2026-12-03 图文源扩展：知乎用户订阅（persist:zhihu 隐藏窗真实渲染抓文章/回答清单）
 const { browserState, cookieBrowserWarning } = require('./lib/browsercookies');   // 浏览器登录态预警（Windows 文件锁根因见该文件头注释）
@@ -184,6 +185,9 @@ function notifyTray(title, body) {
   n.on('click', () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); } });
   n.show();
 }
+// 远程推送统一入口：本地通知（notifyTray/Notification）照旧，额外按 settings.notifyRemote 分发到手机渠道
+// （Server酱/PushPlus=微信服务号、webhook=POST JSON 通用；事件级开关+60s 节流在 lib/notify.js）
+const pushEvent = (event, title, body) => notify.pushEvent(event, title, body, { settings, secure, log });
 
 function createWindow() {
   const capture = !!process.env.KEEPSAKE_CAPTURE && !process.env.KEEPSAKE_E2E_DIR;   // 带 E2E_DIR 的评审截图不跑 README 自动流程
@@ -661,6 +665,7 @@ app.whenReady().then(() => {
               });
               n.on('click', () => { if (win) { win.show(); win.focus(); } });
               n.show();
+              pushEvent('queueDone', `下载全部完成 ✓（${titles.length} 个）`, titles.slice(0, 5).join('\n') + (titles.length > 5 ? `\n等共 ${titles.length} 个` : '') + `\n保存在：${sc.outDir}`);   // 通知渠道增强：远程版同文案
             }
           }
         } else if (notifyOn && (!win.isVisible() || win.isMinimized()) && Notification.isSupported()) {
@@ -671,6 +676,7 @@ app.whenReady().then(() => {
           });
           n.on('click', () => { if (win) { win.show(); win.focus(); } });
           n.show();
+          pushEvent('queueDone', `下载完成 ✓（${freshDone} 个）`, doneTitles.slice(0, 5).join('\n') + `\n保存在：${sc.outDir}`);   // 通知渠道增强
         }
       // 勾了「转写」的任务：下载完成自动转写产物（视频/音频都可，whisper 吃 ffmpeg 提的音轨）
       // 自动字幕总开关（S2）：全局开着时，视频下载完若没有 .srt 字幕则自动兜底本地转写。
@@ -1133,6 +1139,21 @@ app.whenReady().then(() => {
     settings.set({ notifyDone: on !== false, notifyMode: mode === 'batch' ? 'batch' : 'each' });
     return { ok: true };
   });
+  // 远程推送设置（2026-12-04 通知渠道增强）：token 落盘前 DPAPI 加密（同 aiKey 机制，密文进 settings.json）
+  ipcMain.handle('settings:setNotifyRemote', (e, cfg = {}) => {
+    const cur = settings.get().notifyRemote || {};
+    const next = {
+      enable: !!cfg.enable,
+      channel: ['serverchan', 'pushplus', 'webhook'].includes(cfg.channel) ? cfg.channel : cur.channel || 'serverchan',
+      token: typeof cfg.token === 'string' && cfg.token ? secure.encryptSecret(cfg.token.trim()) : (typeof cfg.token === 'string' && !cfg.token ? '' : cur.token || ''),
+      webhookUrl: typeof cfg.webhookUrl === 'string' ? cfg.webhookUrl.trim() : (cur.webhookUrl || ''),
+      events: { ...(cur.events || {}) },
+    };
+    for (const k of ['gone', 'subNew', 'queueDone', 'subPaused']) if (cfg.events && cfg.events[k] !== undefined) next.events[k] = !!cfg.events[k];
+    settings.set({ notifyRemote: next });
+    return { ok: true };
+  });
+  ipcMain.handle('notify:testPush', () => notify.testPush({ settings, secure, log }));
   // #70① 磁盘挂起阈值设置（0=关闭检测）
   ipcMain.handle('settings:setMinFree', (e, { mb }) => {
     const mbN = Math.max(0, Math.floor(Number(mb) || 0));
@@ -2155,6 +2176,7 @@ app.whenReady().then(() => {
           }
           results.push({ id: sub.id, name: sub.name, ...r });
           log.info('subs', `检查 ${sub.name}: fresh=${r.fresh} gone=${r.gone} total=${r.total}`);
+          if (r.ok && Number(r.fresh) > 0) pushEvent('subNew', '订阅更新 · ' + sub.name, `发现 ${r.fresh} 条新内容，已自动入库。`);   // 通知渠道增强
           // #24 删帖检测命中：与已通知集合比对，仅对「新增」命中弹通知（gone 里的旧条目每轮仍在，不重复骚扰）
           {
             const prev = _goneNotified.get(sub.id) || new Set();
@@ -2166,6 +2188,7 @@ app.whenReady().then(() => {
               for (const id of newly) ever.add(id);
               _goneEverNotified.set(sub.id, ever);
               notifyTray('删帖检测命中 · ' + sub.name, `发现 ${newly.length} 条内容已被作者删除（源站已不可见），你的本地存档不受影响，可在订阅卡片查看 / 导出删帖清单。`);
+              pushEvent('gone', '删帖检测命中 · ' + sub.name, `发现 ${newly.length} 条内容已被作者删除（源站已不可见），你的本地存档不受影响。`);   // 通知渠道增强：人不在电脑前也能第一时间知道
             }
           }
         } catch (e) {
@@ -2212,7 +2235,11 @@ app.whenReady().then(() => {
           // 旧行为失败时UI永远显示「尚未检查」，用户根本不知道该站点是缺 cookie 还是网络断了
           real.lastFailAt = Date.now();
           real.lastError = String(e.message).slice(0, 120);
-          if (real.failStreak >= 3) { real.paused = true; subs.save(); }   // 连续 3 轮失败暂停，防风控硬撞（状态落盘）
+          if (real.failStreak >= 3) {
+            real.paused = true; subs.save();   // 连续 3 轮失败暂停，防风控硬撞（状态落盘）
+            notifyTray('订阅已自动暂停 · ' + sub.name, `连续 ${real.failStreak} 轮检查失败（${String(real.lastError || '原因未知').slice(0, 60)}），已暂停检查。排查后可在订阅卡片手动恢复。`);
+            pushEvent('subPaused', '订阅已自动暂停 · ' + sub.name, `连续 ${real.failStreak} 轮检查失败（${String(real.lastError || '原因未知').slice(0, 80)}），已暂停。排查后手动恢复。`);   // 原先暂停无任何提醒，容易错过
+          }
           log.warn('subs', `检查失败 ${sub.name}: ${real.lastError}`);
           // #24 轻量托盘通知：首次失败即提示（连续失败不再重复骚扰），让用户知道某订阅为什么没更新
           if (real.failStreak === 1) notifyTray('订阅检查失败 · ' + sub.name, real.lastError);

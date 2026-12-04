@@ -1279,6 +1279,44 @@
         <input type="checkbox" id="autoStartChk" onchange="saveAutoStart()">
         <span class="note">开机自动运行，自动继续订阅检查与未完成的下载任务</span>
       </div>
+      <div style="border-top:1px solid var(--line);margin:14px 0 4px;padding-top:12px">
+        <div class="row">
+          <label>手机推送</label>
+          <input type="checkbox" id="nrEnableChk" onchange="saveNotifyRemote()">
+          <span class="note">人不在电脑前也能收到：检测到删帖/新内容/任务完成时推到手机</span>
+        </div>
+        <div class="row">
+          <label>推送渠道</label>
+          <select id="nrChannelSel" onchange="nrChannelUi()" style="max-width:220px">
+            <option value="serverchan">Server酱（微信服务号）</option>
+            <option value="pushplus">PushPlus（微信推送）</option>
+            <option value="webhook">通用 Webhook</option>
+          </select>
+        </div>
+        <div class="row" id="nrTokenRow">
+          <label>SendKey/Token</label>
+          <input type="text" id="nrTokenInput" placeholder="Server酱填 SendKey，PushPlus 填 token" style="flex:1;max-width:340px;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
+          <span class="note">本机加密存储（同 AI 密钥机制），不会明文落盘</span>
+        </div>
+        <div class="row" id="nrWebhookRow" style="display:none">
+          <label>Webhook URL</label>
+          <input type="text" id="nrWebhookInput" placeholder="https://… 接收 POST JSON（title/content 字段）" style="flex:1;max-width:420px;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
+        </div>
+        <div class="row">
+          <label>推送事件</label>
+          <div style="display:flex;flex-wrap:wrap;gap:6px 16px;font-size:13px;color:var(--txt2)">
+            <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="nrEvGone" onchange="saveNotifyRemote()">删帖告警</label>
+            <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="nrEvSubNew" onchange="saveNotifyRemote()">订阅新内容</label>
+            <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="nrEvQueueDone" onchange="saveNotifyRemote()">任务完成</label>
+            <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="nrEvSubPaused" onchange="saveNotifyRemote()">订阅异常暂停</label>
+          </div>
+        </div>
+        <div class="row" style="margin-bottom:0">
+          <label></label>
+          <button type="button" class="btn-mini" onclick="testNotifyPush()">发送测试推送</button>
+          <span class="note">Server酱/PushPlus 需先在官网申请 key 并关注对应服务号；Webhook 需自备接收端</span>
+        </div>
+      </div>
       <div class="desc" style="margin:12px 0 0">· 关闭窗口 = 最小化到系统托盘，订阅检查与下载<b>继续运行</b><br>· 托盘图标右键可「显示」或「退出」；双击托盘图标回到主窗口<br>· 已防重复启动：再次双击桌面图标会唤出主窗口</div>
     </div>
 
@@ -2380,6 +2418,19 @@ async function loadSettings() {
   $('updateUrlInput').value = s.updateUrl || '';
   $('notifyChk').checked = s.notifyDone !== false;
   $('notifyModeSel').value = s.notifyMode === 'batch' ? 'batch' : 'each';
+  {
+    const nr = s.notifyRemote || {};
+    $('nrEnableChk').checked = !!nr.enable;
+    $('nrChannelSel').value = nr.channel || 'serverchan';
+    $('nrWebhookInput').value = nr.webhookUrl || '';
+    $('nrTokenInput').placeholder = nr.channel === 'pushplus' ? 'PushPlus token（pushplus.plus 申请）' : 'Server酱 SendKey（sct.ftqq.com 申请）';
+    const ev = nr.events || {};
+    $('nrEvGone').checked = ev.gone !== false;
+    $('nrEvSubNew').checked = ev.subNew !== false;
+    $('nrEvQueueDone').checked = ev.queueDone !== false;
+    $('nrEvSubPaused').checked = ev.subPaused !== false;
+    nrChannelUi();
+  }
   $('autoStartChk').checked = !!s.autoStart;
   $('minFreeInput').value = s.minFreeMB !== undefined ? s.minFreeMB : 1000;
   $('maxConcurrentSel').value = String(Math.min(5, Math.max(1, s.maxConcurrent || 2)));
@@ -2762,6 +2813,31 @@ async function saveAutoStart() {
   const r = await window.keepsake.setAutoStart(on);
   if (!r || r.ok === false) { $('autoStartChk').checked = !on; return toast('自启动设置失败：' + ((r && r.reason) || '未知原因')); }
   toast(on ? '已开启开机自启动 ✓（开机自动运行，继续订阅检查与未完成任务）' : '已关闭开机自启动');
+}
+// 手机推送（2026-12-04 通知渠道增强）：渠道切换换输入行/占位符；token 留空=不更新已存密文
+function nrChannelUi() {
+  const ch = $('nrChannelSel').value;
+  $('nrTokenRow').style.display = ch === 'webhook' ? 'none' : '';
+  $('nrWebhookRow').style.display = ch === 'webhook' ? '' : 'none';
+  $('nrTokenInput').placeholder = ch === 'pushplus' ? 'PushPlus token（pushplus.plus 申请）' : 'Server酱 SendKey（sct.ftqq.com 申请）';
+}
+async function saveNotifyRemote() {
+  const r = await window.keepsake.settingsSetNotifyRemote({
+    enable: $('nrEnableChk').checked,
+    channel: $('nrChannelSel').value,
+    token: $('nrTokenInput').value.trim(),   // 空串=保留已存密文，不覆盖
+    webhookUrl: $('nrWebhookInput').value.trim(),
+    events: { gone: $('nrEvGone').checked, subNew: $('nrEvSubNew').checked, queueDone: $('nrEvQueueDone').checked, subPaused: $('nrEvSubPaused').checked },
+  });
+  if (!r || r.ok === false) return toast('保存失败');
+  toast($('nrEnableChk').checked ? '手机推送已开启 ✓（配置后点「发送测试推送」验证）' : '手机推送已关闭');
+  $('nrTokenInput').value = '';   // 密文不回显，清输入防误认为明文未存
+}
+async function testNotifyPush() {
+  await saveNotifyRemote();
+  toast('测试推送发送中…');
+  const r = await window.keepsake.notifyTestPush();
+  toast(r && r.ok ? '测试推送已送达 ✓ 请看手机' : '推送失败：' + ((r && r.reason) || '未知原因') + ((r && r.skipped) ? '（未开启或事件关闭时不发）' : ''));
 }
 async function pickOutDir() {
   const r = await window.keepsake.settingsPickDir();

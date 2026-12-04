@@ -826,6 +826,27 @@ document.addEventListener('DOMContentLoaded', () => {
     const ci = require('fs').readFileSync(require('path').join(__dirname, '..', '.github', 'workflows', 'release.yml'), 'utf8');
     assert(ci.includes('build-mac:') && ci.includes('macos-latest') && ci.includes('--mac'), 'release.yml 缺 mac job');
   });
+  ok('通知渠道增强 2026-12-04：Server酱/PushPlus/Webhook 远程推送 + 四事件接线', () => {
+    const APP = require('path').join(__dirname, '..', 'app');
+    const rd = f => require('fs').readFileSync(require('path').join(APP, f), 'utf8');
+    const nfSrc = rd('lib/notify.js');
+    assert(nfSrc.includes('sctapi.ftqq.com') && nfSrc.includes('pushplus.plus/send'), 'notify.js 缺微信推送两渠道 URL');
+    assert(nfSrc.includes("channel === 'webhook'") && nfSrc.includes('JSON.stringify'), 'notify.js 缺 webhook JSON 体');
+    assert(nfSrc.includes('THROTTLE_MS') && nfSrc.includes('resetThrottle'), 'notify.js 缺 60s 节流');
+    assert(nfSrc.includes('decryptSecret'), 'notify.js 缺 token DPAPI 解密');
+    const mainN = rd('main.js');
+    for (const ev of ["'gone'", "'subNew'", "'queueDone'", "'subPaused'"])
+      assert(mainN.includes(`pushEvent(${ev}`), `main.js 缺 ${ev} 事件推送`);
+    assert(mainN.includes('secure.encryptSecret(cfg.token.trim())'), 'main.js setNotifyRemote 缺 token 加密落盘');
+    assert(mainN.includes('notify.testPush('), 'main.js 缺测试推送 IPC');
+    const stN = rd('lib/settings.js');
+    assert(stN.includes('notifyRemote') && stN.includes("nr.channel = 'serverchan'"), 'settings.js 缺 notifyRemote 归一化');
+    const preN = rd('preload.js');
+    assert(preN.includes('settings:setNotifyRemote') && preN.includes('notify:testPush'), 'preload 缺推送 API');
+    const idxN = rd('index.html');
+    assert(idxN.includes('nrEnableChk') && idxN.includes('testNotifyPush'), 'index.html 缺手机推送设置 UI');
+    assert(idxN.includes('nrEvGone') && idxN.includes('nrEvSubPaused'), 'index.html 缺四事件开关');
+  });
   ok('平台扩展 2026-12-02：Reddit/Pinterest/Tumblr/Lofter 进 gallery-dl + 站点策略 + X 裸域修复', () => {
     const idSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'identify.js'), 'utf8');
     const stSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'strategy.js'), 'utf8');

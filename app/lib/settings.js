@@ -37,6 +37,18 @@ function configure({ file, defaultOutDir }) {
   }
   // 图站（gallery-dl）任务完成后自动把图片目录打包成 CBZ（漫画归档友好；0 依赖，用系统自带 bsdtar）
   if (data.autoCbz === undefined) data.autoCbz = false; else data.autoCbz = !!data.autoCbz;
+  // 远程推送配置（2026-12-04 通知渠道增强）：notifyRemote = { enable, channel, token(密文), webhookUrl, events }
+  // token 存的是 secure.encryptSecret 密文（DPAPI，同 aiKey），坏值归一化在此、解密在使用处（lib/notify.js）
+  if (!data.notifyRemote || typeof data.notifyRemote !== 'object') data.notifyRemote = {};
+  {
+    const nr = data.notifyRemote;
+    nr.enable = !!nr.enable;
+    if (!['serverchan', 'pushplus', 'webhook'].includes(nr.channel)) nr.channel = 'serverchan';
+    if (typeof nr.token !== 'string') nr.token = '';
+    if (typeof nr.webhookUrl !== 'string') nr.webhookUrl = '';
+    if (!nr.events || typeof nr.events !== 'object') nr.events = {};
+    for (const k of ['gone', 'subNew', 'queueDone', 'subPaused']) if (nr.events[k] === undefined) nr.events[k] = true;
+  }
   // 自动字幕总开关（S2 附加）：开→新下载默认抓官方字幕，下载后无字幕则本地 whisper 兜底转写；
   // 默认关——whisper 串行吃 CPU，交给用户显式开启。与订阅各自的 autoSubs/autoTranscribe 独立叠加。
   if (data.autoSubtitle === undefined) data.autoSubtitle = false; else data.autoSubtitle = !!data.autoSubtitle;
