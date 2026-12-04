@@ -986,7 +986,11 @@ app.whenReady().then(() => {
     return 0;
   }
   async function appCheckUpdate() {
-    const updateUrl = settings.get().updateUrl || UPDATE_URL_PRESET;
+    let updateUrl = settings.get().updateUrl || UPDATE_URL_PRESET;
+    // 双清单（2026-12-04）：mac 拉独立 update-mac.json（同私钥同 canonical 签名）——
+    // update.json 的 url/sha256 指 exe，mac 直接用会下错包；mac 块若混进 update.json
+    // 又不进签名 = dmg 地址可被篡改指向恶意包（RCE），独立清单最干净
+    if (process.platform === 'darwin') updateUrl = updateUrl.replace(/update\.json(\?|$)/, 'update-mac.json$1');
     if (!updateUrl) return { ok: false, reason: '未配置更新源（设置页填写 updateUrl 后可用）' };
     // cache-busting：Pages/Fastly 有 10 分钟 CDN 缓存，修正清单后旧哈希可能被节点续命——
     // 带 _t 参数强制回源（0.2.15 哈希事故教训：线上改对了，用户拉到的还是缓存旧值）
@@ -1017,8 +1021,6 @@ app.whenReady().then(() => {
   // url/sha256 一律取自主进程留存验签后的清单，忽略渲染层回传（防渲染层失守被静默装包）
   let _verifiedUpdate = null;
   ipcMain.handle('app:applyUpdate', async () => {
-    // mac：无 NSIS，应用内静默更新不适用 → 引导手动下载 dmg（ad-hoc 签名包无 sparkle 框架）
-    if (process.platform !== 'win32') return { ok: false, reason: 'Mac 版暂不支持应用内自动更新，请到 GitHub Releases 页手动下载 dmg 替换' };
     // 安装前强制重新拉一次清单：_verifiedUpdate 是内存变量，app 长期驻留托盘时
     // 会拿着发版当天之前的旧清单去校验新 exe——线上改对了也照样报「哈希校验失败」
     //（0.2.0 用户实锤：今天上午拉的清单，下午修好线上后没重启就点安装，永远失败）
@@ -1028,15 +1030,23 @@ app.whenReady().then(() => {
     if (!mu.sha256) return { ok: false, reason: '更新清单未带 sha256，已拒绝安装（完整性无法验证）' };
     if (queue.active > 0 || [...queue.items.values()].some(x => ['queued', 'downloading'].includes(x.status)))
       return { ok: false, reason: '队列还有任务，完成或清空后再更新软件' };
-    const inst = path.join(os.tmpdir(), 'keepsake-setup-' + Date.now() + '.exe');
+    const isMac = process.platform === 'darwin';
+    const pkg = isMac ? 'dmg' : 'exe';
+    const inst = path.join(os.tmpdir(), 'keepsake-setup-' + Date.now() + '.' + pkg);
     await autoupdate.downloadPublic(mu.url, inst);
     const size = fs.existsSync(inst) ? fs.statSync(inst).size : 0;
     if (size < 10 * 1024 * 1024) { try { fs.unlinkSync(inst); } catch (e2) {} return { ok: false, reason: '安装包异常（' + Math.round(size / 1048576) + 'MB），已取消' }; }
-    // PE 魔数校验：镜像/被墙网络把网页当文件返回时（200+大 HTML），
-    // 明确报「下载到的是网页」而不是误导性的哈希不符
-    const mz = Buffer.alloc(2);
-    const fd = fs.openSync(inst, 'r'); fs.readSync(fd, mz, 0, 2, 0); fs.closeSync(fd);
-    if (mz.toString('hex') !== '4d5a') { try { fs.unlinkSync(inst); } catch (e2) {} return { ok: false, reason: '下载到的不是安装包（可能被网络拦截/重定向到网页），已取消' }; }
+    // 魔数校验：镜像/被墙网络把网页当文件返回时（200+大 HTML），
+    // 明确报「下载到的是网页」而不是误导性的哈希不符。win=PE(MZ)，mac=dmg(koly 尾块)
+    if (isMac) {
+      const tail = Buffer.alloc(512);
+      const fd = fs.openSync(inst, 'r'); fs.readSync(fd, tail, 0, 512, size - 512); fs.closeSync(fd);
+      if (tail.toString('ascii', 0, 4) !== 'koly') { try { fs.unlinkSync(inst); } catch (e2) {} return { ok: false, reason: '下载到的不是 dmg 安装包（可能被网络拦截/重定向到网页），已取消' }; }
+    } else {
+      const mz = Buffer.alloc(2);
+      const fd = fs.openSync(inst, 'r'); fs.readSync(fd, mz, 0, 2, 0); fs.closeSync(fd);
+      if (mz.toString('hex') !== '4d5a') { try { fs.unlinkSync(inst); } catch (e2) {} return { ok: false, reason: '下载到的不是安装包（可能被网络拦截/重定向到网页），已取消' }; }
+    }
     // 发布闸门③：安装包 sha256 与签名清单核对，不一致即销毁。
     // 报错必须带「期望/实得」哈希——排查更新问题最需要的就是实得值（0.2.15 事故教训：
     // 没有实得哈希，同一个报错可能是清单错/下载错/缓存错三种原因，排查绕一大圈）
@@ -1044,6 +1054,54 @@ app.whenReady().then(() => {
       const got = await autoupdate.sha256File(inst);
       try { fs.unlinkSync(inst); } catch (e2) {}
       return { ok: false, reason: '安装包哈希校验失败（期望 ' + String(mu.sha256).slice(0, 12) + '…，实得 ' + String(got).slice(0, 12) + '…）——多为缓存了旧更新清单，请完全退出应用重新打开后再试，或到 GitHub 页手动下载安装包' };
+    }
+    if (isMac) {
+      // mac 安装：hdiutil 挂载 → ditto 替换 app bundle → 重启。无 NSIS/Sparkle（ad-hoc 签名下
+      // Squirrel.Mac 不可用），自实现替换式更新；完整性由上方 sha256 闸门保证。
+      // API 下载不加 quarantine xattr，替换出的新 app 不触发 Gatekeeper 全屏拦截（比手动下载省右键步骤）
+      if (!app.isPackaged) return { ok: false, reason: '开发模式不执行更新' };
+      const bundle = process.execPath.split('/Contents/')[0];   // /Applications/Keepsake.app
+      if (!bundle || !bundle.endsWith('.app') || !fs.existsSync(bundle))
+        return { ok: false, reason: '未找到应用安装目录（' + (bundle || '空') + '），请手动安装 dmg' };
+      const mnt = path.join(os.tmpdir(), 'keepsake-mnt-' + Date.now());
+      fs.mkdirSync(mnt, { recursive: true });
+      const run = (cmd, args) => new Promise((res, rej) => {
+        const c = spawn(cmd, args, { stdio: 'ignore' });
+        c.on('exit', code => code === 0 ? res() : rej(new Error(cmd + ' exit ' + code)));
+        c.on('error', rej);
+      });
+      try { await run('hdiutil', ['attach', inst, '-nobrowse', '-readonly', '-mountpoint', mnt]); }
+      catch (e) { try { fs.unlinkSync(inst); } catch (e2) {} return { ok: false, reason: '挂载安装镜像失败（' + String(e.message || e).slice(0, 60) + '）' }; }
+      let apps;
+      try { apps = fs.readdirSync(mnt).filter(n => n.endsWith('.app')); } catch (e) { apps = []; }
+      if (!apps.length) {
+        run('hdiutil', ['detach', mnt, '-force']).catch(() => {});
+        try { fs.unlinkSync(inst); } catch (e2) {}
+        return { ok: false, reason: 'dmg 内未找到 .app，安装包内容异常' };
+      }
+      const srcApp = path.join(mnt, apps[0]);
+      const parent = path.dirname(bundle);
+      const name = path.basename(bundle);
+      const bak = path.join(parent, name + '.old-' + Date.now());
+      // 旧 bundle 先 rename 让位（unix 允许移动运行中的 app）；失败即中止，不动原安装
+      try { fs.renameSync(bundle, bak); }
+      catch (e) {
+        run('hdiutil', ['detach', mnt, '-force']).catch(() => {});
+        return { ok: false, reason: '无法移动当前应用（' + String(e.message || e).slice(0, 60) + '）——请确认应用在 /Applications 且未被磁盘工具锁定' };
+      }
+      try {
+        await run('ditto', [srcApp, bundle]);   // cp -R 语义 + 保留元数据/权限/签名
+      } catch (e) {
+        try { fs.renameSync(bak, bundle); } catch (e2) {}   // 回滚：新拷贝失败恢复旧版
+        run('hdiutil', ['detach', mnt, '-force']).catch(() => {});
+        return { ok: false, reason: '复制新版本失败已回滚（' + String(e.message || e).slice(0, 60) + '）' };
+      }
+      run('hdiutil', ['detach', mnt, '-force']).catch(() => {});
+      // 清理：旧版本与 dmg 延迟删除（新 app 起跑确认后再删旧版更稳，但简化为延迟 30s）
+      setTimeout(() => { try { fs.rmSync(bak, { recursive: true, force: true }); } catch (e2) {} }, 30000);
+      setTimeout(() => { try { fs.unlinkSync(inst); } catch (e2) {} }, 30000);
+      setTimeout(() => { spawn('open', [bundle], { detached: true, stdio: 'ignore' }).unref(); app.quit(); }, 1500);
+      return { ok: true, restarting: true };
     }
     // NSIS /D= 必须不带引号（含空格目录也裸写），改用 shell 串拼装
     const dir = path.dirname(process.execPath).replace(/[\\"]+$/, '');

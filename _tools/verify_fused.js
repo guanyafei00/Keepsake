@@ -813,7 +813,16 @@ document.addEventListener('DOMContentLoaded', () => {
     assert(bcSrc.includes("'Library', 'Application Support'") && bcSrc.includes('pgrep -x'), 'browsercookies 缺 mac 路径/进程检测');
     assert(bcSrc.includes('if (IS_MAC) return null;'), 'cookieBrowserWarning 缺 mac 免锁早退');
     const mainSrcM = rd('main.js');
-    assert(mainSrcM.includes("process.platform !== 'win32') return { ok: false, reason: 'Mac 版暂不支持应用内自动更新"), 'main.js applyUpdate 缺 mac 限位');
+    // 2026-12-04 mac 更新器：限位文案已移除，换成真安装分支
+    assert(!mainSrcM.includes('Mac 版暂不支持应用内自动更新'), 'main.js 仍残留 mac 更新限位文案（应已替换为真更新器）');
+    assert(mainSrcM.includes("hdiutil") && mainSrcM.includes("ditto") && mainSrcM.includes("-mountpoint"), 'main.js 缺 mac 挂载/ditto 安装分支');
+    assert(mainSrcM.includes("!== 'koly'"), 'main.js 缺 dmg koly 尾块魔数校验');
+    assert(mainSrcM.includes('update-mac.json'), 'main.js 缺 mac 双清单 URL 替换');
+    assert(mainSrcM.includes('.old-') && mainSrcM.includes("renameSync(bak, bundle)"), 'main.js 缺旧 bundle 让位与回滚');
+    const idxSrcM = rd('index.html');
+    assert(idxSrcM.includes('r.restarting') && idxSrcM.includes('Mac 会自动重启'), 'index.html 缺 mac 重启文案适配');
+    const signTool = require('fs').readFileSync(require('path').join(__dirname, 'sign_mac_manifest.js'), 'utf8');
+    assert(signTool.includes('update-signing/private.pem') && signTool.includes("crypto.sign(null"), 'sign_mac_manifest.js 缺私钥签名逻辑');
     const ci = require('fs').readFileSync(require('path').join(__dirname, '..', '.github', 'workflows', 'release.yml'), 'utf8');
     assert(ci.includes('build-mac:') && ci.includes('macos-latest') && ci.includes('--mac'), 'release.yml 缺 mac job');
   });

@@ -2450,11 +2450,11 @@ async function checkAppUpdate() {
 async function applyAppUpdate() {
   const u = window._pendingAppUpdate;
   if (!u || !u.url) return toast('请先检查更新');
-  if (!confirm('下载新版本并静默安装？\n安装时 Keepsake 会自动退出，完成后重新打开即可。')) return;
+  if (!confirm('下载新版本并安装？\n安装时 Keepsake 会自动退出：Windows 完成后手动重新打开，Mac 会自动重启。')) return;
   toast('正在下载新版本…（几百 MB，请稍候）');
   const r = await window.keepsake.appApplyUpdate(u.url, u.sha256);
   if (!r.ok) return toast('更新失败：' + (r.reason || ''));
-  toast('安装已启动，Keepsake 即将退出…重新打开就是新版本');
+  toast(r.restarting ? '安装完成，正在重启…' : '安装已启动，Keepsake 即将退出…重新打开就是新版本');
 }
 // ===== 引擎更新（双通道：稳定版 / 开发版，用户反馈：提案）=====
 // 渲染层小版本比较（与主进程 autoupdate.cmpVer 同规则，只取数字段）
