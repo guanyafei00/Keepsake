@@ -7,15 +7,6 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'">
 <title>Keepsake — 媒体下载与订阅</title>
 <style>
-  /* ===== 字体升级（2026-11-29 主理人拍板先做）：内嵌 Geist 可变字体（OFL 开源，Captae 同款），
-     拉丁字母/数字/符号走 Geist，中文字符 Geist 无字形自然回落到苹方/微软雅黑——只换西文不动中文 */
-  @font-face {
-    font-family: "Geist";
-    src: url("fonts/Geist-Variable.woff2") format("woff2");
-    font-weight: 100 900;
-    font-style: normal;
-    font-display: swap;
-  }
   /* ===== UI 期3 融合版骨架（2026-11-22）：毛玻璃工具栏 + 侧栏 + ⌘K 面板 + 详情抽屉 =====
      视觉/结构迁移：沿用 --acc（data-accent 三选）与 data-theme 三档变量体系，融合版系统蓝写入
      html[data-accent="brand"] 的 --acc；紫 / 绿继续生效。
@@ -23,21 +14,21 @@
      卡片角标、徽章、toast、模态一律实底（半透明纯色），零 backdrop-filter。
      167 个业务函数、102 条 IPC、38 处平台来源注释坑位全部原样保留。 */
   :root {
-    --font: "Geist", -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", system-ui, sans-serif;
+    --font: -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;
     /* 品牌蓝（融合版系统蓝）写入 --acc 变量体系 */
-    --acc:#0059BD; --acc2:#004A9E; --accbg:rgba(0,122,255,.10);
-    --acc-bright:#3D95FF; --acc-soft:#8FBFFF; --acc-border:rgba(0,122,255,.32);
-    --bg:#F2F2F7; --panel:#FFFFFF; --panel2:rgba(120,120,128,.10);
-    --line:rgba(0,0,0,.08); --line-strong:rgba(0,0,0,.16);
-    --txt:#1D1D1F; --txt2:#5f5f63; --txt3:#5f5f63;
-    --green:#34C759; --greenbg:rgba(52,199,89,.13);
-    --red:#E5484D; --red-strong:#D70015; --redbg:rgba(255,59,48,.12);
-    --yellow:#8a5300; --yellowbg:rgba(255,149,0,.16);
-    --info:#007AFF; --infobg:rgba(0,122,255,.10);
+    --acc:#2b5f8a; --acc2:#24506f; --accbg:#eaf1f7;
+    --acc-bright:#4d7ba6; --acc-soft:#bcd3e5; --acc-border:#bcd3e5;
+    --bg:#f5f6f8; --panel:#ffffff; --panel2:#eef0f3;
+    --line:#e2e6eb; --line-strong:#c9d1d9;
+    --txt:#1d232b; --txt2:#68727e; --txt3:#66707c;
+    --green:#1d7a52; --greenbg:#e9f5ef;
+    --red:#b9382f; --red-strong:#9e2b24; --redbg:#fbeceb;
+    --yellow:#845c0f; --yellowbg:#fdf4e3;
+    --info:#2b5f8a; --infobg:#eaf1f7;
     /* 毛玻璃 4 固定面底色（仅此四处使用 backdrop-filter） */
-    --toolbar-bg:rgba(250,250,252,.72); --sidebar-bg:rgba(244,244,247,.72);
-    --drawer-bg:rgba(252,252,254,.86); --cmdk-bg:rgba(251,251,253,.88);
-    --r:14px; --r-md:12px; --r-sm:8px; --r-xs:6px;
+    --toolbar-bg:rgba(245,246,248,.85); --sidebar-bg:rgba(245,246,248,.85);
+    --drawer-bg:rgba(255,255,255,.96); --cmdk-bg:rgba(250,251,252,.96);
+    --r:7px; --r-md:7px; --r-sm:5px; --r-xs:4px;
     --shadow-sm:0 1px 2px rgba(0,0,0,.05);
     --shadow:0 1px 2px rgba(0,0,0,.05), 0 6px 18px rgba(0,0,0,.06);
     --shadow-lg:0 12px 44px rgba(0,0,0,.16), 0 3px 10px rgba(0,0,0,.08);
@@ -47,16 +38,16 @@
   html[data-accent="purple"] { --acc:#7C5BB8; --acc2:#634A96; --accbg:rgba(124,91,184,.12); --acc-bright:#9B7ED6; --acc-soft:#B49BE0; --acc-border:rgba(124,91,184,.32); }
   html[data-accent="green"]  { --acc:#2F7A55; --acc2:#245F42; --accbg:rgba(47,122,85,.12); --acc-bright:#469A72; --acc-soft:#6FB791; --acc-border:rgba(47,122,85,.32); }
   html[data-theme="dark"] {
-    --acc:#0A84FF; --acc2:#409CFF; --accbg:rgba(10,132,255,.20); --acc-bright:#409CFF; --acc-soft:#7DB8FF; --acc-border:rgba(10,132,255,.40);
-    --bg:#141416; --panel:#1C1C1E; --panel2:rgba(120,120,128,.16);   /* 主理人反馈：纯黑 #000 太扎眼，上调为柔和暗灰 */
-    --line:rgba(255,255,255,.11); --line-strong:rgba(255,255,255,.19);
-    --txt:#F5F5F7; --txt2:#A1A1A6; --txt3:#8E8E93;
-    --green:#30D158; --greenbg:rgba(48,209,88,.16);
-    --red:#FF453A; --red-strong:#FF6961; --redbg:rgba(255,69,58,.16);
-    --yellow:#FF9F0A; --yellowbg:rgba(255,159,10,.16);
-    --info:#0A84FF; --infobg:rgba(10,132,255,.16);
-    --toolbar-bg:rgba(30,30,32,.72); --sidebar-bg:rgba(28,28,30,.72);
-    --drawer-bg:rgba(28,28,30,.90); --cmdk-bg:rgba(28,28,30,.88);
+    --acc:#6ba6d4; --acc2:#8fc0e6; --accbg:#1e3040; --acc-bright:#8fc0e6; --acc-soft:#33516a; --acc-border:#33516a;
+    --bg:#11151a; --panel:#191f26; --panel2:#242b33;   /* 主理人反馈：纯黑 #000 太扎眼，上调为柔和暗灰 */
+    --line:#2c343d; --line-strong:#3a444f;
+    --txt:#e2e8ef; --txt2:#94a0ad; --txt3:#6c7885;
+    --green:#57c394; --greenbg:#1b2d26;
+    --red:#ef7a70; --red-strong:#f2938b; --redbg:#34201f;
+    --yellow:#d0a24c; --yellowbg:#302718;
+    --info:#6ba6d4; --infobg:#1e3040;
+    --toolbar-bg:rgba(17,21,26,.85); --sidebar-bg:rgba(17,21,26,.85);
+    --drawer-bg:rgba(25,31,38,.96); --cmdk-bg:rgba(25,31,38,.96);
     --shadow-sm:0 1px 2px rgba(0,0,0,.5);
     --shadow:0 1px 3px rgba(0,0,0,.42), 0 8px 24px rgba(0,0,0,.28);
     --shadow-lg:0 16px 50px rgba(0,0,0,.7), 0 3px 12px rgba(0,0,0,.5);
@@ -67,9 +58,9 @@
 
   /* ===== UI v4 令牌（2026-11-27 交接包定稿）：① 平台覆盖 ② 尺寸/字号阶梯 ③ 组件变量 ===== */
   body.platform-win {
-    --r: 10px;            /* 卡片圆角：Win 收小（Mac 保持 14px） */
-    --r-md: 8px;
-    --font: "Geist", "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
+    --r: 7px;             /* 原型圆角体系（2026-12-06 拍板与原型一致） */
+    --r-md: 7px;
+    --font: -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;
     --win-close-hover: #E81123;
   }
   :root {
@@ -917,6 +908,7 @@
 .rail .side-foot .frow { display:flex; align-items:center; gap:8px; color:#c3ccd6; }
 .rail .side-foot .frow svg { width:13px; height:13px; opacity:.7; }
 .rail .side-foot .act { color:#9fc7e8 !important; cursor:pointer; }   /* 深 rail 上旧 .act 蓝(#0062cc)对比不足，覆盖为浅蓝 */
+.rail #updBadge { color:#9fc7e8 !important; }                          /* var(--acc2) 深蓝落深 rail 2.1:1，同样覆盖 */
 .rail .side-foot .act:hover { color:#b8d4f0 !important; }
 .rail .side-foot .frow svg { color:#9fb0bf !important; }
 .rail .side-foot .frow .act { text-decoration:none; }
@@ -1311,7 +1303,7 @@
       <div class="note" style="margin:6px 0 0">Pixiv 下载不走 cookie（官方接口只认 OAuth refresh-token，实测带 cookie 照样被拒）。点上面按钮弹出 Pixiv 官方登录窗，登录成功即自动完成授权——之后 Pixiv 订阅和下载全部可用。token 只存本机。</div>
     </div>
 
-    <div class="card" style="border-left:3px solid var(--acc,#0369A1)">
+    <div class="card">
       <h3>📝 本地转写（Whisper）<span class="rec">推荐 Turbo</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:#fff;margin-left:6px">本地 AI</span></h3>
       <div class="desc">下载转写模型到本机，<b>音频不会上传任何服务器</b>，模型下载后完全离线可用 · 下载任务勾「📝 转写」或媒体库点 📝 即可生成带时间戳的字幕（SRT）和文字稿（TXT）</div>
       <div id="asrModelList"><div class="empty">加载中…</div></div>
@@ -1413,7 +1405,7 @@
       <div class="note" style="margin:6px 0 0">导出 = 一份 JSON 文件（含全部设置 + 订阅清单及跟踪进度 + AI 配置）；导入 = 设置覆盖恢复、订阅按链接合并不重复。不含 Cookie（换机请重新登录）与媒体文件本体（拷下载目录即可）</div>
     </div>
 
-    <div class="card" style="border-left:3px solid var(--acc,#0369A1)">
+    <div class="card">
       <h3>✨ AI 文稿助理 <span class="rec">BYOK 自备 Key</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:#fff;margin-left:6px">本地 AI</span></h3>
       <div class="desc">对已转写的文字稿跑 <b>AI 摘要 / 翻译</b>。填任意 <b>OpenAI 兼容接口</b>（OpenAI / DeepSeek / 硅基流动 / Ollama / LM Studio 均可）。Key 只存本机 settings.json，不经任何第三方。媒体库文件点 ✨ 即可使用，结果存为同名 <code>.ai.md</code>。</div>
       <div class="row">
@@ -1443,7 +1435,7 @@
       <div style="margin-top:12px;padding:8px 12px;border-radius:var(--r-sm,6px);background:var(--accbg,#F0F9FF);font-size:12px;color:var(--txt2,#525b66)">🔒 Key 只存本机 <code style="font-family:Consolas,monospace">settings.json</code>，摘要 / 翻译结果存为同名 <code style="font-family:Consolas,monospace">.ai.md</code>，不经任何第三方。</div>
     </div>
 
-    <div class="card" style="border-left:3px solid var(--acc,#0369A1)">
+    <div class="card">
       <h3>🤖 AI 助手接入 (MCP) <span class="rec">实验功能</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:#fff;margin-left:6px">本地 AI</span></h3>
       <div class="desc">让 <b>Claude Desktop / Cursor</b> 等 AI 助手直接查询本地归档（关键词搜库、字幕全文检索、订阅状态、导出文件路径），并可请求触发订阅检查（走站点错峰闸，AI 无法绕过限流）。每次调用都记入本机审计日志；<b>AI 永远拿不到 Cookie 等凭据</b>。</div>
       <div class="row">
@@ -1464,7 +1456,7 @@
       <div id="mcpRecent" style="margin-top:10px;font-size:12px;color:var(--txt2)"></div>
     </div>
 
-    <div class="card" style="border-left:3px solid var(--acc,#0369A1)">
+    <div class="card">
       <h3>🔗 浏览器插件 <span class="rec">实验功能</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:#fff;margin-left:6px">本地插件</span></h3>
       <div class="desc">在 Chrome / Edge 里刷到内容，右键「保存到 Keepsake」一键推进队列，不用切窗口复制粘贴。只监听本机回环地址，需配对码配对一次；每次调用都记入本机审计日志；<b>插件拿不到 Cookie 等凭据</b>，只是推链接。</div>
       <div class="row">
