@@ -733,8 +733,11 @@
   .rv-media__title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; font-weight:550; }
   .rv-media__meta { display:flex; justify-content:space-between; gap:6px; margin-top:4px; color:var(--txt2); font-size:11px; }
   .rv-tag { padding:1px 4px; border:1px solid var(--rv-ok-line); border-radius:3px; background:var(--greenbg); color:var(--green); font-size:11px; }
-  .rv-set-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; align-items:stretch; }
-  .rv-set { min-width:0; padding:14px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); scroll-margin-top:12px; }
+  /* 2026-12-06 主人反馈：设置卡大小不一 → 全部统一高度（minmax 定值行高），每张卡内部上下滚动 */
+  .rv-set-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; align-items:stretch; grid-auto-rows:minmax(260px,40vh); }
+  .rv-set { display:flex; flex-direction:column; min-width:0; height:100%; padding:14px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); overflow:hidden; scroll-margin-top:12px; }
+  .rv-set > summary, .rv-set > h2, .rv-set > .rv-meta { flex:none; }
+  .rv-set > div:last-child { flex:1; min-height:0; overflow-y:auto; }
   .rv-set > h2 { margin:0 0 11px; font-size:12px; font-weight:650; }
   .rv-set__line { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:7px 0; border-bottom:1px solid var(--panel2); font-size:12px; }
   .rv-set__line:last-child { border-bottom:0; }
@@ -2668,7 +2671,10 @@ function renderDash() {
         const h = hist[t._subId] || (hist[t._subId] = { ok: 0, bad: 0 });
         if (t.status === 'done') h.ok++; else if (t.status === 'error' || t.status === 'fail') h.bad++;
       }
-      health.innerHTML = subs.slice().sort((a, b) => (b.lastCheck || 0) - (a.lastCheck || 0)).slice(0, 8).map(s => {
+      const hsorted = subs.slice().sort((a, b) => (b.lastCheck || 0) - (a.lastCheck || 0));
+      // 2026-12-06 主人反馈：健康度列表太长 → 默认 5 行，其余折叠进「展开全部」
+      const hlist = window.__dashHealthAll ? hsorted : hsorted.slice(0, 5);
+      health.innerHTML = hlist.map(s => {
         const fail = !!(s.lastError && (!s.lastCheck || (s.lastFailAt || 0) > (s.lastCheck || 0)));
         const h = hist[s.id];
         const hasHist = h && (h.ok + h.bad) > 0;
@@ -2683,6 +2689,7 @@ function renderDash() {
           : '<span class="hbar"><i style="width:' + Math.max(4, pct) + '%;background:' + col + '"></i></span><span class="pct">' + pct + '%</span>';
         return '<div class="dash-hrow" title="' + tip + '"><span class="dot-mini" style="background:' + col + '"></span><span class="nm">' + esc(s.name || s.url || '订阅') + '</span>' + right + '</div>';
       }).join('');
+      if (hsorted.length > 5) health.innerHTML += '<div style="padding:8px 2px 0"><button type="button" class="btn-mini" onclick="window.__dashHealthAll=!window.__dashHealthAll;renderDash()">' + (window.__dashHealthAll ? '收起' : '展开全部 ' + hsorted.length + ' 个来源') + '</button></div>';
     }
   }
   // 最近归档：表格化（标题/作者/站点/归档时间/大小/状态），状态胶囊按源头删除判定
