@@ -106,7 +106,7 @@ function mock(seed) {
     const r=await page.evaluate(()=>({calls:window.__checkCalls,cool:[...document.querySelectorAll('#libList [data-cool-until]')].every(x=>x.disabled)}));
     assert(r.calls===1&&r.cool,JSON.stringify(r));
   });
-  await page.evaluate(()=>libViewGo('subs')); await page.waitForTimeout(150);
+  await page.evaluate(()=>{libViewGo('subs');rvSubUrl.value='';tbUrl.value='';subAddError('');}); await page.waitForTimeout(150);
   await page.screenshot({path:path.join(SHOTS,'01-subs-1440-light.png')});
   await ok('任务单一九列表+qbar+无暂停假按钮',async()=>{
     await page.evaluate(()=>switchPage('tasks'));await page.waitForTimeout(200);
@@ -215,6 +215,24 @@ function mock(seed) {
   await page.evaluate(()=>switchSet('__all__','page-settings',false));await page.waitForTimeout(150);await page.screenshot({path:path.join(SHOTS,'06-settings-1440-light.png')});
   await ok('设置390px单列且页面无横向溢出',async()=>{
     await page.setViewportSize({width:390,height:844});await page.waitForTimeout(150);const r=await page.evaluate(()=>({cols:getComputedStyle(rvSetGrid).gridTemplateColumns.split(' ').length,scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth}));assert(r.cols===1&&r.scroll<=r.client+1,JSON.stringify(r));await page.screenshot({path:path.join(SHOTS,'06-settings-390-light.png')});
+  });
+  await ok('六视图1440暗色截图且无页面横向溢出',async()=>{
+    await page.setViewportSize({width:1440,height:900});await page.evaluate(()=>{currentUi.theme='dark';document.documentElement.dataset.theme='dark';switchSet('__all__','page-settings',false);});await page.waitForTimeout(200);
+    for(const [name,go] of [['subs',()=>libViewGo('subs')],['tasks',()=>switchPage('tasks')],['library',()=>libViewGo('manual')],['only',()=>libViewGo('only')],['trans',()=>switchPage('trans')],['settings',()=>switchPage('settings')]]){
+      await page.evaluate(go);await page.waitForTimeout(180);
+      await page.evaluate(()=>{currentUi.theme='dark';document.documentElement.dataset.theme='dark';});
+      const r=await page.evaluate(()=>({theme:document.documentElement.dataset.theme,scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth}));
+      assert(r.theme==='dark'&&r.scroll<=r.client+1,JSON.stringify({name,...r}));
+      await page.screenshot({path:path.join(SHOTS,`${name}-1440-dark.png`)});
+    }
+  });
+  await ok('六视图390px暗色均无页面横向溢出',async()=>{
+    await page.setViewportSize({width:390,height:844});
+    for(const [name,go] of [['subs',()=>libViewGo('subs')],['tasks',()=>switchPage('tasks')],['library',()=>libViewGo('manual')],['only',()=>libViewGo('only')],['trans',()=>switchPage('trans')],['settings',()=>switchPage('settings')]]){
+      await page.evaluate(go);await page.waitForTimeout(150);
+      const r=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth}));
+      assert(r.scroll<=r.client+1,JSON.stringify({name,...r}));
+    }
   });
   await browser.close();
   console.log(`\n结果：${pass} PASS / ${fail} FAIL`);

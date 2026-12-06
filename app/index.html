@@ -685,7 +685,7 @@
   .rv-src__name { margin:0; font-size:13px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .rv-src__meta { display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:5px; color:var(--txt2); font-size:11px; }
   .rv-src__ops { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:6px; }
-  .rv-qbar { display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px; padding:9px 12px; margin-bottom:12px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); color:var(--txt2); font-size:11px; }
+  .rv-qbar { display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px; padding:10px 12px; margin-bottom:12px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); color:var(--txt2); font-size:11px; }
   .rv-qbar b { color:var(--txt); font:600 13px ui-monospace,Consolas,monospace; }
   .rv-bulk { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:8px 12px; margin-bottom:12px; border:1px solid var(--acc-border); border-radius:var(--r); background:var(--accbg); color:var(--acc); font-size:12px; }
   .rv-bulk[hidden] { display:none; }
@@ -4968,9 +4968,12 @@ const _setGroupIds = {};   // pageId → 组名 → 卡 id 集合（组标题点
 function switchSet(id, pageId, scroll=true) {
   pageId=pageId||'page-settings';const page=document.getElementById(pageId);if(!page)return;
   const rvName=id.startsWith('rvgroup:')?id.slice(8):null;
+  const legacyName=id.startsWith('group:')?id.slice(6):null;
   const group=rvName?RV_SET_GROUPS.find(g=>g.name===rvName):null;
+  const legacyGroup=legacyName?(SET_GROUPS.find(g=>g.name===legacyName)?.items||[]).map(x=>x[0]):null;
   const targets=[];
   if(group)group.items.forEach(x=>{const c=page.querySelector('#'+x);if(c)targets.push(c);});
+  else if(legacyGroup)legacyGroup.forEach(x=>{const c=page.querySelector('#'+x);if(c)targets.push(c);});
   else if(id!=='__all__'){const c=page.querySelector('#'+id);if(c)targets.push(c);}
   page.querySelectorAll('.rv-search-hit').forEach(c=>c.classList.remove('rv-search-hit'));
   if(id==='__all__')page.querySelectorAll('details').forEach(d=>d.open=false);
@@ -5029,9 +5032,11 @@ function initSettingsPages() {
     }
     for(const id of group.items){
       const c=byId.get(id);if(!c)continue;c.id=id;c.classList.add('setCard');c.dataset.setId=id;
-      const title=(c.querySelector('h3')||{}).textContent||id;
+      const h3=c.querySelector('h3'),title=(h3||{}).textContent||id;
       const details=document.createElement('details');details.className='setCard';details.id=id;details.dataset.setId=id;
-      const summary=document.createElement('summary');summary.textContent=title;details.appendChild(summary);
+      const summary=document.createElement('summary');summary.textContent=title;
+      if(h3)for(const node of [...h3.children])if(node.id)summary.appendChild(node);   // 保留版本号等标题内真实状态挂点
+      details.appendChild(summary);
       const inner=document.createElement('div');inner.className='setCardInner';
       for(const node of [...c.childNodes])if(node.tagName!=='H3')inner.appendChild(node);
       details.appendChild(inner);content.appendChild(details);consumed.add(c);c.remove();
