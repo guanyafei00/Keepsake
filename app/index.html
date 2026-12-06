@@ -770,14 +770,22 @@
   /* 2026-12-06 主人要求：内部滚动区域滚动条隐藏（滚轮照常，条不可见） */
   .rv-hscroll { overflow-y:auto; scrollbar-width:none; -ms-overflow-style:none; }
   .rv-hscroll::-webkit-scrollbar, .rv-hscroll::-webkit-scrollbar-thumb, .rv-hscroll::-webkit-scrollbar-track { display:none; width:0; height:0; }
+  /* 2026-12-06 Cookie 卡拆双列：底部通用开关提到右列上层，消灭长下拉 */
+  .ck-cols { display:grid; grid-template-columns:1fr 1fr; gap:2px 22px; align-items:start; }
+  .ck-cols .ck-col { min-width:0; }
+  .rv-login-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; align-items:start; }
+  .rv-span-all { grid-column:1/-1; }
+  @media (max-width:900px){ .ck-cols, .rv-login-grid { grid-template-columns:1fr; } }
   .rv-set > div:last-child { flex:1; min-height:0; overflow-y:auto; scrollbar-width:none; -ms-overflow-style:none; }
   .rv-set > div:last-child::-webkit-scrollbar { display:none; width:0; height:0; }
   #rvSetScroll { scrollbar-width:none; -ms-overflow-style:none; }
   #rvSetScroll::-webkit-scrollbar { display:none; width:0; height:0; }
-  #dashHealth { max-height:400px; overflow-y:auto; scrollbar-width:none; -ms-overflow-style:none; }
+  /* #dashHealth 高度由 .grid2-dash 等高行接管（与设置卡同规格），不再单独限高 */
   #dashHealth::-webkit-scrollbar { display:none; width:0; height:0; }
   #libList { scrollbar-width:none; -ms-overflow-style:none; }
   #libList::-webkit-scrollbar { display:none; width:0; height:0; }
+  .drawer-body, .cmdk-list { scrollbar-width:none; -ms-overflow-style:none; }
+  .drawer-body::-webkit-scrollbar, .cmdk-list::-webkit-scrollbar { display:none; width:0; height:0; }
   .rv-set-details { margin:12px 0; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); }
   .rv-set-details > summary { padding:9px 12px; cursor:pointer; color:var(--txt2); font-size:12px; }
   .rv-set-details .setNavInner { padding:8px; }
@@ -1136,7 +1144,7 @@
 .rail .side-foot .privacy { display:flex; align-items:center; gap:6px; color:#66707c; }
 
 /* 守护台组件（语义色无变量时回落到原型色值） */
-.grid2-dash { display:grid; grid-template-columns:1.35fr 1fr; gap:14px; margin:0 2px 14px; }
+.grid2-dash { display:grid; grid-template-columns:1.35fr 1fr; gap:14px; margin:0 2px 14px; grid-auto-rows:minmax(260px,40vh); }   /* 2026-12-06 与设置卡同规格等高 */
 @media (max-width:900px){ .grid2-dash { grid-template-columns:1fr; } }
 .dash-band { display:flex; align-items:flex-start; gap:12px; border:1px solid #f0c9c5; background:#fbeceb; border-radius:var(--r-md,10px); padding:12px 14px; margin:0 2px 14px; }
 [data-theme="dark"] .dash-band, html.dark .dash-band { border-color:#5b2d2a; background:#34201f; }
@@ -1188,7 +1196,10 @@
   .kpi-card .k-sub { font-size:11px; color:var(--txt3); margin-top:1px; }
   .kpi-card .k-sub .green { color:var(--ok,#1d7a52); }
   .kpi-card .k-sub .red { color:var(--danger,#b9382f); }
-  .dash-card { background:var(--panel); border:1px solid var(--line); border-radius:var(--r-md,10px); padding:14px 16px; min-width:0; }
+  .dash-card { background:var(--panel); border:1px solid var(--line); border-radius:var(--r-md,10px); padding:14px 16px; min-width:0; display:flex; flex-direction:column; min-height:0; overflow:hidden; }
+  .dash-card > .dc-head { flex:none; }
+  #dashTrend, #dashHealth { flex:1; min-height:0; overflow-y:auto; scrollbar-width:none; -ms-overflow-style:none; }
+  #dashTrend::-webkit-scrollbar, #dashHealth::-webkit-scrollbar { display:none; width:0; height:0; }
   .dc-head { display:flex; align-items:baseline; gap:8px; margin-bottom:8px; }
   .dc-head b { font-size:13px; font-weight:600; color:var(--txt); }
   .dc-sub { font-size:11px; color:var(--txt3); }
@@ -1576,6 +1587,7 @@
 
     <div class="card">
       <h3>🔑 Cookie 管理 <span class="rec">多站点通用</span></h3>
+      <div class="ck-cols"><div class="ck-col">
       <div class="desc">B 站登录后自动写入。其他站点（YouTube / Pixiv / X / Instagram…）可用浏览器扩展 <b>Get cookies.txt LOCALLY</b> 登录后导出 Netscape 格式 cookies.txt，在此导入——下载时会自动带上对应站点的登录态（更高清晰度、更稳定）。Cookie 只存本机。</div>
       <div class="row">
         <label>已保存站点</label>
@@ -1603,7 +1615,8 @@
         <button class="btn-mini" id="cookieReadBtn" onclick="readBrowserCookies()">🔄 一键读取并保存登录态</button>
         <span id="cookieReadState" class="note"></span>
       </div>
-      <div class="row" style="margin:12px 0 0">
+      </div><div class="ck-col">
+      <div class="row" style="margin:0 0 12px">
         <label>漫画册打包</label>
         <input type="checkbox" id="autoCbzChk" onchange="saveAutoCbz(this.checked)">
         <span class="note">图站（Pixiv/微博/Booru 等）任务完成后，把图片目录自动打包成 .cbz 漫画册（媒体库/阅读器可直接看）</span>
@@ -1631,6 +1644,7 @@
         </div>
       </div>
       <div class="note" style="margin:6px 0 0">Pixiv 下载不走 cookie（官方接口只认 OAuth refresh-token，实测带 cookie 照样被拒）。点上面按钮弹出 Pixiv 官方登录窗，登录成功即自动完成授权——之后 Pixiv 订阅和下载全部可用。token 只存本机。</div>
+      </div></div>
     </div>
 
     <div class="card">
@@ -4987,9 +5001,11 @@ const RV_SET_GROUPS = [
   {name:'数据与备份',hint:'磁盘保护与迁移',items:['set-data'],ext:true},
 ];
 function _setPanel(group, primary) {
-  const panel=document.createElement(primary?'section':'details');panel.className='rv-set';panel.dataset.setPanel=group.name;
-  if(primary){const h=document.createElement('h2');h.textContent=group.name;panel.appendChild(h);const p=document.createElement('div');p.className='rv-meta';p.textContent=group.hint;p.style.marginBottom='8px';panel.appendChild(p);}
-  else{const sum=document.createElement('summary');sum.textContent=group.name+' · '+group.hint;panel.appendChild(sum);}
+  // 2026-12-06 主人截图反馈「扩展卡只剩标题+大片空白」：根因是 ext 卡用 <details> 默认收起，
+  // 等高网格把卡撑到 360px 只见一条 summary。统一改为常开 section + h2 标题，与主卡同构。
+  const panel=document.createElement('section');panel.className='rv-set';panel.dataset.setPanel=group.name;
+  const h=document.createElement('h2');h.textContent=group.name;panel.appendChild(h);
+  const p=document.createElement('div');p.className='rv-meta';p.textContent=group.hint;p.style.marginBottom='8px';panel.appendChild(p);
   const content=document.createElement('div');panel.appendChild(content);return{panel,content};
 }
 function initSettingsPages() {
@@ -5023,6 +5039,14 @@ function initSettingsPages() {
     }
     (primary?grid:extGrid).appendChild(panel);
   }
+  // 2026-12-06 主人反馈「cookie 部分太大要下拉很久」：站点登录卡通栏，内部两列排布
+  // （受控浏览 | 微信读书 一行，Cookie 管理独占一行再拆双列——通用开关/Pixiv 从底部提到右列上层）
+  const loginPanel=grid.querySelector('[data-set-panel="站点登录"]');
+  if(loginPanel){grid.appendChild(loginPanel);loginPanel.style.gridColumn='1/-1';
+    const lc=loginPanel.querySelector(':scope > div');
+    if(lc){lc.classList.add('rv-login-grid');
+      const st=$('xhsStateCard');if(st){st.classList.add('rv-span-all');const nx=st.nextElementSibling;if(nx&&nx.classList.contains('rv-meta'))nx.classList.add('rv-span-all');}
+      const ck=$('set-cookies');if(ck)ck.classList.add('rv-span-all');}}
   page.appendChild(grid);page.appendChild(extTitle);page.appendChild(extGrid);
   // 2026-12-06 主人拍板：页头+搜索固定，卡区独立上下滚动（#rvSetScroll）
   const setScroll=document.createElement('div');setScroll.id='rvSetScroll';
