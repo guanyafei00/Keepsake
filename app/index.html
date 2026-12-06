@@ -678,7 +678,7 @@
   .rv-addbar input:focus { background:var(--panel); border-color:var(--acc); outline:none; }
   .rv-addbar input[aria-invalid="true"] { border-color:var(--red); background:var(--redbg); }
   .rv-src-list { display:flex; flex-direction:column; gap:8px; }
-  .rv-src { display:grid; grid-template-columns:36px minmax(0,1fr) auto; gap:12px; align-items:center; padding:11px 13px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); }
+  .rv-src { display:grid; grid-template-columns:30px minmax(0,1fr) auto; gap:10px; align-items:center; padding:8px 13px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); }
   .rv-src:hover { border-color:var(--acc-border); }
   .rv-src__avatar { width:36px; height:36px; display:grid; place-items:center; border-radius:5px; background:var(--accbg); color:var(--acc); font:600 13px ui-monospace,Consolas,monospace; }
   .rv-src__main { min-width:0; }
@@ -687,6 +687,23 @@
   .rv-src__ops { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:6px; }
   .rv-qbar { display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px; padding:10px 12px; margin-bottom:12px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); color:var(--txt2); font-size:11px; }
   .rv-qbar b { color:var(--txt); font:600 13px ui-monospace,Consolas,monospace; }
+  /* 固定页头 + 内部滚动列表（2026-12-06 主人拍板：上边横栏固定、左侧固定、列表区内滚） */
+  #page-tasks.on, #page-lib.on, #page-settings.on { overflow:hidden; display:flex; flex-direction:column; }
+  #page-tasks > .rv-vhead, #page-tasks > #kpiHost, #page-tasks > .rv-bulk, #page-tasks > #p2TaskBar, #page-tasks > .hint, #page-tasks > #probeStrip, #page-tasks > .opts { flex:none; }
+  #page-tasks > .rv-tbl-wrap { flex:1; min-height:0; overflow-y:auto; }
+  #page-lib > .rv-vhead, #page-lib > .lib-head, #page-lib > #subKpi, #page-lib > #rvSubTools, #page-lib > #rvLibFilters, #page-lib > .lib-footnote { flex:none; }
+  #libList { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
+  #page-settings > .rv-vhead, #page-settings > .rv-chiprow, #page-settings > #rvSetNavHost { flex:none; }
+  #rvSetScroll { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding-right:2px; }
+  /* 档案库：按人名分文件夹（组头通栏 + 组内卡片）；左侧分面栏固定 */
+  .rv-lib-layout { align-items:flex-start; }
+  .rv-lib-layout > .rv-facet { position:sticky; top:0; max-height:100%; overflow-y:auto; }
+  .rv-lib-sec { margin:0 0 18px; }
+  .rv-lib-sec:last-child { margin-bottom:0; }
+  .rv-lib-sec__head { display:flex; align-items:center; gap:8px; padding:7px 10px; margin:0 0 8px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel2); }
+  .rv-lib-sec__head b { color:var(--txt); font-size:12.5px; font-weight:650; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .rv-lib-sec__head .rv-meta { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .rv-lib-sec__head .rv-spacer { flex:1; }
   .rv-bulk { display:flex; align-items:center; flex-wrap:wrap; gap:8px; padding:8px 12px; margin-bottom:12px; border:1px solid var(--acc-border); border-radius:var(--r); background:var(--accbg); color:var(--acc); font-size:12px; }
   .rv-bulk[hidden] { display:none; }
   .rv-group td { background:var(--panel2); color:var(--txt2); font-size:11px; }
@@ -711,7 +728,7 @@
   .rv-media__title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; font-weight:550; }
   .rv-media__meta { display:flex; justify-content:space-between; gap:6px; margin-top:4px; color:var(--txt2); font-size:11px; }
   .rv-tag { padding:1px 4px; border:1px solid var(--rv-ok-line); border-radius:3px; background:var(--greenbg); color:var(--green); font-size:11px; }
-  .rv-set-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; align-items:start; }
+  .rv-set-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; align-items:stretch; }
   .rv-set { min-width:0; padding:14px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); scroll-margin-top:12px; }
   .rv-set > h2 { margin:0 0 11px; font-size:12px; font-weight:650; }
   .rv-set__line { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:7px 0; border-bottom:1px solid var(--panel2); font-size:12px; }
@@ -931,15 +948,16 @@
   .sg-act.busy .ico { animation:icoSpin 900ms linear infinite; }
   @keyframes icoSpin { to { transform:rotate(360deg); } }
 
-  /* ===== UI v4 订阅卡（四态 + 恒三件按钮行）+ 源地址图标 + ···菜单（2026-11-27 定稿规格 §5.1/§5.4）===== */
-  .subgcard.sgc { display:block; padding:var(--card-pad,14px) 16px; }
+  /* ===== UI v4 订阅卡（四态 + 恒三件按钮行）+ 源地址图标 + ···菜单（2026-11-27 定稿规格 §5.1/§5.4）
+     2026-12-06 原型化：撤旧 display:block 卡墙，回到 .rv-src 单行紧凑 grid（52px 行高）===== */
+  .subgcard.sgc { display:grid; padding:8px 13px; min-height:0; }
   .sgc-top { display:flex; align-items:flex-start; gap:10px; }
-  .subgcard.sgc .sub-avatar { width:var(--avatar-card,36px); height:var(--avatar-card,36px); font-size:15px; margin-top:1px; }
+  .subgcard.sgc .sub-avatar { width:30px; height:30px; border-radius:5px; font-size:13px; margin-top:0; }
   .sgc-head { flex:1; min-width:0; }
   .sgc-name { display:flex; align-items:center; gap:6px; font-size:var(--fs-cardname,14px); font-weight:600; color:var(--txt); min-width:0; }
   .sgc-name .nm { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .sgc-site { font-size:var(--fs-badge,11px); color:var(--txt3); background:var(--panel2); border:1px solid var(--line); border-radius:999px; padding:1px 7px; flex:none; }
-  .sgc-status { font-size:var(--fs-sm,12px); color:var(--txt2); margin-top:3px; font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .sgc-status { font-size:var(--fs-sm,12px); color:var(--txt2); margin-top:2px; font-variant-numeric:tabular-nums; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .sgc-badges { display:flex; align-items:center; gap:8px; margin-top:9px; }
   .badge-del { display:inline-flex; align-items:center; gap:5px; font-size:var(--fs-badge,11px); font-weight:600; color:#fff; background:var(--red); border-radius:999px; padding:3px 9px; cursor:pointer; border:0; }   /* v4 card-states 定稿：红底白字 */
   .badge-del:hover { filter:brightness(.94); }
@@ -1306,8 +1324,6 @@
 
   <!-- 媒体库页（六视图改版：订阅源/档案库视图容器，默认页改为守护台） -->
   <div class="page" id="page-lib">
-  <!-- UI v4 §2.2：KPI 压成一行细条（订阅 N · 已归档 N · 本周新增 N · 源头已删 N），订阅主页顶层显示 -->
-    <div class="kpi-line" id="subKpi" style="display:none"></div>
     <div class="lib-head rv-vhead">
       <button class="lib-back" id="libBackBtn" onclick="backLibGroup()" style="display:none" title="返回上一层">‹ 返回</button>
       <div class="lib-title-wrap">
@@ -1335,6 +1351,7 @@
         <span class="rv-spacer"></span><span class="rv-meta">默认每 10 分钟检查 · 可按订阅调整</span>
       </div>
     </div>
+    <div class="kpi-line" id="subKpi" style="display:none"></div>
     <div class="rv-chiprow" id="rvLibFilters" style="display:none" role="group" aria-label="档案过滤">
       <button class="rv-chip" id="rvManualChip" aria-pressed="false" onclick="toggleManualOnly()">仅看手动</button>
       <select class="rv-btn" id="rvLibAuthor" aria-label="按作者筛选" onchange="libFacetSet('author',this.value)"><option value="">全部作者</option></select>
@@ -2267,9 +2284,9 @@ function renderTaskRow(t) {
   const heldNote = t.status==='held' ? `<tr class="rv-subrow"><td></td><td colspan="8"><span class="rv-errrow">${ico('warn',12)} 站点限流冷却，约 ${heldMin(t.heldRemainMs||0)} 分钟后自动再试，<span class="act" style="cursor:pointer;color:var(--acc);font-weight:600" onclick="retryTask('${escAttr(t.id)}')">也可以现在重试</span></span></td></tr>` : '';
   const probeNote = probing ? `<tr class="rv-subrow"><td></td><td colspan="8"><span class="rv-errrow">${ico('dl',12)} 正在读取视频信息…</span></td></tr>` : '';
   const err = t.error ? `<tr class="rv-subrow"><td></td><td colspan="8"><span class="rv-errrow">${ico('warn',12)} ${errLineHtml(t) || esc(translateError(t.error))}</span></td></tr>` : '';
-  const timeline = `<tr class="rv-subrow"><td></td><td colspan="8">${taskTimeline(t)}</td></tr>`;
+  // 2026-12-06 原型化：撤每行时间线（识别→探测→下载…）——密集表单行结构；阶段信息保留在状态列与悬停 title
   const site = t.site || siteBadgeOf(t) || (()=>{try{return new URL(t.url).hostname.replace(/^www\./,'');}catch(e){return '—';}})();
-  return `<tr data-task-id="${escAttr(t.id)}"><td class="rv-check"><input type="checkbox" data-task-check="${escAttr(t.id)}" ${selectedTaskIds.has(t.id)?'checked':''} aria-label="选择 ${escAttr(prettyTaskTitle(t))}"></td><td><div class="rv-titlecell" title="${escAttr(prettyTaskTitle(t))}">${esc(prettyTaskTitle(t))} ${srcIc(t.url)}</div>${options?`<div class="rv-meta">${esc(options)}</div>`:''}</td><td>${esc(site || '—')}</td><td>${esc(engName(t.engine))}</td><td>${taskPill(t)}</td><td>${prog}</td><td class="rv-r">${esc(t.sizeText || '—')}</td><td class="rv-r">${retry}</td><td>${ops} ${folder} ${cbzFolder}</td></tr>${timeline}${heldNote}${probeNote}${err}`;
+  return `<tr data-task-id="${escAttr(t.id)}"><td class="rv-check"><input type="checkbox" data-task-check="${escAttr(t.id)}" ${selectedTaskIds.has(t.id)?'checked':''} aria-label="选择 ${escAttr(prettyTaskTitle(t))}"></td><td><div class="rv-titlecell" title="${escAttr(prettyTaskTitle(t))}${taskTimeline(t).replace(/<[^>]+>/g,' ').replace(/\s+/g,' ')}">${esc(prettyTaskTitle(t))} ${srcIc(t.url)}</div>${options?`<div class="rv-meta">${esc(options)}</div>`:''}</td><td>${esc(site || '—')}</td><td>${esc(engName(t.engine))}</td><td>${taskPill(t)}</td><td>${prog}</td><td class="rv-r">${esc(t.sizeText || '—')}</td><td class="rv-r">${retry}</td><td>${ops} ${folder} ${cbzFolder}</td></tr>${heldNote}${probeNote}${err}`;
 }
 function syncTaskSelection() {
   const visible = visibleTaskList(), ids = new Set(visible.map(t=>t.id));
@@ -4415,8 +4432,19 @@ function renderLibrary() {
     el.innerHTML=`<div class="rv-tbl-wrap"><table class="rv-tbl rv-tbl--files" aria-label="仅文件名列表"><thead><tr><th>文件名</th><th>类型</th><th>站点</th><th>作者</th><th class="rv-r">大小</th><th class="rv-r">归档时间</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>`+(list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'');return;
   }
   const facet=libGroup?'':libFacetHTML(items);
-  const cards=shown.map((it,i)=>card(it)).join('');
-  el.innerHTML=`<div class="rv-lib-layout">${facet}<div style="min-width:0"><div class="rv-cards">${cards}</div>${list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:''}</div></div>`;
+  // 2026-12-06 主人拍板：按人名分文件夹——同人（uploader）聚合为通栏文件夹组头 + 组内卡片
+  const byUp=new Map();
+  shown.forEach(it=>{const k=it.g.uploader||'—';if(!byUp.has(k))byUp.set(k,[]);byUp.get(k).push(it);});
+  const sections=[...byUp].map(([up,its])=>{
+    const sites=[...new Set(its.map(x=>siteLabel(x.g.site)))].join(' / ');
+    const newest=Math.max(...its.map(x=>x.f.mtime||0));
+    const kinds={};its.forEach(x=>{const k=kindZh(x.f.kind);kinds[k]=(kinds[k]||0)+1;});
+    const kindStr=Object.entries(kinds).map(([k,n])=>k+' '+n).join(' · ');
+    const dstr=mt=>{if(!mt)return '';const d=new Date(mt);return isNaN(d)?'':d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');};
+    return `<section class="rv-lib-sec"><div class="rv-lib-sec__head"><span aria-hidden="true">📁</span><b title="${escAttr(up)}">${esc(up)}</b><span class="rv-meta">${esc(sites)} · ${its.length} 条 · ${esc(kindStr)}${newest?' · 最近 '+esc(dstr(newest)):''}</span><span class="rv-spacer"></span></div><div class="rv-cards">${its.map(it=>card(it)).join('')}</div></section>`;
+  }).join('');
+  const more=list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'';
+  el.innerHTML=`<div class="rv-lib-layout">${facet}<div style="min-width:0">${sections}${more}</div></div>`;
 }
 function resetLibFilters(){libKw='';libManualOnly=false;libFacets={site:'',kind:'',tag:'',author:'',time:'all'};const kw=$('libKw');if(kw)kw.value='';const mc=$('rvManualChip');if(mc)mc.setAttribute('aria-pressed','false');const tm=$('rvLibTime');if(tm)tm.value='all';const tg=$('rvLibTag');if(tg)tg.value='';renderLibrary();}
 function renderLibraryLegacy() {
@@ -4946,6 +4974,10 @@ function initSettingsPages() {
     (primary?grid:extGrid).appendChild(panel);
   }
   page.appendChild(grid);page.appendChild(extTitle);page.appendChild(extGrid);
+  // 2026-12-06 主人拍板：页头+搜索固定，卡区独立上下滚动（#rvSetScroll）
+  const setScroll=document.createElement('div');setScroll.id='rvSetScroll';
+  while(page.lastChild&&page.lastChild.id!=='rvSetNavHost'&&page.lastChild.id!=='rvSetEmpty')setScroll.prepend(page.lastChild);
+  page.appendChild(setScroll);
   const orphans=pool.filter(c=>!consumed.has(c));orphans.forEach(c=>c.remove());
   const search=$('rvSetSearch');search.oninput=()=>filterSetNav(search.value,'page-settings');search.onkeydown=e=>{if(e.key==='Enter'){const f=filterSetNav(search.value,'page-settings');if(f)switchSet(f,'page-settings');}};
   const count=$('rvSetSearchCount');if(count)count.textContent=byId.size+' 项设置';
