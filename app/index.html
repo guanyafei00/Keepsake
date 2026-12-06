@@ -1334,8 +1334,16 @@
         <span class="rv-spacer"></span><span class="rv-meta">默认每 10 分钟检查 · 可按订阅调整</span>
       </div>
     </div>
+    <div class="rv-chiprow" id="rvLibFilters" style="display:none" role="group" aria-label="档案过滤">
+      <button class="rv-chip" id="rvManualChip" aria-pressed="false" onclick="toggleManualOnly()">仅看手动</button>
+      <select class="rv-btn" id="rvLibAuthor" aria-label="按作者筛选" onchange="libFacetSet('author',this.value)"><option value="">全部作者</option></select>
+      <select class="rv-btn" id="rvLibTime" aria-label="按归档时间筛选" onchange="libFacetSet('time',this.value)"><option value="all">全部时间</option><option value="7">近 7 天</option><option value="30">近 30 天</option></select>
+      <select class="rv-btn" id="rvLibTag" aria-label="按标记筛选" onchange="libFacetSet('tag',this.value)"><option value="">全部标记</option><option value="text">有文稿</option><option value="manual">手动保存</option><option value="only">仅文件名</option></select>
+      <button class="rv-btn" id="rvLibSort" onclick="toggleLibSort()">最新归档 ↓</button>
+      <span class="rv-spacer"></span><span class="rv-meta" id="rvLibResult">—</span>
+    </div>
     <div id="libList"><div class="empty">还没有下载任何媒体——用工具栏「粘贴链接下载」单独收一条，或添加订阅自动追更</div></div>
-    <div class="lib-footnote">只读展示，任何情况下都不会自动删除你的文件 · 点卡片直接打开内容，点右上角的信息按钮看档案与操作（转写/AI/删除检测）</div>
+    <div class="lib-footnote">只读展示，任何情况下都不会自动删除你的文件 · 点卡片打开档案抽屉；打开文件、转写、AI、来源与删除检测都在抽屉内</div>
   </div>
 
   <!-- 守护台（2026-12-06 第三刀：按原型组件级重建——页头 / 4 大 KPI 卡 / 删帖警戒条 / 趋势+健康度双卡 / 最近归档表；零新 IPC） -->
@@ -1808,7 +1816,7 @@
 
     <!-- ============ 详情抽屉（毛玻璃固定面 4/4，媒体库用）============ -->
     <div class="drawer-scrim" id="libDrawerScrim"></div>
-    <aside class="drawer" id="libDrawer" aria-label="媒体档案详情">
+    <aside class="drawer rv-drawer" id="libDrawer" role="dialog" aria-modal="true" aria-label="媒体档案详情">
       <div class="drawer-head">
         <h2>档案详情</h2>
         <button class="drawer-close" id="libDrawerClose" aria-label="关闭详情">
@@ -4404,7 +4412,76 @@ async function subSmartAct(id, ev) {
     if (libView === 'subs') { try { renderLibrary(); } catch (e) {} }   // 暂停/恢复后卡片立即重绘（按钮/徽标随状态切换）
   }
 }
+let libManualOnly = false, libSortAsc = false;
+let libFacets = { site:'', kind:'', tag:'', author:'', time:'all' };
+function libraryItems() {
+  const out = [];
+  for (const g of (libData?.groups || [])) for (const f of (g.files || [])) {
+    const only = !['video','image','article'].includes(f.kind);
+    const manual = !!(f.src && f.src.via && f.src.via !== 'sub');
+    out.push({g,f,only,manual});
+  }
+  return out;
+}
+function libFacetSet(key, value) { libFacets[key] = value; renderLibrary(); }
+function toggleManualOnly() { libManualOnly = !libManualOnly; const b=$('rvManualChip');if(b)b.setAttribute('aria-pressed',String(libManualOnly)); renderLibrary(); }
+function toggleLibSort() { libSortAsc=!libSortAsc; const b=$('rvLibSort');if(b)b.textContent=libSortAsc?'最早归档 ↑':'最新归档 ↓';renderLibrary(); }
+function libFacetHTML(items) {
+  const base = libGroup ? items.filter(it=>it.g.key===libGroup) : items;
+  const tally = fn => {const m=new Map();base.forEach(it=>{const k=fn(it);if(k)m.set(k,(m.get(k)||0)+1);});return [...m].sort((a,b)=>a[0].localeCompare(b[0],'zh-CN'));};
+  const row = (key,label,pairs) => `<h2>${label}</h2>${pairs.map(([name,n])=>`<button class="rv-facet__item" data-facet-key="${key}" data-facet-value="${escAttr(name)}" aria-pressed="${libFacets[key]===name?'true':'false'}" onclick="libFacetSet('${key}','${libFacets[key]===name?'':escAttr(name)}')"><span>${esc(name)}</span><b class="rv-num">${n}</b></button>`).join('')}`;
+  const tags=[];
+  if(base.some(it=>it.f.hasText))tags.push(['有文稿',base.filter(it=>it.f.hasText).length]);
+  if(base.some(it=>it.manual))tags.push(['手动保存',base.filter(it=>it.manual).length]);
+  return `<aside class="rv-facet" aria-label="档案分面">${row('site','站点',tally(it=>it.g.site||'未分类'))}<hr>${row('kind','形态',tally(it=>kindZh(it.f.kind)))}<hr>${row('tag','标记',tags)}</aside>`;
+}
+function rvLibEmpty(title,desc,action='switchPage(\'tasks\')',label='去任务队列') {
+  return `<div class="rv-state"><div class="rv-state__title">${esc(title)}</div><div class="rv-state__desc">${esc(desc)}</div><div class="rv-state__actions"><button class="rv-btn rv-btn--primary" onclick="${action}">${esc(label)}</button></div></div>`;
+}
 function renderLibrary() {
+  const el=$('libList'); if(!el||!libData)return;
+  syncLibHead();
+  const items=libraryItems(), onlyCnt=items.filter(it=>it.only).length, manualCnt=items.filter(it=>it.manual).length;
+  if($('l-fileAll'))$('l-fileAll').textContent=items.length;
+  if($('l-fileOnly'))$('l-fileOnly').textContent=onlyCnt;
+  if($('l-fileManual'))$('l-fileManual').textContent=manualCnt;
+  if(libView==='subs'&&!libGroup){renderSubsGallery();return;}
+  const kw=libKw.toLowerCase();
+  let list=items.filter(it=>!kw||it.f.name.toLowerCase().includes(kw)||String(it.g.uploader||'').toLowerCase().includes(kw)||String(it.g.site||'').toLowerCase().includes(kw)||txtHit(it.f));
+  if(libView==='only')list=list.filter(it=>it.only);
+  else if(libManualOnly)list=list.filter(it=>it.manual);
+  if(libGroup)list=list.filter(it=>it.g.key===libGroup);
+  if(libFacets.site)list=list.filter(it=>it.g.site===libFacets.site);
+  if(libFacets.kind)list=list.filter(it=>kindZh(it.f.kind)===libFacets.kind);
+  if(libFacets.author)list=list.filter(it=>it.g.uploader===libFacets.author);
+  if(libFacets.tag==='text')list=list.filter(it=>it.f.hasText);
+  if(libFacets.tag==='manual')list=list.filter(it=>it.manual);
+  if(libFacets.tag==='only')list=list.filter(it=>it.only);
+  if(libFacets.time!=='all')list=list.filter(it=>it.f.mtime>=Date.now()-(+libFacets.time*86400000));
+  if(libKind==='video')list=list.filter(it=>it.f.kind==='video');
+  else if(libKind==='image')list=list.filter(it=>['image','article'].includes(it.f.kind));
+  list.sort((a,b)=>libSortAsc?((a.f.mtime||0)-(b.f.mtime||0)):((b.f.mtime||0)-(a.f.mtime||0)));
+  const LIMIT=400, shown=list.slice(0,LIMIT);
+  const count=$('rvLibResult');if(count)count.textContent=`${list.length} / ${items.length} 条`;
+  const author=$('rvLibAuthor');if(author){const names=[...new Set(items.map(it=>it.g.uploader||'—'))].sort((a,b)=>a.localeCompare(b,'zh-CN'));author.innerHTML='<option value="">全部作者</option>'+names.map(n=>`<option value="${escAttr(n)}" ${libFacets.author===n?'selected':''}>${esc(n)}</option>`).join('');}
+  if(!items.length){el.innerHTML=rvLibEmpty('还没有本地档案','到任务队列粘贴链接收一条，或添加订阅自动追更。下载完成后会按作者归档在这里。');return;}
+  if(!shown.length){el.innerHTML=rvLibEmpty('没有符合条件的档案','当前搜索或筛选组合没有命中；清空条件即可回到全部档案。','resetLibFilters()','清空筛选');return;}
+  const date=f=>{if(!f.mtime)return '—';const d=new Date(f.mtime);return isNaN(d)?'—':d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');};
+  const card=it=>{
+    const {g,f,manual}=it, d=date(f), image=f.kind==='image'&&/\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(f.name);
+    const cover=image?`<img src="${localImgUrl(f.path)}" alt="" loading="lazy">`:`<span>${f.kind==='video'?'VIDEO':f.kind==='article'?'ARTICLE':f.kind.toUpperCase()}</span>`;
+    return `<article class="rv-media lcard" tabindex="0" role="button" title="${escAttr(f.name)} · 查看详情" onclick="openFileDrawer('${escAttr(g.key)}','${escAttr(f.path)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}"><div class="lthumb rv-media__thumb">${cover}<span class="rv-media__kind">${kindZh(f.kind)}</span><span class="rv-media__date rv-num">${d}</span></div><div class="lcard-body rv-media__body"><div class="lcard-title rv-media__title" title="${escAttr(f.name)}">${esc(f.name)}</div><div class="lcard-meta rv-media__meta"><span>${esc(g.uploader||'—')}</span><span>${f.hasText?'<i class="rv-tag">有文稿</i>':manual?'<i class="rv-tag">手动</i>':esc(siteLabel(g.site))}</span></div></div></article>`;
+  };
+  if(libView==='only'){
+    const rows=shown.map(it=>`<tr><td><div class="rv-titlecell" title="${escAttr(it.f.path)}">${esc(it.f.name)}</div></td><td>${kindZh(it.f.kind)}</td><td>${esc(siteLabel(it.g.site))}</td><td>${esc(it.g.uploader||'—')}</td><td class="rv-r">${esc(it.f.sizeText||'—')}</td><td class="rv-r rv-num">${date(it.f)}</td><td><button class="rv-btn rv-btn--sm" onclick="openMediaFile('${escAttr(it.f.path)}','${escAttr(it.f.kind)}')">打开</button> <button class="rv-btn rv-btn--sm" onclick="openFileDrawer('${escAttr(it.g.key)}','${escAttr(it.f.path)}')">详情</button></td></tr>`).join('');
+    el.innerHTML=`<div class="rv-tbl-wrap"><table class="rv-tbl rv-tbl--files" aria-label="仅文件名列表"><thead><tr><th>文件名</th><th>类型</th><th>站点</th><th>作者</th><th class="rv-r">大小</th><th class="rv-r">归档时间</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>`+(list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'');return;
+  }
+  const facet=libGroup?'':libFacetHTML(items);
+  const cards=shown.map((it,i)=>card(it)).join('');
+  el.innerHTML=`<div class="rv-lib-layout">${facet}<div style="min-width:0"><div class="rv-cards">${cards}</div>${list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:''}</div></div>`;
+}
+function resetLibFilters(){libKw='';libManualOnly=false;libFacets={site:'',kind:'',tag:'',author:'',time:'all'};const kw=$('libKw');if(kw)kw.value='';const mc=$('rvManualChip');if(mc)mc.setAttribute('aria-pressed','false');const tm=$('rvLibTime');if(tm)tm.value='all';const tg=$('rvLibTag');if(tg)tg.value='';renderLibrary();}
+function renderLibraryLegacy() {
   const el = $('libList');
   if (!libData) return;
   syncLibHead();
@@ -4511,27 +4588,24 @@ function renderLibrary() {
 function syncLibHead() {
   const t = $('libTitle'), s2 = $('libSub');
   if (!t || !s2) return;
-  const seg = $('libKindSeg'); if (seg) seg.style.display = (libView === 'subs' && !libKw && !libGroup) ? 'none' : '';   // 订阅主页顶层藏类型分段；搜索/下钻穿透后恢复
+  const isSubs = libView === 'subs';
+  const seg = $('libKindSeg'); if (seg) seg.style.display = (isSubs && !libKw && !libGroup) || libView === 'only' ? 'none' : '';
   const bk = $('libBackBtn'); if (bk) bk.style.display = (libGroup && !libKw) ? '' : 'none';
-  const subTools = $('rvSubTools'); if (subTools) subTools.style.display = (libView === 'subs' && !libGroup) ? '' : 'none';
-  if (libView === 'subs' && !libGroup) { t.textContent = '订阅源'; s2.textContent = '贴一次主页，之后的新内容自动归档到本地'; const k = $('subKpi'); if (k) k.style.display = ''; return; }
+  const subTools = $('rvSubTools'); if (subTools) subTools.style.display = (isSubs && !libGroup) ? '' : 'none';
+  const filters = $('rvLibFilters'); if (filters) filters.style.display = isSubs ? 'none' : '';
+  const chip = $('rvManualChip'); if (chip) { chip.style.display = libView === 'manual' ? '' : 'none'; chip.setAttribute('aria-pressed', String(libManualOnly)); }
+  if (isSubs && !libGroup) { t.textContent = '订阅源'; s2.textContent = '贴一次主页，之后的新内容自动归档到本地'; const k = $('subKpi'); if (k) k.style.display = ''; return; }
   const kOff = $('subKpi'); if (kOff) kOff.style.display = 'none';
-  // 组内视图：页头切组名 + 统计副标题（订阅主页下钻与其他归档进入共用）
-  if (libGroup && !libKw && libData && Array.isArray(libData.groups)) {
+  if (libGroup && libData) {
     const g = libData.groups.find(x => x.key === libGroup);
-    if (g) {
-      const kt = libKind === 'all' ? '' : ' · ' + (libKind === 'video' ? '视频' : '图文');
-      t.textContent = g.uploader + kt;
-      s2.textContent = siteLabel(g.site) + ' · ' + g.fileCount + ' 条 · ' + (g.sizeText || '') + ' · 最近更新 ' + timeAgo(g.lastMtime);
-      return;
-    }
+    if (g) { t.textContent = g.uploader; s2.textContent = siteLabel(g.site) + ' · ' + g.fileCount + ' 条 · ' + (g.sizeText || '—'); return; }
   }
   if (libKw) { t.textContent = '搜索结果'; s2.textContent = '关键词「' + libKw + '」的命中内容'; return; }
-  if (libView === 'manual') { t.textContent = '手动添加'; s2.textContent = '单独保存的内容，收在这里'; }
-  else if (libView === 'only') { t.textContent = '仅文件名'; s2.textContent = '没有可预览封面的内容'; }
+  if (libView === 'manual') { t.textContent = '档案库'; s2.textContent = '按发布时间排序 · 本地文件原位保存'; }
+  else if (libView === 'only') { t.textContent = '仅文件名'; s2.textContent = '没有可预览封面的本地内容'; }
   else if (libKind === 'video') { t.textContent = '视频'; s2.textContent = '本地已归档的视频内容'; }
   else if (libKind === 'image') { t.textContent = '图文'; s2.textContent = '图片与文章存档'; }
-  else { t.textContent = '订阅主页'; s2.textContent = '点击卡片查看 TA 的归档'; }
+  else { t.textContent = '档案库'; s2.textContent = '按发布时间排序 · 本地文件原位保存'; }
 }
 // ===== 组内视图导航 + 点卡直接打开（2026-11-23 拍板）=====
 function enterLibGroup(key) { libGroup = key; try { renderP2(); } catch (e) {} try { renderLibrary(); } catch (e) {} window.scrollTo(0, 0); const mc = document.querySelector('.main'); if (mc) mc.scrollTop = 0; }
@@ -5152,9 +5226,16 @@ function cmdkTrigger() {
 }
 
 // ===== 媒体库详情抽屉（毛玻璃固定面 4/4）=====
-let _drawerRetryTimer = null;
+let _drawerRetryTimer = null, _drawerReturnFocus = null;
 function isLibDrawerOpen() { return $('libDrawer').classList.contains('open'); }
-function closeLibDrawer() { $('libDrawer').classList.remove('open'); $('libDrawerScrim').classList.remove('show'); }
+function closeLibDrawer() {
+  const wasOpen=isLibDrawerOpen();$('libDrawer').classList.remove('open');$('libDrawerScrim').classList.remove('show');
+  if(wasOpen&&_drawerReturnFocus&&document.contains(_drawerReturnFocus))try{_drawerReturnFocus.focus();}catch(e){}
+}
+function setDrawerTab(tab) {
+  document.querySelectorAll('#libDrawerBody [data-drawer-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.drawerTab===tab)));
+  const file=$('rvDrawerFile'),text=$('rvDrawerText');if(file)file.hidden=tab!=='file';if(text)text.hidden=tab!=='text';
+}
 // 抽屉文件行操作挂点（与旧展开行一致：阅读/检查原文/AI/转写/双语/烧字幕/成册/来源/文件夹/删除）
 function dFileOps(f) {
   const btn = (ic, fn, tip, extra) => `<button type="button" class="x" onclick="event.stopPropagation();${fn}('${escAttr(f.path)}')" title="${tip}" aria-label="${escAttr(tip)}"${extra || ''}>${ic}</button>`;
@@ -5176,22 +5257,35 @@ function openFileDrawer(gKey, p) {
   if (!f) { openLibDrawer(gKey); return; }   // 文件已被移动/删除：退回整组档案，不白屏
   const stem = String(f.name).replace(/\.[^.]+$/, '');
   const d = new Date(f.mtime || 0);
-  const date = isNaN(d) ? '—' : d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+  const date = isNaN(d) || !f.mtime ? '—' : d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
   const dir = String(f.path).replace(/[\\/][^\\/]+$/, '');
+  _drawerReturnFocus = document.activeElement;
   $('libDrawerBody').innerHTML = `
-    <h2 class="d-title">${esc(stem)}</h2>
+    <h2 class="d-title">${esc(f.name)}</h2>
     <div class="d-origin-line">${siteSvg(g.site)} ${esc(g.uploader)} · ${esc(siteLabel(g.site))}</div>
-    <div class="d-rows">
-      <div class="d-row"><span class="k">类型</span><span class="v">${kindSvg(f.kind)} ${kindZh(f.kind)}</span></div>
-      <div class="d-row"><span class="k">大小</span><span class="v">${esc(f.sizeText || '—')}</span></div>
-      <div class="d-row"><span class="k">归档时间</span><span class="v">${date}（${timeAgo(f.mtime)}）</span></div>
-      <div class="d-row"><span class="k">所在文件夹</span><span class="v" style="overflow-wrap:anywhere">${esc(dir)}</span></div>
+    <div class="rv-drawer__path" title="${escAttr(f.path)}">${esc(f.path)}</div>
+    <div class="rv-drawer__tabs" role="tablist" aria-label="详情类型">
+      <button type="button" class="rv-drawer__tab" role="tab" data-drawer-tab="file" aria-selected="true" onclick="setDrawerTab('file')">文件</button>
+      <button type="button" class="rv-drawer__tab" role="tab" data-drawer-tab="text" aria-selected="${f.hasText?'true':'false'}" onclick="setDrawerTab('text')">文稿${f.hasText?'':' · 无'}</button>
     </div>
-    <div class="d-ops-hint">${ico('info',13)} 下面这排按钮只对这一个文件生效（阅读/转写/AI/来源/删除）；要整主页操作（全组转写/专题总结）点底部「查看整个主页档案」</div>
-    <div class="d-actions">${dFileOps(f)}</div>
-    <div style="margin-top:14px"><button type="button" class="btn-mini" style="color:var(--acc2)" onclick="openLibDrawer('${escAttr(g.key)}')">${ico('folder-open',14)} 查看整个主页档案（${g.fileCount} 个文件）</button></div>`;
-  $('libDrawer').classList.add('open');
-  $('libDrawerScrim').classList.add('show');
+    <div id="rvDrawerFile" role="tabpanel">
+      <div class="d-rows">
+        <div class="d-row"><span class="k">类型</span><span class="v">${kindSvg(f.kind)} ${kindZh(f.kind)}</span></div>
+        <div class="d-row"><span class="k">大小</span><span class="v">${esc(f.sizeText || '—')}</span></div>
+        <div class="d-row"><span class="k">归档时间</span><span class="v rv-num">${date}${f.mtime?'（'+esc(timeAgo(f.mtime))+'）':''}</span></div>
+        <div class="d-row"><span class="k">所在文件夹</span><span class="v">${esc(dir)}</span></div>
+      </div>
+      <div class="d-actions">${dFileOps(f)}</div>
+    </div>
+    <div id="rvDrawerText" role="tabpanel" hidden><p class="rv-drawer__text">${f.hasText?'已检测到同名文稿产物（SRT / TXT）。本页不读取正文，点「打开文件」后可在系统默认程序中查看；需要 AI 摘要时使用下方「发给 AI」。':'这条内容还没有文稿。音视频可用下方「转写」在本地生成字幕与文字稿。'}</p></div>
+    <div class="rv-drawer__actions d-actions">
+      <button type="button" class="rv-btn rv-btn--primary" onclick="openMediaFile('${escAttr(f.path)}','${escAttr(f.kind)}')">${ico('play',13)} 打开文件</button>
+      <button type="button" class="rv-btn" onclick="openPath('${escAttr(f.path)}')">${ico('folder-open',13)} 打开文件夹</button>
+      ${f.kind==='article'?`<button type="button" class="rv-btn" onclick="recheckArticle('${escAttr(f.path)}')">${ico('retry',13)} 检查原文</button>`:''}
+      <button type="button" class="rv-btn" onclick="openLibDrawer('${escAttr(g.key)}')">${ico('link',13)} 定位订阅源</button>
+    </div>`;
+  $('libDrawer').classList.add('open');$('libDrawerScrim').classList.add('show');
+  setTimeout(()=>$('libDrawerClose')?.focus(),60);
 }
 
 function openLibDrawer(key) {
@@ -5257,8 +5351,10 @@ function openLibDrawer(key) {
         <span class="df-ops">${dFileOps(f)}</span>
         <span class="df-meta">${f.sizeText || ''} · ${timeAgo(f.mtime)}</span>
       </div>`).join('')}${(g.files || []).length > 60 ? `<div class="d-more">其余 ${(g.files || []).length - 60} 个文件在媒体库列表展开查看</div>` : ''}</div>`;
+  _drawerReturnFocus = document.activeElement;
   $('libDrawer').classList.add('open');
   $('libDrawerScrim').classList.add('show');
+  setTimeout(()=>$('libDrawerClose')?.focus(),60);
 }
 
 // ===== 全局键：Ctrl/Cmd+K 唤起 + Esc 分层关闭（⌘K > 模态 > 抽屉）=====
@@ -5386,7 +5482,7 @@ function libViewGo(v) {
   // 修 bug（用户 2026-11-23 反馈）：切视图清顶栏搜索词——残留关键词会把订阅主页/手动视图过滤到只剩 1 个/0 个
   if (libKw) { libKw = ''; const kwBox = $('libKw'); if (kwBox) kwBox.value = ''; }
   libGroup = null;   // 侧栏切视图回顶层，不残留组内视图
-  if (v === 'subs') { libKind = 'all'; syncKindSeg(); }   // 订阅主页顶层不残留类型过滤（穿透态才会用到分段）
+  libManualOnly = false; libFacets = { site:'',kind:'',tag:'',author:'',time:'all' }; libKind = 'all'; syncKindSeg();   // 订阅主页顶层不残留类型过滤（穿透态才会用到分段）
   syncLibNav();
   if (typeof renderSideSubs === 'function') renderSideSubs();
   try { renderP2(); } catch (e) {}   // UI v4：视图切换同步顶栏粘贴框/搜索框

@@ -128,8 +128,44 @@ function mock(seed) {
     await page.evaluate(()=>p2TaskView('all',document.querySelector('#p2TaskBar [data-v="all"]')));
   });
   await page.waitForTimeout(100);await page.screenshot({path:path.join(SHOTS,'02-tasks-1440-light.png')});
+  await ok('档案库默认全量+分面+手动chip',async()=>{
+    await page.evaluate(()=>libViewGo('manual'));await page.waitForTimeout(150);
+    const all=await page.evaluate(()=>({title:libTitle.textContent,cards:document.querySelectorAll('#libList .rv-media').length,facets:document.querySelectorAll('#libList .rv-facet').length,result:rvLibResult.textContent,seg:getComputedStyle(libKindSeg).display}));
+    await page.evaluate(()=>toggleManualOnly());
+    const manual=await page.evaluate(()=>({cards:document.querySelectorAll('#libList .rv-media').length,pressed:rvManualChip.getAttribute('aria-pressed')}));
+    assert(all.title==='档案库'&&all.cards===5&&all.facets===1&&all.result.startsWith('5 / 5')&&all.seg!=='none'&&manual.cards===1&&manual.pressed==='true',JSON.stringify({all,manual}));
+    await page.evaluate(()=>toggleManualOnly());
+  });
+  await ok('档案分面可组合过滤',async()=>{
+    const r=await page.evaluate(()=>{libFacetSet('site','bilibili');const site=document.querySelectorAll('#libList .rv-media').length;libFacetSet('kind','视频');const both=document.querySelectorAll('#libList .rv-media').length;libFacetSet('author','UP主乙');const author=document.querySelectorAll('#libList .rv-media').length;resetLibFilters();return{site,both,author};});
+    assert(r.site===3&&r.both===1&&r.author===0,JSON.stringify(r));
+  });
+  await ok('点卡开430px抽屉且不直接打开文件',async()=>{
+    await page.evaluate(()=>{window.__calls=[];document.querySelector('#libList .rv-media').click();});await page.waitForTimeout(100);
+    const r=await page.evaluate(()=>({open:libDrawer.classList.contains('open'),width:libDrawer.getBoundingClientRect().width,calls:window.__calls.length,tabs:document.querySelectorAll('[data-drawer-tab]').length,fileHidden:rvDrawerFile.hidden,textHidden:rvDrawerText.hidden}));
+    assert(r.open&&Math.abs(r.width-430)<1&&r.calls===0&&r.tabs===2&&!r.fileHidden&&r.textHidden,JSON.stringify(r));
+    await page.evaluate(()=>setDrawerTab('text'));const tabs=await page.evaluate(()=>({file:rvDrawerFile.hidden,text:rvDrawerText.hidden,desc:rvDrawerText.textContent.trim()}));assert(tabs.file&&!tabs.text&&tabs.desc.length>0,JSON.stringify(tabs));
+  });
+  await ok('抽屉主操作打开文件并Esc归还焦点',async()=>{
+    await page.evaluate(()=>{document.querySelector('#libDrawerBody .rv-drawer__actions .rv-btn--primary').click();});await page.waitForTimeout(100);
+    const opened=await page.evaluate(()=>window.__calls.filter(x=>x[0]==='openFileLocal').length);
+    await page.screenshot({path:path.join(SHOTS,'03-library-drawer-1440-light.png')});
+    await page.evaluate(()=>closeLibDrawer());
+    assert(opened===1&&!await page.evaluate(()=>libDrawer.classList.contains('open')));
+  });
+  await page.evaluate(()=>{closeLibDrawer();libViewGo('manual');});await page.waitForTimeout(600);await page.screenshot({path:path.join(SHOTS,'03-library-1440-light.png')});
+  await ok('仅文件名七列表且无假封面',async()=>{
+    await page.evaluate(()=>libViewGo('only'));await page.waitForTimeout(600);
+    const r=await page.evaluate(()=>({cols:document.querySelectorAll('#libList thead th').length,rows:document.querySelectorAll('#libList tbody tr').length,media:document.querySelectorAll('#libList .rv-media').length,count:document.getElementById('l-fileOnly').textContent}));
+    assert(r.cols===7&&r.rows===2&&r.media===0&&r.count==='2',JSON.stringify(r));
+    await page.screenshot({path:path.join(SHOTS,'04-only-1440-light.png')});
+  });
+  await ok('仅文件名打开/详情/文件夹均可达',async()=>{
+    await page.evaluate(()=>{window.__calls=[];document.querySelector('#libList tbody .rv-btn').click();document.querySelectorAll('#libList tbody .rv-btn')[1].click();});await page.waitForTimeout(100);
+    const r=await page.evaluate(()=>({open:window.__calls.some(x=>x[0]==='openFileLocal'),drawer:libDrawer.classList.contains('open')}));assert(r.open&&r.drawer,JSON.stringify(r));await page.evaluate(()=>closeLibDrawer());
+  });
   await ok('任务 390px 仅表格内部滚动',async()=>{
-    await page.setViewportSize({width:390,height:844});await page.waitForTimeout(150);
+    await page.evaluate(()=>switchPage('tasks'));await page.setViewportSize({width:390,height:844});await page.waitForTimeout(150);
     const r=await page.evaluate(()=>({page:document.documentElement.scrollWidth,client:document.documentElement.clientWidth,wrap:document.querySelector('#page-tasks .rv-tbl-wrap').scrollWidth,wrapClient:document.querySelector('#page-tasks .rv-tbl-wrap').clientWidth}));
     assert(r.page<=r.client+1&&r.wrap>r.wrapClient,JSON.stringify(r));await page.screenshot({path:path.join(SHOTS,'02-tasks-390-light.png')});await page.setViewportSize({width:1440,height:900});
   });
