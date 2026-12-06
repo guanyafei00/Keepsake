@@ -954,6 +954,64 @@
   .track, .mini-prog { height:6px; background:var(--thbg); border-radius:3px; overflow:hidden; }
   .track i, .mini-prog i { display:block; height:100%; background:var(--acc); border-radius:3px; }
   .empty { background:var(--panel); border:1px solid var(--line); border-radius:var(--r); padding:30px 20px; text-align:center; color:var(--txt2); font-size:12px; }
+
+  /* ===== 守护台原型组件（2026-12-06 第三刀：组件级对齐）===== */
+  .dash-head { display:flex; align-items:flex-end; justify-content:space-between; gap:12px; margin:2px 2px 14px; }
+  .dash-head .dh-t h2 { margin:0; font-size:19px; font-weight:650; color:var(--txt); letter-spacing:.2px; }
+  .dash-head .dh-t p { margin:4px 0 0; font-size:12px; color:var(--txt3); }
+  .dh-ops { display:flex; gap:8px; flex:none; }
+  .dh-btn { font:550 12.5px var(--font-ui,inherit); padding:7px 14px; border-radius:var(--r-sm,6px); border:1px solid var(--line); background:var(--panel); color:var(--txt); cursor:pointer; transition:border-color .15s ease, color .15s ease; }
+  .dh-btn:hover { border-color:var(--acc); color:var(--acc); }
+  .dh-btn.pri { background:var(--acc); border-color:var(--acc); color:#fff; font-weight:600; }
+  .dh-btn.pri:hover { color:#fff; filter:brightness(1.08); }
+  .dash-kpis { display:grid; grid-template-columns:repeat(4,1fr); gap:12px; margin:0 2px 14px; }
+  @media (max-width:860px){ .dash-kpis { grid-template-columns:repeat(2,1fr); } }
+  .kpi-card { background:var(--panel); border:1px solid var(--line); border-radius:var(--r-md,10px); padding:13px 16px 11px; min-width:0; }
+  .kpi-card .k-label { font-size:12px; color:var(--txt2); }
+  .kpi-card .k-num { font-size:26px; line-height:1.3; font-weight:600; color:var(--txt); font-variant-numeric:tabular-nums; margin-top:1px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .kpi-card .k-num.red { color:var(--danger,#b9382f); }
+  .kpi-card .k-sub { font-size:11px; color:var(--txt3); margin-top:1px; }
+  .kpi-card .k-sub .green { color:var(--ok,#1d7a52); }
+  .kpi-card .k-sub .red { color:var(--danger,#b9382f); }
+  .dash-card { background:var(--panel); border:1px solid var(--line); border-radius:var(--r-md,10px); padding:14px 16px; min-width:0; }
+  .dc-head { display:flex; align-items:baseline; gap:8px; margin-bottom:8px; }
+  .dc-head b { font-size:13px; font-weight:600; color:var(--txt); }
+  .dc-sub { font-size:11px; color:var(--txt3); }
+  .dc-sel { margin-left:auto; font:inherit; font-size:11.5px; background:var(--panel); color:var(--txt2); border:1px solid var(--line); border-radius:var(--r-sm,6px); padding:3px 8px; outline:none; cursor:pointer; }
+  .dash-tbars { display:flex; align-items:flex-end; gap:6px; height:150px; padding-top:22px; }
+  .dash-tbars .bar { flex:1; min-width:10px; background:var(--acc); border-radius:3px 3px 0 0; opacity:.82; position:relative; transition:opacity .15s ease; }
+  .dash-tbars .bar:hover { opacity:1; }
+  .dash-tbars .bar em { position:absolute; left:50%; transform:translateX(-50%); bottom:calc(100% + 4px); font:10px ui-monospace,Consolas,monospace; font-style:normal; color:var(--txt2); opacity:0; transition:opacity .15s ease; white-space:nowrap; }
+  .dash-tbars .bar:hover em { opacity:1; }
+  .dash-tx { display:flex; gap:6px; margin-top:6px; }
+  .dash-tx span { flex:1; min-width:0; text-align:center; font:10px ui-monospace,Consolas,monospace; color:var(--txt3); overflow:hidden; white-space:nowrap; }
+  .dash-hrow { display:grid; grid-template-columns:12px minmax(80px,150px) 1fr 44px; gap:10px; align-items:center; padding:9px 2px; border-bottom:1px solid var(--line); font-size:12px; }
+  .dash-hrow:last-child { border-bottom:0; }
+  .dash-hrow .dot-mini { width:8px; height:8px; border-radius:50%; }
+  .dash-hrow .nm { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:550; color:var(--txt); }
+  .dash-hrow .hbar { height:6px; background:var(--thbg,#f0f2f5); border-radius:3px; overflow:hidden; }
+  .dash-hrow .hbar i { display:block; height:100%; border-radius:3px; }
+  .dash-hrow .pct { text-align:right; font:600 11.5px ui-monospace,Consolas,monospace; color:var(--txt2); font-variant-numeric:tabular-nums; }
+  .dash-thead { display:flex; align-items:baseline; gap:8px; margin:0 2px 8px; }
+  .dash-thead b { font-size:13px; font-weight:600; color:var(--txt); }
+  .dh-link { margin-left:auto; background:none; border:0; font:inherit; font-size:12px; color:var(--txt2); cursor:pointer; padding:0; }
+  .dh-link:hover { color:var(--acc); }
+  .dash-table { background:var(--panel); border:1px solid var(--line); border-radius:var(--r-md,10px); padding:2px 14px 4px; margin:0 2px; overflow:hidden; }
+  .dash-cols { display:grid; grid-template-columns:minmax(0,1fr) 130px 92px 90px 72px 78px; gap:12px; padding:8px 2px; border-bottom:1px solid var(--line); font-size:11px; color:var(--txt3); }
+  .dash-trow { display:grid; grid-template-columns:minmax(0,1fr) 130px 92px 90px 72px 78px; gap:12px; align-items:center; padding:9px 2px; border-bottom:1px solid var(--line); font-size:12px; cursor:pointer; transition:background-color .15s ease; }
+  .dash-trow:last-child { border-bottom:0; }
+  .dash-trow:hover { background:var(--rowhover,#fafbfc); }
+  .dash-trow .nm { font-weight:550; color:var(--txt); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .dash-trow .au { color:var(--txt2); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .dash-trow .site-tag { font:10.5px ui-monospace,Consolas,monospace; color:var(--txt3); background:var(--thbg,#f0f2f5); border-radius:4px; padding:2px 7px; justify-self:start; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .dash-trow .dt, .dash-trow .sz { font:11px ui-monospace,Consolas,monospace; color:var(--txt3); white-space:nowrap; }
+  .dash-trow .sz { text-align:right; }
+  .dash-trow .pill-w { text-align:right; }
+  .pill { display:inline-block; padding:2px 9px; border-radius:10px; font-size:11px; font-weight:550; }
+  .pill.done { color:var(--ok,#1d7a52); background:rgba(29,122,82,.09); }
+  .pill.gone { color:var(--danger,#b9382f); background:rgba(185,56,47,.09); }
+  html[data-theme="dark"] .pill.done { background:rgba(29,122,82,.16); }
+  html[data-theme="dark"] .pill.gone { background:rgba(185,56,47,.16); }
 </style>
 </head>
 <body>
@@ -1095,22 +1153,37 @@
     <div class="lib-footnote">只读展示，任何情况下都不会自动删除你的文件 · 点卡片直接打开内容，点右上角的信息按钮看档案与操作（转写/AI/删除检测）</div>
   </div>
 
-  <!-- 守护台（六视图改版新增：KPI + 删帖告警带 + 来源健康度 + 最近归档；数据全部来自现有全局量，零新 IPC） -->
+  <!-- 守护台（2026-12-06 第三刀：按原型组件级重建——页头 / 4 大 KPI 卡 / 删帖警戒条 / 趋势+健康度双卡 / 最近归档表；零新 IPC） -->
   <div class="page on" id="page-dash">
-    <div class="kpi-line" id="dashKpi"></div>
-    <div id="dashBand"></div>
-    <div class="grid2-dash">
-      <div class="card">
-        <h3>📡 来源健康度 <span class="cnt" id="dashHealthCnt" style="font-size:12px"></span></h3>
-        <div id="dashHealth"><div class="empty">加载中…</div></div>
+    <div class="dash-head">
+      <div class="dh-t">
+        <h2>守护台</h2>
+        <p id="dashSub">你的归档资产总览</p>
       </div>
-      <div class="card">
-        <h3>⚡ 概览 <span class="cnt" style="font-size:12px">订阅 · 队列 · 存储</span></h3>
-        <div id="dashQuick"><div class="empty">加载中…</div></div>
+      <div class="dh-ops">
+        <button type="button" class="dh-btn" onclick="checkAllSubs()">立即同步全部</button>
+        <button type="button" class="dh-btn pri" onclick="switchPage('subs')">＋ 添加订阅</button>
       </div>
     </div>
-    <div class="sec-t">最近归档 <span class="cnt" id="dashRecentCnt">0</span> <button type="button" class="x" style="margin-left:auto;cursor:pointer;font-size:12px" onclick="libViewGo('subs')" aria-label="查看全部">查看全部 →</button></div>
-    <div id="dashRecent"><div class="empty">还没有归档内容——添加订阅或粘贴链接后，新内容会出现在这里</div></div>
+    <div class="dash-kpis" id="dashKpis"><div class="empty">加载中…</div></div>
+    <div id="dashBand"></div>
+    <div class="grid2-dash">
+      <div class="dash-card">
+        <div class="dc-head"><b>归档趋势</b><span class="dc-sub">近 14 天 · 按归档日</span>
+          <select class="dc-sel" id="dashTrendSrc" onchange="renderDash()" aria-label="按来源筛选趋势"><option value="">全部来源</option></select>
+        </div>
+        <div id="dashTrend"><div class="empty" style="border:0;background:none">暂无归档数据</div></div>
+      </div>
+      <div class="dash-card">
+        <div class="dc-head"><b>来源健康度</b><span class="dc-sub" id="dashHealthCnt">成功同步 · 近 7 天</span></div>
+        <div id="dashHealth"><div class="empty" style="border:0;background:none;padding:12px 4px">加载中…</div></div>
+      </div>
+    </div>
+    <div class="dash-thead">
+      <b>最近归档</b><span class="dc-sub">按归档时间倒序</span>
+      <button type="button" class="dh-link" onclick="libViewGo('subs')">查看全部 →</button>
+    </div>
+    <div class="dash-table" id="dashRecent"><div class="empty" style="border:0;background:none;padding:22px">还没有归档内容——添加订阅或粘贴链接后，新内容会出现在这里</div></div>
   </div>
 
   <!-- 转写文稿（六视图改版新增：本地 whisper / AI 文稿产物一览；只读 items，零新 IPC） -->
@@ -2308,70 +2381,130 @@ function dashAgo(ts) {
 }
 function renderDash() {
   const subs = Array.isArray(subsItems) ? subsItems : [];
-  const totalArc = subs.reduce((a, s) => a + (s.knownCount || 0), 0);
+  const groups = (libData && Array.isArray(libData.groups)) ? libData.groups : [];
+  const files = [];
+  for (const g of groups) for (const f of g.files) files.push({ g, f });
+  const now = Date.now();
+  const weekAgo = now - 7 * 864e5;
+  const weekNew = files.filter(it => (it.f.mtime || 0) > weekAgo).length;
+  const totalArc = (libData && libData.totalFiles != null) ? libData.totalFiles : files.length;
+  const paused = subs.filter(s => s.paused || s.userPaused);
+  const goneSubs = subs.filter(s => (s.sourceDeleted || 0) > 0);
   const totalGone = subs.reduce((a, s) => a + (s.sourceDeleted || 0), 0);
-  const paused = subs.filter(s => s.paused || s.userPaused).length;
-  let week = 0;
-  try { week = (Array.isArray(items) ? items : []).filter(t => t.status === 'done' && (t.endTs || t.ts || t.doneAt || 0) > Date.now() - 7 * 864e5).length; } catch (e) {}
-  const kpi = $('dashKpi');
-  if (kpi) {
-    kpi.style.display = '';
-    kpi.innerHTML = '<span>订阅 <b>' + subs.length + '</b></span><i>·</i><span>已归档 <b>' + dashFmtN(totalArc) + '</b></span><i>·</i><span>本周新增 <b>' + week + '</b></span><i>·</i>' +
-      (totalGone ? '<span class="del">源头已删 <b>' + totalGone + '</b></span>' : '<span>源头已删 <b>0</b></span>') +
-      '<i>·</i>' + (paused ? '<span class="del">已暂停 <b>' + paused + '</b></span>' : '<span>已暂停 <b>0</b></span>');
+  const failN = (Array.isArray(items) ? items : []).filter(t => t.status === 'error' && (t.endTs || t.ts || t.doneAt || 0) > weekAgo).length;
+  // 页头：更新时间取扫描时刻
+  const subEl = $('dashSub');
+  if (subEl) subEl.textContent = '你的归档资产总览' + (libData && libData.scannedAt ? ' · 更新于 ' + dashAgo(libData.scannedAt) : '');
+  // KPI 四卡（原型布局：大数字 + 灰色小注，异常卡红）
+  const kp = $('dashKpis');
+  if (kp) {
+    const needN = goneSubs.length + failN;
+    kp.innerHTML =
+      '<div class="kpi-card"><div class="k-label">已归档条目</div><div class="k-num">' + dashFmtN(totalArc) + '</div><div class="k-sub">' + (weekNew ? '<span class="green">本周 +' + weekNew + '</span>' : '近 7 天无新增') + '</div></div>' +
+      '<div class="kpi-card"><div class="k-label">活跃订阅</div><div class="k-num">' + (subs.length - paused.length) + '</div><div class="k-sub">' + (paused.length ? paused.length + ' 个已暂停' : '<span class="green">全部正常</span>') + '</div></div>' +
+      '<div class="kpi-card"><div class="k-label">本地占用</div><div class="k-num">' + esc(fmtBytes((libData && libData.totalSize) || 0)) + '</div><div class="k-sub">' + dashFmtN(files.length) + ' 个本地文件</div></div>' +
+      '<div class="kpi-card"><div class="k-label">需要处理</div><div class="k-num' + (needN ? ' red' : '') + '">' + needN + '</div><div class="k-sub">' + (needN ? goneSubs.length + ' 源删除原帖 · ' + failN + ' 项失败' : '一切正常') + '</div></div>';
   }
   // 删帖告警带（守护台第一屏：源头删了，收藏还在——差异化前置）
   const band = $('dashBand');
   if (band) {
-    const goneSubs = subs.filter(s => (s.sourceDeleted || 0) > 0);
     if (goneSubs.length) {
-      const n = goneSubs.reduce((a, s) => a + (s.sourceDeleted || 0), 0);
+      const n = totalGone;
       band.innerHTML = '<div class="dash-band"><div class="db-txt"><b>检测到 ' + goneSubs.length + ' 个订阅源删除了原帖（共 ' + n + ' 条）</b><span>本地副本仍然完好。可到订阅源核对受影响的订阅，或导出删帖清单逐条对照。</span></div>' +
         '<div class="db-ops"><button type="button" class="btn-mini" onclick="libViewGo(\'subs\')">查看订阅源</button><button type="button" class="btn-mini" onclick="exportGone()">导出删帖清单</button></div></div>';
     } else band.innerHTML = '';
   }
-  // 来源健康度：lastCheck 倒序前 8；failStreak>=3 已自动暂停（by design）
+  // 归档趋势：近 14 天按归档日分桶，来源下拉筛选
+  const sel = $('dashTrendSrc');
+  if (sel) {
+    const cur = sel.value;
+    const sites = [...new Set(groups.map(g => g.site))];
+    sel.innerHTML = '<option value="">全部来源</option>' + sites.map(s => '<option value="' + escAttr(s) + '"' + (s === cur ? ' selected' : '') + '>' + esc(siteLabel(s)) + '</option>').join('');
+  }
+  const tr = $('dashTrend');
+  if (tr) {
+    if (!files.length) tr.innerHTML = '<div class="empty" style="border:0;background:none">暂无归档数据</div>';
+    else {
+      const src = sel ? sel.value : '';
+      const dayN = 14;
+      const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+      const buckets = [];
+      for (let i = dayN - 1; i >= 0; i--) buckets.push({ t: d0.getTime() - i * 864e5, n: 0 });
+      for (const it of files) {
+        if (src && it.g.site !== src) continue;
+        const idx = Math.floor(((it.f.mtime || 0) - buckets[0].t) / 864e5);
+        if (idx >= 0 && idx < dayN) buckets[idx].n++;
+      }
+      const max = Math.max(1, ...buckets.map(b => b.n));
+      const bars = buckets.map((b, i) => {
+        const h = Math.max(3, Math.round(b.n / max * 126));
+        const d = new Date(b.t);
+        const lbl = (d.getMonth() + 1) + '/' + d.getDate();
+        return '<div class="bar" style="height:' + h + 'px"' + (b.n ? ' title="' + lbl + ' 归档 ' + b.n + ' 条"' : '') + '><em>' + (b.n || '') + '</em></div>';
+      }).join('');
+      const x = buckets.map((b, i) => {
+        const d = new Date(b.t);
+        const lbl = (d.getMonth() + 1) + '/' + d.getDate();
+        return '<span>' + (i % 4 === 0 || i === dayN - 1 ? lbl : '') + '</span>';
+      }).join('');
+      tr.innerHTML = '<div class="dash-tbars">' + bars + '</div><div class="dash-tx">' + x + '</div>';
+    }
+  }
+  // 来源健康度：近 7 天任务成功率（items 按 _subId 归属）；无历史看 lastCheck
   const health = $('dashHealth');
   if (health) {
-    const hc = $('dashHealthCnt'); if (hc) hc.textContent = subs.length ? subs.length + ' 个来源' : '';
-    if (!subs.length) health.innerHTML = '<div class="empty">还没有订阅——添加后这里显示每个来源的同步健康度</div>';
-    else health.innerHTML = subs.slice().sort((a, b) => (b.lastCheck || 0) - (a.lastCheck || 0)).slice(0, 8).map(s => {
-      const fail = !!(s.lastError && (!s.lastCheck || (s.lastFailAt || 0) > (s.lastCheck || 0)));
-      const state = (s.paused || s.userPaused) ? ['warn', '已暂停'] : fail ? ['err', '检查失败'] : s.lastCheck ? ['ok', '正常'] : ['warn', '待首检'];
-      const col = state[0] === 'ok' ? 'var(--ok,#1d7a52)' : state[0] === 'err' ? 'var(--danger,#b9382f)' : 'var(--yellow,#8a6d1a)';
-      const ago = s.lastCheck ? '上次 ' + dashAgo(s.lastCheck) : '尚未检查';
-      return '<div class="dash-hrow"><span class="dot-mini" style="background:' + col + '"></span><span class="nm">' + esc(s.name || s.url || '订阅') + '</span><span class="sub">' + ago + (fail && s.lastError ? ' · ' + esc(String(s.lastError).slice(0, 42)) : '') + '</span><span class="st">' + state[1] + '</span></div>';
-    }).join('');
-  }
-  // 概览快捷入口（计数取现有侧栏角标，不重复计算）
-  const quick = $('dashQuick');
-  if (quick) {
-    const qn = $('q-cnt') ? ($('q-cnt').textContent || '0') : '0';
-    const dn = $('d-cnt') ? ($('d-cnt').textContent || '0') : '0';
-    const libn = $('l-fileAll') ? ($('l-fileAll').textContent || '0') : '—';
-    quick.innerHTML = '<div class="dash-quick-row" onclick="switchPage(\'tasks\')"><b>' + esc(qn) + '</b><span>进行中的下载任务</span></div>' +
-      '<div class="dash-quick-row" onclick="switchPage(\'tasks\')"><b>' + esc(dn) + '</b><span>已完成 / 失败记录</span></div>' +
-      '<div class="dash-quick-row" onclick="libViewGo(\'manual\')"><b>' + esc(libn) + '</b><span>本地归档文件</span></div>' +
-      '<div class="dash-quick-row" onclick="switchPage(\'settings\')"><b>⚙</b><span>通知推送 / 更新 / 引擎设置</span></div>';
-  }
-  // 最近归档：libData 展平按 mtime 倒序前 12 条（点行打开，详情按钮开档案抽屉）
-  const rc = $('dashRecent');
-  if (rc) {
-    const flat = [];
-    if (libData && Array.isArray(libData.groups)) for (const g of libData.groups) for (const f of g.files) flat.push({ g, f });
-    const rcCnt = $('dashRecentCnt'); if (rcCnt) rcCnt.textContent = flat.length ? dashFmtN(flat.length) + ' 项' : '';
-    if (!flat.length) rc.innerHTML = '<div class="empty">还没有归档内容——添加订阅或粘贴链接后，新内容会出现在这里</div>';
+    const hc = $('dashHealthCnt'); if (hc) hc.textContent = subs.length ? '成功同步 · 近 7 天' : '';
+    if (!subs.length) health.innerHTML = '<div class="empty" style="border:0;background:none;padding:12px 4px">还没有订阅——添加后这里显示每个来源的同步健康度</div>';
     else {
-      flat.sort((a, b) => (b.f.mtime || 0) - (a.f.mtime || 0));
-      rc.innerHTML = flat.slice(0, 12).map(it => {
-        const stem = it.f.name.replace(/\.[^.]+$/, '');
-        const d = new Date(it.f.mtime || Date.now());
-        const date = isNaN(d) ? '' : d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-        return '<div class="dash-rrow" onclick="openMediaFile(\'' + escAttr(it.f.path) + '\',\'' + it.f.kind + '\')"><span class="nm">' + esc(stem) + '</span><span class="sub">' + esc(it.g.uploader) + ' · ' + esc(siteLabel(it.g.site)) + '</span><span class="dt">' + date + '</span><button type="button" class="btn-mini" onclick="event.stopPropagation();openFileDrawer(\'' + escAttr(it.g.key) + '\',\'' + escAttr(it.f.path) + '\')">详情</button></div>';
+      const hist = {};
+      for (const t of (Array.isArray(items) ? items : [])) {
+        const ts = t.endTs || t.ts || t.doneAt || 0;
+        if (!t._subId || ts < weekAgo) continue;
+        const h = hist[t._subId] || (hist[t._subId] = { ok: 0, bad: 0 });
+        if (t.status === 'done') h.ok++; else if (t.status === 'error' || t.status === 'fail') h.bad++;
+      }
+      health.innerHTML = subs.slice().sort((a, b) => (b.lastCheck || 0) - (a.lastCheck || 0)).slice(0, 8).map(s => {
+        const fail = !!(s.lastError && (!s.lastCheck || (s.lastFailAt || 0) > (s.lastCheck || 0)));
+        const h = hist[s.id];
+        const hasHist = h && (h.ok + h.bad) > 0;
+        let pct, col;
+        if (s.paused || s.userPaused) { pct = hasHist ? Math.round(h.ok / (h.ok + h.bad) * 100) : null; col = 'var(--yellow,#8a6d1a)'; }
+        else if (fail) { pct = hasHist ? Math.round(h.ok / (h.ok + h.bad) * 100) : 0; col = 'var(--danger,#b9382f)'; }
+        else if (hasHist) { pct = Math.round(h.ok / (h.ok + h.bad) * 100); col = 'var(--ok,#1d7a52)'; }
+        else { pct = s.lastCheck ? 100 : null; col = 'var(--ok,#1d7a52)'; }
+        const tip = escAttr((s.name || s.url || '') + (s.lastError ? ' · ' + String(s.lastError).slice(0, 80) : ''));
+        const right = pct == null
+          ? '<span style="grid-column:3/-1;text-align:right;font-size:11px;color:var(--txt3)">待首检</span>'
+          : '<span class="hbar"><i style="width:' + Math.max(4, pct) + '%;background:' + col + '"></i></span><span class="pct">' + pct + '%</span>';
+        return '<div class="dash-hrow" title="' + tip + '"><span class="dot-mini" style="background:' + col + '"></span><span class="nm">' + esc(s.name || s.url || '订阅') + '</span>' + right + '</div>';
       }).join('');
     }
   }
+  // 最近归档：表格化（标题/作者/站点/归档时间/大小/状态），状态胶囊按源头删除判定
+  const rc = $('dashRecent');
+  if (rc) {
+    if (!files.length) rc.innerHTML = '<div class="empty" style="border:0;background:none;padding:22px">还没有归档内容——添加订阅或粘贴链接后，新内容会出现在这里</div>';
+    else {
+      files.sort((a, b) => (b.f.mtime || 0) - (a.f.mtime || 0));
+      const goneKeys = new Set(goneSubs.map(s => dashSiteKey(s.url)).filter(Boolean));
+      const yest = new Date(now - 864e5);
+      const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+      const head = '<div class="dash-cols"><span>标题</span><span>作者</span><span>站点</span><span>归档时间</span><span style="text-align:right">大小</span><span style="text-align:right">状态</span></div>';
+      const rows = files.slice(0, 10).map(it => {
+        const stem = it.f.name.replace(/\.[^.]+$/, '');
+        const d = new Date(it.f.mtime || now);
+        const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+        const dt = sameDay(d, new Date(now)) ? '今天 ' + hm : sameDay(d, yest) ? '昨天 ' + hm : (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hm;
+        const gone = goneKeys.has(dashSiteKey(it.g.site));
+        const pill = gone ? '<span class="pill gone">源头已删</span>' : '<span class="pill done">已归档</span>';
+        return '<div class="dash-trow" onclick="openMediaFile(\'' + escAttr(it.f.path) + '\',\'' + it.f.kind + '\')" title="' + escAttr(stem) + '"><span class="nm">' + esc(stem) + '</span><span class="au">' + esc(it.g.uploader || '—') + '</span><span class="site-tag">' + esc(siteLabel(it.g.site)) + '</span><span class="dt">' + dt + '</span><span class="sz">' + esc(it.f.sizeText || fmtBytes(it.f.size || 0)) + '</span><span class="pill-w">' + pill + '</span></div>';
+      }).join('');
+      rc.innerHTML = head + rows;
+    }
+  }
 }
+// 订阅 url → 站点关键词（bilibili/x/xiaohongshu…），用于把「源头已删」标到对应归档行
+function dashSiteKey(u) { const m = String(u || '').match(/^(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+)/i); return m ? m[1].toLowerCase() : ''; }
 function renderTrans() {
   const el = $('transList'); if (!el) return;
   const flat = [];
@@ -2432,7 +2565,7 @@ function renderSkinBar() {
 // ===== UI 期2（11-21）：真实顶栏 + KPI 卡组（数据全部来自现有全局量/计数，不造假） =====
 // 复用 mountSkinLayer 的动态注入模式：只往 .main 顶部加容器，不动任何既有 DOM id。
 const P2_META = {
-  dash:     { t:'守护台', c:'你的归档资产总览：删帖告警、来源健康度与最近归档', act:'＋ 添加订阅', fn:'libViewGo(\'subs\')', pri:true },
+  dash:     null,   // 2026-12-06 第三刀：守护台页头组件级重建（页内 dash-head 带按钮），顶栏页头隐藏
   tasks:    { t:'任务队列', c:'贴入链接自动识别并加入下载队列', act:'＋ 加入队列', fn:'p2FocusUrls()', pri:true },
   lib:      { t:'媒体库', c:'只读本地索引 · 任何情况下都不会自动删除你的文件', act:'↻ 重新扫描', fn:'loadLibrary(true)' },
   trans:    { t:'转写文稿', c:'本地 whisper 转写与 AI 文稿产物一览，音频不出本机', act:'↻ 刷新', fn:'renderTrans()' },
@@ -2481,7 +2614,7 @@ function renderP2() {
   }
   const m = P2_META[page] || P2_META.tasks;
   // 任务队列卡墙化后页头标题撤除（UI v4 定稿：KPI 细条直接开路，页内保留 KPI+批量粘贴台）；lib 页页头走 lib-head，同样隐藏
-  top.style.display = (page === 'tasks' || page === 'lib') ? 'none' : '';
+  top.style.display = (page === 'tasks' || page === 'lib' || page === 'dash' || !P2_META[page]) ? 'none' : '';
   let topHTML;
   if (page === 'tasks') {
     topHTML = `<div></div><div class="tb-sp"></div>`;
