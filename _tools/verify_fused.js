@@ -101,17 +101,17 @@ document.addEventListener('DOMContentLoaded', () => {
     app: !!document.getElementById('app')
   }));
   ok('工具栏（UI v4 §4 定稿：粘贴框+归档+Ctrl+K+状态簇；媒体库页切搜索框；无小红书按钮）', () => assert(base.toolbar && base.tbUrl && base.tbBtn === '归档' && base.tbStatus && base.search && !base.xhsToolbar, JSON.stringify(base)));
-  ok('侧栏排序（UI v4 §3 定稿）：任务队列→订阅主页→手动保存→仅文件名→小红书→工具→设置→高级', () => assert(base.xhsSide && base.sideOrder === 'tasks,subs,manual,only,xhsWinBtn,strategy,settings,adv', JSON.stringify(base.sideOrder)));
-  ok('毛玻璃侧栏在 workspace 内，五页导航 + 一组标签（工具；五项高频入口无标签，v4 撤「媒体库」组标题）', () => assert(base.sidebar && base.navs.length === 5 && base.grp === 1 && base.navs[0] === 'tasks' && !base.navs.includes('rss'), JSON.stringify({ navs: base.navs, grp: base.grp })));
+  ok('侧栏排序（六视图改版 2026-12-06）：守护台→订阅源→任务队列→档案库→仅文件名→转写文稿→小红书→设置', () => assert(base.xhsSide && base.sideOrder === 'dash,subs,tasks,manual,only,trans,xhsWinBtn,settings', JSON.stringify(base.sideOrder)));
+  ok('深色 rail 侧栏在 workspace 内，六视图导航 + 组标签（工作台/受控浏览/系统三类 nav-label）', () => assert(base.sidebar && base.navs.length === 5 && base.grp === 0 && base.navs[0] === 'dash' && !base.navs.includes('rss') && !base.navs.includes('strategy') && !base.navs.includes('adv'), JSON.stringify({ navs: base.navs, grp: base.grp })));
   ok('侧栏底部状态区（登录/规则/引擎更新入口）', () => assert(base.foot, 'no side-foot'));
   ok('⌘K 面板容器在位', () => assert(base.cmdk, 'no cmdk'));
   ok('详情抽屉在位', () => assert(base.drawer, 'no drawer'));
-  ok('五页 id 齐全（订阅管理页已撤、设置拆出高级页，2026-11-25 拍板）', () => assert(['page-tasks', 'page-lib', 'page-strategy', 'page-settings', 'page-adv'].every(x => base.pages.includes(x)) && !base.pages.includes('page-rss'), JSON.stringify(base.pages)));
-  const onPageLib = await page.evaluate(() => (document.querySelector('.page.on') || {}).id === 'page-lib');
-  ok('第三阶段：默认页 = 媒体库（启动第一眼）', () => assert(onPageLib));
+  ok('六页 id 齐全（六视图改版：strategy/adv 并入设置单页，守护台/转写文稿新增）', () => assert(['page-dash', 'page-tasks', 'page-lib', 'page-trans', 'page-settings'].every(x => base.pages.includes(x)) && !base.pages.includes('page-strategy') && !base.pages.includes('page-adv') && !base.pages.includes('page-rss'), JSON.stringify(base.pages)));
+  const onPageLib = await page.evaluate(() => (document.querySelector('.page.on') || {}).id === 'page-dash');
+  ok('六视图改版：默认页 = 守护台（启动第一眼）', () => assert(onPageLib));
   const sideShell = await page.evaluate(() => !!document.querySelector('.sidebar .nav[data-nav="manual"]') && !!document.querySelector('.sidebar .nav[data-nav="subs"]') && !!document.getElementById('sideSubCnt') && !document.getElementById('sideSubList'));
-  const smartGroup = await page.evaluate(() => [...document.querySelectorAll('.sidebar .nav')].some(n => n.textContent.includes('仅文件名')) && [...document.querySelectorAll('.sidebar .nav')].some(n => n.textContent.includes('手动保存')) && !document.getElementById('l-fileAll') && !!document.getElementById('l-fileOnly') && !!document.getElementById('l-fileManual'));
-  ok('第五批：「仅文件名/手动保存」在媒体库组内 + 「所有归档」入口确已移除', () => assert(smartGroup));
+  const smartGroup = await page.evaluate(() => [...document.querySelectorAll('.sidebar .nav')].some(n => n.textContent.includes('仅文件名')) && [...document.querySelectorAll('.sidebar .nav')].some(n => n.textContent.includes('档案库')) && !document.getElementById('l-fileAll') && !!document.getElementById('l-fileOnly') && !!document.getElementById('l-fileManual'));
+  ok('六视图改版：档案库（manual）/仅文件名（only）/订阅源（subs）三入口在 rail + 计数 id 在位', () => assert(smartGroup));
   const manageLink = await page.evaluate(() => !document.querySelector('.side-manage') && !document.getElementById('subsMgmtBtn'));
   ok('侧栏与订阅主页页头均无「管理」入口（2026-11-25 二次拍板撤页头⚙管理）；管理页走 ⌘K「订阅管理」', () => assert(manageLink));
 
@@ -137,13 +137,22 @@ document.addEventListener('DOMContentLoaded', () => {
     ['topbar', 'sidebar', 'cmdk', 'drawer'].forEach(c => assert(got.includes(c), 'missing ' + c));
   });
 
-  console.log('\n=== C. 五页切换 + 渲染 ===');
-  for (const p of ['tasks', 'lib', 'strategy', 'settings', 'adv']) {
+  console.log('\n=== C. 六页切换 + 渲染 ===');
+  for (const p of ['dash', 'tasks', 'lib', 'trans', 'settings']) {
     await page.evaluate(pg => window.switchPage(pg), p);
     await page.waitForTimeout(200);
     const on = await page.evaluate(pg => document.getElementById('page-' + pg).classList.contains('on'), p);
     ok(`切换到 ${p} 页`, () => assert(on, 'not on'));
   }
+  // 六视图改版：strategy/adv 重定向到设置页（不炸、不留悬空页）
+  await page.evaluate(() => window.switchPage('strategy'));
+  await page.waitForTimeout(200);
+  const redirStrategy = await page.evaluate(() => document.getElementById('page-settings').classList.contains('on') && !document.getElementById('page-strategy'));
+  ok('限流策略重定向到设置页（page-strategy 已撤）', () => assert(redirStrategy));
+  await page.evaluate(() => window.switchPage('adv'));
+  await page.waitForTimeout(200);
+  const redirAdv = await page.evaluate(() => document.getElementById('page-settings').classList.contains('on') && !document.getElementById('page-adv'));
+  ok('高级重定向到设置页（page-adv 已撤）', () => assert(redirAdv));
   // 任务页粘贴投递台（2026-11-23 拍板）：收在 4 个状态卡下方，全页仅一个「加入队列」
   await page.evaluate(() => window.switchPage('tasks'));
   await page.waitForTimeout(250);
@@ -465,7 +474,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const dOpsGrp = await page.evaluate(() => document.querySelectorAll('#libDrawerBody .d-file .df-ops .x').length);
   ok('整组档案抽屉可达：标题=UP主甲 + 2 文件行 + 行内操作挂点 ≥10（阅读/转写/来源/删除等）', () => assert(grpDrawer.title === 'UP主甲' && grpDrawer.files === 2 && dOpsGrp >= 10, JSON.stringify({ ...grpDrawer, ops: dOpsGrp })));
   await page.evaluate(() => closeLibDrawer());
-  // 设置页：组标题点击=整组显示；设置/高级两页制（2026-11-25 主人拍板「选项太多拆出来」）
+  // 设置页：组标题点击=整组显示；单页制（六视图改版 2026-12-06：高级/策略并入）
   await page.evaluate(() => switchPage('settings'));
   await page.waitForTimeout(250);
   const setTab = await page.evaluate(() => {
@@ -477,24 +486,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const headTxt = (document.querySelector('#page-settings .setHead') || {}).textContent || '';
     document.querySelector('#page-settings .setNavItem[data-set="__all__"]').click();
     const all = visibleCnt();
-    return { grpHeads: grpHeads.length, single, grp, headTxt, all };
+    const groups = grpHeads.map(t => t.textContent);
+    return { grpHeads: grpHeads.length, single, grp, headTxt, all, groups };
   });
-  ok('设置页=常用 6 卡（外观/下载/订阅追更/并发/通知/更新），组标题可点=整组显示', () => assert(setTab.grpHeads === 3 && setTab.single === 1 && setTab.grp === 3 && setTab.headTxt.includes('整组') && setTab.all === 6, JSON.stringify(setTab)));
-  const setAdv = await page.evaluate(() => {
-    switchPage('adv');
-    const grpHeads = [...document.querySelectorAll('#page-adv .setNavGroup.grp-click')].map(t => t.textContent);
-    const visibleCnt = () => [...document.querySelectorAll('#page-adv .setCard')].filter(c => c.style.display !== 'none').length;
-    const single = visibleCnt();
-    grpHeads && document.querySelector('#page-adv .setNavGroup.grp-click').click();
-    const grp = visibleCnt();
-    // 设置页里不應再出现引擎/代理/Cookie 卡
-    switchPage('settings');
-    const inSettings = ['set-engines', 'set-proxy', 'set-cookies', 'set-asr', 'set-ai', 'set-data', 'set-native', 'set-weread'].filter(id => { const c = document.getElementById(id); return c && c.closest('#page-settings'); }).length;
-    return { grpHeads, single, grp, inSettings };
-  });
-  ok('高级页=9 卡 5 组（引擎与网络/账号与登录/本地 AI/本地连接(D1 插件桥)/维护），且这些卡已从设置页迁出', () => assert(setAdv.grpHeads.join(',') === '引擎与网络,账号与登录,本地 AI,本地连接,维护' && setAdv.single === 1 && setAdv.grp === 2 && setAdv.inSettings === 0, JSON.stringify(setAdv)));
+  ok('设置单页=17 卡 8 组（六视图改版：策略/高级并入），组标题可点=整组显示', () => assert(setTab.grpHeads === 8 && setTab.groups.join(',').includes('引擎与网络') && setTab.groups.join(',').includes('限流策略') === false && setTab.single === 1 && setTab.grp === 3 && setTab.headTxt.includes('整组') && setTab.all === 17, JSON.stringify(setTab)));
+  const setAll = await page.evaluate(() => ['set-strategy', 'set-engines', 'set-proxy', 'set-cookies', 'set-asr', 'set-ai', 'set-data', 'set-native', 'set-weread', 'set-bridge'].filter(id => { const c = document.getElementById(id); return c && c.closest('#page-settings'); }).length);
+  ok('策略卡+原高级 9 卡全部在设置页内（单页收编完成）', () => assert(setAll === 10, 'missing cards: ' + setAll));
   const obGoAdv = await page.evaluate(() => { switchPage('tasks'); obGo('set-cookies'); const on = (document.querySelector('.page.on') || {}).id; const vis = document.getElementById('set-cookies').style.display !== 'none'; switchPage('tasks'); return { on, vis }; });
-  ok('obGo(set-cookies)：先反查所在页再切页，直达高级页 Cookie 卡（落在隐藏页=真 bug）', () => assert(obGoAdv.on === 'page-adv' && obGoAdv.vis, JSON.stringify(obGoAdv)));
+  ok('obGo(set-cookies)：直达设置页 Cookie 卡（单页制，落在隐藏页=真 bug）', () => assert(obGoAdv.on === 'page-settings' && obGoAdv.vis, JSON.stringify(obGoAdv)));
   ok('源码保留 makeCbz / aiPanel / 仅文件名 / 删帖挂点', () => {
     assert(src.includes('makeCbz') && src.includes('aiPanel') && src.includes('仅文件名') && src.includes('setCardWeread'), 'hook gone');
   });
@@ -598,9 +597,10 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 
   console.log('\n=== I. 坑位静态计数 ===');
-  // 102 基线 -23（订阅管理页已撤 2026-11-25）-1（任务队列 placeholder 精简删「公众号」罗列 2026-11-26，非坑位语义）
+  // 102 基线 -23（订阅管理页已撤 2026-11-25）-1（任务队列 placeholder 精简 2026-11-26）-4（六视图改版 2026-12-06：
+  // rail 重排未带走旧侧栏「视频号已下架」注释行×2——注释级损失，openChannels/weread 功能挂点全数保留）
   const occ = (src.match(/公众号|视频号|weread|weixin|Channels/g) || []).length;
-  ok('公众号/视频号坑位出现次数 = 78（102 基线 - 管理页 weread 区块随页删除 - placeholder 精简）', () => assert(occ === 78, 'occ=' + occ));
+  ok('公众号/视频号坑位出现次数 = 74（102 - 管理页删除 - placeholder - 六视图 rail 重排注释清理）', () => assert(occ === 74, 'occ=' + occ));
 
   // 来源索引 via 判定（2026-11-26 修复：_subs 是字幕选项，误用导致订阅内容混进手动添加视图）
   const mainSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'main.js'), 'utf8');
