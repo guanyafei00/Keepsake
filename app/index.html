@@ -457,6 +457,9 @@
   .row { display:flex; align-items:center; gap:10px; margin-bottom:10px; }
   .row label { width:128px; font-size:12px; color:var(--txt2); flex-shrink:0; }
   .row input, .row select { flex:1; background:var(--thbg); border:1px solid var(--line); color:var(--txt); border-radius:var(--r); padding:7px 11px; font-size:12px; outline:none; min-height:32px; transition:border-color .18s ease; }
+  /* 2026-12-06 主人反馈复选框巨大：.row input 同优先级后写覆盖了 15px checkbox 规则 → 复选框恢复小方框 */
+  .row input[type="checkbox"] { flex:none; width:15px; height:15px; min-height:0; padding:0; margin:0; background:none; border:none; vertical-align:-2px; }
+  .row input[type="checkbox"]:focus { border:none; outline:2px solid var(--acc); outline-offset:1px; }
   .row input:focus, .row select:focus { border-color:var(--acc); }
   .row .note { font-size:12px; color:var(--txt2); }
   .note { font-size:12px; line-height:1.6; color:var(--txt2); }
@@ -763,6 +766,17 @@
   .rv-set-nav { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; width:auto; max-width:100%; flex-shrink:1; background:transparent; border:none; padding:2px 0; }
   .rv-set-nav .setNavItem { margin:0; padding:6px 10px; border:1px solid var(--line); border-radius:14px; cursor:pointer; }
   .rv-set-nav .setNavItem .setHint { display:none; }
+  /* 2026-12-06 主人要求：内部滚动区域滚动条隐藏（滚轮照常，条不可见） */
+  .rv-hscroll { overflow-y:auto; scrollbar-width:none; -ms-overflow-style:none; }
+  .rv-hscroll::-webkit-scrollbar, .rv-hscroll::-webkit-scrollbar-thumb, .rv-hscroll::-webkit-scrollbar-track { display:none; width:0; height:0; }
+  .rv-set > div:last-child { flex:1; min-height:0; overflow-y:auto; scrollbar-width:none; -ms-overflow-style:none; }
+  .rv-set > div:last-child::-webkit-scrollbar { display:none; width:0; height:0; }
+  #rvSetScroll { scrollbar-width:none; -ms-overflow-style:none; }
+  #rvSetScroll::-webkit-scrollbar { display:none; width:0; height:0; }
+  #dashHealth { max-height:400px; overflow-y:auto; scrollbar-width:none; -ms-overflow-style:none; }
+  #dashHealth::-webkit-scrollbar { display:none; width:0; height:0; }
+  #libList { scrollbar-width:none; -ms-overflow-style:none; }
+  #libList::-webkit-scrollbar { display:none; width:0; height:0; }
   .rv-set-details { margin:12px 0; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); }
   .rv-set-details > summary { padding:9px 12px; cursor:pointer; color:var(--txt2); font-size:12px; }
   .rv-set-details .setNavInner { padding:8px; }
@@ -2671,10 +2685,8 @@ function renderDash() {
         const h = hist[t._subId] || (hist[t._subId] = { ok: 0, bad: 0 });
         if (t.status === 'done') h.ok++; else if (t.status === 'error' || t.status === 'fail') h.bad++;
       }
-      const hsorted = subs.slice().sort((a, b) => (b.lastCheck || 0) - (a.lastCheck || 0));
-      // 2026-12-06 主人反馈：健康度列表太长 → 默认 5 行，其余折叠进「展开全部」
-      const hlist = window.__dashHealthAll ? hsorted : hsorted.slice(0, 5);
-      health.innerHTML = hlist.map(s => {
+      // 2026-12-06 二次拍板：不折叠、不用展开按钮——全量列出，容器限高+隐藏滚动条（CSS #dashHealth）
+      health.innerHTML = subs.slice().sort((a, b) => (b.lastCheck || 0) - (a.lastCheck || 0)).map(s => {
         const fail = !!(s.lastError && (!s.lastCheck || (s.lastFailAt || 0) > (s.lastCheck || 0)));
         const h = hist[s.id];
         const hasHist = h && (h.ok + h.bad) > 0;
@@ -2689,7 +2701,6 @@ function renderDash() {
           : '<span class="hbar"><i style="width:' + Math.max(4, pct) + '%;background:' + col + '"></i></span><span class="pct">' + pct + '%</span>';
         return '<div class="dash-hrow" title="' + tip + '"><span class="dot-mini" style="background:' + col + '"></span><span class="nm">' + esc(s.name || s.url || '订阅') + '</span>' + right + '</div>';
       }).join('');
-      if (hsorted.length > 5) health.innerHTML += '<div style="padding:8px 2px 0"><button type="button" class="btn-mini" onclick="window.__dashHealthAll=!window.__dashHealthAll;renderDash()">' + (window.__dashHealthAll ? '收起' : '展开全部 ' + hsorted.length + ' 个来源') + '</button></div>';
     }
   }
   // 最近归档：表格化（标题/作者/站点/归档时间/大小/状态），状态胶囊按源头删除判定
@@ -4946,7 +4957,7 @@ function switchSet(id, pageId, scroll=true) {
   else if(legacyGroup)legacyGroup.forEach(x=>{const c=page.querySelector('#'+x);if(c)targets.push(c);});
   else if(id!=='__all__'){const c=page.querySelector('#'+id);if(c)targets.push(c);}
   page.querySelectorAll('.rv-search-hit').forEach(c=>c.classList.remove('rv-search-hit'));
-  if(id==='__all__')page.querySelectorAll('details').forEach(d=>d.open=false);
+  // 2026-12-06 撤「选全部设置时关掉所有 details」旧行为——条目常开，靠卡内滚动（原行为是为旧折叠导航服务的）
   targets.forEach(c=>{if(c.tagName==='DETAILS')c.open=true;let p=c.parentElement;while(p&&p!==page){if(p.tagName==='DETAILS')p.open=true;p=p.parentElement;}c.classList.add('rv-search-hit');});
   page.querySelectorAll('.setNavItem').forEach(d=>d.classList.toggle('on',d.dataset.set===id||(id==='__all__'&&d.dataset.set==='__all__')));
   try{localStorage.setItem('keepsake.setSection',id);}catch(e){}
@@ -4989,11 +5000,9 @@ function initSettingsPages() {
   const navHost=$('rvSetNavHost'),nav=document.createElement('div');nav.className='setNav rv-set-nav';nav.id='rvSetNav';navHost.appendChild(nav);
   const all=document.createElement('button');all.className='setNavItem';all.dataset.set='__all__';all.textContent='全部设置';all.onclick=()=>switchSet('__all__','page-settings',false);nav.appendChild(all);
   for(const group of RV_SET_GROUPS){const chip=document.createElement('button');chip.className='setNavItem';chip.dataset.set='rvgroup:'+group.name;chip.textContent=group.name;chip.onclick=()=>switchSet('rvgroup:'+group.name,'page-settings');nav.appendChild(chip);}
-  const legacy=document.createElement('details');legacy.className='rv-set-details';const legacySum=document.createElement('summary');legacySum.textContent='按旧分组浏览全部设置';legacy.appendChild(legacySum);const legacyInner=document.createElement('div');legacyInner.className='setNavInner';legacy.appendChild(legacyInner);navHost.appendChild(legacy);
-  const legacyAll=document.createElement('div');legacyAll.className='setNavItem';legacyAll.dataset.set='__all__';legacyAll.textContent='全部设置';legacyAll.onclick=()=>switchSet('__all__','page-settings',false);legacyInner.appendChild(legacyAll);
+  // 2026-12-06 主人反馈「设置中为什么要折叠」：撤掉「按旧分组浏览全部设置」折叠条——分区走上方 pill，
+  // 设置搜索直接过滤卡片本身（filterSetNav 的卡片过滤分支保留），页面不再有第二个折叠入口
   _setGroupIds['page-settings']={};
-  for(const g of SET_GROUPS){const sec=document.createElement('div');sec.className='setNavSec';const head=document.createElement('div');head.className='setNavGroup grp-click';head.textContent=g.name;head.onclick=()=>switchSet('group:'+g.name,'page-settings');sec.appendChild(head);_setGroupIds['page-settings'][g.name]=new Set(g.items.map(x=>x[0]));for(const [id,icon,name,key]of g.items){const item=document.createElement('div');item.className='setNavItem';item.dataset.set=id;item.dataset.kw=name+' '+key+' '+g.name+' '+(byId.get(id)?.textContent||'').slice(0,240);item.innerHTML='<span class="setIco">'+icon+'</span>'+esc(name)+'<span class="setHint">'+esc(key)+'</span>';item.onclick=()=>switchSet(id,'page-settings');sec.appendChild(item);}legacyInner.appendChild(sec);}
-  const emptyNav=document.createElement('div');emptyNav.className='setNavEmpty';emptyNav.style.display='none';emptyNav.textContent='没有匹配的设置项';legacyInner.appendChild(emptyNav);
   for(const group of RV_SET_GROUPS){
     const primary=!group.ext,{panel,content}=_setPanel(group,primary);
     if(group.name==='站点登录'){
@@ -5003,7 +5012,7 @@ function initSettingsPages() {
     for(const id of group.items){
       const c=byId.get(id);if(!c)continue;c.id=id;c.classList.add('setCard');c.dataset.setId=id;
       const h3=c.querySelector('h3'),title=(h3||{}).textContent||id;
-      const details=document.createElement('details');details.className='setCard';details.id=id;details.dataset.setId=id;
+      const details=document.createElement('details');details.className='setCard';details.id=id;details.dataset.setId=id;details.open=true;   // 2026-12-06 主人要求：条目不折叠，内容直接可见，超高的靠卡内滚动
       const summary=document.createElement('summary');summary.textContent=title;
       if(h3)for(const node of [...h3.children])if(node.id)summary.appendChild(node);   // 保留版本号等标题内真实状态挂点
       details.appendChild(summary);
