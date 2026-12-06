@@ -113,6 +113,10 @@ function mock(seed) {
     const r=await page.evaluate(()=>({cols:document.querySelectorAll('#rvQueueRows').length&&document.querySelectorAll('.rv-tbl--queue thead th').length,rows:document.querySelectorAll('#rvQueueRows tr[data-task-id]').length,qbar:!!document.querySelector('#kpiHost .rv-qbar'),pause:[...document.querySelectorAll('#page-tasks button')].some(x=>x.textContent.includes('暂停队列')),paste:!!document.querySelector('#kpiHost .kpi-paste #urls'),opts:['pickSubs','pickAudio','pickTrans'].every(id=>!!document.getElementById(id))}));
     assert(r.cols===9&&r.rows===5&&r.qbar&&!r.pause&&r.paste&&r.opts,JSON.stringify(r));
   });
+  await ok('任务页仅一套九列表且全页id唯一',async()=>{
+    const r=await page.evaluate(()=>{const ids=[...document.querySelectorAll('[id]')].map(x=>x.id);return{legacy:document.querySelectorAll('#page-tasks #queue,#page-tasks #doneList').length,oldHeads:[...document.querySelectorAll('#page-tasks .sec-t')].filter(x=>/任务队列|已完成 \/ 失败/.test(x.textContent)).length,duplicates:ids.filter((x,i)=>ids.indexOf(x)!==i)};});
+    assert(r.legacy===0&&r.oldHeads===0&&r.duplicates.length===0,JSON.stringify(r));
+  });
   await ok('任务批量重试严格串行且IPC失败计数',async()=>{
     await page.evaluate(()=>{window.__calls=[];window.__maxBatch=0;document.querySelector('[data-task-check="t1"]').click();document.querySelector('[data-task-check="t2"]').click();document.getElementById('rvBulkRetry').click();document.getElementById('rvBulkRetry').click();});
     await page.waitForTimeout(350);
@@ -174,10 +178,10 @@ function mock(seed) {
     const r=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth,off:[...document.querySelectorAll('body *')].filter(e=>{const r=e.getBoundingClientRect();return r.right>innerWidth+1&&r.width>0;}).slice(0,12).map(e=>e.tagName+'#'+e.id+'.'+e.className+'='+Math.round(e.getBoundingClientRect().right))}));
     assert(r.scroll<=r.client+1,JSON.stringify(r));await page.screenshot({path:path.join(SHOTS,'01-subs-390-light.png')});
   });
-  await ok('转写文稿六列+真实模型+无假取消按钮',async()=>{
+  await ok('转写文稿六列+无任务模型时不回填默认模型+无假取消按钮',async()=>{
     await page.setViewportSize({width:1440,height:900});await page.evaluate(()=>switchPage('trans'));await page.waitForTimeout(200);
-    const r=await page.evaluate(()=>({cols:document.querySelectorAll('#transList thead th').length,rows:document.querySelectorAll('#transList tbody tr').length,model:document.querySelector('#transList tbody td:nth-child(2)').textContent,cancel:[...document.querySelectorAll('#transList button')].some(x=>x.textContent.includes('取消')),p2:getComputedStyle(p2Top).display}));
-    assert(r.cols===6&&r.rows===1&&r.model==='Mock Small'&&!r.cancel&&r.p2==='none',JSON.stringify(r));
+    const r=await page.evaluate(()=>({cols:document.querySelectorAll('#transList thead th').length,rows:document.querySelectorAll('#transList tbody tr').length,model:document.querySelector('#transList tbody td:nth-child(2)').textContent,output:document.querySelector('#transList tbody td:nth-child(5)').textContent,cancel:[...document.querySelectorAll('#transList button')].some(x=>x.textContent.includes('取消')),p2:getComputedStyle(p2Top).display}));
+    assert(r.cols===6&&r.rows===1&&r.model==='—'&&r.output==='文稿已生成'&&!r.cancel&&r.p2==='none',JSON.stringify(r));
   });
   await ok('ASR实时态合并去重且失败可重试',async()=>{
     const r=await page.evaluate(()=>{
@@ -186,6 +190,20 @@ function mock(seed) {
     });
     assert(r.rows===4&&r.a.includes('37%')&&r.retry,JSON.stringify(r));
     await page.screenshot({path:path.join(SHOTS,'05-trans-1440-light.png')});
+  });
+  await ok('转写路径规范化合并+0时长+事件模型与真实输出证据',async()=>{
+    const r=await page.evaluate(()=>{
+      const old=libData,oldAsr={...asrStates};Object.keys(asrStates).forEach(k=>delete asrStates[k]);
+      libData={groups:[{key:'g',uploader:'mock',site:'bilibili',files:[{name:'same.mp4',kind:'video',path:'D:\\Mock\\same.mp4',hasText:true,dur:0,mtime:1}]}]};
+      window.__asrHandlers.progress({filePath:'d:/mock/SAME.mp4',pct:20,model:'event-model'});renderTrans();
+      const running={rows:document.querySelectorAll('#transList tbody tr').length,model:transList.querySelector('tbody td:nth-child(2)').textContent,duration:transList.querySelector('tbody td:nth-child(4)').textContent,state:transList.textContent.includes('20%')};
+      window.__asrHandlers.done({filePath:'D:/MOCK/SAME.MP4',model:'event-model',srt:'D:\\mock\\same.srt',txt:'D:\\mock\\same.txt'});renderTrans();
+      const doneOutput=transList.querySelector('tbody td:nth-child(5)').textContent;
+      Object.keys(asrStates).forEach(k=>delete asrStates[k]);libData={groups:[{key:'g',uploader:'mock',site:'bilibili',files:[{name:'unknown.mp4',kind:'video',path:'D:/mock/unknown.mp4',hasText:true,mtime:1}]}]};renderTrans();
+      const unknown={model:transList.querySelector('tbody td:nth-child(2)').textContent,output:transList.querySelector('tbody td:nth-child(5)').textContent};
+      libData=old;Object.keys(asrStates).forEach(k=>delete asrStates[k]);Object.assign(asrStates,oldAsr);renderTrans();return{running,doneOutput,unknown};
+    });
+    assert(r.running.rows===1&&r.running.model==='event-model'&&r.running.duration==='00:00'&&r.running.state&&r.doneOutput==='SRT + TXT'&&r.unknown.model==='—'&&r.unknown.output==='文稿已生成',JSON.stringify(r));
   });
   await ok('转写200条截断提示与检查模型定位',async()=>{
     const r=await page.evaluate(()=>{Object.keys(asrStates).forEach(k=>delete asrStates[k]);const old=libData;libData={groups:[{key:'many',uploader:'mock',site:'bilibili',files:Array.from({length:205},(_,i)=>({name:i+'.mp4',path:'D:\\mock\\many\\'+i+'.mp4',kind:'video',hasText:true,mtime:i}))}]};renderTrans();const n=document.querySelectorAll('#transList tbody tr').length;const note=document.querySelector('#transList .lib-more')?.textContent||'';libData=old;renderTrans();return{n,note};});

@@ -1288,7 +1288,6 @@
     </div>
     <div class="rv-bulk" id="rvTaskBulk" hidden><b>已选 <span id="rvTaskSelected" class="rv-num">0</span> 项</b><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" id="rvBulkRetry" onclick="bulkTasks('retry')">批量重新排队</button><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" id="rvBulkCancel" onclick="bulkTasks('cancel')">批量取消</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearTaskSelection()">取消选择</button></div>
     <div class="rv-tbl-wrap"><table class="rv-tbl rv-tbl--queue" aria-label="任务队列"><thead><tr><th class="rv-check"><input type="checkbox" id="rvTaskAll" aria-label="选择当前筛选结果" onchange="toggleAllTasks(this.checked)"></th><th>任务</th><th>站点</th><th>形态</th><th>状态</th><th>进度</th><th class="rv-r">大小</th><th class="rv-r">重试</th><th>操作</th></tr></thead><tbody id="rvQueueRows"></tbody></table></div>
-    <div id="queue" hidden></div><div id="doneList" hidden></div>
     <div class="hint" style="margin:10px 2px 0">站点限流冷却中的任务不占下载名额，其他站点继续下载；探测中显示不确定进度，未知信息显示 —。</div>
     <!-- 粘贴栏已上移内嵌顶栏（#urls/#btnAdd 由 renderP2 注入），此处不再有第二个加入队列 -->
     <div id="probeStrip" style="display:none;margin:8px 2px 0;font-size:12px;color:var(--txt2);padding:7px 11px;background:var(--panel);border:1px dashed var(--line);border-radius:var(--r-md)"></div>
@@ -1298,13 +1297,6 @@
       <span class="pick" id="pickTrans" onclick="togglePick('pickTrans')"><span class="box">✓</span><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-text"></use></svg> 转写 <span class="n">下载完出文字稿</span></span>
     </div>
     <div class="hint">支持多行同时粘贴 · 视频→yt-dlp（最高 1080P，游客）· 图文→gallery-dl · 公众号/知乎/B站专栏等文章→自动存档可离线阅读 · UP 主动态页会抓取全部图片和视频 · B 站音视频由 ffmpeg 自动合并</div>
-
-    <div class="sec-t"><svg class="ico" style="width:15px;height:15px" aria-hidden="true"><use href="#i-dl"></use></svg> 任务队列 <span class="cnt" id="q-cnt2">0</span></div>
-    <div id="queue"></div>   <!-- C3：内容由 render() 填充，空态给双入口按钮 -->
-    <div class="hint" style="margin:-2px 0 12px">站点限流冷却中的任务不占下载名额：其他站点的任务会继续下载，同站点任务等冷却结束自动重试（卡片上的限流标记是倒计时）</div>
-
-    <div class="sec-t"><svg class="ico" style="width:15px;height:15px" aria-hidden="true"><use href="#i-check"></use></svg> 已完成 / 失败 <span class="cnt" id="d-cnt">0</span> <button type="button" class="x" style="margin-left:auto;cursor:pointer;font-size:12px" onclick="clearFinishedTasks()" title="清空全部已完/失败记录（不删磁盘文件）" aria-label="清空记录"><svg class="ico" style="width:13px;height:13px" aria-hidden="true"><use href="#i-broom"></use></svg> 清空记录</button></div>
-    <div id="doneList"><div class="empty">下载完成的媒体会出现在这里（UP 主删除源视频不影响已下载文件）</div></div>
   </div>
 
   <!-- 订阅页 -->
@@ -2260,6 +2252,7 @@ function taskPill(t) {
 function renderTaskRow(t) {
   const openPath = t.filePath || t._destPath;
   if (openPath) _filePathMap.set(t.id, openPath);
+  if (t.cbz) _filePathMap.set(t.id + '|cbz', t.cbz);
   const active = ['queued','downloading','held'].includes(t.status);
   const probing = t.status === 'downloading' && t._probing && !t.progress;
   const pct = t.status === 'held' || t.status === 'queued' ? (t.progress || 0) : Math.max(0, Math.min(100, Number(t.progress) || 0));
@@ -2270,9 +2263,13 @@ function renderTaskRow(t) {
   const ops = active ? `<button class="rv-btn rv-btn--sm" onclick="cancel('${escAttr(t.id)}')">取消</button>`
     : `<button class="rv-btn rv-btn--sm" onclick="retryTask('${escAttr(t.id)}')">重试</button><button class="rv-btn rv-btn--sm rv-btn--danger" onclick="removeTask('${escAttr(t.id)}')" title="只删除记录">移除</button>`;
   const folder = openPath ? `<button class="rv-btn rv-btn--sm" onclick="openFileFolderById('${escAttr(t.id)}')" aria-label="打开文件位置">文件夹</button>` : '';
-  const err = t.error ? `<tr class="rv-subrow"><td></td><td colspan="8"><span class="rv-errrow">${ico('warn',12)} ${esc(translateError(t.error))}</span></td></tr>` : '';
+  const cbzFolder = t.cbz ? `<button class="rv-btn rv-btn--sm" onclick="openFileFolderById('${escAttr(t.id)}|cbz')" aria-label="打开漫画册文件夹">漫画册</button>` : '';
+  const heldNote = t.status==='held' ? `<tr class="rv-subrow"><td></td><td colspan="8"><span class="rv-errrow">${ico('warn',12)} 站点限流冷却，约 ${heldMin(t.heldRemainMs||0)} 分钟后自动再试，<span class="act" style="cursor:pointer;color:var(--acc);font-weight:600" onclick="retryTask('${escAttr(t.id)}')">也可以现在重试</span></span></td></tr>` : '';
+  const probeNote = probing ? `<tr class="rv-subrow"><td></td><td colspan="8"><span class="rv-errrow">${ico('dl',12)} 正在读取视频信息…</span></td></tr>` : '';
+  const err = t.error ? `<tr class="rv-subrow"><td></td><td colspan="8"><span class="rv-errrow">${ico('warn',12)} ${errLineHtml(t) || esc(translateError(t.error))}</span></td></tr>` : '';
+  const timeline = `<tr class="rv-subrow"><td></td><td colspan="8">${taskTimeline(t)}</td></tr>`;
   const site = t.site || siteBadgeOf(t) || (()=>{try{return new URL(t.url).hostname.replace(/^www\./,'');}catch(e){return '—';}})();
-  return `<tr data-task-id="${escAttr(t.id)}"><td class="rv-check"><input type="checkbox" data-task-check="${escAttr(t.id)}" ${selectedTaskIds.has(t.id)?'checked':''} aria-label="选择 ${escAttr(prettyTaskTitle(t))}"></td><td><div class="rv-titlecell" title="${escAttr(prettyTaskTitle(t))}">${esc(prettyTaskTitle(t))} ${srcIc(t.url)}</div>${options?`<div class="rv-meta">${esc(options)}</div>`:''}</td><td>${esc(site || '—')}</td><td>${esc(engName(t.engine))}</td><td>${taskPill(t)}</td><td>${prog}</td><td class="rv-r">${esc(t.sizeText || '—')}</td><td class="rv-r">${retry}</td><td>${ops} ${folder}</td></tr>${err}`;
+  return `<tr data-task-id="${escAttr(t.id)}"><td class="rv-check"><input type="checkbox" data-task-check="${escAttr(t.id)}" ${selectedTaskIds.has(t.id)?'checked':''} aria-label="选择 ${escAttr(prettyTaskTitle(t))}"></td><td><div class="rv-titlecell" title="${escAttr(prettyTaskTitle(t))}">${esc(prettyTaskTitle(t))} ${srcIc(t.url)}</div>${options?`<div class="rv-meta">${esc(options)}</div>`:''}</td><td>${esc(site || '—')}</td><td>${esc(engName(t.engine))}</td><td>${taskPill(t)}</td><td>${prog}</td><td class="rv-r">${esc(t.sizeText || '—')}</td><td class="rv-r">${retry}</td><td>${ops} ${folder} ${cbzFolder}</td></tr>${timeline}${heldNote}${probeNote}${err}`;
 }
 function syncTaskSelection() {
   const visible = visibleTaskList(), ids = new Set(visible.map(t=>t.id));
@@ -2285,17 +2282,13 @@ function syncTaskSelection() {
 }
 function render() {
   const active = items.filter(i => ['queued','downloading','held'].includes(i.status));
-  const done = items.filter(i => i.status === 'done');
-  const failed = items.filter(i => ['error','canceled','interrupted'].includes(i.status));
   if ($('q-cnt')) $('q-cnt').textContent = active.length;
-  if ($('q-cnt2')) $('q-cnt2').textContent = active.length;
-  if ($('d-cnt')) $('d-cnt').textContent = done.length;
   const list = visibleTaskList(), body = $('rvQueueRows');
   if (body) {
     if (!list.length) body.innerHTML = `<tr><td colspan="9"><div class="rv-state"><div class="rv-state__title">${items.length?'当前筛选下没有任务':'队列空空如也'}</div><div class="rv-state__desc">${items.length?'切换上方状态筛选查看其他任务。':'粘贴一条链接，或添加订阅让新内容自动进入队列。'}</div><div class="rv-state__actions"><button class="rv-btn rv-btn--primary" onclick="focusPasteBox()">粘贴链接</button><button class="rv-btn" onclick="libViewGo('subs')">去添加订阅</button></div></div></td></tr>`;
     else if (_taskGrouped) {
       const groups = new Map(); list.forEach(t=>{const g=taskGroupOf(t);if(!groups.has(g))groups.set(g,[]);groups.get(g).push(t);});
-      body.innerHTML = [...groups].map(([g,ts])=>{const open=_openGroups.has('rv|'+g);return `<tr class="rv-group"><td colspan="9"><button class="rv-group__btn" onclick="toggleTaskGroup('rv','${escAttr(g)}')" aria-expanded="${open}"><span>${open?'▾':'▸'}</span>${esc(g)}<span class="rv-pill">${ts.length}</span></button></td></tr>`+(open?ts.map(renderTaskRow).join(''):'');}).join('');
+      body.innerHTML = [...groups].map(([g,ts])=>{const open=_openGroups.has('rv|'+g),withPath=ts.find(t=>t.filePath||t._destPath),dir=withPath?(withPath.filePath||withPath._destPath).replace(/[\\/][^\\/]+$/,''):'';if(dir)_groupDirMap.set('rv|'+g,dir);return `<tr class="rv-group"><td colspan="9"><button class="rv-group__btn" onclick="toggleTaskGroup('rv','${escAttr(g)}')" aria-expanded="${open}"><span>${open?'▾':'▸'}</span>${esc(g)}<span class="rv-pill">${ts.length}</span></button>${dir?`<button class="rv-btn rv-btn--sm" onclick="openGroupFolder('rv','${escAttr(g)}')">打开组文件夹</button>`:''}</td></tr>`+(open?ts.map(renderTaskRow).join(''):'');}).join('');
     } else body.innerHTML = list.map(renderTaskRow).join('');
   }
   syncTaskSelection();
@@ -2318,118 +2311,8 @@ async function bulkTasks(action) {
   toast(`批量${action==='retry'?'重新排队':'取消'}：成功 ${success} 项${failures?`，失败 ${failures} 项`:''}`);
 }
 document.addEventListener('change', e=>{const box=e.target.closest('[data-task-check]');if(!box)return;box.checked?selectedTaskIds.add(box.dataset.taskCheck):selectedTaskIds.delete(box.dataset.taskCheck);syncTaskSelection();});
-// 历史卡片墙渲染器保留为兼容参考；运行时不再挂载第二套任务 DOM。
-function renderLegacy() {
-  const active = items.filter(i => ['queued','downloading','held'].includes(i.status));
-  const done = items.filter(i => ['done'].includes(i.status));
-  const failed = items.filter(i => ['error','canceled','interrupted'].includes(i.status));   // #39 interrupted 归入失败组（doneCard 的 ⟳ 可恢复）
-  $('q-cnt').textContent = active.length;
-  $('q-cnt2').textContent = active.length;
-  $('d-cnt').textContent = done.length;
-
-  // —— 分组渲染：按主页名称（订阅名/UP主）聚合，组头箭头展开收起（用户需求）——
-  // 旧任务标题里的占位名（订阅 N）是历史快照改不了的，展示时清洗掉（用户反馈：不想再看到「订阅 3」）
-  const cleanTitle = t => String(t || '').replace(/^(\[订阅(?:回溯)?\])\s*订阅\s*\d+\s*·?\s*/, '$1 ').trim();
-  // 标题还是 URL（图文/直连任务真名还没来）→ 缩短展示：至少看得出是哪个站的哪条，而不是一长串链接
-  const prettyTitle = t => {
-    const title = cleanTitle(t.title);
-    if (!/^https?:\/\//i.test(title)) return title;
-    return title.replace(/^https?:\/\/(www\.)?/i, '').replace(/[?#].*$/, '').replace(/\/+$/, '').slice(0, 64);
-  };
-  const groupOf = t => {
-    const m = String(t.title || '').match(/^\[(?:订阅回溯|订阅)\]\s*(.+?)\s*·/);
-    if (m) return /^订阅\s*\d+$/.test(m[1]) ? '旧订阅任务' : m[1];   // 历史占位名归并到一个诚实组名
-    if (t.uploader) return t.uploader;
-    return '粘贴的任务';
-  };
-  const groupTasks = list => {
-    const map = new Map();
-    for (const t of list) {
-      const g = groupOf(t);
-      if (!map.has(g)) map.set(g, []);
-      map.get(g).push(t);
-    }
-    return [...map.entries()];   // [ [组名, 任务[]], ... ]
-  };
-
-  const activeCard = t => {
-    const openPath = t.filePath || t._destPath;   // gallery-dl 首批落盘文件 / yt-dlp Destination 行——下载途中就能打开所在位置
-    if (openPath) _filePathMap.set(t.id, openPath);
-    const heldNote = t.status === 'held' ? `<span style="color:var(--yellow)">${ico('warn',13)} 站点限流冷却，约 ${heldMin(t.heldRemainMs||0)} 分钟后自动再试，<span class="act" style="cursor:pointer;text-decoration:underline" onclick="retryTask('${t.id}')">也可以现在重试</span></span>` : '';
-    const probingNote = (t.status === 'downloading' && t._probing && !t.progress) ? `<span style="color:var(--txt3)">${ico('dl',13)} 正在读取视频信息…</span>` : '';
-    const badge = siteBadgeOf(t);
-    return `
-    <div class="task">
-      <div class="t-thumb">${engIcon(t.engine)}<span class="eng">${engName(t.engine)}</span></div>
-      <div class="t-info">
-        <div class="name" style="display:flex;align-items:center;gap:6px"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(prettyTitle(t))}</span>${srcIc(t.url)}</div>
-        <div class="meta">${badge ? `<span class="st flat">${badge}</span>` : ''}<span>${stName[t.status]} ${t.progress ? '· ' + t.progress.toFixed(0) + '%' : ''}</span>${t.fileCount ? `<span>已收 ${t.fileCount} 个文件</span>` : ''}${t._audio ? `<span>${ico('headphone',13)} 音频</span>` : ''}${t._subs ? `<span>${ico('dl',13)} 字幕</span>` : ''}${t._transcribe ? `<span>${ico('text',13)} ${asrStatus(t) || '待转写'}</span>` : ''}${heldNote}${probingNote}</div>
-        <div class="bar${(t.status === 'downloading' && t._probing && !t.progress) ? ' indet' : ''}"><i style="width:${t.status==='held'||t.status==='queued'?2:t.progress}%"></i></div>
-        ${taskTimeline(t)}
-        ${t._transcribe && asrStates[t.filePath] ? (asrStates[t.filePath].state === 'running' && asrStates[t.filePath].pct != null ? `<div class="bar"><i style="width:${asrStates[t.filePath].pct}%"></i></div>` : (asrStates[t.filePath].state === 'preparing' ? `<div class="bar indet"><i></i></div>` : '')) : ''}
-      </div>
-      ${openPath ? `<button type="button" class="x" onclick="openFileFolderById('${t.id}')" title="打开文件位置" aria-label="打开文件位置">📂</button>` : ''}
-      <button type="button" class="x" onclick="cancel('${t.id}')" title="取消" aria-label="取消任务">${ico('x',13)}</button>
-    </div>`;
-  };
-  const doneCard = t => {
-    const openPath = t.filePath || t._destPath;
-    if (openPath) _filePathMap.set(t.id, openPath);   // 路径经 map 查表，不走 onclick 内联（反斜杠转义地狱）
-    const cbzPath = t.cbz || '';
-    if (cbzPath) _filePathMap.set(t.id + '|cbz', cbzPath);
-    const badge = siteBadgeOf(t);
-    return `
-    <div class="task">
-      <div class="t-thumb">${engIcon(t.engine)}<span class="eng">${engName(t.engine)}</span></div>
-      <div class="t-info">
-        <div class="name" style="display:flex;align-items:center;gap:6px"><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(prettyTitle(t))}</span>${srcIc(t.url)}</div>
-        <div class="meta" title="${t.error ? esc(t.error) : ''}">${badge ? `<span class="st flat">${badge}</span>` : ''}${t.error ? (errLineHtml(t) || esc(translateError(t.error))) : (t.filePath ? esc(t.filePath) : '')}</div>
-        ${taskTimeline(t)}
-      </div>
-      ${cbzPath ? `<button type="button" class="x" onclick="openFileFolderById('${t.id}|cbz')" title="打开漫画册所在文件夹" aria-label="打开漫画册文件夹">${ico('box',14)}</button>` : ''}
-      ${openPath ? `<button type="button" class="x" onclick="openFileFolderById('${t.id}')" title="打开文件位置" aria-label="打开文件位置">${ico('folder-open',14)}</button>` : ''}
-      <button type="button" class="x" onclick="retryTask('${t.id}')" title="重试" aria-label="重试任务">${ico('retry',14)}</button>
-      <button type="button" class="x" onclick="removeTask('${t.id}')" title="删除记录（不删磁盘文件）" aria-label="删除记录">${ico('trash',14)}</button>
-      <div class="st ${t.status}">${stName[t.status]}</div>
-    </div>`;
-  };
-  // 组折叠块：组头（主页名 + 状态统计 + 箭头），展开显示任务卡
-  const groupBlock = ([g, ts], kind) => {
-    const open = _openGroups.has(kind + '|' + g);
-    const dl = ts.filter(t => t.status === 'downloading').length;
-    const qd = ts.filter(t => t.status === 'queued' || t.status === 'held').length;
-    const ok = ts.filter(t => t.status === 'done').length;
-    const bad = ts.filter(t => ['error','canceled','interrupted'].includes(t.status)).length;
-    const stat = kind === 'active'
-      ? `${dl ? `下载中 ${dl} · ` : ''}${qd ? `排队 ${qd}` : ''}`.replace(/ · $/, '')
-      : `${ok ? `完成 ${ok}` : ''}${ok && bad ? ' · ' : ''}${bad ? `失败 ${bad}` : ''}`.replace(/ · $/, '');
-    // 组头 📂：取组内第一个已知 filePath 的所在文件夹（同一 UP 的图/视频都在同一目录）
-    const withPath = ts.find(t => t.filePath);
-    const dir = withPath ? withPath.filePath.replace(/[\\/][^\\/]+$/, '') : null;
-    if (dir) _groupDirMap.set(kind + '|' + g, dir);
-    return `
-    <div class="task" style="cursor:pointer;${open ? 'border-color:var(--acc);background:var(--accbg)' : ''}" onclick="toggleTaskGroup('${kind}','${escAttr(g)}')">
-      <div class="t-thumb">${kind === 'active' ? ico('dl',18) : ico('folder',18)}</div>
-      <div class="t-info">
-        <div class="name">${esc(g)}</div>
-        <div class="meta">${ts.length} 个任务${stat ? ' · ' + stat : ''}${kind === 'active' && dl ? '<span class="st downloading" style="margin-left:6px">下载中▸</span>' : ''}</div>
-      </div>
-      ${dir ? `<button type="button" class="x" onclick="event.stopPropagation();openGroupFolder('${kind}','${escAttr(g)}')" title="打开该主页的下载文件夹" aria-label="打开下载文件夹">${ico('folder-open',14)}</button>` : ''}
-      <div class="st flat">${open ? '收起 ▲' : '展开 ▼'}</div>
-    </div>
-    ${open ? `<div class="task-open" style="margin:0 0 8px 28px">${(kind === 'active' ? ts.map(activeCard) : ts.map(doneCard)).join('')}<div style="text-align:right;margin-top:6px"><span class="act" style="cursor:pointer;font-size:12px" onclick="toggleTaskGroup('${kind}','${escAttr(g)}')">⌃ 收起该组</span></div></div>` : ''}`;
-  };
-  $('queue').innerHTML = active.length ? groupTasks(active).map(e => groupBlock(e, 'active')).join('')
-    : EMPTY_QUEUE_CTA;   // C3：空任务页双入口
-  const doneAll = done.concat(failed);
-  $('doneList').innerHTML = doneAll.length ? groupTasks(doneAll).map(e => groupBlock(e, 'done')).join('')
-    : `<div class="empty">下载完成的媒体会出现在这里</div>`;
-  try { if (typeof renderP2 === 'function') renderP2(); } catch (e) {}   // 期2：数据变了即时刷 KPI
-}
-
-// 展开的分组（key = 区分 active/done 前缀 + 组名），点箭头切换
+// 展开的分组（key = 区分视图前缀 + 组名），点箭头切换
 const _openGroups = new Set();
-// 组名 → 下载文件夹（组头 📂 查表，避免路径内联转义问题）
 const _groupDirMap = new Map();
 function toggleTaskGroup(kind, g) {
   const k = kind + '|' + g;
@@ -2437,9 +2320,9 @@ function toggleTaskGroup(kind, g) {
   render();
 }
 function openGroupFolder(kind, g) {
-  const dir = _groupDirMap.get(kind + '|' + g);
-  if (!dir) return toast('该组还没有已下载的文件');
-  openFileFolder(dir);   // openFolder IPC 对目录直接打开资源管理器
+  const dir=_groupDirMap.get(kind+'|'+g);
+  if(!dir)return toast('该组还没有已下载的文件');
+  openFileFolder(dir);
 }
 
 // 任务 id → filePath 查表（id 是 [a-z0-9] 安全字符）。直接把路径内联进 onclick 会被 JS 字符串
@@ -2536,29 +2419,35 @@ function asrStatus(t) {
   if (s.state === 'error') return '转写失败';
   return '';
 }
+function recordAsrEvent(d, state) {
+  const prev=asrStates[d.filePath]||{}, evidence=d.asr&&typeof d.asr==='object'?d.asr:d;
+  asrStates[d.filePath]={...prev,state,
+    ...(evidence.model?{model:evidence.model}:{}),
+    ...(evidence.srt?{srt:evidence.srt}:{}),
+    ...(evidence.txt?{txt:evidence.txt}:{})};
+}
 window.keepsake.onAsrProgress(d => {
-  asrStates[d.filePath] = { state: 'running', pct: d.pct };
+  recordAsrEvent(d,'running');asrStates[d.filePath].pct=d.pct;
   window._asrTransProg[d.filePath] = d.pct;
   if (document.getElementById('page-lib').classList.contains('on')) loadLibrary(true);
   if (document.getElementById('page-tasks').classList.contains('on')) render();
   if (document.getElementById('page-trans').classList.contains('on')) renderTrans();
 });
 window.keepsake.onAsrPhase(d => {
-  asrStates[d.filePath] = asrStates[d.filePath] || {};
-  asrStates[d.filePath].state = (d.phase === 'whisper') ? 'running' : 'preparing';   // ffmpeg='preparing'（不确定态）；whisper='running'（有百分比）
+  recordAsrEvent(d,(d.phase === 'whisper') ? 'running' : 'preparing');   // ffmpeg='preparing'（不确定态）；whisper='running'（有百分比）
   if (d.phase === 'ffmpeg') { asrStates[d.filePath].pct = null; delete window._asrTransProg[d.filePath]; }
   if (document.getElementById('page-lib').classList.contains('on')) loadLibrary(true);
   if (document.getElementById('page-tasks').classList.contains('on')) render();
   if (document.getElementById('page-trans').classList.contains('on')) renderTrans();
 });
 window.keepsake.onAsrDone(d => {
-  asrStates[d.filePath] = { state: 'done' };
-  toast('转写完成 ✓ 已生成 SRT 字幕和文字稿');
+  recordAsrEvent(d,'done');
+  toast('转写完成 ✓ 文稿已更新');
   if (document.getElementById('page-lib').classList.contains('on')) loadLibrary(true);
   if (document.getElementById('page-trans').classList.contains('on')) renderTrans();
 });
 window.keepsake.onAsrError(d => {
-  asrStates[d.filePath] = { state: 'error', reason: d.reason };
+  recordAsrEvent(d,'error');asrStates[d.filePath].reason=d.reason;
   toast('转写失败：' + (d.reason || '').slice(0, 80));
   if (document.getElementById('page-lib').classList.contains('on')) loadLibrary(true);
   if (document.getElementById('page-trans').classList.contains('on')) renderTrans();
@@ -2797,33 +2686,48 @@ function renderDash() {
 // 订阅 url → 站点关键词（bilibili/x/xiaohongshu…），用于把「源头已删」标到对应归档行
 function dashSiteKey(u) { const m = String(u || '').match(/^(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+)/i); return m ? m[1].toLowerCase() : ''; }
 function transDuration(f) {
-  const d=f?.src?.snap?.dur ?? f?.dur;
-  if(!Number.isFinite(+d)||+d<=0)return '—';
-  const s=Math.round(+d);return `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;
+  const d=f?.src?.snap?.dur ?? f?.srcSnap?.dur ?? f?.dur;
+  if(d==null||d===''||!Number.isFinite(+d)||+d<0)return '—';
+  const s=Math.round(+d);return `${String(Math.floor(s/60)).padStart(2,'0')}:${String(s%60).padStart(2,'0')}`;
 }
-function transModelLabel() {
-  const data=window._asrData||{}, id=data.activeModel;
-  if(!id)return '—';
-  const m=(data.models||[]).find(x=>x.id===id);
-  return m?.label||id;
+function transPathKey(p) {
+  let s=String(p||'').trim().replace(/\\/g,'/').replace(/\/{2,}/g,'/');
+  if(/^[a-z]:\//i.test(s))s=s[0].toUpperCase()+s.slice(1).toLowerCase();
+  return s;
+}
+function transModelLabel(r) {
+  const m=r?.asr?.model ?? r?.asr?.asr?.model;
+  return m?String(m):'—';
+}
+function transOutputLabel(r) {
+  if(r.state==='error')return '—';
+  if(r.state!=='done')return '生成中';
+  const srt=r.asr?.srt ?? r.asr?.asr?.srt ?? r.f.srt ?? r.f.srtPath;
+  const txt=r.asr?.txt ?? r.asr?.asr?.txt ?? r.f.txt ?? r.f.txtPath;
+  if(srt&&txt)return 'SRT + TXT';
+  const names=[srt,txt].filter(Boolean).map(p=>String(p).split(/[\\/]/).pop()).filter(Boolean);
+  return names.length?names.join(' + '):'文稿已生成';
 }
 function renderTrans() {
   const el=$('transList');if(!el)return;
   const byPath=new Map();
-  if(libData?.groups)for(const g of libData.groups)for(const f of (g.files||[]))if(f.hasText)byPath.set(f.path,{g,f,asr:null});
-  for(const [p,s] of Object.entries(asrStates||{}))if(!byPath.has(p))byPath.set(p,{g:null,f:{name:p.split(/[\\/]/).pop()||p,path:p,kind:'file'},asr:s});
+  if(libData?.groups)for(const g of libData.groups)for(const f of (g.files||[]))if(f.hasText){const key=transPathKey(f.path);if(key)byPath.set(key,{g,f,asr:null});}
+  for(const [p,s] of Object.entries(asrStates||{})){
+    const key=transPathKey(p);if(!key)continue;
+    const prev=byPath.get(key);
+    byPath.set(key,prev?{...prev,asr:s}:{g:null,f:{name:p.split(/[\\/]/).pop()||p,path:p,kind:'file'},asr:s});
+  }
   const rows=[...byPath.values()].map(it=>({...it,state:it.asr?.state||(it.f.hasText?'done':''),mtime:it.f.mtime||0})).sort((a,b)=>b.mtime-a.mtime);
   const cnt=$('transCnt');if(cnt)cnt.textContent=rows.length;
   const summary=$('rvTransSummary');if(summary)summary.textContent=rows.length?`完成 ${rows.filter(r=>r.state==='done').length} · 处理中 ${rows.filter(r=>['preparing','running'].includes(r.state)).length} · 失败 ${rows.filter(r=>r.state==='error').length}`:'—';
   if(!rows.length){el.innerHTML='<div class="rv-state"><div class="rv-state__big">0</div><div class="rv-state__title">还没有转写文稿</div><div class="rv-state__desc">下载时勾「转写」，或在档案抽屉里对音视频点「转写」。模型在本地运行，音频不会上传。</div><div class="rv-state__actions"><button class="rv-btn rv-btn--primary" onclick="libViewGo(\'manual\')">去档案库生成</button><button class="rv-btn" onclick="checkTransModel()">检查模型</button></div></div>';return;}
-  const shown=rows.slice(0,200), model=transModelLabel();
+  const shown=rows.slice(0,200);
   const tr=r=>{
     const p=r.f.path, state=r.state==='done'?'完成':r.state==='running'?(r.asr.pct!=null?`转写中 ${r.asr.pct}%`:'转写中'):r.state==='preparing'?'准备中':r.state==='error'?'失败':'—';
     const tone=r.state==='done'?'ok':r.state==='error'?'err':['running','preparing'].includes(r.state)?'run':'';
-    const output=r.state==='done'?'SRT + TXT':r.state==='error'?'—':'生成中';
     const action=r.state==='error'?`<button class="rv-btn rv-btn--sm" onclick="transcribeFile('${escAttr(p)}')">重试</button>`:r.g?`<button class="rv-btn rv-btn--sm" onclick="openFileDrawer('${escAttr(r.g.key)}','${escAttr(p)}')">${r.state==='done'?'查看':'详情'}</button>`:`<button class="rv-btn rv-btn--sm" onclick="openPath('${escAttr(p)}')">定位文件</button>`;
     const author=r.g?`${esc(r.g.uploader||'—')}<div class="rv-meta">${esc(siteLabel(r.g.site))}</div>`:'—';
-    return `<tr data-trans-path="${escAttr(p)}"><td><div class="rv-titlecell" title="${escAttr(p)}">${esc(r.f.name)}</div><div class="rv-meta">${esc(author.replace(/<[^>]*>/g,''))}</div></td><td>${esc(model)}</td><td><span class="rv-pill rv-pill--${tone}">${esc(state)}</span></td><td class="rv-r rv-num">${transDuration(r.f)}</td><td>${esc(output)}</td><td>${action}</td></tr>`;
+    return `<tr data-trans-path="${escAttr(p)}"><td><div class="rv-titlecell" title="${escAttr(p)}">${esc(r.f.name)}</div><div class="rv-meta">${esc(author.replace(/<[^>]*>/g,''))}</div></td><td>${esc(transModelLabel(r))}</td><td><span class="rv-pill rv-pill--${tone}">${esc(state)}</span></td><td class="rv-r rv-num">${transDuration(r.f)}</td><td>${esc(transOutputLabel(r))}</td><td>${action}</td></tr>`;
   };
   el.innerHTML=`<div class="rv-tbl-wrap"><table class="rv-tbl rv-tbl--trans" aria-label="转写文稿"><thead><tr><th>条目</th><th>模型</th><th>状态</th><th class="rv-r">时长</th><th>输出</th><th>操作</th></tr></thead><tbody>${shown.map(tr).join('')}</tbody></table></div>`+(rows.length>200?`<div class="lib-more">仅展示最新 200 条，另有 ${rows.length-200} 条未显示</div>`:'');
 }
@@ -2949,8 +2853,6 @@ function renderP2() {
   host.innerHTML = html;
   if (prevUrls) { const u = $('urls'); if (u) u.value = prevUrls; }
   if (page === 'tasks') bindUrlsProbe();   // textarea 在 kpiHost 内重建后重挂探测
-  // 任务队列卡墙化（2026-11-25 主人拍板「尺寸与订阅主页统一」）：与 subsgrid 同参数栅格
-  ['queue','doneList'].forEach(id => { const el = $(id); if (el) el.classList.add('taskgrid'); });
   // 媒体库轻量表格化（斑马纹，保留展开逻辑）
   const ll = $('libList'); if (ll) ll.classList.add('listify');
   // 任务页 toolbar（chip 视图切换）：一次性注入；表头已随卡墙化删除（卡片墙无表格列概念）
