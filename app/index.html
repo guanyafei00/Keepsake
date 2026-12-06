@@ -534,11 +534,12 @@
   .skin-go { margin-left:auto; color:var(--acc2); font-weight:700; cursor:pointer; white-space:nowrap; }
 
   /* --- 详情抽屉（毛玻璃固定面 4/4，媒体库用）--- */
+  /* 2026-12-06 黑影根因修复：挂点是 .workspace（已从侧栏右缘开始），旧 left:var(--sidebar-w) 双重偏移
+     → 抽屉打开时遮罩只从中途盖起，画面中间出现一条半屏黑带（偏移 214px 与 rail 76px 实测吻合） */
   .drawer-scrim {
-    position:absolute; top:0; bottom:0; left:var(--sidebar-w); right:0; z-index:20;
+    position:absolute; top:0; bottom:0; left:0; right:0; z-index:20;
     background:rgba(0,0,0,.16); opacity:0; pointer-events:none; transition:opacity 260ms var(--ease-out);
   }
-  .app.sidebar-collapsed .drawer-scrim { left:0; }
   .drawer-scrim.show { opacity:1; pointer-events:auto; }
   .drawer {
     position:absolute; top:0; right:0; bottom:0; width:376px; max-width:86vw; z-index:30;
