@@ -37,7 +37,7 @@ const SNAP = [
 ];
 function mock(seed) {
   window.__subs = JSON.parse(JSON.stringify(seed.subs)); window.__snap = JSON.parse(JSON.stringify(seed.snap)); window.__lib = JSON.parse(JSON.stringify(seed.lib));
-  window.__calls = []; window.__addMode = 'ok'; window.__checkCalls = 0;
+  window.__calls = []; window.__addMode = 'ok'; window.__checkCalls = 0; window.__asrHandlers = {};
   const arr = () => Promise.resolve([]), obj = () => Promise.resolve({});
   window.keepsake = {
     snapshot:()=>Promise.resolve(window.__snap), tasks:arr, queue:arr, done:arr,
@@ -58,7 +58,7 @@ function mock(seed) {
     addTasks:(urls,opts)=>{window.__calls.push(['addTasks',urls,opts]);return Promise.resolve({added:urls,duplicates:[],invalid:[]});},
     wereadState:obj,cookieInfo:()=>Promise.resolve({}),pixivState:obj,asr:obj,engines:arr,
     strategySnapshot:()=>Promise.resolve({defaults:[],learned:{}}),strategyVersion:()=>Promise.resolve('test'),
-    asrModels:()=>Promise.resolve({models:[],activeModel:''}),asrDeleteModel:obj,asrSetModel:obj,asrDownload:obj,asrCancelDownload:obj,asrSetMirror:obj,
+    asrModels:()=>Promise.resolve({models:[{id:'mock-small',label:'Mock Small',downloaded:true}],activeModel:'mock-small'}),asrDeleteModel:obj,asrSetModel:obj,asrDownload:obj,asrCancelDownload:obj,asrSetMirror:obj,
     xhsState:()=>Promise.resolve({isOpen:false,hasCaptured:true,currentTitle:'DO-NOT-LOG'}),
     loginState:()=>Promise.resolve({}),
     settingsGet:()=>Promise.resolve({ui:{theme:'light',accent:'brand',layout:'grid'},autoCbz:false,autoSubtitle:false,outDir:'D:\\mock\\downloads'}),
@@ -66,7 +66,7 @@ function mock(seed) {
     settingsSetCbz:obj,settingsSetAutoSubtitle:obj,checkUpdate:obj,doUpdate:obj,refreshRules:obj,
     on:()=>{},once:()=>{},removeListener:()=>{},openXhs:()=>{window.__calls.push(['openXhs']);return Promise.resolve({ok:true});},openLogin:()=>{},openChannelsWin:()=>{},
     textSearch:arr,reindex:obj,summarize:obj,transcribe:obj,asrTranscribe:p=>{window.__calls.push(['asrTranscribe',p]);return Promise.resolve({ok:true});},
-    onAsrProgress:()=>{},onAsrPhase:()=>{},onAsrDone:()=>{},onAsrError:()=>{},onAsrDownloadProgress:()=>{},onEngineProgress:()=>{},onToast:()=>{},
+    onAsrProgress:fn=>window.__asrHandlers.progress=fn,onAsrPhase:fn=>window.__asrHandlers.phase=fn,onAsrDone:fn=>window.__asrHandlers.done=fn,onAsrError:fn=>window.__asrHandlers.error=fn,onAsrDownloadProgress:()=>{},onEngineProgress:()=>{},onToast:()=>{},
     onClipboardUrl:()=>{},onSubs:()=>{},onLibJob:()=>{},onLibraryRefresh:()=>{},onQueue:()=>{},onInterrupted:()=>{},onTask:()=>{},onDone:()=>{},onRule:()=>{},onLog:()=>{},onEngine:()=>{},onXhs:()=>{}
   };
   window.keepsake = new Proxy(window.keepsake,{get(t,k){return k in t?t[k]:()=>Promise.resolve({});}});
@@ -173,6 +173,26 @@ function mock(seed) {
     await page.setViewportSize({width:390,height:844});await page.waitForTimeout(150);
     const r=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth,off:[...document.querySelectorAll('body *')].filter(e=>{const r=e.getBoundingClientRect();return r.right>innerWidth+1&&r.width>0;}).slice(0,12).map(e=>e.tagName+'#'+e.id+'.'+e.className+'='+Math.round(e.getBoundingClientRect().right))}));
     assert(r.scroll<=r.client+1,JSON.stringify(r));await page.screenshot({path:path.join(SHOTS,'01-subs-390-light.png')});
+  });
+  await ok('转写文稿六列+真实模型+无假取消按钮',async()=>{
+    await page.setViewportSize({width:1440,height:900});await page.evaluate(()=>switchPage('trans'));await page.waitForTimeout(200);
+    const r=await page.evaluate(()=>({cols:document.querySelectorAll('#transList thead th').length,rows:document.querySelectorAll('#transList tbody tr').length,model:document.querySelector('#transList tbody td:nth-child(2)').textContent,cancel:[...document.querySelectorAll('#transList button')].some(x=>x.textContent.includes('取消')),p2:getComputedStyle(p2Top).display}));
+    assert(r.cols===6&&r.rows===1&&r.model==='Mock Small'&&!r.cancel&&r.p2==='none',JSON.stringify(r));
+  });
+  await ok('ASR实时态合并去重且失败可重试',async()=>{
+    const r=await page.evaluate(()=>{
+      window.__asrHandlers.progress({filePath:'D:\\mock\\a.mp4',pct:37});window.__asrHandlers.phase({filePath:'D:\\mock\\x.wav',phase:'ffmpeg'});window.__asrHandlers.error({filePath:'D:\\mock\\bad.wav',reason:'mock'});window.__asrHandlers.done({filePath:'D:\\mock\\b.jpg'});
+      return {rows:document.querySelectorAll('#transList tbody tr').length,a:[...document.querySelectorAll('#transList tbody tr')].find(x=>x.dataset.transPath.includes('a.mp4')).textContent,retry:[...document.querySelectorAll('#transList button')].some(x=>x.textContent==='重试')};
+    });
+    assert(r.rows===4&&r.a.includes('37%')&&r.retry,JSON.stringify(r));
+    await page.screenshot({path:path.join(SHOTS,'05-trans-1440-light.png')});
+  });
+  await ok('转写200条截断提示与检查模型定位',async()=>{
+    const r=await page.evaluate(()=>{Object.keys(asrStates).forEach(k=>delete asrStates[k]);const old=libData;libData={groups:[{key:'many',uploader:'mock',site:'bilibili',files:Array.from({length:205},(_,i)=>({name:i+'.mp4',path:'D:\\mock\\many\\'+i+'.mp4',kind:'video',hasText:true,mtime:i}))}]};renderTrans();const n=document.querySelectorAll('#transList tbody tr').length;const note=document.querySelector('#transList .lib-more')?.textContent||'';libData=old;renderTrans();return{n,note};});
+    assert(r.n===200&&r.note.includes('另有 5 条'),JSON.stringify(r));
+    await page.evaluate(()=>checkTransModel());await page.waitForTimeout(200);
+    const model=await page.evaluate(()=>({page:document.querySelector('.page.on').id,visible:getComputedStyle(document.getElementById('set-asr')).display,loaded:!!window._asrData}));
+    assert(model.page==='page-settings'&&model.visible!=='none'&&model.loaded,JSON.stringify(model));
   });
   await browser.close();
   console.log(`\n结果：${pass} PASS / ${fail} FAIL`);

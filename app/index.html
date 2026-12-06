@@ -1381,9 +1381,9 @@
 
   <!-- 转写文稿（六视图改版新增：本地 whisper / AI 文稿产物一览；只读 items，零新 IPC） -->
   <div class="page" id="page-trans">
-    <div class="hint" style="margin:0 2px 12px">本地转写（whisper）与 AI 文稿助理的产物一览 · <b>音频不上传任何服务器</b> · 在媒体库条目上点 📝 / ✨ 可单独生成</div>
-    <div class="sec-t">文稿条目 <span class="cnt" id="transCnt">0</span></div>
-    <div id="transList"><div class="empty">还没有文稿——下载时勾「📝 转写」，或在媒体库条目上点 📝 生成带时间戳的字幕与文字稿</div></div>
+    <div class="rv-vhead"><div class="rv-vhead__main"><h1 class="rv-vhead__title">转写文稿</h1><p class="rv-vhead__sub">whisper 本地推理，生成的 .srt / .txt 与媒体同目录；音频不上传。</p></div><div class="rv-vhead__actions"><button type="button" class="rv-btn" onclick="checkTransModel()">检查模型</button></div></div>
+    <div class="rv-chiprow"><span class="rv-meta">文稿条目 <b id="transCnt">0</b></span><span class="rv-spacer"></span><span class="rv-meta" id="rvTransSummary">—</span></div>
+    <div id="transList"><div class="rv-skeleton"><div class="rv-skeleton__line"></div><div class="rv-skeleton__line"></div><div class="rv-skeleton__line"></div></div></div>
   </div>
 
   <!-- 设置页 -->
@@ -2520,7 +2520,8 @@ window.keepsake.onAsrProgress(d => {
   asrStates[d.filePath] = { state: 'running', pct: d.pct };
   window._asrTransProg[d.filePath] = d.pct;
   if (document.getElementById('page-lib').classList.contains('on')) loadLibrary(true);
-  if (document.getElementById('page-tasks').classList.contains('on')) render();   // 任务队列卡里的转写进度
+  if (document.getElementById('page-tasks').classList.contains('on')) render();
+  if (document.getElementById('page-trans').classList.contains('on')) renderTrans();
 });
 window.keepsake.onAsrPhase(d => {
   asrStates[d.filePath] = asrStates[d.filePath] || {};
@@ -2528,16 +2529,19 @@ window.keepsake.onAsrPhase(d => {
   if (d.phase === 'ffmpeg') { asrStates[d.filePath].pct = null; delete window._asrTransProg[d.filePath]; }
   if (document.getElementById('page-lib').classList.contains('on')) loadLibrary(true);
   if (document.getElementById('page-tasks').classList.contains('on')) render();
+  if (document.getElementById('page-trans').classList.contains('on')) renderTrans();
 });
 window.keepsake.onAsrDone(d => {
   asrStates[d.filePath] = { state: 'done' };
   toast('转写完成 ✓ 已生成 SRT 字幕和文字稿');
   if (document.getElementById('page-lib').classList.contains('on')) loadLibrary(true);
+  if (document.getElementById('page-trans').classList.contains('on')) renderTrans();
 });
 window.keepsake.onAsrError(d => {
   asrStates[d.filePath] = { state: 'error', reason: d.reason };
   toast('转写失败：' + (d.reason || '').slice(0, 80));
   if (document.getElementById('page-lib').classList.contains('on')) loadLibrary(true);
+  if (document.getElementById('page-trans').classList.contains('on')) renderTrans();
 });
 
 // ===== 模型目录 =====
@@ -2628,7 +2632,7 @@ function switchPage(p) {
   if (p === 'lib') { libDirty = false; loadLibrary(true); syncLibNav(); }   // 高亮按当前视图归位（cmdk/顶栏直达媒体库时侧栏不挂空）
   if (p === 'settings') { loadSettings(); loadCookieInfo(); loadPixivState(); loadAsr().then(initMirrorSelect).catch(() => {}); loadEngines(); }
   if (p === 'dash') { try { renderDash(); } catch (e) {} }
-  if (p === 'trans') { try { renderTrans(); } catch (e) {} }
+  if (p === 'trans') { try { renderTrans(); loadAsr().then(()=>renderTrans()).catch(()=>{}); } catch (e) {} }
 }
 // 设置卡直达：切设置页 + 点亮对应卡（strategy 重定向带规则刷新）
 function _gotoSettingsCard(cardId, refreshRulesFirst) {
@@ -2772,20 +2776,38 @@ function renderDash() {
 }
 // 订阅 url → 站点关键词（bilibili/x/xiaohongshu…），用于把「源头已删」标到对应归档行
 function dashSiteKey(u) { const m = String(u || '').match(/^(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+)/i); return m ? m[1].toLowerCase() : ''; }
-function renderTrans() {
-  const el = $('transList'); if (!el) return;
-  const flat = [];
-  if (libData && Array.isArray(libData.groups)) for (const g of libData.groups) for (const f of g.files) if (f.hasText) flat.push({ g, f });
-  const cnt = $('transCnt'); if (cnt) cnt.textContent = flat.length ? flat.length + ' 条' : '';
-  if (!flat.length) { el.innerHTML = '<div class="empty">还没有文稿——下载时勾「📝 转写」，或在媒体库条目上点 📝 生成带时间戳的字幕与文字稿</div>'; return; }
-  flat.sort((a, b) => (b.f.mtime || 0) - (a.f.mtime || 0));
-  el.innerHTML = flat.slice(0, 200).map(it => {
-    const stem = it.f.name.replace(/\.[^.]+$/, '');
-    const d = new Date(it.f.mtime || Date.now());
-    const date = isNaN(d) ? '' : d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
-    return '<div class="dash-rrow" onclick="openFileDrawer(\'' + escAttr(it.g.key) + '\',\'' + escAttr(it.f.path) + '\')"><span class="nm">📄 ' + esc(stem) + '</span><span class="sub">' + esc(it.g.uploader) + ' · ' + esc(siteLabel(it.g.site)) + '</span><span class="dt">' + date + '</span><button type="button" class="btn-mini">查看文稿</button></div>';
-  }).join('');
+function transDuration(f) {
+  const d=f?.src?.snap?.dur ?? f?.dur;
+  if(!Number.isFinite(+d)||+d<=0)return '—';
+  const s=Math.round(+d);return `${Math.floor(s/60)}:${String(s%60).padStart(2,'0')}`;
 }
+function transModelLabel() {
+  const data=window._asrData||{}, id=data.activeModel;
+  if(!id)return '—';
+  const m=(data.models||[]).find(x=>x.id===id);
+  return m?.label||id;
+}
+function renderTrans() {
+  const el=$('transList');if(!el)return;
+  const byPath=new Map();
+  if(libData?.groups)for(const g of libData.groups)for(const f of (g.files||[]))if(f.hasText)byPath.set(f.path,{g,f,asr:null});
+  for(const [p,s] of Object.entries(asrStates||{}))if(!byPath.has(p))byPath.set(p,{g:null,f:{name:p.split(/[\\/]/).pop()||p,path:p,kind:'file'},asr:s});
+  const rows=[...byPath.values()].map(it=>({...it,state:it.asr?.state||(it.f.hasText?'done':''),mtime:it.f.mtime||0})).sort((a,b)=>b.mtime-a.mtime);
+  const cnt=$('transCnt');if(cnt)cnt.textContent=rows.length;
+  const summary=$('rvTransSummary');if(summary)summary.textContent=rows.length?`完成 ${rows.filter(r=>r.state==='done').length} · 处理中 ${rows.filter(r=>['preparing','running'].includes(r.state)).length} · 失败 ${rows.filter(r=>r.state==='error').length}`:'—';
+  if(!rows.length){el.innerHTML='<div class="rv-state"><div class="rv-state__big">0</div><div class="rv-state__title">还没有转写文稿</div><div class="rv-state__desc">下载时勾「转写」，或在档案抽屉里对音视频点「转写」。模型在本地运行，音频不会上传。</div><div class="rv-state__actions"><button class="rv-btn rv-btn--primary" onclick="libViewGo(\'manual\')">去档案库生成</button><button class="rv-btn" onclick="checkTransModel()">检查模型</button></div></div>';return;}
+  const shown=rows.slice(0,200), model=transModelLabel();
+  const tr=r=>{
+    const p=r.f.path, state=r.state==='done'?'完成':r.state==='running'?(r.asr.pct!=null?`转写中 ${r.asr.pct}%`:'转写中'):r.state==='preparing'?'准备中':r.state==='error'?'失败':'—';
+    const tone=r.state==='done'?'ok':r.state==='error'?'err':['running','preparing'].includes(r.state)?'run':'';
+    const output=r.state==='done'?'SRT + TXT':r.state==='error'?'—':'生成中';
+    const action=r.state==='error'?`<button class="rv-btn rv-btn--sm" onclick="transcribeFile('${escAttr(p)}')">重试</button>`:r.g?`<button class="rv-btn rv-btn--sm" onclick="openFileDrawer('${escAttr(r.g.key)}','${escAttr(p)}')">${r.state==='done'?'查看':'详情'}</button>`:`<button class="rv-btn rv-btn--sm" onclick="openPath('${escAttr(p)}')">定位文件</button>`;
+    const author=r.g?`${esc(r.g.uploader||'—')}<div class="rv-meta">${esc(siteLabel(r.g.site))}</div>`:'—';
+    return `<tr data-trans-path="${escAttr(p)}"><td><div class="rv-titlecell" title="${escAttr(p)}">${esc(r.f.name)}</div><div class="rv-meta">${esc(author.replace(/<[^>]*>/g,''))}</div></td><td>${esc(model)}</td><td><span class="rv-pill rv-pill--${tone}">${esc(state)}</span></td><td class="rv-r rv-num">${transDuration(r.f)}</td><td>${esc(output)}</td><td>${action}</td></tr>`;
+  };
+  el.innerHTML=`<div class="rv-tbl-wrap"><table class="rv-tbl rv-tbl--trans" aria-label="转写文稿"><thead><tr><th>条目</th><th>模型</th><th>状态</th><th class="rv-r">时长</th><th>输出</th><th>操作</th></tr></thead><tbody>${shown.map(tr).join('')}</tbody></table></div>`+(rows.length>200?`<div class="lib-more">仅展示最新 200 条，另有 ${rows.length-200} 条未显示</div>`:'');
+}
+function checkTransModel(){switchPage('settings');switchSet('set-asr');loadAsr();const c=$('set-asr');if(c)c.scrollIntoView({block:'center',behavior:'smooth'});}
 
 // ===== U6 外观：主题 + 强调色 + 订阅布局（即时生效；持久化走 settings:setUi）=====
 let currentUi = { theme: 'light', accent: 'brand' };
