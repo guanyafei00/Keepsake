@@ -763,6 +763,7 @@
     .rv-cards { grid-template-columns:repeat(auto-fill,minmax(140px,1fr)); }
     .rv-set .row > label { width:100%; }
   }
+  @media (max-width:600px) { .tb-paste { min-width:0; } .tb-status { min-width:0; overflow:hidden; } .tb-status .tb-cool { display:none; } }
   @media (max-width:414px) {
     .rv-src { grid-template-columns:32px minmax(0,1fr); }
     .rv-src__avatar { width:32px; height:32px; }
@@ -1308,6 +1309,20 @@
         <button class="libseg-item active" data-kind="all" role="tab" aria-selected="true">全部</button>
         <button class="libseg-item" data-kind="video" role="tab" aria-selected="false">视频</button>
         <button class="libseg-item" data-kind="image" role="tab" aria-selected="false">图文</button>
+      </div>
+    </div>
+    <div id="rvSubTools">
+      <div class="rv-addbar">
+        <input id="rvSubUrl" aria-label="订阅或内容链接" aria-describedby="rvSubError" autocomplete="off" spellcheck="false" onkeydown="if(event.key==='Enter')addUrls('subPage')">
+        <button class="rv-btn rv-btn--primary" id="rvSubAddBtn" type="button" onclick="addUrls('subPage')">识别并添加</button>
+      </div>
+      <div id="rvSubError" class="rv-inline-error" role="alert" hidden></div>
+      <div class="rv-chiprow" id="rvSubFilters" role="group" aria-label="订阅状态筛选">
+        <button class="rv-chip" data-sub-filter="all" aria-pressed="true">全部 <span class="rv-chip__n"></span></button>
+        <button class="rv-chip" data-sub-filter="ok" aria-pressed="false">正常 <span class="rv-chip__n"></span></button>
+        <button class="rv-chip" data-sub-filter="attention" aria-pressed="false">需关注 <span class="rv-chip__n"></span></button>
+        <button class="rv-chip" data-sub-filter="paused" aria-pressed="false">已暂停 <span class="rv-chip__n"></span></button>
+        <span class="rv-spacer"></span><span class="rv-meta">默认每 10 分钟检查 · 可按订阅调整</span>
       </div>
     </div>
     <div id="libList"><div class="empty">还没有下载任何媒体——用工具栏「粘贴链接下载」单独收一条，或添加订阅自动追更</div></div>
@@ -2047,53 +2062,43 @@ async function _doAddTasks(urls, opts) {
 }
 // ★★#41 粘贴先探测再确认卡片：单条链接点「加入队列」→ 先 identify 探测（25s 超时）拿标题/作者/封面，
 // 弹确认卡片，用户点「开始下载」才真正入队；探测失败给「仍要添加」兜底；多条链接维持直通批量入队
+let _addingFrom = null;
+function syncAddingButtons(busy) {
+  const defs = [['rvSubAddBtn','识别并添加'],['btnTbAdd','归档'],['btnAdd','＋ 加入队列']];
+  defs.forEach(([id, label]) => { const b = $(id); if (b) { b.disabled = busy; b.textContent = busy ? '识别中…' : label; b.setAttribute('aria-busy', busy ? 'true' : 'false'); } });
+}
+function subAddError(message) {
+  const box = $('rvSubError'), input = $('rvSubUrl');
+  if (box) { box.textContent = message || ''; box.hidden = !message; }
+  if (input) input.setAttribute('aria-invalid', message ? 'true' : 'false');
+}
 async function addUrls(fromId) {
-  if (_adding) return;   // 防连点重复入队（
-  const srcId = fromId === 'tb' ? 'tbUrl' : 'urls';
+  if (_adding) return;
+  const srcId = fromId === 'tb' ? 'tbUrl' : fromId === 'subPage' ? 'rvSubUrl' : 'urls';
   const srcEl = $(srcId);
   const urls = ((srcEl || {}).value || '').split('\n').map(s => s.trim()).filter(Boolean);
   if (!urls.length) return toast('先粘贴至少一个链接哦');
-  _adding = true;
-  const btn = document.getElementById(fromId === 'tb' ? 'btnTbAdd' : 'btnAdd');
-  if (btn) { btn.disabled = true; btn.textContent = '识别中…'; }
+  _adding = true; _addingFrom = srcId; syncAddingButtons(true); subAddError('');
+  const accepted = () => { if (srcEl) srcEl.value = ''; subAddError(''); };
   try {
-    if (urls.length > 1) {   // 多条批量：保持原直通入队（确认流只为单条详情服务）
-      if (srcEl) srcEl.value = '';
-      $('probeStrip').style.display = 'none';
-      await _doAddTasks(urls, currentOpts());
-      return;
+    if (urls.length > 1) {
+      await _doAddTasks(urls, currentOpts()); accepted(); $('probeStrip').style.display = 'none'; return;
     }
     const url = urls[0];
-    // UI v4 §4：主页地址直接建订阅；RSS feed 转订阅追更（不再各自引导去别的页）
-    if (isProfileUrl(url)) { if (srcEl) srcEl.value = ''; await addSubFromUrl(url, 0); return; }
-    if (srcEl) srcEl.value = '';
-    $('probeStrip').style.display = 'none';
+    if (isProfileUrl(url)) { const r = await addSubFromUrl(url, 0); if (r && r.ok) accepted(); else subAddError(friendlySubFail((r && r.reason) || '添加订阅失败')); return; }
     let meta;
-    try {
-      meta = await window.keepsake.identify(url, 25000);   // #41 探测超时 25s
-    } catch (e) {
-      meta = { engine: 'yt-dlp', ok: false, reason: String(e && e.message || e) };
-    }
-    if (meta.engine === 'feed') {
-      await addSubFromUrl(url, 0);   // RSS：转订阅追更
-      return;
-    }
+    try { meta = await window.keepsake.identify(url, 25000); }
+    catch (e) { meta = { engine: 'yt-dlp', ok: false, reason: String(e && e.message || e) }; }
+    if (meta.engine === 'feed') { const r = await addSubFromUrl(url, 0); if (r && r.ok) accepted(); else subAddError(friendlySubFail((r && r.reason) || '添加订阅失败')); return; }
     const card = await Promise.race([
       window.keepsake.confirmCard(url, meta),
-      new Promise(res => setTimeout(() => res({ mode: 'fail', reason: '确认卡片组装超时', domain: '' }), 8000)),   // 封面链路最坏 7 跳×5s，这里 8s 兜底保证卡片必弹出
+      new Promise(res => setTimeout(() => res({ mode: 'fail', reason: '确认卡片组装超时', domain: '' }), 8000)),
     ]).catch(() => ({ mode: 'fail', reason: '确认卡片组装失败', domain: '' }));
-    if (card.mode === 'invalid') {
-      toast('无法识别：' + (card.reason || '不支持的链接'));
-      return;
-    }
-    _confirm = { url, opts: currentOpts(), entries: card.entries || null };
-    renderConfirmCard(card);
-  } catch (err) {
-    toast('加入队列失败：' + (err && err.message ? err.message : '未知错误'));
-  } finally {
-    _adding = false;
-    if (btn) { btn.disabled = false; btn.textContent = fromId === 'tb' ? '归档' : '＋ 加入队列'; }
-  }
+    if (card.mode === 'invalid') { const msg = '无法识别：' + (card.reason || '不支持的链接'); toast(msg); subAddError(msg); return; }
+    _confirm = { url, fromId, opts: currentOpts(), entries: card.entries || null };
+    accepted(); renderConfirmCard(card);
+  } catch (err) { const msg = '加入队列失败：' + translateError(err && err.message ? err.message : '未知错误'); toast(msg); subAddError(msg); }
+  finally { _adding = false; _addingFrom = null; syncAddingButtons(false); }
 }
 // UI v4 §4：主页/频道地址白名单（精确匹配 URL 形态，单帖内容链接不误判）
 function isProfileUrl(u) {
@@ -3908,24 +3913,20 @@ async function openSubFolder(id) {
 }
 // UI v4：从 URL 直接建订阅的核心（顶栏粘贴识别/订阅页粘贴框共用）
 async function addSubFromUrl(url, maxBackfill) {
-  if (!url) return toast('先粘贴 UP 主页、频道或 RSS feed 链接');
-  const r = await window.keepsake.subsAdd(url, null, Number(maxBackfill) || 0);
-  if (!r.ok) return toast(r.reason);
+  if (!url) return { ok:false, mode:'invalid', reason:'先粘贴 UP 主页、频道或 RSS feed 链接' };
+  let r;
+  try { r = await window.keepsake.subsAdd(url, null, Number(maxBackfill) || 0); }
+  catch (e) { const reason = translateError(e && e.message || e); toast(reason); return { ok:false, mode:'fail', reason }; }
+  if (!r || !r.ok) { const reason = friendlySubFail(r && r.reason || '添加订阅失败'); toast(reason); return { ok:false, mode:'fail', reason }; }
   toast(r.sub && r.sub.kind === 'rss' ? '订阅成功，正在拉取 feed 记录已发布文章…' : '订阅成功，正在记录内容清单…');
-  if (r.warning) toast('⚠ ' + r.warning);   // 缺登录态站点（Pixiv/IG/X 游客态实测必失败）提前告知；卡片上还会常驻失败原因
-  loadSubs();
-  try { renderLibrary(); } catch (e) {}   // 订阅主页卡墙即时出新卡
-  // 自动跑首轮检查（建立基线，之后的更新才会自动下载）
+  if (r.warning) toast('⚠ ' + r.warning);
+  loadSubs(); try { renderLibrary(); } catch (e) {}
   try { await window.keepsake.subsCheck(r.sub.id); } catch (e) {}
-  loadSubs();
-  try { renderLibrary(); } catch (e) {}
+  loadSubs(); try { renderLibrary(); } catch (e) {}
   const info = subsItems.find(s => s.id === r.sub.id) || {};
-  // 用户需求：订阅后询问是否立即回溯下载
-  if (confirm(`订阅「${info.name || '成功'}」完成，已记录 ${info.knownCount || 0} 条内容。\n\n要把 TA 已发布的内容现在就全部下载吗？`)) {
-    await backfillSub(r.sub.id);
-  } else {
-    toast('之后 TA 有更新会自动下载；存量想下时点订阅卡 ℹ 档案抽屉里的「全部加入下载队列」');
-  }
+  if (confirm(`订阅「${info.name || '成功'}」完成，已记录 ${info.knownCount || 0} 条内容。\n\n要把 TA 已发布的内容现在就全部下载吗？`)) await backfillSub(r.sub.id);
+  else toast('之后 TA 有更新会自动下载；存量想下时点订阅卡「查看」里的「全部加入下载队列」');
+  return { ok:true, mode:'sub', sub:r.sub };
 }
 async function addSub() {
   const urlEl = $('subUrl'); const url = urlEl ? urlEl.value.trim() : '';
@@ -4205,85 +4206,67 @@ function findGroupForSub(s) {
   }
   return g || null;
 }
+let subStatusFilter = 'all';
+function subUiState(s, now = Date.now()) {
+  const paused = !!(s.userPaused || s.paused);
+  const coolLeft = Math.max(0, (s._observability?.cooldownUntil || 0) - now);
+  const recentFail = !!(s.lastError && (!s.lastCheck || (s.lastFailAt || 0) > (s.lastCheck || 0)));
+  if (paused) return { bucket:'paused', tone:'', label:'已暂停', coolLeft };
+  if (recentFail) return { bucket:'attention', tone:'err', label:'检查失败', coolLeft };
+  if (coolLeft > 0) return { bucket:'attention', tone:'warn', label:'冷却中', coolLeft };
+  if ((s.sourceDeleted || 0) > 0) return { bucket:'attention', tone:'err', label:'源头已删', coolLeft };
+  if (!s.lastCheck) return { bucket:'ok', tone:'', label:'待首检', coolLeft };
+  return { bucket:'ok', tone:'ok', label:'正常', coolLeft };
+}
 function renderSubsGallery() {
   const el = $('libList'); if (!el) return;
   const subs = (subsItems || []).slice().sort((a, b) => (b.lastCheck || 0) - (a.lastCheck || 0));
-  if (!subs.length) { el.innerHTML = SUB_SUBBOX + EMPTY_SUB_TRY; return; }   // C3：空订阅页给示例卡片一键试订
-  // UI v4 §6：KPI 一行细条（订阅 N · 已归档 N · 本周新增 N · 源头已删 N）——粘贴识别已上顶栏，页内粘贴框撤除
   const kpi = $('subKpi');
   if (kpi) {
     const totalArc = subs.reduce((a, s) => a + (s.knownCount || 0), 0);
     const totalGone = subs.reduce((a, s) => a + (s.sourceDeleted || 0), 0);
-    let week = 0;
-    try { week = (typeof items !== 'undefined' && Array.isArray(items) ? items : []).filter(t => t.status === 'done' && (t.endTs || t.ts || t.doneAt || 0) > Date.now() - 7 * 864e5).length; } catch (e) {}
+    const week = (items || []).filter(t => t.status === 'done' && (t.endTs || t.ts || t.doneAt || 0) > Date.now() - 7 * 864e5).length;
     const fmtN = n => String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ',');
-    kpi.innerHTML = '<span>订阅 <b>' + subs.length + '</b></span><i>·</i><span>已归档 <b>' + fmtN(totalArc) + '</b></span><i>·</i><span>本周新增 <b>' + week + '</b></span><i>·</i>' +
-      (totalGone ? '<span class="del">源头已删 <b>' + totalGone + '</b></span>' : '<span>源头已删 <b>0</b></span>');
+    kpi.innerHTML = '<span>订阅 <b>' + subs.length + '</b></span><i>·</i><span>已归档 <b>' + fmtN(totalArc) + '</b></span><i>·</i><span>本周新增 <b>' + week + '</b></span><i>·</i><span class="del">源头已删 <b>' + totalGone + '</b></span>';
   }
+  const counts = { all:subs.length, ok:0, attention:0, paused:0 };
+  subs.forEach(s => counts[subUiState(s).bucket]++);
+  document.querySelectorAll('#rvSubFilters [data-sub-filter]').forEach(chip => {
+    const n = counts[chip.dataset.subFilter] || 0;
+    chip.setAttribute('aria-pressed', chip.dataset.subFilter === subStatusFilter ? 'true' : 'false');
+    const num = chip.querySelector('.rv-chip__n'); if (num) num.textContent = n;
+  });
   const kw = libKw.toLowerCase();
-  const list = kw ? subs.filter(s => String(s.name).toLowerCase().includes(kw)) : subs;
-  if (!list.length) { el.innerHTML = SUB_SUBBOX + '<div class="empty">没有匹配「' + esc(libKw) + '」的订阅主页</div>'; return; }
-  const groupCard = (g, i) => {
-    const mAll = g.files.length > 0 && g.files.every(f => f.src && f.src.via && f.src.via !== 'sub');
-    return '<article class="subgcard" style="animation-delay:' + Math.min(i, 12) * 32 + 'ms" onclick="enterLibGroup(\'' + escAttr(g.key) + '\')" title="进入「' + escAttr(g.uploader) + '」的归档">' +
-      '<span class="sub-avatar" style="background:' + subColor(g.uploader) + '">' + esc(String(g.uploader).trim().slice(0, 1).toUpperCase()) + '</span>' +
-      '<div class="sg-main">' +
-        '<div class="sg-name"><span class="nm">' + esc(g.uploader) + '</span>' + (mAll ? '<span class="sg-pause">' + ico('dl',11) + ' 手动</span>' : '') + '</div>' +
-        '<div class="sg-meta"><span class="platform-dot" style="background:' + platColor(g.site) + '"></span><span>' + esc(siteLabel(g.site)) + '</span><span class="sep">·</span><span>' + g.fileCount + ' 条 · ' + esc(g.sizeText || '') + '</span></div>' +
-      '</div>' +
-      '<button type="button" class="sg-info" onclick="event.stopPropagation();openLibDrawer(\'' + escAttr(g.key) + '\')" title="档案与操作（文件列表/全组转写/专题总结/打开文件夹）" aria-label="档案与操作">' + ico('info',12) + '</button>' +
-      '<span class="sg-go">›</span>' +
-    '</article>';
-  };
-  // UI v4 订阅卡（2026-11-27 定稿 §5.1）：四态主按钮 + 恒三件（追更/查看/···）+ 条件徽章区（按优先级一行）
-  // 四态映射：回溯中=暂停回溯（复用现有 queue:cancel，不改后端）/ 正常=追更 / 冷却=禁用倒计时（防连点）/ 暂停=恢复追更
+  const list = subs.filter(s => (subStatusFilter === 'all' || subUiState(s).bucket === subStatusFilter) && (!kw || String(s.name || '').toLowerCase().includes(kw)));
+  if (!subs.length) {
+    el.innerHTML = '<div class="rv-state"><div class="rv-state__big">0</div><div class="rv-state__title">先连接一个来源</div><div class="rv-state__desc">粘贴主页或 RSS 地址，之后的新内容会自动归档到本地。也可以点下面的公开来源试订。</div><div class="rv-state__actions"><button class="rv-btn rv-btn--primary" onclick="rvSubUrl&&rvSubUrl.focus()">添加第一个订阅</button></div></div>' + EMPTY_SUB_TRY;
+    return;
+  }
+  if (!list.length) {
+    el.innerHTML = '<div class="rv-state"><div class="rv-state__title">没有匹配的订阅</div><div class="rv-state__desc">当前状态筛选或搜索条件下没有结果，换一个条件即可。</div><div class="rv-state__actions"><button class="rv-btn" onclick="rvSubFilterGo(\'all\')">查看全部订阅</button></div></div>';
+    return;
+  }
   const cards = list.map((s, i) => {
-    const bad = s.lastError && (!s.lastCheck || (s.lastFailAt || 0) > (s.lastCheck || 0)) && !(s.userPaused || s.paused);
-    const paused = !!(s.userPaused || s.paused);
-    const grp = findGroupForSub(s);
-    const coolLeft = (s._observability && s._observability.cooldownUntil > Date.now()) ? s._observability.cooldownUntil - Date.now() : 0;
-    const delN = s.sourceDeleted || 0;
-    const bf = subBackfillState(s.id);   // {pct, ids} | null——回溯本质是队列任务，进度/暂停都从队列推算（§5.1）
-    let priBtn;
-    if (bf) priBtn = '<button type="button" class="btn-28 pri" onclick="pauseBackfill(\'' + escAttr(s.id) + '\',event)" title="暂停当前回溯：取消仍在排队的回溯任务，已下载的文件保留">暂停回溯</button>';
-    else if (coolLeft > 0) priBtn = '<button type="button" class="btn-28 pri" disabled data-cool-until="' + s._observability.cooldownUntil + '" title="站点冷却中：防止连点触发「连续失败自动暂停」">冷却 ' + coolFmt(coolLeft) + '</button>';
-    else if (paused) priBtn = '<button type="button" class="btn-28 pri" onclick="subSmartAct(\'' + escAttr(s.id) + '\',event)" title="恢复自动追更，并立即检查一轮">恢复追更</button>';
-    else priBtn = '<button type="button" class="btn-28 pri" onclick="subSmartAct(\'' + escAttr(s.id) + '\',event)" title="立即检查新内容，发现即自动下载">追更</button>';
-    // 条件徽章区（优先级只显示一行）：红「源头已删」> 回溯中（真实 pct）> 排队回溯 > 橙「冷却」
-    let badges = '';
-    if (delN) badges = '<button type="button" class="badge-del" onclick="event.stopPropagation();openGoneCompare(\'' + escAttr(s.id) + '\')" title="点开看删除明细与本地留存对照">' + ico('warn',11) + ' 源头已删 ' + delN + '</button>';
-    else if (bf) badges = '<span class="badge-bf">回溯中 ' + bf.pct + '%</span>';
-    else if (s._pendingBackfill) badges = '<span class="badge-bf">回溯中</span>';
-    else if (coolLeft > 0) badges = '<span class="badge-cool" data-until="' + s._observability.cooldownUntil + '">冷却中 <b>' + coolFmt(coolLeft) + '</b></span>';
-    const bfbar = (!delN && (bf || s._pendingBackfill)) ? (bf
-      ? '<div class="sgc-bfbar real" title="回溯进度（按限流策略自动限速）"><i style="left:0;top:0;bottom:0;width:' + bf.pct + '%;background:var(--acc);border-radius:2px"></i></div>'
-      : '<div class="sgc-bfbar" title="正在回溯历史内容，按限流策略自动限速"></div>') : '';
-    const viewBtn = grp
-      ? '<button type="button" class="btn-28 sec" onclick="event.stopPropagation();openLibDrawer(\'' + escAttr(grp.key) + '\')" title="档案与操作：删帖清单/文件列表/订阅设置">查看</button>'
-      : '<button type="button" class="btn-28 sec" disabled title="还没有归档内容——追更下载后可查看">查看</button>';
-    return '<article class="subgcard sgc' + (bad ? ' err' : '') + (paused ? ' dim' : '') + '" style="animation-delay:' + Math.min(i, 12) * 32 + 'ms" onclick="enterSubGroup(\'' + escAttr(s.id) + '\')" title="进入「' + escAttr(s.name) + '」的归档">' +
-      '<div class="sgc-top">' +
-        '<span class="sub-avatar" style="background:' + subColor(s.name) + '">' + esc(String(s.name).trim().slice(0, 1).toUpperCase()) + '</span>' +
-        '<div class="sgc-head">' +
-          '<div class="sgc-name"><span class="nm">' + esc(s.name) + '</span><span class="sgc-site">' + esc(subKindLabel(s.kind)) + '</span>' + srcIc(s.url) + '</div>' +
-          '<div class="sgc-status">' + (s.lastCheck ? timeAgo(s.lastCheck) + '检查' : '未检查过') + ' · 已归档 ' + (s.knownCount || 0) + '</div>' +
-        '</div>' +
-      '</div>' +
-      (badges ? '<div class="sgc-badges">' + badges + '</div>' : '') +
-      bfbar +
-      '<div class="sgc-btns">' + priBtn + viewBtn +
-        '<span class="sgc-more-wrap"><button type="button" class="btn-28 sec sgc-more" onclick="subMoreMenu(\'' + escAttr(s.id) + '\',event)" aria-label="更多操作">···</button></span>' +
-      '</div>' +
-    '</article>';
+    const ui = subUiState(s), paused = ui.bucket === 'paused', grp = findGroupForSub(s), bf = subBackfillState(s.id), delN = s.sourceDeleted || 0;
+    let pri;
+    if (bf) pri = `<button type="button" class="rv-btn rv-btn--primary rv-btn--sm btn-28 pri" onclick="pauseBackfill('${escAttr(s.id)}',event)">暂停回溯</button>`;
+    else if (ui.coolLeft > 0) pri = `<button type="button" class="rv-btn rv-btn--sm btn-28 pri" disabled data-cool-until="${s._observability.cooldownUntil}" title="站点冷却中：防止连点触发连续失败自动暂停">冷却 <b>${coolFmt(ui.coolLeft)}</b></button>`;
+    else pri = `<button type="button" class="rv-btn rv-btn--primary rv-btn--sm btn-28 pri" onclick="subSmartAct('${escAttr(s.id)}',event)">${paused ? '恢复追更' : '立即同步'}</button>`;
+    const gone = delN ? `<button type="button" class="rv-pill rv-pill--err badge-del" onclick="event.stopPropagation();openGoneCompare('${escAttr(s.id)}')">${ico('warn',11)} 源头已删 ${delN}</button>` : '';
+    const progress = bf ? `<span class="rv-progress" title="回溯进度"><span class="rv-progress__track"><i class="rv-progress__i" style="width:${bf.pct}%"></i></span><span class="rv-num">${bf.pct}%</span></span>` : '';
+    const view = grp ? `<button type="button" class="rv-btn rv-btn--sm btn-28 sec" onclick="event.stopPropagation();openLibDrawer('${escAttr(grp.key)}')">查看</button>` : '<button type="button" class="rv-btn rv-btn--sm" disabled title="追更下载后可查看">查看</button>';
+    return `<article class="rv-src subgcard sgc" style="animation-delay:${Math.min(i,12)*32}ms" onclick="enterSubGroup('${escAttr(s.id)}')" title="进入「${escAttr(s.name)}」的归档">
+      <span class="rv-src__avatar sub-avatar">${esc(String(s.name || '—').trim().slice(0,1).toUpperCase())}</span>
+      <div class="rv-src__main sg-main"><div class="sgc-name rv-src__name"><span class="nm">${esc(s.name || '—')}</span><span class="sgc-site">${esc(subKindLabel(s.kind))}</span>${srcIc(s.url)}</div>
+      <div class="sgc-status rv-src__meta"><span>${esc(siteLabel(subKindPlat(s.kind)))}</span><span>已归档 ${s.knownCount || 0}</span><span>${s.lastCheck ? esc(timeAgo(s.lastCheck)) + '检查' : '尚未检查'}</span><span class="rv-pill rv-pill--${ui.tone}">${ui.label}</span>${gone}</div>${progress}</div>
+      <div class="rv-src__ops sgc-btns">${pri}${view}<span class="sgc-more-wrap"><button type="button" class="rv-btn rv-btn--sm btn-28 sec sgc-more" onclick="subMoreMenu('${escAttr(s.id)}',event)" aria-label="更多操作">···</button></span></div></article>`;
   }).join('');
-  // 「其他归档」：不归属任何订阅的组（老版本下载/已退订内容）——「所有归档」入口撤除后仍可达
   const claimed = new Set(list.map(s => { const g = findGroupForSub(s); return g ? g.key : null; }).filter(Boolean));
-  const others = ((typeof libData !== 'undefined' && libData && Array.isArray(libData.groups)) ? libData.groups : []).filter(g => !claimed.has(g.key));
-  const othersHtml = others.length
-    ? '<div class="lib-sec-title">' + ico('folder',13) + ' 其他归档 <span class="cnt">' + others.length + '</span></div><div class="subsgrid">' + others.map(groupCard).join('') + '</div>'
-    : '';
-  el.innerHTML = SUB_SUBBOX + '<div class="subsgrid">' + cards + '</div>' + othersHtml;
+  const others = (libData?.groups || []).filter(g => !claimed.has(g.key));
+  const othersHtml = others.length ? '<div class="rv-chiprow"><b>其他归档</b><span class="rv-meta">没有订阅归属的本地文件</span></div><div class="rv-src-list">' + others.map(g => `<article class="rv-src subgcard" onclick="enterLibGroup('${escAttr(g.key)}')"><span class="rv-src__avatar">${esc(String(g.uploader || '—').slice(0,1))}</span><div class="rv-src__main"><div class="rv-src__name">${esc(g.uploader || '—')}</div><div class="rv-src__meta"><span>${esc(siteLabel(g.site))}</span><span>${g.fileCount || 0} 个文件</span><span>${esc(g.sizeText || '—')}</span></div></div><div class="rv-src__ops"><button class="rv-btn rv-btn--sm" onclick="event.stopPropagation();openLibDrawer('${escAttr(g.key)}')">查看</button></div></article>`).join('') + '</div>' : '';
+  el.innerHTML = '<div class="rv-src-list">' + cards + '</div>' + othersHtml;
 }
+function rvSubFilterGo(v) { subStatusFilter = v; renderSubsGallery(); }
 // 订阅卡点击：原地下钻进该订阅的归档（2026-11-25 拍板：不再跳「所有归档」视图）
 function enterSubGroup(id) {
   const s = (subsItems || []).find(x => x.id === id);
@@ -4362,7 +4345,7 @@ function renderLibrary() {
   if (fm) fm.textContent = manualCnt;
   // 订阅主页视图顶层（无搜索/类型过滤/未下钻）：订阅卡 + 其他归档；搜索或类型过滤时穿透到内容卡
   const kw = libKw.toLowerCase();
-  if (libView === 'subs' && !kw && libKind === 'all' && !libGroup) { renderSubsGallery(); return; }
+  if (libView === 'subs' && !libGroup) { renderSubsGallery(); return; }
   let list = items;
   if (kw) list = list.filter(it =>
     it.f.name.toLowerCase().includes(kw) || it.g.uploader.toLowerCase().includes(kw) ||
@@ -4448,8 +4431,9 @@ function syncLibHead() {
   const t = $('libTitle'), s2 = $('libSub');
   if (!t || !s2) return;
   const seg = $('libKindSeg'); if (seg) seg.style.display = (libView === 'subs' && !libKw && !libGroup) ? 'none' : '';   // 订阅主页顶层藏类型分段；搜索/下钻穿透后恢复
-  const bk = $('libBackBtn'); if (bk) bk.style.display = (libGroup && !libKw) ? '' : 'none';   // 组内切类型后返回钮不再消失（2026-11-29 反馈）
-  if (libView === 'subs' && !libGroup) { t.textContent = '订阅'; s2.textContent = ''; const k = $('subKpi'); if (k) k.style.display = ''; return; }
+  const bk = $('libBackBtn'); if (bk) bk.style.display = (libGroup && !libKw) ? '' : 'none';
+  const subTools = $('rvSubTools'); if (subTools) subTools.style.display = (libView === 'subs' && !libGroup) ? '' : 'none';
+  if (libView === 'subs' && !libGroup) { t.textContent = '订阅源'; s2.textContent = '贴一次主页，之后的新内容自动归档到本地'; const k = $('subKpi'); if (k) k.style.display = ''; return; }
   const kOff = $('subKpi'); if (kOff) kOff.style.display = 'none';
   // 组内视图：页头切组名 + 统计副标题（订阅主页下钻与其他归档进入共用）
   if (libGroup && !libKw && libData && Array.isArray(libData.groups)) {
@@ -5010,7 +4994,7 @@ const CK_ACTIONS = [
   { ic: 'settings', label: '设置',         hint: '打开设置页',                run: () => { closeCmdk(); switchPage('settings'); } },
   { ic: 'gear',     label: '高级设置',     hint: '引擎/代理/凭据/本地 AI/维护', run: () => { closeCmdk(); switchPage('adv'); } },
   { ic: 'paste',    label: '粘贴链接下载', hint: '到任务队列页粘贴，自动识别入队', run: () => { closeCmdk(); switchPage('tasks'); setTimeout(() => { const i = document.getElementById('urls'); if (i) i.focus(); }, 150); } },
-  { ic: 'sub',      label: '添加订阅',     hint: '到顶栏粘贴主页地址',       run: () => { closeCmdk(); libViewGo('subs'); setTimeout(() => { const i = document.getElementById('tbUrl'); if (i) i.focus(); }, 200); } },
+  { ic: 'sub',      label: '添加订阅',     hint: '到订阅源页粘贴主页地址',   run: () => { closeCmdk(); libViewGo('subs'); setTimeout(() => { const i = document.getElementById('rvSubUrl'); if (i) i.focus(); }, 200); } },
   { ic: 'sun',      label: '切浅色',       hint: '外观 · 浅色主题',           run: () => { closeCmdk(); setUiTheme('light'); } },
   { ic: 'moon',     label: '切深色',       hint: '外观 · 深色主题',           run: () => { closeCmdk(); setUiTheme('dark'); } },
   { ic: 'auto',     label: '跟随系统',     hint: '外观 · 深浅跟随系统',       run: () => { closeCmdk(); setUiTheme('auto'); } },
@@ -5293,6 +5277,8 @@ function syncKindSeg() {
   document.querySelectorAll('#libKindSeg .libseg-item').forEach(x => { const on = x.dataset.kind === libKind; x.classList.toggle('active', on); x.setAttribute('aria-selected', on); });
   moveLibSegThumb();
 }
+$('rvSubFilters').addEventListener('click', e => { const chip = e.target.closest('[data-sub-filter]'); if (!chip) return; subStatusFilter = chip.dataset.subFilter; renderSubsGallery(); });
+$('rvSubFilters').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { const chip = e.target.closest('[data-sub-filter]'); if (chip) { e.preventDefault(); subStatusFilter = chip.dataset.subFilter; renderSubsGallery(); } } });
 $('libKindSeg').addEventListener('click', e => {
   const b = e.target.closest('.libseg-item');
   if (!b) return;
@@ -5314,7 +5300,8 @@ function syncLibNav() {
 }
 function libViewGo(v) {
   switchPage('lib');
-  libView = v === 'manual' ? 'manual' : v === 'only' ? 'only' : 'subs';   // 「所有归档」入口已撤（2026-11-25）
+  libView = v === 'all' ? 'manual' : v === 'manual' ? 'manual' : v === 'only' ? 'only' : 'subs';
+  if (libView === 'subs') subStatusFilter = 'all';
   // 修 bug（用户 2026-11-23 反馈）：切视图清顶栏搜索词——残留关键词会把订阅主页/手动视图过滤到只剩 1 个/0 个
   if (libKw) { libKw = ''; const kwBox = $('libKw'); if (kwBox) kwBox.value = ''; }
   libGroup = null;   // 侧栏切视图回顶层，不残留组内视图

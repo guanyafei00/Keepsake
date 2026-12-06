@@ -1,0 +1,119 @@
+// 七视图独立验收：全部数据为 mock，不读取真实 settings/凭据。
+const { chromium } = require('playwright');
+const fs = require('fs');
+const path = require('path');
+const ROOT = path.resolve(__dirname, '..');
+const URL = 'file://' + path.join(ROOT, 'app/index.html').replace(/\\/g, '/');
+const SHOTS = process.env.ARCH_SHOT_DIR || path.resolve(ROOT, '../_audit_meta/eng_shots');
+let pass = 0, fail = 0;
+function assert(v, msg) { if (!v) throw new Error(msg || 'assertion failed'); }
+async function ok(name, fn) { try { await fn(); console.log('PASS', name); pass++; } catch (e) { console.log('FAIL', name, '::', e.message); fail++; } }
+const now = Date.now();
+const SUBS = [
+  { id:'s1', name:'UP主甲', kind:'bilibili', knownCount:50, lastCheck:now-60000 },
+  { id:'s2', name:'UP主乙', kind:'youtube', knownCount:30, paused:true },
+  { id:'s3', name:'失败源', kind:'bilibili', knownCount:2, lastError:'403', lastCheck:now-120000, lastFailAt:now-1000 },
+  { id:'s4', name:'删帖源', kind:'bilibili', knownCount:8, lastCheck:now-60000, sourceDeleted:2 },
+  { id:'s5', name:'冷却源', kind:'bilibili', knownCount:1, lastCheck:now-60000, _observability:{cooldownUntil:now+120000} },
+  { id:'s6', name:'待首检', kind:'rss', knownCount:0 }
+];
+const LIB = { groups:[
+  { key:'g1', uploader:'UP主甲', site:'bilibili', fileCount:3, videoCount:2, imageCount:1, sizeText:'8.4 MB', lastMtime:now-60000, files:[
+    {name:'a.mp4',kind:'video',path:'D:\\mock\\a.mp4',sizeText:'5 MB',mtime:now-60000,src:{via:'sub',url:'https://bilibili.com/a'}},
+    {name:'b.jpg',kind:'image',path:'D:\\mock\\b.jpg',sizeText:'2 MB',mtime:now-90000,src:{via:'single',url:'https://example.com/b'},hasText:true},
+    {name:'note.md',kind:'other',path:'D:\\mock\\note.md',sizeText:'1 KB',mtime:now-95000}
+  ]},
+  { key:'g2', uploader:'UP主乙', site:'youtube', fileCount:2, videoCount:1, imageCount:0, sizeText:'4.1 MB', lastMtime:now-120000, files:[
+    {name:'c.mp4',kind:'video',path:'D:\\mock\\c.mp4',sizeText:'4.1 MB',mtime:now-120000},
+    {name:'c.srt',kind:'subtitle',path:'D:\\mock\\c.srt',sizeText:'12 KB',mtime:now-110000}
+  ]}
+], totalFiles:5, totalSize:13107200 };
+const SNAP = [
+  {id:'t1',status:'downloading',progress:45,title:'视频A',engine:'yt-dlp',url:'https://bilibili.com/video/a',retryCount:1,maxRetries:5},
+  {id:'t2',status:'queued',title:'图文B',engine:'gallery-dl',_probing:true},
+  {id:'t3',status:'held',title:'冷却C',engine:'yt-dlp',heldRemainMs:90000,retryCount:2},
+  {id:'t4',status:'error',title:'失败D',engine:'yt-dlp',error:'403 Forbidden',errCode:'DENIED'},
+  {id:'t5',status:'done',title:'完成E',engine:'yt-dlp',filePath:'D:\\mock\\e.mp4'}
+];
+function mock(seed) {
+  window.__subs = JSON.parse(JSON.stringify(seed.subs)); window.__snap = JSON.parse(JSON.stringify(seed.snap)); window.__lib = JSON.parse(JSON.stringify(seed.lib));
+  window.__calls = []; window.__addMode = 'ok'; window.__checkCalls = 0;
+  const arr = () => Promise.resolve([]), obj = () => Promise.resolve({});
+  window.keepsake = {
+    snapshot:()=>Promise.resolve(window.__snap), tasks:arr, queue:arr, done:arr,
+    subsList:()=>Promise.resolve(window.__subs), subs:arr,
+    subsCheck:id=>{window.__checkCalls++;window.__calls.push(['subsCheck',id]);return Promise.resolve([]);},
+    subsResume:id=>{const s=window.__subs.find(x=>x.id===id);if(s){s.userPaused=false;s.paused=false;}return Promise.resolve({ok:true});},
+    subsAdd:u=>{window.__calls.push(['subsAdd',u]);if(window.__addMode==='fail')return Promise.resolve({ok:false,reason:'403 Forbidden'});const s={id:'s-new',kind:'rss',name:'新订阅',knownCount:0};window.__subs.push(s);return Promise.resolve({ok:true,sub:s});},
+    subsUpdate:(id,patch)=>{const s=window.__subs.find(x=>x.id===id);if(s)Object.assign(s,patch);return Promise.resolve({ok:true});},
+    openFileLocal:p=>{window.__calls.push(['openFileLocal',p]);return Promise.resolve({ok:true});},
+    openFolder:p=>{window.__calls.push(['openFolder',p]);return Promise.resolve({ok:true});},
+    openLibSource:p=>{window.__calls.push(['openLibSource',p]);return Promise.resolve({ok:true});},
+    articleOpen:p=>{window.__calls.push(['articleOpen',p]);return Promise.resolve({ok:true});},
+    libraryScan:()=>Promise.resolve(window.__lib), libraryList:arr,
+    retry:id=>{window.__calls.push(['retry',id]);return Promise.resolve({ok:true});},
+    cancel:id=>{window.__calls.push(['cancel',id]);return Promise.resolve({ok:true});},
+    identify:u=>Promise.resolve({engine:'yt-dlp',title:'mock',mode:'meta'}),
+    confirmCard:u=>Promise.resolve({mode:'meta',title:'mock',uploader:'mock'}),
+    addTasks:(urls,opts)=>{window.__calls.push(['addTasks',urls,opts]);return Promise.resolve({added:urls,duplicates:[],invalid:[]});},
+    wereadState:obj,cookieInfo:()=>Promise.resolve({}),pixivState:obj,asr:obj,engines:arr,
+    strategySnapshot:()=>Promise.resolve({defaults:[],learned:{}}),strategyVersion:()=>Promise.resolve('test'),
+    asrModels:()=>Promise.resolve({models:[],activeModel:''}),asrDeleteModel:obj,asrSetModel:obj,asrDownload:obj,asrCancelDownload:obj,asrSetMirror:obj,
+    xhsState:()=>Promise.resolve({isOpen:false,hasCaptured:true,currentTitle:'DO-NOT-LOG'}),
+    loginState:()=>Promise.resolve({}),
+    settingsGet:()=>Promise.resolve({ui:{theme:'light',accent:'brand',layout:'grid'},autoCbz:false,autoSubtitle:false,outDir:'D:\\mock\\downloads'}),
+    settingsSetUi:p=>Promise.resolve({ui:{theme:p.theme,accent:p.accent,layout:'grid'}}),
+    settingsSetCbz:obj,settingsSetAutoSubtitle:obj,checkUpdate:obj,doUpdate:obj,refreshRules:obj,
+    on:()=>{},once:()=>{},removeListener:()=>{},openXhs:()=>{window.__calls.push(['openXhs']);return Promise.resolve({ok:true});},openLogin:()=>{},openChannelsWin:()=>{},
+    textSearch:arr,reindex:obj,summarize:obj,transcribe:obj,asrTranscribe:p=>{window.__calls.push(['asrTranscribe',p]);return Promise.resolve({ok:true});},
+    onAsrProgress:()=>{},onAsrPhase:()=>{},onAsrDone:()=>{},onAsrError:()=>{},onAsrDownloadProgress:()=>{},onEngineProgress:()=>{},onToast:()=>{},
+    onClipboardUrl:()=>{},onSubs:()=>{},onLibJob:()=>{},onLibraryRefresh:()=>{},onQueue:()=>{},onInterrupted:()=>{},onTask:()=>{},onDone:()=>{},onRule:()=>{},onLog:()=>{},onEngine:()=>{},onXhs:()=>{}
+  };
+  window.keepsake = new Proxy(window.keepsake,{get(t,k){return k in t?t[k]:()=>Promise.resolve({});}});
+  document.addEventListener('DOMContentLoaded',()=>{document.getElementById('onboardMask')?.remove();try{localStorage.setItem('keepsake-onboarded','1');}catch(e){}});
+}
+(async()=>{
+  fs.mkdirSync(SHOTS,{recursive:true});
+  const browser=await chromium.launch({headless:true,executablePath:process.env.PW_CHROME_PATH||undefined});
+  const ctx=await browser.newContext({viewport:{width:1440,height:900}}); await ctx.addInitScript(mock,{subs:SUBS,snap:SNAP,lib:LIB});
+  const page=await ctx.newPage(); const errors=[]; page.on('pageerror',e=>errors.push(e.message));
+  page.on('dialog',d=>d.dismiss());
+  await page.goto(URL,{waitUntil:'domcontentloaded'}); await page.waitForTimeout(1000);
+  await ok('启动无 JS 错误',()=>assert(errors.length===0,errors.join('; ')));
+  await ok('订阅源结构与四 chips',async()=>{
+    await page.evaluate(()=>libViewGo('subs')); await page.waitForTimeout(100);
+    const s=await page.evaluate(()=>({title:libTitle.textContent,rows:document.querySelectorAll('#libList .rv-src').length,chips:document.querySelectorAll('#rvSubFilters .rv-chip').length,tools:getComputedStyle(rvSubTools).display,p2:getComputedStyle(p2Top).display}));
+    assert(s.title==='订阅源'&&s.rows===6&&s.chips===4&&s.tools!=='none'&&s.p2==='none',JSON.stringify(s));
+  });
+  await ok('六样本状态计数与过滤正交',async()=>{
+    const r=await page.evaluate(()=>{
+      const counts=[...document.querySelectorAll('#rvSubFilters .rv-chip__n')].map(x=>+x.textContent);
+      libKw='UP';renderSubsGallery();const search=document.querySelectorAll('#libList .rv-src').length;
+      libKw='';rvSubFilterGo('attention');const attention=document.querySelectorAll('#libList .rv-src.sgc').length;
+      rvSubFilterGo('all');return {counts,search,attention};
+    });
+    assert(JSON.stringify(r.counts)==='[6,2,3,1]'&&r.search===2&&r.attention===3,JSON.stringify(r));
+  });
+  await ok('添加失败保留页内与顶栏输入并禁用三按钮复位',async()=>{
+    await page.evaluate(()=>{window.__addMode='fail';rvSubUrl.value='https://space.bilibili.com/123';tbUrl.value='https://space.bilibili.com/456';rvSubAddBtn.click();});
+    await page.waitForTimeout(250);
+    const r=await page.evaluate(()=>({page:rvSubUrl.value,top:tbUrl.value,invalid:rvSubUrl.getAttribute('aria-invalid'),err:rvSubError.textContent,disabled:[rvSubAddBtn,document.getElementById('btnTbAdd'),document.getElementById('btnAdd')].filter(x=>x&&x.disabled).length,calls:window.__calls.filter(x=>x[0]==='subsAdd').length}));
+    assert(r.page.endsWith('123')&&r.top.endsWith('456')&&r.invalid==='true'&&r.err.length>0&&r.disabled===0&&r.calls===1,JSON.stringify(r));
+    await page.evaluate(()=>window.__addMode='ok');
+  });
+  await ok('正常同步只调用一次且冷却不可点',async()=>{
+    await page.evaluate(()=>{window.__checkCalls=0;document.querySelector('#libList .rv-src .rv-btn--primary').click();});await page.waitForTimeout(200);
+    const r=await page.evaluate(()=>({calls:window.__checkCalls,cool:[...document.querySelectorAll('#libList [data-cool-until]')].every(x=>x.disabled)}));
+    assert(r.calls===1&&r.cool,JSON.stringify(r));
+  });
+  await page.evaluate(()=>libViewGo('subs')); await page.waitForTimeout(150);
+  await page.screenshot({path:path.join(SHOTS,'01-subs-1440-light.png')});
+  await ok('订阅 390px 页面无横向溢出',async()=>{
+    await page.setViewportSize({width:390,height:844});await page.waitForTimeout(150);
+    const r=await page.evaluate(()=>({scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth,off:[...document.querySelectorAll('body *')].filter(e=>{const r=e.getBoundingClientRect();return r.right>innerWidth+1&&r.width>0;}).slice(0,12).map(e=>e.tagName+'#'+e.id+'.'+e.className+'='+Math.round(e.getBoundingClientRect().right))}));
+    assert(r.scroll<=r.client+1,JSON.stringify(r));await page.screenshot({path:path.join(SHOTS,'01-subs-390-light.png')});
+  });
+  await browser.close();
+  console.log(`\n结果：${pass} PASS / ${fail} FAIL`);
+  process.exitCode=fail?1:0;
+})().catch(e=>{console.error(e);process.exitCode=1;});
