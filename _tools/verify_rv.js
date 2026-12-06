@@ -8,6 +8,16 @@ const SHOTS = process.env.ARCH_SHOT_DIR || path.resolve(ROOT, '../_audit_meta/en
 let pass = 0, fail = 0;
 function assert(v, msg) { if (!v) throw new Error(msg || 'assertion failed'); }
 async function ok(name, fn) { try { await fn(); console.log('PASS', name); pass++; } catch (e) { console.log('FAIL', name, '::', e.message); fail++; } }
+function verifyPreloadContract() {
+  const html = fs.readFileSync(path.join(ROOT, 'app/index.html'), 'utf8');
+  const preload = fs.readFileSync(path.join(ROOT, 'app/preload.js'), 'utf8');
+  const used = new Set([...html.matchAll(/window\.keepsake\.([A-Za-z_$][\w$]*)/g)].map(m => m[1]));
+  const exposedBody = preload.slice(preload.indexOf("contextBridge.exposeInMainWorld('keepsake', {"));
+  const exposed = new Set([...exposedBody.matchAll(/^  ([A-Za-z_$][\w$]*)\s*:/gm)].map(m => m[1]));
+  const missing = [...used].filter(name => !exposed.has(name));
+  assert(used.size > 0 && exposed.size > 0, 'API 契约扫描结果为空');
+  assert(missing.length === 0, `preload 缺失 ${missing.join(', ')}；扫描 ${used.size} 个调用 / ${exposed.size} 个导出`);
+}
 const now = Date.now();
 const SUBS = [
   { id:'s1', name:'UP主甲', kind:'bilibili', knownCount:50, lastCheck:now-60000 },
@@ -67,12 +77,13 @@ function mock(seed) {
     on:()=>{},once:()=>{},removeListener:()=>{},openXhs:()=>{window.__calls.push(['openXhs']);return Promise.resolve({ok:true});},openLogin:()=>{},openChannelsWin:()=>{},
     textSearch:arr,reindex:obj,summarize:obj,transcribe:obj,asrTranscribe:p=>{window.__calls.push(['asrTranscribe',p]);return Promise.resolve({ok:true});},
     onAsrProgress:fn=>window.__asrHandlers.progress=fn,onAsrPhase:fn=>window.__asrHandlers.phase=fn,onAsrDone:fn=>window.__asrHandlers.done=fn,onAsrError:fn=>window.__asrHandlers.error=fn,onAsrDownloadProgress:()=>{},onEngineProgress:()=>{},onToast:()=>{},
-    onClipboardUrl:()=>{},onSubs:()=>{},onLibJob:()=>{},onLibraryRefresh:()=>{},onQueue:()=>{},onInterrupted:()=>{},onTask:()=>{},onDone:()=>{},onRule:()=>{},onLog:()=>{},onEngine:()=>{},onXhs:()=>{}
+    onClipboardUrl:()=>{},onSubs:()=>{},onLibJob:()=>{},onLibraryRefresh:()=>{},onQueue:()=>{},onInterrupted:()=>{},onTask:()=>{},onDone:()=>{},onRule:()=>{},onLog:()=>{},onEngine:()=>{},onXhsEvent:()=>{}
   };
   window.keepsake = new Proxy(window.keepsake,{get(t,k){return k in t?t[k]:()=>Promise.resolve({});}});
   document.addEventListener('DOMContentLoaded',()=>{document.getElementById('onboardMask')?.remove();try{localStorage.setItem('keepsake-onboarded','1');}catch(e){}});
 }
 (async()=>{
+  await ok('preload API 静态契约完整',verifyPreloadContract);
   fs.mkdirSync(SHOTS,{recursive:true});
   const browser=await chromium.launch({headless:true,executablePath:process.env.PW_CHROME_PATH||undefined});
   const ctx=await browser.newContext({viewport:{width:1440,height:900}}); await ctx.addInitScript(mock,{subs:SUBS,snap:SNAP,lib:LIB});

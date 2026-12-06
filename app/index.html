@@ -2375,7 +2375,7 @@ async function loadXhsState() {
   const tone=s?(s.isOpen?'ok':''):'warn';
   card.innerHTML=`<span>小红书会话</span><span class="rv-pill rv-pill--${tone}">${s?(s.isOpen?'窗口已打开':'窗口未打开'):'状态未知'}</span><span class="rv-pill">登录状态未知</span><span class="rv-pill ${s?.hasCaptured?'rv-pill--ok':''}">${s?.hasCaptured?'已捕获内容':'未捕获内容'}</span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" onclick="loadXhsState()">刷新状态</button><button type="button" class="rv-btn rv-btn--sm rv-btn--primary" onclick="openXhsWin()">打开受控窗</button><button type="button" class="rv-btn rv-btn--sm" onclick="switchPage('tasks')">查看任务队列</button>`;
 }
-window.keepsake.onXhs(()=>loadXhsState());
+if (window.keepsake && typeof window.keepsake.onXhsEvent === 'function') window.keepsake.onXhsEvent(()=>loadXhsState());
 async function openDouyinWin() {
   try {
     const r = await window.keepsake.openDouyin();
