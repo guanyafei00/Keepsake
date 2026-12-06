@@ -756,7 +756,8 @@
   .rv-set .row { flex-wrap:wrap; }
   .rv-set .row > label { width:128px; }
   .rv-set .row input, .rv-set .row select { min-width:0; background:var(--panel); }
-  .rv-set-nav { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; }
+  /* 2026-12-06 解锁旧侧栏 setNav 的 194px 死宽+卡片壳：分区 pill 通栏排布，放不下自然换行 */
+  .rv-set-nav { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:12px; width:auto; max-width:100%; flex-shrink:1; background:transparent; border:none; padding:2px 0; }
   .rv-set-nav .setNavItem { margin:0; padding:6px 10px; border:1px solid var(--line); border-radius:14px; cursor:pointer; }
   .rv-set-nav .setNavItem .setHint { display:none; }
   .rv-set-details { margin:12px 0; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); }
