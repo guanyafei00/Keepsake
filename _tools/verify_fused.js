@@ -396,7 +396,7 @@ document.addEventListener('DOMContentLoaded', () => {
   ok('仅文件名：七列表格、无假封面、侧栏计数保留', () => assert(onlyRv.cols===7 && onlyRv.rows===1 && onlyRv.media===0 && onlyRv.title==='仅文件名', JSON.stringify(onlyRv)));
   await page.evaluate(() => [...document.querySelectorAll('#libList tbody button')].find(b=>b.textContent==='详情').click()); await page.waitForTimeout(120);
   const onlyDrawer = await page.evaluate(() => ({open:isLibDrawerOpen(),title:document.querySelector('#libDrawerBody .d-title')?.textContent,actions:document.querySelectorAll('#libList tbody button').length}));
-  ok('仅文件名复用430px抽屉且保留打开/详情动作', () => assert(onlyDrawer.open && onlyDrawer.title==='c.srt' && onlyDrawer.actions===2, JSON.stringify(onlyDrawer)));
+  ok('仅文件名复用430px抽屉且保留打开/详情动作', () => assert(onlyDrawer.open && onlyDrawer.title==='c.srt' && onlyDrawer.actions===3, JSON.stringify(onlyDrawer)));
   await page.evaluate(() => { closeLibDrawer(); libViewGo('subs'); }); await page.waitForTimeout(250);
   ok('订阅源恢复全宽列表与正确页头', () => assert(page.evaluate(() => libTitle.textContent==='订阅源' && document.querySelectorAll('#libList .rv-src.sgc').length===2)));
   await page.evaluate(() => { document.getElementById('tbUrl').value='https://space.bilibili.com/999';window.__subsAddCalls=0;const orig=window.keepsake.subsAdd;window.keepsake.subsAdd=(...a)=>{window.__subsAddCalls++;return orig(...a);};addUrls('tb'); }); await page.waitForTimeout(700);

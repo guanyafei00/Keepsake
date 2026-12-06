@@ -161,8 +161,8 @@ function mock(seed) {
     await page.screenshot({path:path.join(SHOTS,'04-only-1440-light.png')});
   });
   await ok('仅文件名打开/详情/文件夹均可达',async()=>{
-    await page.evaluate(()=>{window.__calls=[];document.querySelector('#libList tbody .rv-btn').click();document.querySelectorAll('#libList tbody .rv-btn')[1].click();});await page.waitForTimeout(100);
-    const r=await page.evaluate(()=>({open:window.__calls.some(x=>x[0]==='openFileLocal'),drawer:libDrawer.classList.contains('open')}));assert(r.open&&r.drawer,JSON.stringify(r));await page.evaluate(()=>closeLibDrawer());
+    await page.evaluate(()=>{window.__calls=[];const bs=[...document.querySelectorAll('#libList tbody .rv-btn')];bs[0].click();bs[1].click();bs[2].click();});await page.waitForTimeout(100);
+    const r=await page.evaluate(()=>({open:window.__calls.some(x=>x[0]==='openFileLocal'),folder:window.__calls.some(x=>x[0]==='openFolder'),drawer:libDrawer.classList.contains('open')}));assert(r.open&&r.folder&&r.drawer,JSON.stringify(r));await page.evaluate(()=>closeLibDrawer());
   });
   await ok('任务 390px 仅表格内部滚动',async()=>{
     await page.evaluate(()=>switchPage('tasks'));await page.setViewportSize({width:390,height:844});await page.waitForTimeout(150);
