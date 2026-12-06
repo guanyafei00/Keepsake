@@ -93,14 +93,14 @@ function mock(seed) {
   await ok('启动无 JS 错误',()=>assert(errors.length===0,errors.join('; ')));
   await ok('订阅源结构与四 chips',async()=>{
     await page.evaluate(()=>libViewGo('subs')); await page.waitForTimeout(100);
-    const s=await page.evaluate(()=>({title:libTitle.textContent,rows:document.querySelectorAll('#libList .rv-src').length,chips:document.querySelectorAll('#rvSubFilters .rv-chip').length,tools:getComputedStyle(rvSubTools).display,p2:getComputedStyle(p2Top).display}));
+    const s=await page.evaluate(()=>({title:libTitle.textContent,rows:document.querySelectorAll('#libList .rv-src:not(.rv-src--other)').length,chips:document.querySelectorAll('#rvSubFilters .rv-chip').length,tools:getComputedStyle(rvSubTools).display,p2:getComputedStyle(p2Top).display}));
     assert(s.title==='订阅源'&&s.rows===6&&s.chips===4&&s.tools!=='none'&&s.p2==='none',JSON.stringify(s));
   });
   await ok('六样本状态计数与过滤正交',async()=>{
     const r=await page.evaluate(()=>{
       const counts=[...document.querySelectorAll('#rvSubFilters .rv-chip__n')].map(x=>+x.textContent);
-      libKw='UP';renderSubsGallery();const search=document.querySelectorAll('#libList .rv-src').length;
-      libKw='';rvSubFilterGo('attention');const attention=document.querySelectorAll('#libList .rv-src.sgc').length;
+      libKw='UP';renderSubsGallery();const search=document.querySelectorAll('#libList .rv-src:not(.rv-src--other)').length;
+      libKw='';rvSubFilterGo('attention');const attention=document.querySelectorAll('#libList .rv-src.sgc:not(.rv-src--other)').length;
       rvSubFilterGo('all');return {counts,search,attention};
     });
     assert(JSON.stringify(r.counts)==='[6,2,3,1]'&&r.search===2&&r.attention===3,JSON.stringify(r));
@@ -143,8 +143,11 @@ function mock(seed) {
     await page.evaluate(()=>p2TaskView('all',document.querySelector('#p2TaskBar [data-v="all"]')));
   });
   await page.waitForTimeout(100);await page.screenshot({path:path.join(SHOTS,'02-tasks-1440-light.png')});
+  // 2026-12-06 新契约：档案库按人分组默认折叠——量卡片前先展开全部分组
+  const unfoldLib=()=>page.evaluate(()=>[...document.querySelectorAll('#libList .rv-lib-sec__head b')].forEach(b=>{if(!libUnfold.has(b.textContent))toggleLibFold(b.textContent);}));
   await ok('档案库默认全量+分面+手动chip',async()=>{
     await page.evaluate(()=>libViewGo('manual'));await page.waitForTimeout(150);
+    await unfoldLib();await page.waitForTimeout(100);
     const all=await page.evaluate(()=>({title:libTitle.textContent,cards:document.querySelectorAll('#libList .rv-media').length,facets:document.querySelectorAll('#libList .rv-facet').length,result:rvLibResult.textContent,seg:getComputedStyle(libKindSeg).display}));
     await page.evaluate(()=>toggleManualOnly());
     const manual=await page.evaluate(()=>({cards:document.querySelectorAll('#libList .rv-media').length,pressed:rvManualChip.getAttribute('aria-pressed')}));

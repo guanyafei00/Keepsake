@@ -307,6 +307,8 @@
   .topbar .tb-act svg { width:16px; height:16px; flex:none; }
   #kpiHost { padding:14px 26px 0; flex:0 0 auto; }
   #kpiHost:empty { display:none; }
+  #optsHost { flex:0 0 auto; display:none; padding:8px 26px 10px; }
+  #optsHost .opts { margin:0; }
   /* 任务页粘贴投递台：收在 4 个状态卡下方（2026-11-23 拍板） */
   .kpi-paste { display:flex; align-items:center; gap:10px; padding:16px 18px; margin-top:18px; background:var(--panel); border:1px solid var(--line); border-radius:var(--r); transition:border-color .18s ease; }   /* 2026-11-26 二轮：padding/margin 与 .paste-box 完全一致（16/18·间距18），框高 75px 像素级对齐 */
   .kpi-paste:focus-within { border-color:var(--acc); box-shadow:0 0 0 3px var(--accbg); }
@@ -700,7 +702,10 @@
   .rv-lib-layout > .rv-facet { position:sticky; top:0; max-height:100%; overflow-y:auto; }
   .rv-lib-sec { margin:0 0 18px; }
   .rv-lib-sec:last-child { margin-bottom:0; }
-  .rv-lib-sec__head { display:flex; align-items:center; gap:8px; padding:7px 10px; margin:0 0 8px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel2); }
+  .rv-lib-sec__head { display:flex; align-items:center; gap:8px; padding:7px 10px; margin:0 0 8px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel2); cursor:pointer; user-select:none; transition:border-color .15s ease; }
+  .rv-lib-sec__head:hover { border-color:var(--acc-border); }
+  .rv-lib-sec__head:focus-visible { outline:2px solid var(--acc); outline-offset:1px; }
+  .rv-lib-sec__tw { font-size:11px; color:var(--txt2); width:12px; flex:none; text-align:center; }
   .rv-lib-sec__head b { color:var(--txt); font-size:12.5px; font-weight:650; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .rv-lib-sec__head .rv-meta { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .rv-lib-sec__head .rv-spacer { flex:1; }
@@ -967,7 +972,9 @@
   .sgc-bfbar::after { content:""; position:absolute; top:0; bottom:0; width:40%; background:var(--acc); border-radius:2px; animation:bfSlide 1.4s var(--ease-out) infinite; }
   .sgc-bfbar.real::after { display:none; }   /* v4 §5.1：真实进度模式（i 元素宽度=pct），关掉动画假条 */
   @keyframes bfSlide { from { left:-40%; } to { left:100%; } }
-  .sgc-btns { display:flex; align-items:center; gap:8px; margin-top:11px; }
+  .sgc-btns { display:flex; align-items:center; gap:8px; }
+  /* 2026-12-06 主人反馈按钮行不齐：主按钮（恢复追更/立即同步/暂停回溯/冷却）统一宽度，三列恒对齐 */
+  .sgc-btns > .btn-28.pri { min-width:86px; justify-content:center; }
   .btn-28 { height:var(--btn-h,28px); padding:0 14px; border-radius:999px; font:inherit; font-size:13px; display:inline-flex; align-items:center; gap:5px; cursor:pointer; border:1px solid transparent; transition:filter 150ms,background 150ms,color 150ms,border-color 150ms,transform 140ms var(--ease-out); }
   .btn-28:active { transform:scale(.97); }
   .btn-28.pri { background:#171717; color:#fff; }   /* C1 拍板 */
@@ -2827,6 +2834,11 @@ function mountP2Layer() {
     const k = document.createElement('div'); k.id = 'kpiHost';
     main.insertBefore(k, $('p2Top').nextSibling);
   }
+  // 2026-12-06 主人拍板：任务选项（带字幕/仅音频/转写）放粘贴框正下方——静态容器，kpiHost 15s 重建不销毁节点
+  if (!$('optsHost')) {
+    const o = document.createElement('div'); o.id = 'optsHost';
+    main.insertBefore(o, $('kpiHost').nextSibling);
+  }
   renderP2();
 }
 function p2Kpi(icon, label, val, unit, foot, cls) {
@@ -2852,6 +2864,16 @@ function renderP2() {
     top.innerHTML = topHTML; top.dataset.p2html = topHTML;
   }
   if (page === 'tasks') bindUrlsProbe();
+  // 选项卡迁入粘贴框正下方（tasks 页）：节点从页面搬进 optsHost，togglePick 状态随节点保留
+  const optsHost = $('optsHost');
+  if (optsHost) {
+    if (page === 'tasks') {
+      let op = document.querySelector('#page-tasks .opts');
+      if (!op) op = optsHost.querySelector('.opts');   // 已迁入过（15s 定时器重跑 renderP2）：不能因页面里找不到而隐藏
+      if (op && op.parentElement !== optsHost) optsHost.appendChild(op);
+      optsHost.style.display = op ? 'flex' : 'none';   // CSS 默认 none，inline 置空会回落回 none，须显式 flex
+    } else optsHost.style.display = 'none';
+  }
   const host = $('kpiHost'); if (!host) return;
   const num = id => { const n = $(id); return n ? parseInt((n.textContent||'0').replace(/[^\d-]/g,''),10) || 0 : 0; };
   let html = '';
@@ -4294,7 +4316,7 @@ function renderSubsGallery() {
     const ui = subUiState(s), paused = ui.bucket === 'paused', grp = findGroupForSub(s), bf = subBackfillState(s.id), delN = s.sourceDeleted || 0;
     let pri;
     if (bf) pri = `<button type="button" class="rv-btn rv-btn--primary rv-btn--sm btn-28 pri" onclick="pauseBackfill('${escAttr(s.id)}',event)">暂停回溯</button>`;
-    else if (ui.coolLeft > 0) pri = `<button type="button" class="rv-btn rv-btn--sm btn-28 pri" disabled data-cool-until="${s._observability.cooldownUntil}" title="站点冷却中：防止连点触发连续失败自动暂停">冷却 <b>${coolFmt(ui.coolLeft)}</b></button>`;
+    else if (ui.coolLeft > 0) pri = `<button type="button" class="rv-btn rv-btn--sm btn-28 pri" disabled data-cool-until="${s._observability.cooldownUntil}" title="站点冷却中：防止连点触发连续失败自动暂停，${coolFmt(ui.coolLeft)}后自动恢复"><b>${coolFmt(ui.coolLeft)}</b></button>`;
     else pri = `<button type="button" class="rv-btn rv-btn--primary rv-btn--sm btn-28 pri" onclick="subSmartAct('${escAttr(s.id)}',event)">${paused ? '恢复追更' : '立即同步'}</button>`;
     const gone = delN ? `<button type="button" class="rv-pill rv-pill--err badge-del" onclick="event.stopPropagation();openGoneCompare('${escAttr(s.id)}')">${ico('warn',11)} 源头已删 ${delN}</button>` : '';
     const progress = bf ? `<span class="rv-progress" title="回溯进度"><span class="rv-progress__track"><i class="rv-progress__i" style="width:${bf.pct}%"></i></span><span class="rv-num">${bf.pct}%</span></span>` : '';
@@ -4307,7 +4329,7 @@ function renderSubsGallery() {
   }).join('');
   const claimed = new Set(list.map(s => { const g = findGroupForSub(s); return g ? g.key : null; }).filter(Boolean));
   const others = (libData?.groups || []).filter(g => !claimed.has(g.key));
-  const othersHtml = others.length ? '<div class="rv-chiprow"><b>其他归档</b><span class="rv-meta">没有订阅归属的本地文件</span></div><div class="rv-src-list">' + others.map(g => `<article class="rv-src subgcard" onclick="enterLibGroup('${escAttr(g.key)}')"><span class="rv-src__avatar">${esc(String(g.uploader || '—').slice(0,1))}</span><div class="rv-src__main"><div class="rv-src__name">${esc(g.uploader || '—')}</div><div class="rv-src__meta"><span>${esc(siteLabel(g.site))}</span><span>${g.fileCount || 0} 个文件</span><span>${esc(g.sizeText || '—')}</span></div></div><div class="rv-src__ops"><button class="rv-btn rv-btn--sm" onclick="event.stopPropagation();openLibDrawer('${escAttr(g.key)}')">查看</button></div></article>`).join('') + '</div>' : '';
+  const othersHtml = others.length ? '<div class="rv-chiprow"><b>其他归档</b><span class="rv-meta">没有订阅归属的本地文件</span></div><div class="rv-src-list">' + others.map(g => `<article class="rv-src subgcard sgc rv-src--other" onclick="enterLibGroup('${escAttr(g.key)}')" title="进入「${escAttr(g.uploader || '—')}」的归档"><span class="rv-src__avatar sub-avatar">${esc(String(g.uploader || '—').slice(0,1).toUpperCase())}</span><div class="rv-src__main"><div class="rv-src__name">${esc(g.uploader || '—')}</div><div class="rv-src__meta"><span>${esc(siteLabel(g.site))}</span><span>已归档 ${g.fileCount || 0}</span><span>${g.lastMtime ? esc(timeAgo(g.lastMtime)) + '归档' : ''}</span></div></div><div class="rv-src__ops"><button type="button" class="rv-btn rv-btn--sm btn-28 sec" onclick="event.stopPropagation();openLibDrawer('${escAttr(g.key)}')">查看</button></div></article>`).join('') + '</div>' : '';
   el.innerHTML = '<div class="rv-src-list">' + cards + '</div>' + othersHtml;
 }
 function rvSubFilterGo(v) { subStatusFilter = v; renderSubsGallery(); }
@@ -4368,6 +4390,8 @@ async function subSmartAct(id, ev) {
   }
 }
 let libManualOnly = false, libSortAsc = false;
+let libUnfold = new Set();     // 档案库按人分组：展开中的人名集合（默认全折叠，点组头展开——2026-12-06 主人拍板）
+function toggleLibFold(up) { if (libUnfold.has(up)) libUnfold.delete(up); else libUnfold.add(up); renderLibrary(); }
 let libFacets = { site:'', kind:'', tag:'', author:'', time:'all' };
 function libraryItems() {
   const out = [];
@@ -4432,7 +4456,14 @@ function renderLibrary() {
     el.innerHTML=`<div class="rv-tbl-wrap"><table class="rv-tbl rv-tbl--files" aria-label="仅文件名列表"><thead><tr><th>文件名</th><th>类型</th><th>站点</th><th>作者</th><th class="rv-r">大小</th><th class="rv-r">归档时间</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>`+(list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'');return;
   }
   const facet=libGroup?'':libFacetHTML(items);
+  // 组内下钻（libGroup）：已在「文件夹内」，直接平铺全部内容，不折叠
+  if (libGroup) {
+    const moreIn=list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'';
+    el.innerHTML=`<div class="rv-cards">${shown.map(it=>card(it)).join('')}</div>${moreIn}`;
+    return;
+  }
   // 2026-12-06 主人拍板：按人名分文件夹——同人（uploader）聚合为通栏文件夹组头 + 组内卡片
+  // 二轮修正（主人反馈）：默认折叠——一人一行文件夹行，点组头展开/收起；否则 320 条铺开永远滑不到第二个人
   const byUp=new Map();
   shown.forEach(it=>{const k=it.g.uploader||'—';if(!byUp.has(k))byUp.set(k,[]);byUp.get(k).push(it);});
   const sections=[...byUp].map(([up,its])=>{
@@ -4441,7 +4472,8 @@ function renderLibrary() {
     const kinds={};its.forEach(x=>{const k=kindZh(x.f.kind);kinds[k]=(kinds[k]||0)+1;});
     const kindStr=Object.entries(kinds).map(([k,n])=>k+' '+n).join(' · ');
     const dstr=mt=>{if(!mt)return '';const d=new Date(mt);return isNaN(d)?'':d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');};
-    return `<section class="rv-lib-sec"><div class="rv-lib-sec__head"><span aria-hidden="true">📁</span><b title="${escAttr(up)}">${esc(up)}</b><span class="rv-meta">${esc(sites)} · ${its.length} 条 · ${esc(kindStr)}${newest?' · 最近 '+esc(dstr(newest)):''}</span><span class="rv-spacer"></span></div><div class="rv-cards">${its.map(it=>card(it)).join('')}</div></section>`;
+    const open=libUnfold.has(up);
+    return `<section class="rv-lib-sec${open?' rv-lib-sec--open':''}"><div class="rv-lib-sec__head" role="button" tabindex="0" aria-expanded="${open}" title="${open?'点击收起':'点击展开'}「${escAttr(up)}」的归档" onclick="toggleLibFold('${escAttr(up)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}"><span class="rv-lib-sec__tw" aria-hidden="true">${open?'▾':'▸'}</span><span aria-hidden="true">📁</span><b title="${escAttr(up)}">${esc(up)}</b><span class="rv-meta">${esc(sites)} · ${its.length} 条 · ${esc(kindStr)}${newest?' · 最近 '+esc(dstr(newest)):''}</span><span class="rv-spacer"></span></div>${open?`<div class="rv-cards">${its.map(it=>card(it)).join('')}</div>`:''}</section>`;
   }).join('');
   const more=list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'';
   el.innerHTML=`<div class="rv-lib-layout">${facet}<div style="min-width:0">${sections}${more}</div></div>`;

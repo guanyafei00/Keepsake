@@ -360,7 +360,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const taskEntry = await page.evaluate(() => ({join:[...document.querySelectorAll('#page-tasks button, #kpiHost button')].filter(b=>b.textContent.includes('加入队列')).length,topPaste:!!document.querySelector('#p2Top .tb-paste'),segments:document.querySelectorAll('#kpiHost .rv-qbar > span').length}));
   ok('任务页仅一个加入队列入口+粘贴台收在qbar下+真实状态分段', () => assert(taskEntry.join===1 && !taskEntry.topPaste && taskEntry.segments>=4, JSON.stringify(taskEntry)));
   await page.evaluate(() => libViewGo('subs')); await page.waitForTimeout(250);
-  const subRv = await page.evaluate(() => ({title:libTitle.textContent, rows:document.querySelectorAll('#libList .rv-src.sgc').length, chips:document.querySelectorAll('#rvSubFilters .rv-chip').length, add:!!document.getElementById('rvSubUrl'), names:[...document.querySelectorAll('#libList .sgc-name .nm')].map(x=>x.textContent)}));
+  const subRv = await page.evaluate(() => ({title:libTitle.textContent, rows:document.querySelectorAll('#libList .rv-src.sgc:not(.rv-src--other)').length, chips:document.querySelectorAll('#rvSubFilters .rv-chip').length, add:!!document.getElementById('rvSubUrl'), names:[...document.querySelectorAll('#libList .sgc-name .nm')].map(x=>x.textContent)}));
   ok('订阅源：19px页头+页内添加栏+四状态chips+全宽列表', () => assert(subRv.title==='订阅源' && subRv.rows===2 && subRv.chips===4 && subRv.add && subRv.names.join(',')==='UP主甲,UP主乙', JSON.stringify(subRv)));
   const subOps = await page.evaluate(() => ({labels:[...document.querySelectorAll('#libList .sgc-btns .pri')].map(b=>b.textContent.trim()),views:[...document.querySelectorAll('#libList .sgc-btns .sec')].filter(b=>b.textContent.trim()==='查看').map(b=>!b.disabled)}));
   ok('订阅智能按钮：正常态立即同步/暂停态恢复追更+有归档查看可用', () => assert(subOps.labels.join(',')==='立即同步,恢复追更' && subOps.views.every(Boolean), JSON.stringify(subOps)));
@@ -386,6 +386,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const drawerOpenFile = await page.evaluate(() => ({calls:window.__openFileCalls,drawer:isLibDrawerOpen()}));
   ok('抽屉主操作才调用openFileLocal且抽屉保持', () => assert(drawerOpenFile.calls.length===1 && drawerOpenFile.calls[0].includes('a.mp4') && drawerOpenFile.drawer, JSON.stringify(drawerOpenFile)));
   await page.evaluate(() => { closeLibDrawer(); libViewGo('manual'); }); await page.waitForTimeout(250);
+  await page.evaluate(() => [...document.querySelectorAll('#libList .rv-lib-sec__head b')].forEach(b => { if (!libUnfold.has(b.textContent)) toggleLibFold(b.textContent); })); await page.waitForTimeout(150);   // 2026-12-06 新契约：按人分组默认折叠
   const manualRv = await page.evaluate(() => ({title:libTitle.textContent,cards:document.querySelectorAll('#libList .rv-media').length,facet:!!document.querySelector('#libList .rv-facet'),manualChip:!!document.getElementById('rvManualChip'),nav:(document.querySelector('.sidebar .nav.on')||{}).dataset.nav}));
   ok('档案库侧栏默认全量，分面与仅看手动chip在位', () => assert(manualRv.title==='档案库' && manualRv.cards===4 && manualRv.facet && manualRv.manualChip && manualRv.nav==='manual', JSON.stringify(manualRv)));
   await page.evaluate(() => toggleManualOnly()); await page.waitForTimeout(150);
@@ -398,7 +399,7 @@ document.addEventListener('DOMContentLoaded', () => {
   const onlyDrawer = await page.evaluate(() => ({open:isLibDrawerOpen(),title:document.querySelector('#libDrawerBody .d-title')?.textContent,actions:document.querySelectorAll('#libList tbody button').length}));
   ok('仅文件名复用430px抽屉且保留打开/详情动作', () => assert(onlyDrawer.open && onlyDrawer.title==='c.srt' && onlyDrawer.actions===3, JSON.stringify(onlyDrawer)));
   await page.evaluate(() => { closeLibDrawer(); libViewGo('subs'); }); await page.waitForTimeout(250);
-  ok('订阅源恢复全宽列表与正确页头', () => assert(page.evaluate(() => libTitle.textContent==='订阅源' && document.querySelectorAll('#libList .rv-src.sgc').length===2)));
+  ok('订阅源恢复全宽列表与正确页头', () => assert(page.evaluate(() => libTitle.textContent==='订阅源' && document.querySelectorAll('#libList .rv-src.sgc:not(.rv-src--other)').length===2)));
   await page.evaluate(() => { document.getElementById('tbUrl').value='https://space.bilibili.com/999';window.__subsAddCalls=0;const orig=window.keepsake.subsAdd;window.keepsake.subsAdd=(...a)=>{window.__subsAddCalls++;return orig(...a);};addUrls('tb'); }); await page.waitForTimeout(700);
   const topAdd = await page.evaluate(() => ({calls:window.__subsAddCalls,cleared:document.getElementById('tbUrl').value==='',count:document.getElementById('sideSubCnt').textContent}));
   ok('顶栏主页地址仍走subsAdd一次并清空输入+计数更新', () => assert(topAdd.calls===1 && topAdd.cleared && topAdd.count==='3', JSON.stringify(topAdd)));
