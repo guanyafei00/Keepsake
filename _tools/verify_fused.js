@@ -553,7 +553,7 @@ document.addEventListener('DOMContentLoaded', () => {
       ext:document.querySelectorAll('#rvSetExtGrid > .rv-set').length,
       cols:getComputedStyle(document.getElementById('rvSetGrid')).gridTemplateColumns.split(' ').length };
   });
-  ok('设置=2×2四主卡+扩展卡；无折叠导航，17条目默认全开，pill 分组定位可达（2026-12-06 新契约）', () => assert(setTab.grpHeads === 0 && setTab.pills.length === 9 && setTab.detailsN === 17 && setTab.opened.every(Boolean) && setTab.allOpen && setTab.primary === 4 && setTab.ext === 4 && setTab.cols === 2, JSON.stringify(setTab)));
+  ok('设置=2×3六主卡排满无空洞+扩展卡；无折叠导航，17条目默认全开，pill 分组定位可达（2026-12-06 终态）', () => assert(setTab.grpHeads === 0 && setTab.pills.length === 11 && setTab.detailsN === 17 && setTab.opened.every(Boolean) && setTab.allOpen && setTab.primary === 6 && setTab.ext === 4 && setTab.cols === 2, JSON.stringify(setTab)));
   const setAll = await page.evaluate(() => {
     const ids=['set-strategy','set-engines','set-proxy','set-cookies','set-asr','set-ai','set-data','set-native','set-weread','set-bridge'];
     return { found:ids.filter(id=>{const c=document.getElementById(id);return c&&c.closest('#page-settings');}).length,

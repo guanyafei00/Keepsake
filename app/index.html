@@ -678,17 +678,17 @@
   .lib-head.rv-vhead { padding:0 0 16px; align-items:flex-end; }
   .lib-head.rv-vhead .lib-title { font-size:19px; font-weight:650; letter-spacing:-.01em; }
   .lib-head.rv-vhead .lib-sub { font-size:12px; margin-top:3px; }
-  .rv-addbar { display:flex; gap:8px; padding:12px; margin-bottom:13px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); }
-  .rv-addbar input { flex:1; min-width:0; height:34px; padding:0 11px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel2); color:var(--txt); font-size:12px; }
+  .rv-addbar { display:flex; gap:10px; padding:16px 18px; margin-bottom:13px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); }   /* 2026-12-06 与任务队列 kpi-paste 同规格：padding 16/18·gap 10·field 40 → 两框 74px 等高 */
+  .rv-addbar input { flex:1; min-width:0; height:40px; padding:0 11px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel2); color:var(--txt); font-size:14px; }
   .rv-addbar input:focus { background:var(--panel); border-color:var(--acc); outline:none; }
   .rv-addbar input[aria-invalid="true"] { border-color:var(--red); background:var(--redbg); }
   .rv-src-list { display:flex; flex-direction:column; gap:8px; }
-  .rv-src { display:grid; grid-template-columns:30px minmax(0,1fr) auto; gap:10px; align-items:center; padding:8px 13px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); }
+  .rv-src { display:grid; grid-template-columns:30px minmax(0,1fr) auto; gap:10px; align-items:center; height:58px; padding:8px 13px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); }   /* 2026-12-06 行高锁死 58：全部行等高，按钮列横向竖向都对齐 */
   .rv-src:hover { border-color:var(--acc-border); }
   .rv-src__avatar { width:36px; height:36px; display:grid; place-items:center; border-radius:5px; background:var(--accbg); color:var(--acc); font:600 13px ui-monospace,Consolas,monospace; }
   .rv-src__main { min-width:0; }
   .rv-src__name { margin:0; font-size:13px; font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-  .rv-src__meta { display:flex; flex-wrap:wrap; gap:4px 12px; margin-top:5px; color:var(--txt2); font-size:11px; }
+  .rv-src__meta { display:flex; flex-wrap:nowrap; gap:4px 12px; margin-top:5px; color:var(--txt2); font-size:11px; overflow:hidden; }   /* 2026-12-06 不再折行——折行是行高不一/按钮不对齐的根因 */
   .rv-src__ops { display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:6px; }
   .rv-qbar { display:flex; align-items:center; flex-wrap:wrap; gap:8px 16px; padding:10px 12px; margin-bottom:12px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); color:var(--txt2); font-size:11px; }
   .rv-qbar b { color:var(--txt); font:600 13px ui-monospace,Consolas,monospace; }
@@ -773,6 +773,8 @@
   /* 2026-12-06 Cookie 卡拆双列：底部通用开关提到右列上层，消灭长下拉 */
   .ck-cols { display:grid; grid-template-columns:1fr 1fr; gap:2px 22px; align-items:start; }
   .ck-cols .ck-col { min-width:0; }
+  .ck-cols .row { display:block; }
+  .ck-cols .row > label { width:auto; display:block; margin:0 0 5px; }
   .rv-login-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; align-items:start; }
   .rv-span-all { grid-column:1/-1; }
   @media (max-width:900px){ .ck-cols, .rv-login-grid { grid-template-columns:1fr; } }
@@ -823,7 +825,7 @@
   }
   @media (max-width:600px) { .tb-paste { min-width:0; } .tb-status { min-width:0; overflow:hidden; } .tb-status .tb-cool { display:none; } }
   @media (max-width:414px) {
-    .rv-src { grid-template-columns:32px minmax(0,1fr); }
+    .rv-src { grid-template-columns:32px minmax(0,1fr); height:auto; }
     .rv-src__avatar { width:32px; height:32px; }
     .rv-src__ops { grid-column:1/-1; justify-content:flex-end; }
     .rv-cards { grid-template-columns:repeat(2,minmax(0,1fr)); }
@@ -4358,7 +4360,7 @@ function renderSubsGallery() {
     return `<article class="rv-src subgcard sgc" style="animation-delay:${Math.min(i,12)*32}ms" onclick="enterSubGroup('${escAttr(s.id)}')" title="进入「${escAttr(s.name)}」的归档">
       <span class="rv-src__avatar sub-avatar">${esc(String(s.name || '—').trim().slice(0,1).toUpperCase())}</span>
       <div class="rv-src__main sg-main"><div class="sgc-name rv-src__name"><span class="nm">${esc(s.name || '—')}</span><span class="sgc-site">${esc(subKindLabel(s.kind))}</span>${srcIc(s.url)}</div>
-      <div class="sgc-status rv-src__meta"><span>${esc(siteLabel(subKindPlat(s.kind)))}</span><span>已归档 ${s.knownCount || 0}</span><span>${s.lastCheck ? esc(timeAgo(s.lastCheck)) + '检查' : '尚未检查'}</span><span class="rv-pill rv-pill--${ui.tone}">${ui.label}</span>${gone}</div>${progress}</div>
+      <div class="sgc-status rv-src__meta"><span>${esc(siteLabel(subKindPlat(s.kind)))}</span><span>已归档 ${s.knownCount || 0}</span>${bf ? progress : `<span>${s.lastCheck ? esc(timeAgo(s.lastCheck)) + '检查' : '尚未检查'}</span>`}<span class="rv-pill rv-pill--${ui.tone}">${ui.label}</span>${gone}</div></div>
       <div class="rv-src__ops sgc-btns">${pri}${view}<span class="sgc-more-wrap"><button type="button" class="rv-btn rv-btn--sm btn-28 sec sgc-more" onclick="subMoreMenu('${escAttr(s.id)}',event)" aria-label="更多操作">···</button></span></div></article>`;
   }).join('');
   const claimed = new Set(list.map(s => { const g = findGroupForSub(s); return g ? g.key : null; }).filter(Boolean));
@@ -4992,8 +4994,10 @@ function filterSetNav(q,pageId){
 }
 const RV_SET_GROUPS = [
   {name:'运行引擎',hint:'下载与转写引擎',items:['set-engines']},
-  {name:'站点登录',hint:'受控窗口、Cookie 与公众号',items:['set-native','set-cookies','set-weread']},
-  {name:'存储与转写',hint:'目录、模型与字幕',items:['set-downloads','set-asr']},
+  {name:'站点登录',hint:'受控窗口与公众号',items:['set-native','set-weread']},
+  {name:'Cookie 管理',hint:'登录态与归档增强',items:['set-cookies']},
+  {name:'下载与目录',hint:'保存位置与命名',items:['set-downloads']},
+  {name:'本地转写',hint:'Whisper 字幕与文稿',items:['set-asr']},
   {name:'同步策略',hint:'并发、追更与删帖感知',items:['set-conc','set-subs','set-strategy']},
   {name:'通知与更新',hint:'通知、推送与版本',items:['set-notify','set-update'],ext:true},
   {name:'外观与网络',hint:'主题与代理',items:['set-appearance','set-proxy'],ext:true},
@@ -5039,14 +5043,8 @@ function initSettingsPages() {
     }
     (primary?grid:extGrid).appendChild(panel);
   }
-  // 2026-12-06 主人反馈「cookie 部分太大要下拉很久」：站点登录卡通栏，内部两列排布
-  // （受控浏览 | 微信读书 一行，Cookie 管理独占一行再拆双列——通用开关/Pixiv 从底部提到右列上层）
-  const loginPanel=grid.querySelector('[data-set-panel="站点登录"]');
-  if(loginPanel){grid.appendChild(loginPanel);loginPanel.style.gridColumn='1/-1';
-    const lc=loginPanel.querySelector(':scope > div');
-    if(lc){lc.classList.add('rv-login-grid');
-      const st=$('xhsStateCard');if(st){st.classList.add('rv-span-all');const nx=st.nextElementSibling;if(nx&&nx.classList.contains('rv-meta'))nx.classList.add('rv-span-all');}
-      const ck=$('set-cookies');if(ck)ck.classList.add('rv-span-all');}}
+  // 2026-12-06 20:28 的「站点登录通栏」方案被主人否决（3 张半宽卡+1 张通栏卡必留一个空格）——
+  // 撤通栏，改为六组等大卡 2×3 排满：站点登录(受控浏览+微信读书)、Cookie 管理、下载与目录、本地转写各自成卡
   page.appendChild(grid);page.appendChild(extTitle);page.appendChild(extGrid);
   // 2026-12-06 主人拍板：页头+搜索固定，卡区独立上下滚动（#rvSetScroll）
   const setScroll=document.createElement('div');setScroll.id='rvSetScroll';
