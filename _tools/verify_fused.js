@@ -91,7 +91,7 @@ document.addEventListener('DOMContentLoaded', () => {
     tbUrl: !!document.getElementById('tbUrl'),
     tbBtn: (document.getElementById('btnTbAdd') || {}).textContent,
     tbStatus: !!document.getElementById('tbStatus'),
-    sidebar: !!document.querySelector('.workspace > aside.sidebar'),
+    sidebar: !!document.querySelector('.app > aside.sidebar'),
     navs: [...document.querySelectorAll('.sidebar .nav')].map(n => n.dataset.page).filter(Boolean),
     grp: document.querySelectorAll('.sidebar .nav-grp').length,
     foot: !!document.querySelector('.side-foot #loginBadge'),
@@ -125,8 +125,8 @@ document.addEventListener('DOMContentLoaded', () => {
     }
     return faces;
   });
-  ok('毛玻璃面 = 工具栏/侧栏/⌘K面板/抽屉（+卡角标，无意外面）', () => {
-    const ALLOWED = ['toolbar', 'topbar', 'sidebar', 'cmdk', 'drawer', 'lpill'];
+  ok('毛玻璃 = 仅缩略图角标/图片浮层（原型契约：面板零毛玻璃，toolbar/sidebar/cmdk/drawer 全实底）', () => {
+    const ALLOWED = ['lpill'];   // 2026-12-06 原型对齐：白面板全部实底，仅媒体卡图上角标保留 blur 保证可读性
     const norm = faces => faces.map(f => {
       const s = f.replace(/^#/, '');
       if (s === 'libDrawer') return 'drawer';
@@ -134,7 +134,6 @@ document.addEventListener('DOMContentLoaded', () => {
     });
     const got = [...new Set(norm(bf))];
     assert(got.every(c => ALLOWED.includes(c)), 'unexpected=' + JSON.stringify(bf));
-    ['topbar', 'sidebar', 'cmdk', 'drawer'].forEach(c => assert(got.includes(c), 'missing ' + c));
   });
 
   console.log('\n=== C. 六页切换 + 渲染 ===');
@@ -583,7 +582,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const kpis = document.querySelectorAll('.kpi2 .kc').length;
     return { pasteBtn: h('#kpiHost .kpi-paste .btn-dl'), kpi: h('#kpiHost .kc'), kpis };
   });
-  ok('主操作按钮 ≥40px；KPI 一行细条 4 段且高 36~60px（v4 §2.2：压成细条，不做大卡）', () => assert(touch.pasteBtn >= 40 && touch.kpi > 0 && touch.kpi >= 36 && touch.kpi <= 64 && touch.kpis === 4, JSON.stringify(touch)));
+  ok('主操作按钮 28~40px（原型 .btn 紧凑口径）；KPI 一行细条 4 段且高 36~64px', () => assert(touch.pasteBtn >= 28 && touch.pasteBtn <= 40 && touch.kpi > 0 && touch.kpi >= 36 && touch.kpi <= 64 && touch.kpis === 4, JSON.stringify(touch)));
 
   console.log('\n=== H. 响应式无横向溢出（1440/1024/390）===');
   for (const w of [1440, 1024, 390]) {
