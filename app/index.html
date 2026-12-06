@@ -722,6 +722,15 @@
   .rv-path { padding:2px 6px; border:1px solid var(--line); border-radius:4px; background:var(--panel2); color:var(--txt2); font:11px ui-monospace,Consolas,monospace; overflow-wrap:anywhere; }
   .rv-set .setCard { margin:10px 0 0; padding:10px 12px; background:var(--panel2); }
   .rv-set .setCard > h3 { margin-bottom:8px; }
+  .rv-set details.setCard { padding:0; overflow:hidden; }
+  .rv-set details.setCard > summary { padding:9px 11px; cursor:pointer; color:var(--txt); font-size:12px; font-weight:550; list-style:none; }
+  .rv-set details.setCard > summary::before { content:'▸'; display:inline-block; margin-right:7px; color:var(--txt3); }
+  .rv-set details.setCard[open] > summary::before { content:'▾'; }
+  .rv-set details.setCard[open] > summary { border-bottom:1px solid var(--line); }
+  .rv-set details.setCard > .setCardInner { padding:10px 11px; }
+  .rv-set__state { display:flex; flex-wrap:wrap; gap:6px; margin:0 0 10px; padding:8px 10px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel2); font-size:11px; color:var(--txt2); }
+  .rv-set__state .rv-spacer { min-width:10px; }
+  .rv-set [hidden] { display:none !important; }
   .rv-set .row { flex-wrap:wrap; }
   .rv-set .row > label { width:128px; }
   .rv-set .row input, .rv-set .row select { min-width:0; background:var(--panel); }
@@ -1388,6 +1397,9 @@
 
   <!-- 设置页 -->
   <div class="page" id="page-settings">
+    <div class="rv-vhead"><div class="rv-vhead__main"><h1 class="rv-vhead__title">设置</h1><p class="rv-vhead__sub">引擎、登录凭据与本地策略。凭据仅保存在本机，状态未知时不作推断。</p></div></div>
+    <div class="rv-chiprow"><input class="setSearch" id="rvSetSearch" type="search" placeholder="搜索设置项，如「代理」「转写」「通知」" aria-label="搜索设置项" style="flex:1;min-width:220px;height:32px;padding:0 11px;border:1px solid var(--line);border-radius:var(--r);background:var(--panel);color:var(--txt)"><span class="rv-meta" id="rvSetSearchCount">17 项设置</span></div>
+    <div id="rvSetNavHost"></div><div class="rv-state" id="rvSetEmpty" hidden><div class="rv-state__title">没有匹配的设置项</div><div class="rv-state__desc">换个关键词，或清空搜索查看全部设置。</div></div>
     <div class="card">
       <h3>🎨 外观 <span class="rec">主题 · 强调色</span></h3>
       <div class="row">
@@ -2470,10 +2482,17 @@ async function openChannelsWin(url) {
 async function openXhsWin() {
   try {
     const r = await window.keepsake.openXhs();
-    if (r && r.ok) toast(r.reused ? '小红书受控浏览器已唤起（登录态已保留）' : '小红书受控浏览器已打开：打开笔记页后点【📥 归档】即可保存');
+    if (r && r.ok) { toast(r.reused ? '小红书受控浏览器已唤起（登录态已保留）' : '小红书受控浏览器已打开：打开笔记页后点【📥 归档】即可保存'); loadXhsState(); }
     else toast((r && r.reason) || '打开失败');
-  } catch (e) { toast('打开失败：' + (e && e.message || '未知错误')); }
+  } catch (e) { toast('打开失败：' + translateError(e && e.message || '未知错误')); }
 }
+async function loadXhsState() {
+  const card=$('xhsStateCard');if(!card)return;
+  let s=null;try{s=await window.keepsake.xhsState();}catch(e){}
+  const tone=s?(s.isOpen?'ok':''):'warn';
+  card.innerHTML=`<span>小红书会话</span><span class="rv-pill rv-pill--${tone}">${s?(s.isOpen?'窗口已打开':'窗口未打开'):'状态未知'}</span><span class="rv-pill">登录状态未知</span><span class="rv-pill ${s?.hasCaptured?'rv-pill--ok':''}">${s?.hasCaptured?'已捕获内容':'未捕获内容'}</span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" onclick="loadXhsState()">刷新状态</button><button type="button" class="rv-btn rv-btn--sm rv-btn--primary" onclick="openXhsWin()">打开受控窗</button><button type="button" class="rv-btn rv-btn--sm" onclick="switchPage('tasks')">查看任务队列</button>`;
+}
+window.keepsake.onXhs(()=>loadXhsState());
 async function openDouyinWin() {
   try {
     const r = await window.keepsake.openDouyin();
@@ -2501,6 +2520,7 @@ async function clearNativeSession(site) {
   try {
     const r = await window.keepsake.clearNativeSession(site);
     toast(r && r.ok ? name + ' 登录会话已清理' : (r && r.reason) || '清理失败');
+    if(site==='xhs')loadXhsState();
   } catch (e) { toast('清理失败：' + (e && e.message || '未知错误')); }
 }
 
@@ -2630,7 +2650,7 @@ function switchPage(p) {
   // 订阅管理页已撤：rss 页面不存在，进订阅主页走 switchPage('lib') + libView='subs'
   // 每次进媒体库都强制重扫磁盘：文件夹里手动删/加了文件也要如实反映（本地扫描快，分片异步不卡 UI）
   if (p === 'lib') { libDirty = false; loadLibrary(true); syncLibNav(); }   // 高亮按当前视图归位（cmdk/顶栏直达媒体库时侧栏不挂空）
-  if (p === 'settings') { loadSettings(); loadCookieInfo(); loadPixivState(); loadAsr().then(initMirrorSelect).catch(() => {}); loadEngines(); }
+  if (p === 'settings') { loadSettings(); loadCookieInfo(); loadPixivState(); loadAsr().then(initMirrorSelect).catch(() => {}); loadEngines(); loadXhsState(); }
   if (p === 'dash') { try { renderDash(); } catch (e) {} }
   if (p === 'trans') { try { renderTrans(); loadAsr().then(()=>renderTrans()).catch(()=>{}); } catch (e) {} }
 }
@@ -3541,15 +3561,9 @@ async function renderOnboard() {
       if (stEngine) { try { localStorage.setItem(OBC_ENGINE_KEY, '1'); } catch (e) {} }
     } catch (e) {}
   }
-  // ② 登录：B 站 cookie（loginState）或任一受控窗归档过（hasCaptured 隐含登录过）
+  // ② 登录只认明确登录 API；hasCaptured 仅代表归档过内容，不冒充登录成功
   let stLogin = false;
   try { const ls = await window.keepsake.loginState(); stLogin = !!(ls && ls.loggedIn); } catch (e) {}
-  if (!stLogin) {
-    try {
-      const r = await Promise.allSettled([window.keepsake.douyinState(), window.keepsake.xhsState(), window.keepsake.channelsState()]);
-      stLogin = r.some(x => x.status === 'fulfilled' && x.value && x.value.hasCaptured);
-    } catch (e) {}
-  }
   // ③ 订阅 / ④ 回溯：subsList 现有数据（lastCheck 只在成功检查后写入）
   let subs = [], stBack = false;
   try {
@@ -4951,65 +4965,88 @@ const SET_PAGES = [
 const SET_ALL = SET_PAGES.flatMap(p => p.groups.flatMap(g => g.items));
 const SET_IDS = new Set(SET_ALL.map(x => x[0]));
 const _setGroupIds = {};   // pageId → 组名 → 卡 id 集合（组标题点击=整组显示）
-function switchSet(id, pageId) {
-  // 页面归属：显式 pageId 优先；否则按卡 id / 组名反查；__all__ 归设置页
-  if (!pageId) {
-    if (id === '__all__') pageId = 'page-settings';
-    else if (/^group:/.test(id)) {
-      const nm = id.slice(6);
-      const p = SET_PAGES.find(p => p.groups.some(g => g.name === nm));
-      pageId = p ? p.page : 'page-settings';
-    } else {
-      const p = SET_PAGES.find(p => p.groups.some(g => g.items.some(m => m[0] === id)));
-      pageId = p ? p.page : 'page-settings';
-    }
-  }
-  const page = document.getElementById(pageId);
-  const cfg = SET_PAGES.find(p => p.page === pageId);
-  if (!page || !cfg) return;
-  const grpM = /^group:(.+)$/.exec(id);
-  const grpName = grpM ? grpM[1] : null;
-  const pageGrpIds = _setGroupIds[pageId] || {};
-  const grpIds = grpName ? (pageGrpIds[grpName] || new Set()) : null;
-  const showAll = id === '__all__';
-  page.querySelectorAll('.setNavItem').forEach(d => d.classList.toggle('on', showAll ? d.dataset.set === '__all__' : false));
-  page.querySelectorAll('.setNavGroup').forEach(d => d.classList.toggle('on', !!grpName && d.textContent === grpName));
-  page.querySelectorAll('.setCard').forEach(c => c.style.display = (showAll || c.id === id || (grpIds && grpIds.has(c.id))) ? '' : 'none');
-  const head = page.querySelector('.setHead');
-  if (head) {
-    if (grpName) {
-      const g = cfg.groups.find(x => x.name === grpName);
-      head.innerHTML = '<b>' + esc(grpName) + '</b><span>整组设置 · ' + esc(g ? g.hint : '') + '</span>';
-    } else {
-      const g = cfg.groups.find(x => x.items.some(m => m[0] === id));
-      head.innerHTML = showAll
-        ? '<b>全部设置</b><span>共 ' + page.querySelectorAll('.setCard').length + ' 张卡片，按页面顺序排列；按组看可点左列组标题</span>'
-        : '<b>' + esc(((SET_ALL.find(x => x[0] === id) || [])[2]) || '设置') + '</b><span>' + esc(g ? g.name + ' · ' + g.hint : '设置项') + '</span>';
-    }
-  }
-  try { localStorage.setItem(cfg.key, id); } catch (e) {}
+function switchSet(id, pageId, scroll=true) {
+  pageId=pageId||'page-settings';const page=document.getElementById(pageId);if(!page)return;
+  const rvName=id.startsWith('rvgroup:')?id.slice(8):null;
+  const group=rvName?RV_SET_GROUPS.find(g=>g.name===rvName):null;
+  const targets=[];
+  if(group)group.items.forEach(x=>{const c=page.querySelector('#'+x);if(c)targets.push(c);});
+  else if(id!=='__all__'){const c=page.querySelector('#'+id);if(c)targets.push(c);}
+  page.querySelectorAll('.rv-search-hit').forEach(c=>c.classList.remove('rv-search-hit'));
+  if(id==='__all__')page.querySelectorAll('details').forEach(d=>d.open=false);
+  targets.forEach(c=>{if(c.tagName==='DETAILS')c.open=true;let p=c.parentElement;while(p&&p!==page){if(p.tagName==='DETAILS')p.open=true;p=p.parentElement;}c.classList.add('rv-search-hit');});
+  page.querySelectorAll('.setNavItem').forEach(d=>d.classList.toggle('on',d.dataset.set===id||(id==='__all__'&&d.dataset.set==='__all__')));
+  try{localStorage.setItem('keepsake.setSection',id);}catch(e){}
+  if(scroll&&targets.length)setTimeout(()=>targets[0].scrollIntoView({block:'center',behavior:'smooth'}),50);
 }
 // 搜索：只过滤本页左列导航项，不改动卡片内容；回车直达第一个匹配
-function filterSetNav(q, pageId) {
-  pageId = pageId || 'page-settings';
-  const page = document.getElementById(pageId);
-  if (!page) return null;
-  const s = String(q || '').trim().toLowerCase();
-  let hit = 0, first = null;
-  page.querySelectorAll('.setNavSec').forEach(sec => {
-    let vis = 0;
-    sec.querySelectorAll('.setNavItem').forEach(d => {
-      if (d.dataset.set === '__all__') { d.style.display = ''; return; }
-      const ok = !s || (d.dataset.kw || '').toLowerCase().includes(s);
-      d.style.display = ok ? '' : 'none';
-      if (ok) { vis++; hit++; if (!first) first = d.dataset.set; }
-    });
-    sec.style.display = vis ? '' : 'none';
-  });
-  const empty = page.querySelector('.setNavEmpty'); if (empty) empty.style.display = hit ? 'none' : '';
+function filterSetNav(q,pageId){
+  pageId=pageId||'page-settings';const page=document.getElementById(pageId);if(!page)return null;
+  const s=String(q||'').trim().toLowerCase();let hit=0,first=null;
+  page.querySelectorAll('.setCard[data-set-id]').forEach(c=>{const ok=!s||(c.dataset.kw||c.textContent||'').toLowerCase().includes(s);c.hidden=!ok;if(ok){hit++;if(!first)first=c.id;if(c.tagName==='DETAILS')c.open=true;let p=c.parentElement;while(p&&p!==page){if(p.tagName==='DETAILS')p.open=true;p=p.parentElement;}}});
+  page.querySelectorAll('[data-set-panel]').forEach(p=>{p.hidden=!!s&&!p.querySelector('.setCard[data-set-id]:not([hidden])');});
+  page.querySelectorAll('.setNavSec').forEach(sec=>{let vis=0;sec.querySelectorAll('.setNavItem').forEach(d=>{if(d.dataset.set==='__all__')return;const ok=!s||(d.dataset.kw||d.textContent||'').toLowerCase().includes(s);d.style.display=ok?'':'none';if(ok){vis++;if(!first)first=d.dataset.set;}});sec.style.display=vis?'':'none';});
+  const empty=page.querySelector('.setNavEmpty');if(empty)empty.style.display=hit?'none':'';
+  const searchEmpty=$('rvSetEmpty');if(searchEmpty)searchEmpty.hidden=hit>0;
+  const count=$('rvSetSearchCount');if(count)count.textContent=s?`匹配 ${hit} 项`:`${page.querySelectorAll('.setCard[data-set-id]').length} 项设置`;
   return first;
 }
+const RV_SET_GROUPS = [
+  {name:'运行引擎',hint:'下载与转写引擎',items:['set-engines']},
+  {name:'站点登录',hint:'受控窗口、Cookie 与公众号',items:['set-native','set-cookies','set-weread']},
+  {name:'存储与转写',hint:'目录、模型与字幕',items:['set-downloads','set-asr']},
+  {name:'同步策略',hint:'并发、追更与删帖感知',items:['set-conc','set-subs','set-strategy']},
+  {name:'通知与更新',hint:'通知、推送与版本',items:['set-notify','set-update'],ext:true},
+  {name:'外观与网络',hint:'主题与代理',items:['set-appearance','set-proxy'],ext:true},
+  {name:'高级能力',hint:'AI、MCP 与浏览器插件',items:['set-ai','set-mcp','set-bridge'],ext:true},
+  {name:'数据与备份',hint:'磁盘保护与迁移',items:['set-data'],ext:true},
+];
+function _setPanel(group, primary) {
+  const panel=document.createElement(primary?'section':'details');panel.className='rv-set';panel.dataset.setPanel=group.name;
+  if(primary){const h=document.createElement('h2');h.textContent=group.name;panel.appendChild(h);const p=document.createElement('div');p.className='rv-meta';p.textContent=group.hint;p.style.marginBottom='8px';panel.appendChild(p);}
+  else{const sum=document.createElement('summary');sum.textContent=group.name+' · '+group.hint;panel.appendChild(sum);}
+  const content=document.createElement('div');panel.appendChild(content);return{panel,content};
+}
 function initSettingsPages() {
+  const page=$('page-settings'),pool=[...page.querySelectorAll(':scope > .card')],consumed=new Set(),byId=new Map();
+  for(const c of pool){const h3=(c.querySelector('h3')||{}).textContent||'';const meta=SET_ALL.find(x=>h3.includes(x[2]));if(meta&&!byId.has(meta[0]))byId.set(meta[0],c);}
+  const grid=document.createElement('div');grid.className='rv-set-grid';grid.id='rvSetGrid';
+  const extGrid=document.createElement('div');extGrid.className='rv-set-grid';extGrid.id='rvSetExtGrid';extGrid.style.marginTop='12px';
+  const extTitle=document.createElement('h2');extTitle.className='rv-vhead__title';extTitle.style.margin='18px 0 0';extTitle.textContent='扩展设置';
+  const navHost=$('rvSetNavHost'),nav=document.createElement('div');nav.className='setNav rv-set-nav';nav.id='rvSetNav';navHost.appendChild(nav);
+  const all=document.createElement('button');all.className='setNavItem';all.dataset.set='__all__';all.textContent='全部设置';all.onclick=()=>switchSet('__all__','page-settings',false);nav.appendChild(all);
+  for(const group of RV_SET_GROUPS){const chip=document.createElement('button');chip.className='setNavItem';chip.dataset.set='rvgroup:'+group.name;chip.textContent=group.name;chip.onclick=()=>switchSet('rvgroup:'+group.name,'page-settings');nav.appendChild(chip);}
+  const legacy=document.createElement('details');legacy.className='rv-set-details';const legacySum=document.createElement('summary');legacySum.textContent='按旧分组浏览全部设置';legacy.appendChild(legacySum);const legacyInner=document.createElement('div');legacyInner.className='setNavInner';legacy.appendChild(legacyInner);navHost.appendChild(legacy);
+  const legacyAll=document.createElement('div');legacyAll.className='setNavItem';legacyAll.dataset.set='__all__';legacyAll.textContent='全部设置';legacyAll.onclick=()=>switchSet('__all__','page-settings',false);legacyInner.appendChild(legacyAll);
+  _setGroupIds['page-settings']={};
+  for(const g of SET_GROUPS){const sec=document.createElement('div');sec.className='setNavSec';const head=document.createElement('div');head.className='setNavGroup grp-click';head.textContent=g.name;head.onclick=()=>switchSet('group:'+g.name,'page-settings');sec.appendChild(head);_setGroupIds['page-settings'][g.name]=new Set(g.items.map(x=>x[0]));for(const [id,icon,name,key]of g.items){const item=document.createElement('div');item.className='setNavItem';item.dataset.set=id;item.dataset.kw=name+' '+key+' '+g.name+' '+(byId.get(id)?.textContent||'').slice(0,240);item.innerHTML='<span class="setIco">'+icon+'</span>'+esc(name)+'<span class="setHint">'+esc(key)+'</span>';item.onclick=()=>switchSet(id,'page-settings');sec.appendChild(item);}legacyInner.appendChild(sec);}
+  const emptyNav=document.createElement('div');emptyNav.className='setNavEmpty';emptyNav.style.display='none';emptyNav.textContent='没有匹配的设置项';legacyInner.appendChild(emptyNav);
+  for(const group of RV_SET_GROUPS){
+    const primary=!group.ext,{panel,content}=_setPanel(group,primary);
+    if(group.name==='站点登录'){
+      const state=document.createElement('div');state.id='xhsStateCard';state.className='rv-set__state';state.innerHTML='<span>小红书会话</span><span class="rv-pill rv-pill--warn">状态未知</span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" onclick="loadXhsState()">刷新状态</button><button type="button" class="rv-btn rv-btn--sm rv-btn--primary" onclick="openXhsWin()">打开受控窗</button><button type="button" class="rv-btn rv-btn--sm" onclick="switchPage(\'tasks\')">查看任务队列</button>';content.appendChild(state);
+      const steps=document.createElement('div');steps.className='rv-meta';steps.style.margin='0 0 8px';steps.textContent='浏览笔记 → 点窗口内「📥 归档」→ 在任务队列查看。登录态仅存本机。';content.appendChild(steps);
+    }
+    for(const id of group.items){
+      const c=byId.get(id);if(!c)continue;c.id=id;c.classList.add('setCard');c.dataset.setId=id;
+      const title=(c.querySelector('h3')||{}).textContent||id;
+      const details=document.createElement('details');details.className='setCard';details.id=id;details.dataset.setId=id;
+      const summary=document.createElement('summary');summary.textContent=title;details.appendChild(summary);
+      const inner=document.createElement('div');inner.className='setCardInner';
+      for(const node of [...c.childNodes])if(node.tagName!=='H3')inner.appendChild(node);
+      details.appendChild(inner);content.appendChild(details);consumed.add(c);c.remove();
+    }
+    (primary?grid:extGrid).appendChild(panel);
+  }
+  page.appendChild(grid);page.appendChild(extTitle);page.appendChild(extGrid);
+  const orphans=pool.filter(c=>!consumed.has(c));orphans.forEach(c=>c.remove());
+  const search=$('rvSetSearch');search.oninput=()=>filterSetNav(search.value,'page-settings');search.onkeydown=e=>{if(e.key==='Enter'){const f=filterSetNav(search.value,'page-settings');if(f)switchSet(f,'page-settings');}};
+  const count=$('rvSetSearchCount');if(count)count.textContent=byId.size+' 项设置';
+  let last=null;try{last=localStorage.getItem('keepsake.setSection');}catch(e){}
+  if(last&&[...RV_SET_GROUPS.flatMap(g=>g.items),'__all__',...RV_SET_GROUPS.map(g=>'rvgroup:'+g.name)].includes(last))switchSet(last,'page-settings',false);
+  loadWereadSetState();loadXhsState();
+}
+function initSettingsPagesLegacy() {
   const pool = [...document.querySelectorAll('#page-settings > .card')];   // 卡片作者区（DOM 迁移源头）
   const consumed = new Set();
   for (const cfg of SET_PAGES) {

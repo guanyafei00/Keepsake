@@ -194,6 +194,28 @@ function mock(seed) {
     const model=await page.evaluate(()=>({page:document.querySelector('.page.on').id,visible:getComputedStyle(document.getElementById('set-asr')).display,loaded:!!window._asrData}));
     assert(model.page==='page-settings'&&model.visible!=='none'&&model.loaded,JSON.stringify(model));
   });
+  await ok('设置2×2四主卡+17旧id唯一保留',async()=>{
+    await page.evaluate(()=>{switchPage('settings');switchSet('__all__','page-settings',false);});await page.waitForTimeout(300);
+    const r=await page.evaluate(()=>{const ids=[...document.querySelectorAll('#page-settings .setCard[id]')].map(x=>x.id);return{panels:[...document.querySelectorAll('#rvSetGrid > .rv-set > h2')].map(x=>x.textContent),cols:getComputedStyle(rvSetGrid).gridTemplateColumns.split(' ').length,ids,unique:new Set(ids).size,ext:document.querySelectorAll('#rvSetExtGrid > .rv-set').length};});
+    const expected=['set-appearance','set-downloads','set-subs','set-conc','set-notify','set-update','set-strategy','set-engines','set-proxy','set-cookies','set-native','set-weread','set-asr','set-ai','set-mcp','set-bridge','set-data'];
+    assert(r.panels.join(',')==='运行引擎,站点登录,存储与转写,同步策略'&&r.cols===2&&r.unique===17&&expected.every(id=>r.ids.includes(id))&&r.ext===4,JSON.stringify(r));
+  });
+  await ok('小红书状态只显示API真值不冒充登录',async()=>{
+    await page.waitForTimeout(100);const r=await page.evaluate(()=>({text:xhsStateCard.textContent,hasLogin:/已登录/.test(xhsStateCard.textContent),captured:xhsStateCard.textContent.includes('已捕获内容')}));assert(r.text.includes('登录状态未知')&&r.text.includes('窗口未打开')&&!r.hasLogin&&r.captured,JSON.stringify(r));
+  });
+  await ok('设置搜索定位代理且空结果诚实',async()=>{
+    await page.evaluate(()=>{rvSetSearch.value='代理';filterSetNav('代理');});const hit=await page.evaluate(()=>({count:rvSetSearchCount.textContent,open:document.getElementById('set-proxy').open,visible:!document.getElementById('set-proxy').hidden,first:filterSetNav('代理')}));assert(hit.open&&hit.visible&&hit.first==='set-proxy'&&/匹配 [1-9]/.test(hit.count),JSON.stringify(hit));
+    await page.evaluate(()=>{rvSetSearch.value='绝对不存在的设置xyz';filterSetNav('绝对不存在的设置xyz');});const miss=await page.evaluate(()=>({empty:!rvSetEmpty.hidden,count:rvSetSearchCount.textContent}));assert(miss.empty&&miss.count.includes('0'),JSON.stringify(miss));
+    await page.evaluate(()=>{rvSetSearch.value='';filterSetNav('');switchSet('__all__','page-settings',false);});
+  });
+  await ok('旧set-id直达仍展开对应卡且侧栏小红书只开窗',async()=>{
+    await page.evaluate(()=>obGo('set-cookies'));await page.waitForTimeout(100);const r=await page.evaluate(()=>({page:document.querySelector('.page.on').id,open:document.getElementById('set-cookies').open}));assert(r.page==='page-settings'&&r.open,JSON.stringify(r));
+    await page.evaluate(()=>{window.__calls=[];document.getElementById('xhsWinBtn').click();});await page.waitForTimeout(100);const x=await page.evaluate(()=>({calls:window.__calls.filter(x=>x[0]==='openXhs').length,page:document.querySelector('.page.on').id}));assert(x.calls===1&&x.page==='page-settings',JSON.stringify(x));
+  });
+  await page.evaluate(()=>switchSet('__all__','page-settings',false));await page.waitForTimeout(150);await page.screenshot({path:path.join(SHOTS,'06-settings-1440-light.png')});
+  await ok('设置390px单列且页面无横向溢出',async()=>{
+    await page.setViewportSize({width:390,height:844});await page.waitForTimeout(150);const r=await page.evaluate(()=>({cols:getComputedStyle(rvSetGrid).gridTemplateColumns.split(' ').length,scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth}));assert(r.cols===1&&r.scroll<=r.client+1,JSON.stringify(r));await page.screenshot({path:path.join(SHOTS,'06-settings-390-light.png')});
+  });
   await browser.close();
   console.log(`\n结果：${pass} PASS / ${fail} FAIL`);
   process.exitCode=fail?1:0;
