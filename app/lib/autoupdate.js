@@ -45,11 +45,28 @@ function getJson(url) {
     res.on('end', () => { try { resolve(JSON.parse(d)); } catch (e) { reject(e); } });
   });
 }
-function getText(url) {
-  return getWithTimeout(url, { 'User-Agent': 'Mozilla/5.0' }, (res, resolve, reject) => {
-    let d = '';
-    res.on('data', c => d += c);
-    res.on('end', () => resolve(d));
+function getText(url, redirects = 0) {
+  // 2026-12-06 修复：GitHub release 资产链接（含 SHA2-256SUMS）一律 302 到 objects.githubusercontent.com——
+  // 旧版不跟重定向、不拒非 200，302 空文本被当「成功」resolve → expect=null → fail-closed 必炸；
+  // 且镜像回退只在抛异常时触发，空文本不算异常 → gh-proxy 镜像从未被用上。改为：跟重定向 + 非 200 拒绝。
+  if (redirects > 5) return Promise.reject(new Error('too many redirects'));
+  return new Promise((resolve, reject) => {
+    const req = https.get(url, { headers: { 'User-Agent': 'Mozilla/5.0' } }, res => {
+      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+        res.resume();
+        let next = null;
+        try { next = new URL(res.headers.location, url).toString(); } catch (e) {}
+        if (!next) return reject(new Error('bad redirect: ' + res.headers.location));
+        return resolve(getText(next, redirects + 1));
+      }
+      if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
+      let d = '';
+      res.on('data', c => d += c);
+      res.on('error', e => reject(e));
+      res.on('end', () => resolve(d));
+    });
+    req.on('error', reject);
+    req.setTimeout(15000, () => req.destroy(new Error('timeout')));
   });
 }
 // 带镜像重试的文本拉取（yt-dlp SHA2-256SUMS 在 github.com，直连不通时走镜像）
@@ -231,6 +248,15 @@ async function checkAll() {
   ]);
   const yUse = yRemote || (stableMeta['yt-dlp.exe'] ? stableMeta['yt-dlp.exe'] : null);
   const gUse = gRemote || (stableMeta['gallery-dl.exe'] ? stableMeta['gallery-dl.exe'] : null);
+  // 2026-12-06 供应链补链：上游实时版本与固化清单版本一致时继承清单 sha256——
+  // 否则实时条目无哈希 → updateEngine fail-closed 拒装（v1.32.20 实锤：清单还 pin 在 1.32.17 期间，
+  // codeberg 实时 API 返回 1.32.20 优先于清单，手动更新全部被「清单缺 sha256」拒绝）
+  if (gRemote && gUse === gRemote && stableMeta['gallery-dl.exe'] && stableMeta['gallery-dl.exe'].sha256
+      && String(gRemote.version).replace(/^v/, '') === String(stableMeta['gallery-dl.exe'].version).replace(/^v/, '')) {
+    gUse.sha256 = stableMeta['gallery-dl.exe'].sha256;
+    if (!gUse.notes) gUse.notes = stableMeta['gallery-dl.exe'].notes || '';
+    if (!gUse.page) gUse.page = stableMeta['gallery-dl.exe'].page || '';
+  }
   const out = [];
   if (yUse) out.push({
     engine: 'yt-dlp.exe', local: yLocal,
