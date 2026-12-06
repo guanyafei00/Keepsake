@@ -130,7 +130,8 @@ const ENGINE_ALLOW = {
   ],
   'gallery-dl.exe': [
     /^https:\/\/codeberg\.org\/mikf\/gallery-dl\/releases\/download\//,             // 稳定版
-    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/(download|latest\/download)\/gallery-dl-dev\.exe$/  // 自建开发版（上游 master 构建）
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/gallery-dl-dev\.exe$/,  // 自建开发版（2026-11-19 起改为固定 tag 直链，正则必须带 tag 段——11-19 后 dev 通道一直被误拒）
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/gallery-dl-dev\.exe$/   // latest 跳转
   ]
 };
 
@@ -247,7 +248,7 @@ async function checkAll() {
     latestYtDlpNightly().catch(() => null), getDevMeta(), getStableMeta()
   ]);
   const yUse = yRemote || (stableMeta['yt-dlp.exe'] ? stableMeta['yt-dlp.exe'] : null);
-  const gUse = gRemote || (stableMeta['gallery-dl.exe'] ? stableMeta['gallery-dl.exe'] : null);
+  let gUse = gRemote || (stableMeta['gallery-dl.exe'] ? stableMeta['gallery-dl.exe'] : null);
   // 2026-12-06 供应链补链：上游实时版本与固化清单版本一致时继承清单 sha256——
   // 否则实时条目无哈希 → updateEngine fail-closed 拒装（v1.32.20 实锤：清单还 pin 在 1.32.17 期间，
   // codeberg 实时 API 返回 1.32.20 优先于清单，手动更新全部被「清单缺 sha256」拒绝）
@@ -256,6 +257,12 @@ async function checkAll() {
     gUse.sha256 = stableMeta['gallery-dl.exe'].sha256;
     if (!gUse.notes) gUse.notes = stableMeta['gallery-dl.exe'].notes || '';
     if (!gUse.page) gUse.page = stableMeta['gallery-dl.exe'].page || '';
+  }
+  // 2026-12-06 主人反馈「依旧不能更新」：稳定清单滞后且实时条目仍无可信哈希时，
+  // 回落到我们自发布的开发清单条目（engine-dev.json，带实测 sha256 的 Codeberg master 构建）——
+  // 宁可更新到验证过的 dev 构建，也不让稳定通道自动更新永远失败；注意 gUse 重指向后 needUpdate 按新版本算
+  if (gUse && gUse === gRemote && !gUse.sha256 && devMeta && devMeta['gallery-dl.exe'] && devMeta['gallery-dl.exe'].sha256) {
+    gUse = { ...devMeta['gallery-dl.exe'], page: gUse.page || 'https://codeberg.org/mikf/gallery-dl/commits/branch/master' };
   }
   const out = [];
   if (yUse) out.push({

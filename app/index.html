@@ -678,10 +678,11 @@
   .lib-head.rv-vhead { padding:0 0 16px; align-items:flex-end; }
   .lib-head.rv-vhead .lib-title { font-size:19px; font-weight:650; letter-spacing:-.01em; }
   .lib-head.rv-vhead .lib-sub { font-size:12px; margin-top:3px; }
-  .rv-addbar { display:flex; gap:10px; padding:16px 18px; margin-bottom:13px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); }   /* 2026-12-06 与任务队列 kpi-paste 同规格：padding 16/18·gap 10·field 40 → 两框 74px 等高 */
-  .rv-addbar input { flex:1; min-width:0; height:40px; padding:0 11px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel2); color:var(--txt); font-size:14px; }
-  .rv-addbar input:focus { background:var(--panel); border-color:var(--acc); outline:none; }
-  .rv-addbar input[aria-invalid="true"] { border-color:var(--red); background:var(--redbg); }
+  .rv-addbar { display:flex; align-items:center; gap:10px; padding:16px 18px; margin-bottom:13px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); transition:border-color .18s ease; }   /* 2026-12-06 与 kpi-paste 全同构：通透输入+🔗图标+focus 光环，74px 等高 */
+  .rv-addbar:focus-within { border-color:var(--acc); box-shadow:0 0 0 3px var(--accbg); }
+  .rv-addbar > span { font-size:18px; flex:none; }
+  .rv-addbar input { flex:1; min-width:0; padding:9px 0; border:none; outline:none; background:transparent; color:var(--txt); font:inherit; font-size:14px; line-height:22px; }
+  .rv-addbar:has(input[aria-invalid="true"]) { border-color:var(--red); background:var(--redbg); }
   .rv-src-list { display:flex; flex-direction:column; gap:8px; }
   .rv-src { display:grid; grid-template-columns:30px minmax(0,1fr) auto; gap:10px; align-items:center; height:58px; padding:8px 13px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); }   /* 2026-12-06 行高锁死 58：全部行等高，按钮列横向竖向都对齐 */
   .rv-src:hover { border-color:var(--acc-border); }
@@ -1378,7 +1379,7 @@
     </div>
     <div id="rvSubTools">
       <div class="rv-addbar">
-        <input id="rvSubUrl" aria-label="订阅或内容链接" aria-describedby="rvSubError" autocomplete="off" spellcheck="false" onkeydown="if(event.key==='Enter')addUrls('subPage')">
+        <span>🔗</span><input id="rvSubUrl" aria-label="订阅或内容链接" aria-describedby="rvSubError" autocomplete="off" spellcheck="false" onkeydown="if(event.key==='Enter')addUrls('subPage')">
         <button class="rv-btn rv-btn--primary" id="rvSubAddBtn" type="button" onclick="addUrls('subPage')">识别并添加</button>
       </div>
       <div id="rvSubError" class="rv-inline-error" role="alert" hidden></div>
@@ -1589,18 +1590,14 @@
 
     <div class="card">
       <h3>🔑 Cookie 管理 <span class="rec">多站点通用</span></h3>
-      <div class="ck-cols"><div class="ck-col">
       <div class="desc">B 站登录后自动写入。其他站点（YouTube / Pixiv / X / Instagram…）可用浏览器扩展 <b>Get cookies.txt LOCALLY</b> 登录后导出 Netscape 格式 cookies.txt，在此导入——下载时会自动带上对应站点的登录态（更高清晰度、更稳定）。Cookie 只存本机。</div>
       <div class="row">
         <label>已保存站点</label>
         <div id="cookieDomains" style="flex:1"><span class="chip2">（暂无，B 站登录后自动出现 bilibili.com）</span></div>
-      </div>
-      <div class="row" style="margin-bottom:0">
-        <label></label>
         <button class="btn-mini" onclick="importCookies()">📥 导入 cookies.txt</button>
         <button class="btn-mini" onclick="openCookieDir()">📂 打开文件位置</button>
       </div>
-      <div class="row" style="margin:12px 0 0">
+      <div class="row" style="margin:12px 0 0" id="cookieReadRow">
         <label>浏览器登录态</label>
         <select id="cookieBrowserSel" onchange="saveCookieBrowser()" style="max-width:260px">
           <option value="">不使用（用上面导入的 cookies.txt）</option>
@@ -1609,16 +1606,13 @@
           <option value="firefox">自动读 Firefox</option>
           <option value="brave">自动读 Brave</option>
         </select>
-      </div>
-      <div class="note" style="margin:6px 0 0">选了浏览器后下载与订阅检查直接带该浏览器的登录态，<b>免手动导出 cookies.txt</b>（需浏览器已登录目标站点；Chrome 新版部分站点可能加密读不到，读不到时再回落手动导入）。改完即时生效。注意：该浏览器正在运行时 Windows 会锁定 Cookie 文件导致读取失败——请先完全退出它再下载/订阅。</div>
-      <div id="cookieBrowserHint" class="note" style="margin:8px 0 0;display:none"></div>
-      <div class="row" style="margin:10px 0 0" id="cookieReadRow">
-        <label></label>
         <button class="btn-mini" id="cookieReadBtn" onclick="readBrowserCookies()">🔄 一键读取并保存登录态</button>
         <span id="cookieReadState" class="note"></span>
       </div>
-      </div><div class="ck-col">
-      <div class="row" style="margin:0 0 12px">
+      <div class="note" style="margin:6px 0 0">选了浏览器后下载与订阅检查直接带该浏览器的登录态，<b>免手动导出 cookies.txt</b>（需浏览器已登录目标站点；Chrome 新版部分站点可能加密读不到，读不到时再回落手动导入）。改完即时生效。注意：该浏览器正在运行时 Windows 会锁定 Cookie 文件导致读取失败——请先完全退出它再下载/订阅。</div>
+      <div id="cookieBrowserHint" class="note" style="margin:8px 0 0;display:none"></div>
+      <div class="ck-cols"><div class="ck-col">
+      <div class="row" style="margin:12px 0 0">
         <label>漫画册打包</label>
         <input type="checkbox" id="autoCbzChk" onchange="saveAutoCbz(this.checked)">
         <span class="note">图站（Pixiv/微博/Booru 等）任务完成后，把图片目录自动打包成 .cbz 漫画册（媒体库/阅读器可直接看）</span>
@@ -1628,6 +1622,7 @@
         <input type="checkbox" id="autoSubtitleChk" onchange="saveAutoSubtitle(this.checked)">
         <span class="note">开启后，新下载的视频自动抓平台官方字幕；若没有字幕则本地转写出 .srt 兜底（whisper 串行、较吃 CPU，默认关闭）。媒体库点 📝 随时可单独转写</span>
       </div>
+      </div><div class="ck-col">
       <div class="row" style="margin:12px 0 0">
         <label>自动 AI 总结</label>
         <input type="checkbox" id="autoSummaryChk" onchange="saveAutoSummary(this.checked)">
