@@ -705,7 +705,8 @@
   .rv-lib-layout > .rv-facet { position:sticky; top:0; max-height:100%; overflow-y:auto; }
   .rv-lib-sec { margin:0 0 18px; }
   .rv-lib-sec:last-child { margin-bottom:0; }
-  .rv-lib-sec__head { display:flex; align-items:center; gap:8px; padding:7px 10px; margin:0 0 8px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel2); cursor:pointer; user-select:none; transition:border-color .15s ease; }
+  /* 2026-12-06 主人反馈：组展开后滚深了收起要滚回顶 → 组头吸顶（sticky 限制在本节内，滚过本节自动让位给下一组头），任意位置点一下即收起 */
+  .rv-lib-sec__head { display:flex; align-items:center; gap:8px; padding:7px 10px; margin:0 0 8px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel2); cursor:pointer; user-select:none; transition:border-color .15s ease; position:sticky; top:0; z-index:5; box-shadow:0 2px 8px rgba(0,0,0,.07); }
   .rv-lib-sec__head:hover { border-color:var(--acc-border); }
   .rv-lib-sec__head:focus-visible { outline:2px solid var(--acc); outline-offset:1px; }
   .rv-lib-sec__tw { font-size:11px; color:var(--txt2); width:12px; flex:none; text-align:center; }
