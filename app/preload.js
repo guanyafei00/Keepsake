@@ -1,5 +1,26 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+// ===== GAP-07 修复（2026-12-07 会审定性）：事件通道单例绑定 =====
+// 旧行为：15 个 on* 通道每次调用都裸挂 ipcRenderer.on，渲染端重复初始化会叠加监听器——
+// 永久泄漏 + 一次推送 N 倍触发，且无任何取消手段。
+// 新行为：①同通道重绑自动替换旧监听（幂等，永远恰好一个监听器）；
+//        ②配套 off* 取消函数族，渲染端可显式解绑。
+const _evBinds = new Map();   // channel -> { cb, listener }
+function evBind(channel, cb, pick) {
+  const prev = _evBinds.get(channel);
+  if (prev) ipcRenderer.removeListener(channel, prev.listener);
+  const listener = (e, d) => cb(pick ? pick(e, d) : d);
+  _evBinds.set(channel, { cb, listener });
+  ipcRenderer.on(channel, listener);
+}
+function evUnbind(channel, cb) {
+  const prev = _evBinds.get(channel);
+  if (prev && (!cb || prev.cb === cb)) {
+    ipcRenderer.removeListener(channel, prev.listener);
+    _evBinds.delete(channel);
+  }
+}
+
 contextBridge.exposeInMainWorld('keepsake', {
   // UI v4：Win 自绘标题栏窗口控制
   winCtrl: (act) => ipcRenderer.invoke('win:ctrl', act),
@@ -87,8 +108,10 @@ contextBridge.exposeInMainWorld('keepsake', {
   setNotify: (o) => ipcRenderer.invoke('settings:setNotify', o),
   setClipboardWatch: (on) => ipcRenderer.invoke('settings:setClipboard', { on }),
   settingsSetClipboardWatch: (on) => ipcRenderer.invoke('settings:setClipboard', { on }),   // 别名：与 settingsSetXxx 命名族一致（index.html 调用名），两写法等价
-  onClipboardUrl: (cb) => ipcRenderer.on('clipboard:url', (e, d) => cb(d)),
-  onToast: (cb) => ipcRenderer.on('toast:event', (e, d) => cb(d)),
+  onClipboardUrl: (cb) => evBind('clipboard:url', cb),
+  offClipboardUrl: (cb) => evUnbind('clipboard:url', cb),
+  onToast: (cb) => evBind('toast:event', cb),
+  offToast: (cb) => evUnbind('toast:event', cb),
   cookieInfo: () => ipcRenderer.invoke('cookie:info'),
   cookieImport: () => ipcRenderer.invoke('cookie:import'),
   cookieOpenDir: () => ipcRenderer.invoke('cookie:openDir'),
@@ -106,12 +129,18 @@ contextBridge.exposeInMainWorld('keepsake', {
   asrBatch: (paths) => ipcRenderer.invoke('asr:batch', { paths }),
   srtTranslate: (filePath) => ipcRenderer.invoke('srt:translate', { filePath }),
   srtBurn: (filePath) => ipcRenderer.invoke('srt:burn', { filePath }),
-  onLibJob: (cb) => ipcRenderer.on('lib:job', (e, d) => cb(d)),
-  onAsrProgress: (cb) => ipcRenderer.on('asr:progress', (e, d) => cb(d)),
-  onAsrPhase: (cb) => ipcRenderer.on('asr:phase', (e, d) => cb(d)),
-  onAsrDownloadProgress: (cb) => ipcRenderer.on('asr:downloadProgress', (e, d) => cb(d)),
-  onAsrDone: (cb) => ipcRenderer.on('asr:done', (e, d) => cb(d)),
-  onAsrError: (cb) => ipcRenderer.on('asr:error', (e, d) => cb(d)),
+  onLibJob: (cb) => evBind('lib:job', cb),
+  offLibJob: (cb) => evUnbind('lib:job', cb),
+  onAsrProgress: (cb) => evBind('asr:progress', cb),
+  offAsrProgress: (cb) => evUnbind('asr:progress', cb),
+  onAsrPhase: (cb) => evBind('asr:phase', cb),
+  offAsrPhase: (cb) => evUnbind('asr:phase', cb),
+  onAsrDownloadProgress: (cb) => evBind('asr:downloadProgress', cb),
+  offAsrDownloadProgress: (cb) => evUnbind('asr:downloadProgress', cb),
+  onAsrDone: (cb) => evBind('asr:done', cb),
+  offAsrDone: (cb) => evUnbind('asr:done', cb),
+  onAsrError: (cb) => evBind('asr:error', cb),
+  offAsrError: (cb) => evUnbind('asr:error', cb),
   openLogin: () => ipcRenderer.invoke('login:open'),
   loginState: () => ipcRenderer.invoke('login:state'),
   logout: () => ipcRenderer.invoke('login:logout'),
@@ -136,11 +165,18 @@ contextBridge.exposeInMainWorld('keepsake', {
   wereadSearch: (keyword) => ipcRenderer.invoke('weread:search', { keyword }),   // 搜索公众号候选 [{mpId,title}]
   wereadAdd: (p) => ipcRenderer.invoke('weread:add', p || {}),         // 添加公众号订阅（{mpId,url,name} 二选一路径）
   wereadClearExpired: () => ipcRenderer.invoke('weread:clearExpired'), // 手动确认已重新登录：清失效标记并立即补检
-  onChannelsEvent: (cb) => ipcRenderer.on('channels:event', (e, d) => cb(d)),
-  onXhsEvent: (cb) => ipcRenderer.on('xhs:event', (e, d) => cb(d)),
-  onLibraryRefresh: (cb) => ipcRenderer.on('library:changed', () => cb()),
-  onInterrupted: (cb) => ipcRenderer.on('queue:interrupted', (e, d) => cb(d)),   // #39 异常退出中断提示
-  onQueue: (cb) => ipcRenderer.on('queue:snapshot', (e, snap) => cb(snap)),
-  onSubs: (cb) => ipcRenderer.on('subs:changed', (e, subs) => cb(subs)),
-  onEngineProgress: (cb) => ipcRenderer.on('engine:progress', (e, d) => cb(d))
+  onChannelsEvent: (cb) => evBind('channels:event', cb),
+  offChannelsEvent: (cb) => evUnbind('channels:event', cb),
+  onXhsEvent: (cb) => evBind('xhs:event', cb),
+  offXhsEvent: (cb) => evUnbind('xhs:event', cb),
+  onLibraryRefresh: (cb) => evBind('library:changed', cb, () => undefined),
+  offLibraryRefresh: (cb) => evUnbind('library:changed', cb),
+  onInterrupted: (cb) => evBind('queue:interrupted', cb),
+  offInterrupted: (cb) => evUnbind('queue:interrupted', cb),   // #39 异常退出中断提示
+  onQueue: (cb) => evBind('queue:snapshot', cb),
+  offQueue: (cb) => evUnbind('queue:snapshot', cb),
+  onSubs: (cb) => evBind('subs:changed', cb),
+  offSubs: (cb) => evUnbind('subs:changed', cb),
+  onEngineProgress: (cb) => evBind('engine:progress', cb),
+  offEngineProgress: (cb) => evUnbind('engine:progress', cb)
 });

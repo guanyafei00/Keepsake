@@ -3274,7 +3274,7 @@ async function saveMcpOn(on) {
 }
 async function copyMcpConf() {
   const r = await window.keepsake.mcpConf();
-  await navigator.clipboard.writeText(r.conf);
+  await navigator.clipboard.writeText(r.conf); if (window.keepsake.markClipboardSelf) window.keepsake.markClipboardSelf('mcp-conf');
   toast('配置已复制 ✓ 粘贴进 claude_desktop_config.json 的顶层 {} 内');
 }
 async function initMcpCard() {
@@ -3861,7 +3861,7 @@ function openGoneItem(subId, gid) {
 async function copyGoneUrl(subId, gid) {
   const s = subsItems.find(x => x.id === subId); if (!s) return;
   const url = goneLinkUrl(s, gid); if (!url) return toast('无源链接');
-  try { await navigator.clipboard.writeText(url); toast('源链接已复制'); } catch (e) { toast('复制失败'); }
+  try { await navigator.clipboard.writeText(url); window.keepsake.markClipboardSelf && window.keepsake.markClipboardSelf(url); toast('源链接已复制'); } catch (e) { toast('复制失败'); }
 }
 // 订阅卡 ··· 菜单（§5.1 恒三件之第三件）：低频项收进菜单，不占卡面
 function subMoreMenu(id, ev) {
@@ -3889,7 +3889,7 @@ function closeSubMenus() { document.querySelectorAll('.sg-menu').forEach(m => m.
 document.addEventListener('click', e => { if (!e.target.closest('.sg-menu') && !e.target.closest('.sgc-more')) closeSubMenus(); });
 async function copySubUrl(id) {
   const s = subsItems.find(x => x.id === id); if (!s || !s.url) return;
-  try { await navigator.clipboard.writeText(s.url); toast('源地址已复制'); } catch (e) { toast('复制失败'); }
+  try { await navigator.clipboard.writeText(s.url); window.keepsake.markClipboardSelf && window.keepsake.markClipboardSelf(s.url); toast('源地址已复制'); } catch (e) { toast('复制失败'); }
   closeSubMenus();
 }
 // 冷却倒计时心跳：卡上冷却 chip / 禁用按钮每秒刷新，到期自动刷新订阅状态
@@ -4185,7 +4185,21 @@ async function checkAllSubs() {
   if (bad.length) toast(`检查完毕：${bad.length} 个失败（${bad.slice(0, 2).map(b => b.name).join('、')}${bad.length > 2 ? ' 等' : ''}）— 卡片上红字就是原因，悬停看技术详情${wTail}`);
   else toast('检查完毕，全部正常 ✓' + wTail);
 }
-window.keepsake.onSubs(() => { loadSubs(); });
+// ===== GAP-08 修复（2026-12-07 会审定性）：高频推送单飞合并 =====
+// 旧行为：main 端回溯/检查循环逐条 fire subs:changed，每条都全量 loadSubs()（3 次 IPC + 全列表重渲染），
+//         N 条推送 = N 次扫库级负载 + 渲染抖动。
+// 新行为：单飞锁 + 尾随合并——进行中只记 pending，收尾后最多补跑一次；N 条推送塌缩成 ≤2 次全量刷新。
+let _subsSyncInflight = false, _subsSyncPending = false;
+function scheduleSubsSync() {
+  if (_subsSyncInflight) { _subsSyncPending = true; return; }
+  _subsSyncInflight = true;
+  setTimeout(async () => {
+    try { await loadSubs(); } catch (e) {}
+    _subsSyncInflight = false;
+    if (_subsSyncPending) { _subsSyncPending = false; scheduleSubsSync(); }
+  }, 400);
+}
+window.keepsake.onSubs(() => { scheduleSubsSync(); });
 
 // ===== 媒体库 =====
 let libData = null;
@@ -4307,16 +4321,27 @@ function findGroupForSub(s) {
   return g || null;
 }
 let subStatusFilter = 'all';
+// ===== GAP-02 修复（2026-12-07 会审定性）：三槽正交状态机 =====
+// 旧缺陷：paused/冷却/检查失败互斥串行判定排在删帖警报之前——删帖红警被「已暂停/冷却中/检查失败」掩盖，
+//         且筛「需关注」看不到暂停+删帖的订阅；首检失败时 meta 文案误判「尚未检查」。
+// 新模型：健康槽（paused>失败>冷却>待首检>正常）+ 删帖警报槽（正交，有删帖强制升 attention/err，不随健康态消失）+ 新鲜度槽（meta 文案区分首检失败/从未检查）。
 function subUiState(s, now = Date.now()) {
   const paused = !!(s.userPaused || s.paused);
   const coolLeft = Math.max(0, (s._observability?.cooldownUntil || 0) - now);
   const recentFail = !!(s.lastError && (!s.lastCheck || (s.lastFailAt || 0) > (s.lastCheck || 0)));
-  if (paused) return { bucket:'paused', tone:'', label:'已暂停', coolLeft };
-  if (recentFail) return { bucket:'attention', tone:'err', label:'检查失败', coolLeft };
-  if (coolLeft > 0) return { bucket:'attention', tone:'warn', label:'冷却中', coolLeft };
-  if ((s.sourceDeleted || 0) > 0) return { bucket:'attention', tone:'err', label:'源头已删', coolLeft };
-  if (!s.lastCheck) return { bucket:'ok', tone:'', label:'待首检', coolLeft };
-  return { bucket:'ok', tone:'ok', label:'正常', coolLeft };
+  const goneN = s.sourceDeleted || 0;
+  let health;
+  if (paused) health = { bucket:'paused', tone:'', label:'已暂停' };
+  else if (recentFail) health = { bucket:'attention', tone:'err', label:'检查失败' };
+  else if (coolLeft > 0) health = { bucket:'attention', tone:'warn', label:'冷却中' };
+  else if (!s.lastCheck) health = { bucket:'ok', tone:'', label:'待首检' };
+  else health = { bucket:'ok', tone:'ok', label:'正常' };
+  if (goneN > 0) {   // 删帖警报槽：正交升位，绝不被健康态掩盖
+    health.bucket = 'attention';
+    health.tone = 'err';
+    if (health.label !== '检查失败') health.label = health.label === '正常' || health.label === '待首检' ? '源头已删' : `源头已删·${health.label}`;
+  }
+  return { ...health, coolLeft, gone: goneN > 0, recentFail };
 }
 function renderSubsGallery() {
   const el = $('libList'); if (!el) return;
@@ -4358,7 +4383,7 @@ function renderSubsGallery() {
     return `<article class="rv-src subgcard sgc" style="animation-delay:${Math.min(i,12)*32}ms" onclick="enterSubGroup('${escAttr(s.id)}')" title="进入「${escAttr(s.name)}」的归档">
       <span class="rv-src__avatar sub-avatar">${esc(String(s.name || '—').trim().slice(0,1).toUpperCase())}</span>
       <div class="rv-src__main sg-main"><div class="sgc-name rv-src__name"><span class="nm">${esc(s.name || '—')}</span><span class="sgc-site">${esc(subKindLabel(s.kind))}</span>${srcIc(s.url)}</div>
-      <div class="sgc-status rv-src__meta"><span>${esc(siteLabel(subKindPlat(s.kind)))}</span><span>已归档 ${s.knownCount || 0}</span>${bf ? progress : `<span>${s.lastCheck ? esc(timeAgo(s.lastCheck)) + '检查' : '尚未检查'}</span>`}<span class="rv-pill rv-pill--${ui.tone}">${ui.label}</span>${gone}</div></div>
+      <div class="sgc-status rv-src__meta"><span>${esc(siteLabel(subKindPlat(s.kind)))}</span><span>已归档 ${s.knownCount || 0}</span>${bf ? progress : `<span>${s.lastCheck ? esc(timeAgo(s.lastCheck)) + '检查' : (ui.recentFail ? '首检失败' : '尚未检查')}</span>`}<span class="rv-pill rv-pill--${ui.tone}">${ui.label}</span>${gone}</div></div>
       <div class="rv-src__ops sgc-btns">${pri}${view}<span class="sgc-more-wrap"><button type="button" class="rv-btn rv-btn--sm btn-28 sec sgc-more" onclick="subMoreMenu('${escAttr(s.id)}',event)" aria-label="更多操作">···</button></span></div></article>`;
   }).join('');
   const claimed = new Set(list.map(s => { const g = findGroupForSub(s); return g ? g.key : null; }).filter(Boolean));
@@ -4772,10 +4797,25 @@ async function transcribeFile(p) {
   const r = await window.keepsake.asrTranscribe(p);
   if (!r.ok) toast('转写失败：' + r.reason);
 }
+// ===== GAP-08 修复：library:changed 单飞合并（原逻辑每条推送全盘 libraryScan）=====
+// 语义保持：当前在档案库页 → 立即重扫（libDirty 清零）；不在页但有未建索引 → 后台补扫一次只为角标。
+let _libSyncInflight = false, _libSyncPending = false;
+async function _runLibRefresh() {
+  if (document.getElementById('page-lib').classList.contains('on')) { libDirty = false; await loadLibrary(true); }
+  else if (!libData) await loadLibrary(true);   // 后台补扫：只为更新侧栏媒体库角标（不打断当前页）
+}
+function scheduleLibRefresh() {
+  if (_libSyncInflight) { _libSyncPending = true; return; }
+  _libSyncInflight = true;
+  setTimeout(async () => {
+    try { await _runLibRefresh(); } catch (e) {}
+    _libSyncInflight = false;
+    if (_libSyncPending) { _libSyncPending = false; scheduleLibRefresh(); }
+  }, 600);
+}
 window.keepsake.onLibraryRefresh(() => {
   libDirty = true;
-  if (document.getElementById('page-lib').classList.contains('on')) { libDirty = false; loadLibrary(true); }
-  else if (!libData) loadLibrary(true);   // 后台补扫：只为更新侧栏媒体库角标（不打断当前页）
+  scheduleLibRefresh();
 });
 
 // ===== 策略页 =====
@@ -4909,7 +4949,7 @@ window.keepsake.onInterrupted(d => { if (d && d.count) toast('上次未正常退
 window.keepsake.snapshot().then(s => { items = s; render(); refreshInterruptBanner(); });
 // 侧栏角标首刷（用户反馈：不点开订阅/媒体库就看不到现有数量）
 // 订阅数立即取（读 json 秒回）；媒体库后台静默全扫一次（大目录不卡界面，扫完角标自然更新）
-window.keepsake.subsList().then(list => { subsItems = list || []; refreshNavCounts(); renderSubs(); }).catch(() => {});
+window.keepsake.subsList().then(async list => { subsItems = list || []; await refreshSubsObservability(); refreshNavCounts(); renderSubs(); }).catch(() => {});
 loadLibrary(true).catch(() => {});
 
 // ===== U6.5 设置页重新规划：13 张卡全部收编 + 5 组语义分组 + 搜索 =====
