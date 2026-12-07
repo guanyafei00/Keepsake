@@ -1138,12 +1138,13 @@
 .rail .side-foot .act:hover { color:var(--accent) !important; }
 .rail .obc { margin:10px 10px 0; background:var(--bg-hover); border:1px solid var(--border-hairline); border-radius:7px; padding:12px; color:var(--text-secondary); }
 .rail .obc .obc-t { font-size:12px; font-weight:650; color:var(--text-primary); }
-.rail .side-foot { border-top:1px solid var(--border-hairline); padding:12px 14px 2px; font-size:11px; color:var(--text-tertiary); display:flex; flex-direction:column; gap:7px; }
-.rail .side-foot .frow { display:flex; align-items:center; gap:8px; color:var(--text-secondary); }
-.rail .side-foot .frow svg { width:13px; height:13px; opacity:.7; }
-.rail .side-foot .frow svg { color:var(--text-tertiary) !important; }
+.rail .side-foot { border-top:1px solid var(--border-hairline); margin:auto 8px 4px; padding:8px 0 4px; font-size:12px; line-height:1.5; color:var(--text-tertiary); display:flex; flex-direction:column; gap:3px; }
+/* 工具行与导航项同刻度：30px 高、9px 内边距、7px 圆角、hover 同底色——上下两段一个节奏 */
+.rail .side-foot .frow { display:flex; align-items:center; gap:8px; color:var(--text-secondary); height:30px; padding:0 9px; border-radius:7px; font-size:12.5px; }
+.rail .side-foot .frow:hover { background:var(--bg-hover); }
+.rail .side-foot .frow svg { width:15px; height:15px; flex:none; opacity:.85; color:var(--text-tertiary) !important; }
 .rail .side-foot .frow .act { text-decoration:none; }
-.rail .side-foot .privacy { display:flex; align-items:center; gap:6px; color:var(--text-tertiary); }
+.rail .side-foot .privacy { display:flex; align-items:center; gap:6px; color:var(--text-tertiary); font-size:11px; padding:6px 9px 0; background:none; border:none; }
 
 /* 守护台组件（语义色无变量时回落到原型色值） */
 .grid2-dash { display:grid; grid-template-columns:1.35fr 1fr; gap:14px; margin:0 2px 14px; grid-auto-rows:minmax(260px,40vh); }   /* 2026-12-06 与设置卡同规格等高 */
@@ -1304,9 +1305,11 @@
   .kbd { font-family:var(--font-mono); font-size:10.5px; padding:0 5px; height:17px; line-height:17px; border-radius:4px; background:var(--bg-surface); border:0.5px solid var(--border-subtle); color:var(--text-tertiary); }
 
   /* 侧栏 → Apple Source List */
-  .side-group-title { font-size:11px; font-weight:600; color:var(--text-tertiary); padding:4px 8px; }
-  .side-nav { display:flex; flex-direction:column; gap:2px; }
-  .side-item { width:100%; height:30px; padding:0 9px; border-radius:7px; display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:13px; font-weight:500; color:var(--text-secondary); transition:background 120ms var(--ease), color 120ms var(--ease); }
+  /* 2026-12-07 侧栏垂直节奏统一（视频《网页布局篇》间距刻度原则）：
+     归档台/工具两段共用同一行高(32px)/间距(3px)/内边距(9px)，底部不再挤成小字堆 */
+  .side-group-title { font-size:11px; font-weight:600; color:var(--text-tertiary); padding:10px 9px 5px; }
+  .side-nav { display:flex; flex-direction:column; gap:3px; }
+  .side-item { width:100%; height:32px; padding:0 9px; border-radius:7px; display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:13px; font-weight:500; color:var(--text-secondary); transition:background 120ms var(--ease), color 120ms var(--ease); }
   .side-item .ric { width:16px; height:16px; flex:none; opacity:.85; }   /* 图标规则：旧 .rail .nav .ric 选择器不匹配新类名链，竖排根因 */
   .side-item .side-item-left span { white-space:nowrap; }
   .side-item .side-cnt { margin-left:auto; flex:none; font:600 11px ui-monospace,Consolas,monospace; color:var(--text-tertiary); }
@@ -1384,7 +1387,7 @@
   #rvQueueRows .ks-row:hover .slot-22 input[type="checkbox"], .multi-active #rvQueueRows .slot-22 input[type="checkbox"] { display:block; }
   .ks-row.media-row { height:46px; grid-template-columns:22px 34px minmax(0,1fr) auto 68px 82px 86px; }
   .ks-row.media-row::after { left:90px; }
-  .ks-row.file-row { height:40px; grid-template-columns:22px minmax(0,1fr) auto 60px 60px 136px; }
+  .ks-row.file-row { height:42px; grid-template-columns:22px minmax(0,1fr) auto 60px 60px 136px; }
   .row-title { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:500; }
   .row-meta { font-size:12px; color:var(--text-secondary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .row-gone, .row-status { display:flex; justify-content:flex-end; }
@@ -1415,10 +1418,10 @@
   .lib-files .ks-row:hover .slot-22 .ico, .multi-active .lib-files .slot-22 .ico { display:none; }
   .lib-files .ks-row:hover .slot-22 input[type="checkbox"], .multi-active .lib-files .slot-22 input[type="checkbox"] { display:block; }
   .lib-group { background:var(--bg-surface); border-radius:10px; border:0.5px solid var(--border-hairline); margin-bottom:10px; }
-  .lib-group-head { position:sticky; top:0; z-index:20; background:var(--bg-surface); border-bottom:0.5px solid var(--border-hairline); border-radius:10px 10px 0 0; padding:0 14px; height:40px; display:grid; align-items:center; gap:10px; grid-template-columns:22px minmax(0,1fr) auto minmax(140px,auto); }
+  .lib-group-head { position:sticky; top:0; z-index:20; background:var(--bg-surface); border-bottom:0.5px solid var(--border-hairline); border-radius:10px 10px 0 0; padding:0 14px; height:42px; display:grid; align-items:center; gap:10px; grid-template-columns:22px minmax(0,1fr) auto minmax(140px,auto); }
   .lib-group.collapsed .lib-group-head { border-bottom:none; border-radius:10px; }
   .lib-group.collapsed .lib-files { display:none; }
-  .lib-group .ks-row.file-row { height:40px; }
+  .lib-group .ks-row.file-row { height:42px; }
   .lib-group .ks-row.sel { background:var(--accent-soft); }
   /* 档案库卡片同位多选（preview 终态原则：复选框替换封面左上角 20px 位，0 步进 0 位移） */
   .lcard { position:relative; }
@@ -1495,7 +1498,7 @@
 <aside class="rail sidebar" id="sidebar" aria-label="主导航">
   <div>
     <!-- 2026-12-07 1:1 preview：侧栏撤大 brand 块（应用名只在窗口标题栏），导航从「归档台」组标题起 -->
-    <div class="side-group-title" style="margin-top:10px">归档台</div>
+    <div class="side-group-title">归档台</div>
     <nav class="side-nav" id="nav">
       <button class="side-item on" data-view="guard" onclick="go('guard')" title="归档总览、待处置告警与引擎状态"><span class="side-item-left"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2" width="5" height="5"/><rect x="9" y="2" width="5" height="5"/><rect x="2" y="9" width="5" height="5"/><rect x="9" y="9" width="5" height="5"/></svg><span>巡检</span></span><span class="side-dot" id="guardDot" style="display:none"></span></button>
       <button class="side-item" data-view="subs" onclick="go('subs')" title="订阅追更：粘贴主页地址即可添加"><span class="side-item-left"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 4h12M2 8h12M2 12h8"/><circle cx="12" cy="12" r="2"/></svg><span>订阅</span></span><span class="side-cnt" id="sideSubCnt">0</span></button>
@@ -1633,7 +1636,7 @@
       <span class="sec-title" id="dashTodoTitle">待处置事项</span>
       <button type="button" class="ks-btn" onclick="go('subs')">全部订阅</button>
     </div>
-    <div class="inset-group" id="dashTodo"><div class="ks-row" style="height:34px"><span class="row-meta" style="grid-column:2/6">一切正常 · 无待处置事项</span></div></div>
+    <div class="inset-group" id="dashTodo"><div class="ks-row" style="height:42px"><span class="row-meta" style="grid-column:2/6">一切正常 · 无待处置事项</span></div></div>
     <div class="banner-strip" id="dashEngineBar" style="display:none"></div>
     <div class="sec-head">
       <span class="sec-title">近期入库成果</span>
