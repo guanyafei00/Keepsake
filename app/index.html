@@ -1592,10 +1592,9 @@
     <div class="card">
       <h3>🔑 Cookie 管理 <span class="rec">多站点通用</span></h3>
       <div class="row">
-        <label>已保存站点</label>
-        <div id="cookieDomains" style="flex:1"><span class="chip2">（暂无，B 站登录后自动出现 bilibili.com）</span></div>
         <button class="btn-mini" onclick="importCookies()">📥 导入 cookies.txt</button>
         <button class="btn-mini" onclick="openCookieDir()">📂 打开文件位置</button>
+        <div id="cookieDomains" style="flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-align:right"><span class="chip2">（暂无，B 站登录后自动出现 bilibili.com）</span></div>
       </div>
       <div class="row" style="margin:12px 0 0" id="cookieReadRow">
         <label>浏览器登录态</label>
@@ -1609,8 +1608,11 @@
         <button class="btn-mini" id="cookieReadBtn" onclick="readBrowserCookies()">🔄 一键读取并保存登录态</button>
         <span id="cookieReadState" class="note"></span>
       </div>
-      <div class="desc" style="margin:12px 0 0">B 站登录后自动写入。其他站点（YouTube / Pixiv / X / Instagram…）可用浏览器扩展 <b>Get cookies.txt LOCALLY</b> 登录后导出 Netscape 格式 cookies.txt，在此导入——下载时会自动带上对应站点的登录态（更高清晰度、更稳定）。Cookie 只存本机。</div>
-      <div class="note" style="margin:6px 0 0">选了浏览器后下载与订阅检查直接带该浏览器的登录态，<b>免手动导出 cookies.txt</b>（需浏览器已登录目标站点；Chrome 新版部分站点可能加密读不到，读不到时再回落手动导入）。改完即时生效。注意：该浏览器正在运行时 Windows 会锁定 Cookie 文件导致读取失败——请先完全退出它再下载/订阅。</div>
+      <div class="desc" style="margin:12px 0 0">其他站点（YouTube / Pixiv / X / Instagram…）用浏览器扩展 <b>Get cookies.txt LOCALLY</b> 导出 cookies.txt 后在此导入；B 站登录后自动写入。Cookie 只存本机。</div>
+      <details class="note" style="margin:6px 0 0"><summary style="cursor:pointer">怎么导出 cookies.txt？/ 浏览器登录态说明</summary>
+        <div class="note" style="margin:6px 0 0">用浏览器扩展 <b>Get cookies.txt LOCALLY</b> 登录后导出 Netscape 格式 cookies.txt，导入后下载时自动带对应站点的登录态（更高清晰度、更稳定）。</div>
+        <div class="note" style="margin:6px 0 0">选了浏览器后下载与订阅检查直接带该浏览器的登录态，<b>免手动导出 cookies.txt</b>（需浏览器已登录目标站点；Chrome 新版部分站点可能加密读不到，读不到时再回落手动导入）。改完即时生效。注意：该浏览器正在运行时 Windows 会锁定 Cookie 文件导致读取失败——请先完全退出它再下载/订阅。</div>
+      </details>
       <div id="cookieBrowserHint" class="note" style="margin:8px 0 0;display:none"></div>
       <div class="ck-cols"><div class="ck-col">
       <div class="row" style="margin:12px 0 0">
@@ -3436,7 +3438,7 @@ async function loadCookieInfo() {
   try {
     const r = await window.keepsake.cookieInfo();
     $('cookieDomains').innerHTML = r.domains.length
-      ? r.domains.map(d => `<span class="chip2">🌐 ${esc(d)}</span>`).join('')
+      ? `<span class="chip2">已存 ${r.domains.length} 个站点</span>` + r.domains.map(d => `<span class="chip2">🌐 ${esc(d)}</span>`).join('')
       : '<span class="chip2">（暂无，B 站登录后自动出现 bilibili.com）</span>';
   } catch (e) {}
 }
