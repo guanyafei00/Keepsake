@@ -4352,7 +4352,7 @@ function renderSubsGallery() {
     else pri = `<button type="button" class="rv-btn rv-btn--primary rv-btn--sm btn-28 pri" onclick="subSmartAct('${escAttr(s.id)}',event)">${paused ? '恢复追更' : '立即同步'}</button>`;
     const gone = delN ? `<button type="button" class="rv-pill rv-pill--err badge-del" onclick="event.stopPropagation();openGoneCompare('${escAttr(s.id)}')">${ico('warn',11)} 源头已删 ${delN}</button>` : '';
     const progress = bf ? `<span class="rv-progress" title="回溯进度"><span class="rv-progress__track"><i class="rv-progress__i" style="width:${bf.pct}%"></i></span><span class="rv-num">${bf.pct}%</span></span>` : '';
-    const view = grp ? `<button type="button" class="rv-btn rv-btn--sm btn-28 sec" onclick="event.stopPropagation();openLibDrawer('${escAttr(grp.key)}')">查看</button>` : '<button type="button" class="rv-btn rv-btn--sm" disabled title="追更下载后可查看">查看</button>';
+    const view = grp ? `<button type="button" class="rv-btn rv-btn--sm btn-28 sec" onclick="event.stopPropagation();openLibDrawer('${escAttr(grp.key)}')">查看</button>` : '<button type="button" class="rv-btn rv-btn--sm btn-28 sec" disabled title="追更下载后可查看">查看</button>';
     return `<article class="rv-src subgcard sgc" style="animation-delay:${Math.min(i,12)*32}ms" onclick="enterSubGroup('${escAttr(s.id)}')" title="进入「${escAttr(s.name)}」的归档">
       <span class="rv-src__avatar sub-avatar">${esc(String(s.name || '—').trim().slice(0,1).toUpperCase())}</span>
       <div class="rv-src__main sg-main"><div class="sgc-name rv-src__name"><span class="nm">${esc(s.name || '—')}</span><span class="sgc-site">${esc(subKindLabel(s.kind))}</span>${srcIc(s.url)}</div>
