@@ -1376,7 +1376,14 @@
   .ks-row::after { content:""; position:absolute; left:46px; right:14px; bottom:0; height:0.5px; background:var(--border-hairline); }
   .ks-row:last-child::after { display:none; }
   .ks-row:hover { background:var(--bg-hover); }
-  .ks-row.queue-row { height:50px; grid-template-columns:22px minmax(0,1fr) auto 86px 86px; }
+  .ks-row.queue-row { height:auto; min-height:50px; grid-template-columns:22px minmax(0,1fr) auto 86px minmax(86px,auto); align-items:center; }
+  .tag.run { color:var(--accent); background:var(--accent-soft); }
+  .tag.neutral { color:var(--text-secondary); background:var(--bg-active); }
+  #rvQueueRows .slot-22 { position:relative; }
+  #rvQueueRows .slot-22 .tico { position:absolute; inset:0; display:grid; place-items:center; color:var(--text-secondary); }
+  #rvQueueRows .slot-22 input[type="checkbox"] { display:none; width:15px; height:15px; accent-color:var(--accent); margin:0; cursor:pointer; position:relative; z-index:1; }
+  #rvQueueRows .ks-row:hover .slot-22 .tico, .multi-active #rvQueueRows .slot-22 .tico { display:none; }
+  #rvQueueRows .ks-row:hover .slot-22 input[type="checkbox"], .multi-active #rvQueueRows .slot-22 input[type="checkbox"] { display:block; }
   .ks-row.media-row { height:46px; grid-template-columns:22px 34px minmax(0,1fr) auto 68px 82px 86px; }
   .ks-row.media-row::after { left:90px; }
   .ks-row.file-row { height:40px; grid-template-columns:22px minmax(0,1fr) auto 60px 60px 136px; }
@@ -1404,10 +1411,17 @@
   .banner-strip.warn { border-color:rgba(255,159,10,.35); background:var(--sem-warn-bg); }
 
   /* 档案库吸顶组头 & 同位多选 */
-  .slot-22 { width:22px; height:22px; display:grid; place-items:center; color:var(--text-secondary); }
+  .slot-22 { width:22px; height:22px; display:grid; place-items:center; color:var(--text-secondary); position:relative; }
+  .lib-files .slot-22 .ico { position:absolute; inset:0; display:grid; place-items:center; pointer-events:none; }
   .slot-22 input[type="checkbox"] { display:none; width:15px; height:15px; accent-color:var(--accent); margin:0; cursor:pointer; }
   .lib-files .ks-row:hover .slot-22 .ico, .multi-active .lib-files .slot-22 .ico { display:none; }
   .lib-files .ks-row:hover .slot-22 input[type="checkbox"], .multi-active .lib-files .slot-22 input[type="checkbox"] { display:block; }
+  .lib-group { background:var(--bg-surface); border-radius:10px; border:0.5px solid var(--border-hairline); margin-bottom:10px; }
+  .lib-group-head { position:sticky; top:0; z-index:20; background:var(--bg-surface); border-bottom:0.5px solid var(--border-hairline); border-radius:10px 10px 0 0; padding:0 14px; height:40px; display:grid; align-items:center; gap:10px; grid-template-columns:22px minmax(0,1fr) auto minmax(140px,auto); }
+  .lib-group.collapsed .lib-group-head { border-bottom:none; border-radius:10px; }
+  .lib-group.collapsed .lib-files { display:none; }
+  .lib-group .ks-row.file-row { height:40px; }
+  .lib-group .ks-row.sel { background:var(--accent-soft); }
   /* 档案库卡片同位多选（preview 终态原则：复选框替换封面左上角 20px 位，0 步进 0 位移） */
   .lcard { position:relative; }
   .lcard .lcard-sel { position:absolute; top:8px; left:8px; width:22px; height:22px; display:none; place-items:center; background:var(--bg-elevated); border:0.5px solid var(--border-hairline); border-radius:6px; z-index:3; cursor:pointer; }
@@ -1550,15 +1564,11 @@
 <div class="side-scrim" id="sideScrim" onclick="toggleSideSheet(false)" aria-hidden="true"></div>
 
 <main class="main">
-  <!-- 任务页 -->
+  <!-- 任务页（1:1 preview：标题在顶栏 viewHeading；筛选行 + queue-row 紧凑列表；粘贴框由 renderP2 注入保留） -->
   <div class="page" id="page-tasks">
-    <div class="rv-vhead rv-vhead__main">
-      <div class="rv-vhead__title">任务队列</div>
-      <p class="rv-vhead__sub">统一查看下载、后处理与失败记录；清空记录不会删除磁盘文件。</p>
-      <div class="rv-vhead__actions"><button type="button" class="rv-btn" id="rvTaskGroupBtn" onclick="toggleTaskGrouping()" aria-pressed="false">按作者分组</button><button type="button" class="rv-btn" onclick="clearFinishedTasks()">清除已完成</button></div>
-    </div>
+    <div id="p2TaskBarHost"></div>
     <div class="rv-bulk" id="rvTaskBulk" hidden><b>已选 <span id="rvTaskSelected" class="rv-num">0</span> 项</b><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" id="rvBulkRetry" onclick="bulkTasks('retry')">批量重新排队</button><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" id="rvBulkCancel" onclick="bulkTasks('cancel')">批量取消</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearTaskSelection()">取消选择</button></div>
-    <div class="rv-tbl-wrap"><table class="rv-tbl rv-tbl--queue" aria-label="任务队列"><thead><tr><th class="rv-check"><input type="checkbox" id="rvTaskAll" aria-label="选择当前筛选结果" onchange="toggleAllTasks(this.checked)"></th><th>任务</th><th>站点</th><th>形态</th><th>状态</th><th>进度</th><th class="rv-r">大小</th><th class="rv-r">重试</th><th>操作</th></tr></thead><tbody id="rvQueueRows"></tbody></table></div>
+    <div class="inset-group" id="rvQueueRows"><div class="ks-row" style="height:34px"><span class="row-meta" style="grid-column:2/6">加载中…</span></div></div>
     <div class="hint" style="margin:10px 2px 0">站点限流冷却中的任务不占下载名额，其他站点继续下载；探测中显示不确定进度，未知信息显示 —。</div>
     <!-- 粘贴栏已上移内嵌顶栏（#urls/#btnAdd 由 renderP2 注入），此处不再有第二个加入队列 -->
     <div id="probeStrip" style="display:none;margin:8px 2px 0;font-size:12px;color:var(--txt2);padding:7px 11px;background:var(--panel);border:1px dashed var(--line);border-radius:var(--r-md)"></div>
@@ -2525,20 +2535,21 @@ function renderTaskRow(t) {
   const active = ['queued','downloading','held'].includes(t.status);
   const probing = t.status === 'downloading' && t._probing && !t.progress;
   const pct = t.status === 'held' || t.status === 'queued' ? (t.progress || 0) : Math.max(0, Math.min(100, Number(t.progress) || 0));
-  const prog = probing ? '<span class="rv-progress rv-progress--indet"><span class="rv-progress__track"><i class="rv-progress__i"></i></span><span>读取中</span></span>'
-    : `<span class="rv-progress"><span class="rv-progress__track"><i class="rv-progress__i" style="width:${pct}%"></i></span><span class="rv-num">${t.status==='done'?100:Math.round(pct)}%</span></span>`;
   const options = [t._audio && '仅音频',t._subs && '字幕',t._transcribe && '转写'].filter(Boolean).join(' · ');
-  const retry = `<span class="rv-num">${Number(t.retryCount)||0}/${t.maxRetries != null ? t.maxRetries : '—'}</span>${t.status==='held'?`<br><span class="rv-meta">${Math.ceil((t.heldRemainMs||0)/60000)} 分钟</span>`:''}`;
-  const ops = active ? `<button class="rv-btn rv-btn--sm" onclick="cancel('${escAttr(t.id)}')">取消</button>`
-    : `<button class="rv-btn rv-btn--sm" onclick="retryTask('${escAttr(t.id)}')">重试</button><button class="rv-btn rv-btn--sm rv-btn--danger" onclick="removeTask('${escAttr(t.id)}')" title="只删除记录">移除</button>`;
-  const folder = openPath ? `<button class="rv-btn rv-btn--sm" onclick="openFileFolderById('${escAttr(t.id)}')" aria-label="打开文件位置">文件夹</button>` : '';
-  const cbzFolder = t.cbz ? `<button class="rv-btn rv-btn--sm" onclick="openFileFolderById('${escAttr(t.id)}|cbz')" aria-label="打开漫画册文件夹">漫画册</button>` : '';
-  const heldNote = t.status==='held' ? `<tr class="rv-subrow"><td></td><td colspan="8"><span class="rv-errrow">${ico('warn',12)} 站点限流冷却，约 ${heldMin(t.heldRemainMs||0)} 分钟后自动再试，<span class="act" style="cursor:pointer;color:var(--acc);font-weight:600" onclick="retryTask('${escAttr(t.id)}')">也可以现在重试</span></span></td></tr>` : '';
-  const probeNote = probing ? `<tr class="rv-subrow"><td></td><td colspan="8"><span class="rv-errrow">${ico('dl',12)} 正在读取视频信息…</span></td></tr>` : '';
-  const err = t.error ? `<tr class="rv-subrow"><td></td><td colspan="8"><span class="rv-errrow">${ico('warn',12)} ${errLineHtml(t) || esc(translateError(t.error))}</span></td></tr>` : '';
-  // 2026-12-06 原型化：撤每行时间线（识别→探测→下载…）——密集表单行结构；阶段信息保留在状态列与悬停 title
+  const retryN = (Number(t.retryCount)||0) + '/' + (t.maxRetries != null ? t.maxRetries : '—');
+  const ops = active ? `<button type="button" class="ks-btn" onclick="cancel('${escAttr(t.id)}')">取消</button>`
+    : `<button type="button" class="ks-btn" onclick="retryTask('${escAttr(t.id)}')">重试</button><button type="button" class="ks-btn" style="color:var(--sem-err)" onclick="removeTask('${escAttr(t.id)}')" title="只删除记录">移除</button>`;
+  const folder = openPath ? `<button type="button" class="ks-btn" onclick="openFileFolderById('${escAttr(t.id)}')" aria-label="打开文件位置">文件夹</button>` : '';
+  const cbzFolder = t.cbz ? `<button type="button" class="ks-btn" onclick="openFileFolderById('${escAttr(t.id)}|cbz')" aria-label="打开漫画册文件夹">漫画册</button>` : '';
+  // 1:1 preview queue-row：状态并入 tag（下载中带百分比），held/探测/报错文案并入 meta 警示段，进度条贴行底
+  const tone = t.status === 'done' ? 'ok' : ['error','canceled'].includes(t.status) ? 'err' : ['held','interrupted'].includes(t.status) ? 'warn' : ['downloading'].includes(t.status) ? 'run' : 'neutral';
+  const statusTxt = stName[t.status] || t.status || '—';
+  const tagTxt = t.status === 'done' ? '完成' : t.status === 'downloading' ? (probing ? statusTxt : statusTxt + ' ' + Math.round(pct) + '%') : statusTxt;
   const site = t.site || siteBadgeOf(t) || (()=>{try{return new URL(t.url).hostname.replace(/^www\./,'');}catch(e){return '—';}})();
-  return `<tr data-task-id="${escAttr(t.id)}"><td class="rv-check"><input type="checkbox" data-task-check="${escAttr(t.id)}" ${selectedTaskIds.has(t.id)?'checked':''} aria-label="选择 ${escAttr(prettyTaskTitle(t))}"></td><td><div class="rv-titlecell" title="${escAttr(prettyTaskTitle(t))}${taskTimeline(t).replace(/<[^>]+>/g,' ').replace(/\s+/g,' ')}">${esc(prettyTaskTitle(t))} ${srcIc(t.url)}</div>${options?`<div class="rv-meta">${esc(options)}</div>`:''}</td><td>${esc(site || '—')}</td><td>${esc(engName(t.engine))}</td><td>${taskPill(t)}</td><td>${prog}</td><td class="rv-r">${esc(t.sizeText || '—')}</td><td class="rv-r">${retry}</td><td>${ops} ${folder} ${cbzFolder}</td></tr>${heldNote}${probeNote}${err}`;
+  const note = t.status==='held' ? '站点限流冷却，约 ' + heldMin(t.heldRemainMs||0) + ' 分钟后自动再试' : probing ? '正在读取视频信息…' : t.error ? (errLineHtml(t) || esc(translateError(t.error))) : '';
+  const titleTip = taskTimeline(t).replace(/<[^>]+>/g,' ').replace(/\s+/g,' ');
+  const bar = (t.status==='downloading'||t.status==='held') && pct > 0 ? `<div class="row-progress"><i style="transform:scaleX(${Math.min(100,Math.max(2,pct))/100});${t.status==='held'?'background:var(--sem-warn);':''}"></i></div>` : '';
+  return `<div class="ks-row queue-row" data-task-id="${escAttr(t.id)}"><span class="slot-22"><input type="checkbox" data-task-check="${escAttr(t.id)}" ${selectedTaskIds.has(t.id)?'checked':''} aria-label="选择 ${escAttr(prettyTaskTitle(t))}"><span class="tico">${engIcon(t.engine)}</span></span><span class="row-title" title="${escAttr(prettyTaskTitle(t))}${titleTip}">${esc(prettyTaskTitle(t))} ${srcIc(t.url)}</span><span class="row-meta">${esc(engName(t.engine))} · ${esc(site || '—')} · ${esc(t.sizeText || '—')} · 重试 ${retryN}${options ? ' · ' + esc(options) : ''}${note ? ' · <span style="color:var(--sem-warn)">' + note + '</span>' : ''}</span><span class="row-status"><span class="tag ${tone}">${esc(tagTxt)}</span></span><span class="row-actions">${ops}${folder}${cbzFolder}</span>${bar}</div>`;
 }
 function syncTaskSelection() {
   const visible = visibleTaskList(), ids = new Set(visible.map(t=>t.id));
@@ -2554,10 +2565,10 @@ function render() {
   if ($('q-cnt')) $('q-cnt').textContent = active.length;
   const list = visibleTaskList(), body = $('rvQueueRows');
   if (body) {
-    if (!list.length) body.innerHTML = `<tr><td colspan="9"><div class="rv-state"><div class="rv-state__title">${items.length?'当前筛选下没有任务':'队列空空如也'}</div><div class="rv-state__desc">${items.length?'切换上方状态筛选查看其他任务。':'粘贴一条链接，或添加订阅让新内容自动进入队列。'}</div><div class="rv-state__actions"><button class="rv-btn rv-btn--primary" onclick="focusPasteBox()">粘贴链接</button><button class="rv-btn" onclick="libViewGo('subs')">去添加订阅</button></div></div></td></tr>`;
+    if (!list.length) body.innerHTML = `<div class="rv-state"><div class="rv-state__title">${items.length?'当前筛选下没有任务':'队列空空如也'}</div><div class="rv-state__desc">${items.length?'切换上方状态筛选查看其他任务。':'粘贴一条链接，或添加订阅让新内容自动进入队列。'}</div><div class="rv-state__actions"><button class="rv-btn rv-btn--primary" onclick="focusPasteBox()">粘贴链接</button><button class="rv-btn" onclick="libViewGo('subs')">去添加订阅</button></div></div>`;
     else if (_taskGrouped) {
       const groups = new Map(); list.forEach(t=>{const g=taskGroupOf(t);if(!groups.has(g))groups.set(g,[]);groups.get(g).push(t);});
-      body.innerHTML = [...groups].map(([g,ts])=>{const open=_openGroups.has('rv|'+g),withPath=ts.find(t=>t.filePath||t._destPath),dir=withPath?(withPath.filePath||withPath._destPath).replace(/[\\/][^\\/]+$/,''):'';if(dir)_groupDirMap.set('rv|'+g,dir);return `<tr class="rv-group"><td colspan="9"><button class="rv-group__btn" onclick="toggleTaskGroup('rv','${escAttr(g)}')" aria-expanded="${open}"><span>${open?'▾':'▸'}</span>${esc(g)}<span class="rv-pill">${ts.length}</span></button>${dir?`<button class="rv-btn rv-btn--sm" onclick="openGroupFolder('rv','${escAttr(g)}')">打开组文件夹</button>`:''}</td></tr>`+(open?ts.map(renderTaskRow).join(''):'');}).join('');
+      body.innerHTML = [...groups].map(([g,ts])=>{const open=_openGroups.has('rv|'+g),withPath=ts.find(t=>t.filePath||t._destPath),dir=withPath?(withPath.filePath||withPath._destPath).replace(/[\\/][^\\/]+$/,''):'';if(dir)_groupDirMap.set('rv|'+g,dir);return `<div class="ks-row" style="height:36px;cursor:pointer;background:var(--bg-recessed)" onclick="toggleTaskGroup('rv','${escAttr(g)}')" aria-expanded="${open}"><span class="row-title" style="font-weight:600">${open?'▾':'▸'} ${esc(g)}</span><span class="row-meta">${ts.length} 个任务</span><span class="row-gone"></span><span class="row-status"></span><span class="row-actions">${dir?`<button type="button" class="ks-btn" onclick="event.stopPropagation();openGroupFolder('rv','${escAttr(g)}')">打开组文件夹</button>`:''}</span></div>`+(open?ts.map(renderTaskRow).join(''):'');}).join('');
     } else body.innerHTML = list.map(renderTaskRow).join('');
   }
   syncTaskSelection();
@@ -3149,7 +3160,7 @@ function renderP2() {
   if (page === 'tasks') bindUrlsProbe();   // textarea 在 kpiHost 内重建后重挂探测
   // 媒体库轻量表格化（斑马纹，保留展开逻辑）
   const ll = $('libList'); if (ll) ll.classList.add('listify');
-  // 任务页 toolbar（chip 视图切换）：一次性注入；表头已随卡墙化删除（卡片墙无表格列概念）
+  // 任务页 toolbar（chip 视图切换 + 分组/清空/全选）：一次性注入；1:1 preview 无表格表头，全选并入工具行
   if (page === 'tasks') {
     const pg = $('page-tasks');
     if (pg && !$('p2TaskBar')) {
@@ -3157,8 +3168,9 @@ function renderP2() {
       bar.innerHTML = `<button type="button" class="rv-chip" data-v="all" aria-pressed="true" onclick="p2TaskView('all',this)">全部</button>` +
         `<button type="button" class="rv-chip" data-v="active" aria-pressed="false" onclick="p2TaskView('active',this)">进行中</button>` +
         `<button type="button" class="rv-chip" data-v="done" aria-pressed="false" onclick="p2TaskView('done',this)">已完成 / 失败</button>` +
-        `<span class="rv-spacer"></span><span class="rv-meta">失败按站点策略自动退避</span>`;
-      const anchor = pg.querySelector('.rv-tbl-wrap');
+        `<span class="rv-spacer"></span><input type="checkbox" id="rvTaskAll" aria-label="选择当前筛选结果" onchange="toggleAllTasks(this.checked)" style="margin:0 6px 0 0"><span class="rv-meta" style="margin-right:10px">全选</span>` +
+        `<button type="button" class="rv-btn rv-btn--sm" id="rvTaskGroupBtn" onclick="toggleTaskGrouping()" aria-pressed="false">按作者分组</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearFinishedTasks()">清除已完成</button>`;
+      const anchor = $('rvQueueRows');
       if (anchor) anchor.parentNode.insertBefore(bar, anchor);
     }
   }
@@ -4569,6 +4581,7 @@ function subUiState(s, now = Date.now()) {
 }
 function renderSubsGallery() {
   const el = $('libList'); if (!el) return;
+  if (libSelSet.size) { libSelSet.clear(); syncLibBulk(); }   // 多选只在档案视图有意义：切走即清，bulk-bar 不跨视图悬挂
   const subs = (subsItems || []).slice().sort((a, b) => (b.lastCheck || 0) - (a.lastCheck || 0));
   const kpi = $('subKpi');
   if (kpi) {
@@ -4595,25 +4608,24 @@ function renderSubsGallery() {
     el.innerHTML = '<div class="rv-state"><div class="rv-state__title">没有匹配的订阅</div><div class="rv-state__desc">当前状态筛选或搜索条件下没有结果，换一个条件即可。</div><div class="rv-state__actions"><button class="rv-btn" onclick="rvSubFilterGo(\'all\')">查看全部订阅</button></div></div>';
     return;
   }
-  const cards = list.map((s, i) => {
+  // 1:1 preview 订阅行：inset-group 内 ks-row 发丝线列表（site-badge + 标题 + meta + 删帖 tag + 状态 tag + 三件套动作）
+  const toneCls = t => t === 'ok' ? 'ok' : t === 'err' ? 'err' : t === 'warn' ? 'warn' : 'neutral';
+  const rows = list.map((s, i) => {
     const ui = subUiState(s), paused = ui.bucket === 'paused', grp = findGroupForSub(s), bf = subBackfillState(s.id), delN = s.sourceDeleted || 0;
     let pri;
-    if (bf) pri = `<button type="button" class="rv-btn rv-btn--primary rv-btn--sm btn-28 pri" onclick="pauseBackfill('${escAttr(s.id)}',event)">暂停回溯</button>`;
-    else if (ui.coolLeft > 0) pri = `<button type="button" class="rv-btn rv-btn--sm btn-28 pri" disabled data-cool-until="${s._observability.cooldownUntil}" title="站点冷却中：防止连点触发连续失败自动暂停，${coolFmt(ui.coolLeft)}后自动恢复"><b>${coolFmt(ui.coolLeft)}</b></button>`;
-    else pri = `<button type="button" class="rv-btn rv-btn--primary rv-btn--sm btn-28 pri" onclick="subSmartAct('${escAttr(s.id)}',event)">${paused ? '恢复追更' : '立即同步'}</button>`;
-    const gone = delN ? `<button type="button" class="rv-pill rv-pill--err badge-del" onclick="event.stopPropagation();openGoneCompare('${escAttr(s.id)}')">${ico('warn',11)} 源头已删 ${delN}</button>` : '';
-    const progress = bf ? `<span class="rv-progress" title="回溯进度"><span class="rv-progress__track"><i class="rv-progress__i" style="width:${bf.pct}%"></i></span><span class="rv-num">${bf.pct}%</span></span>` : '';
-    const view = grp ? `<button type="button" class="rv-btn rv-btn--sm btn-28 sec" onclick="event.stopPropagation();openLibDrawer('${escAttr(grp.key)}')">查看</button>` : '<button type="button" class="rv-btn rv-btn--sm btn-28 sec" disabled title="追更下载后可查看">查看</button>';
-    return `<article class="rv-src subgcard sgc" style="animation-delay:${Math.min(i,12)*32}ms" onclick="enterSubGroup('${escAttr(s.id)}')" title="进入「${escAttr(s.name)}」的归档">
-      <span class="rv-src__avatar sub-avatar">${esc(String(s.name || '—').trim().slice(0,1).toUpperCase())}</span>
-      <div class="rv-src__main sg-main"><div class="sgc-name rv-src__name"><span class="nm">${esc(s.name || '—')}</span><span class="sgc-site">${esc(subKindLabel(s.kind))}</span>${srcIc(s.url)}</div>
-      <div class="sgc-status rv-src__meta"><span>${esc(siteLabel(subKindPlat(s.kind)))}</span><span>已归档 ${s.knownCount || 0}</span>${bf ? progress : `<span>${s.lastCheck ? esc(timeAgo(s.lastCheck)) + '检查' : (ui.recentFail ? '首检失败' : '尚未检查')}</span>`}<span class="rv-pill rv-pill--${ui.tone}">${ui.label}</span>${gone}</div></div>
-      <div class="rv-src__ops sgc-btns">${pri}${view}<span class="sgc-more-wrap"><button type="button" class="rv-btn rv-btn--sm btn-28 sec sgc-more" onclick="subMoreMenu('${escAttr(s.id)}',event)" aria-label="更多操作">···</button></span></div></article>`;
+    if (bf) pri = `<button type="button" class="ks-btn pri" onclick="pauseBackfill('${escAttr(s.id)}',event)">暂停回溯</button>`;
+    else if (ui.coolLeft > 0) pri = `<button type="button" class="ks-btn" disabled data-cool-until="${s._observability.cooldownUntil}" title="站点冷却中：防止连点触发连续失败自动暂停，${coolFmt(ui.coolLeft)}后自动恢复"><b>${coolFmt(ui.coolLeft)}</b></button>`;
+    else pri = `<button type="button" class="ks-btn pri" onclick="subSmartAct('${escAttr(s.id)}',event)">${paused ? '恢复追更' : '同步'}</button>`;
+    const view = grp ? `<button type="button" class="ks-btn" onclick="event.stopPropagation();openLibDrawer('${escAttr(grp.key)}')">查看</button>` : '';
+    const gone = delN ? `<span class="tag gone" role="button" tabindex="0" onclick="event.stopPropagation();openGoneCompare('${escAttr(s.id)}')" style="cursor:pointer">已删 ${delN}</span>` : '';
+    const meta = `${esc(subKindLabel(s.kind))} · 已归档 ${s.knownCount || 0}${bf ? ' · 回溯 ' + bf.pct + '%' : ''} · ${s.lastCheck ? esc(timeAgo(s.lastCheck)) + '检查' : (ui.recentFail ? '首检失败' : '尚未检查')}`;
+    const bar = bf ? `<div class="row-progress"><i style="transform:scaleX(${Math.max(0.02, bf.pct / 100)});background:var(--sem-warn)"></i></div>` : '';
+    return `<div class="ks-row" role="button" tabindex="0" style="cursor:pointer" onclick="enterSubGroup('${escAttr(s.id)}')" title="进入「${escAttr(s.name)}」的归档" onkeydown="if(event.key==='Enter'){this.click()}">${dashBadge(subKindPlat(s.kind))}<span class="row-title">${esc(s.name || '—')} <span class="row-meta" style="display:inline">${esc(subKindLabel(s.kind))}</span> ${srcIc(s.url)}</span><span class="row-meta">${meta}</span><span class="row-gone">${gone}</span><span class="row-status"><span class="tag ${toneCls(ui.tone)}">${esc(ui.label)}</span></span><span class="row-actions">${pri}${view}<button type="button" class="ks-btn" onclick="subMoreMenu('${escAttr(s.id)}',event)" aria-label="更多操作" style="min-width:34px">···</button></span>${bar}</div>`;
   }).join('');
   const claimed = new Set(list.map(s => { const g = findGroupForSub(s); return g ? g.key : null; }).filter(Boolean));
   const others = (libData?.groups || []).filter(g => !claimed.has(g.key));
-  const othersHtml = others.length ? '<div class="rv-chiprow"><b>其他归档</b><span class="rv-meta">没有订阅归属的本地文件</span></div><div class="rv-src-list">' + others.map(g => `<article class="rv-src subgcard sgc rv-src--other" onclick="enterLibGroup('${escAttr(g.key)}')" title="进入「${escAttr(g.uploader || '—')}」的归档"><span class="rv-src__avatar sub-avatar">${esc(String(g.uploader || '—').slice(0,1).toUpperCase())}</span><div class="rv-src__main"><div class="rv-src__name">${esc(g.uploader || '—')}</div><div class="rv-src__meta"><span>${esc(siteLabel(g.site))}</span><span>已归档 ${g.fileCount || 0}</span><span>${g.lastMtime ? esc(timeAgo(g.lastMtime)) + '归档' : ''}</span></div></div><div class="rv-src__ops"><button type="button" class="rv-btn rv-btn--sm btn-28 sec" onclick="event.stopPropagation();openLibDrawer('${escAttr(g.key)}')">查看</button></div></article>`).join('') + '</div>' : '';
-  el.innerHTML = '<div class="rv-src-list">' + cards + '</div>' + othersHtml;
+  const othersHtml = others.length ? '<div class="sec-head"><span class="sec-title">其他归档 · 没有订阅归属的本地文件</span></div><div class="inset-group">' + others.map(g => `<div class="ks-row" role="button" tabindex="0" style="cursor:pointer" onclick="enterLibGroup('${escAttr(g.key)}')" title="进入「${escAttr(g.uploader || '—')}」的归档" onkeydown="if(event.key==='Enter'){this.click()}">${dashBadge(g.site)}<span class="row-title">${esc(g.uploader || '—')} ${srcIc(g.url||'')}</span><span class="row-meta">${esc(siteLabel(g.site))} · 已归档 ${g.fileCount || 0}${g.lastMtime ? ' · ' + esc(timeAgo(g.lastMtime)) + '归档' : ''}</span><span class="row-gone"></span><span class="row-status"></span><span class="row-actions"><button type="button" class="ks-btn" onclick="event.stopPropagation();openLibDrawer('${escAttr(g.key)}')">查看</button></span></div>`).join('') + '</div>' : '';
+  el.innerHTML = '<div class="inset-group">' + rows + '</div>' + othersHtml;
 }
 function rvSubFilterGo(v) { subStatusFilter = v; renderSubsGallery(); }
 // 订阅卡点击：原地下钻进该订阅的归档（2026-11-25 拍板：不再跳「所有归档」视图）
@@ -4710,8 +4722,15 @@ function syncLibBulk() {
 }
 function toggleLibSel(path, on, el) {
   if (on) libSelSet.add(path); else libSelSet.delete(path);
-  if (el) { const c = el.closest('.lcard'); if (c) c.classList.toggle('sel', on); }
+  if (el) { const c = el.closest('.ks-row, .lcard'); if (c) c.classList.toggle('sel', on); }
   syncLibBulk();
+}
+// preview 组头「全选」：把该组文件路径全部纳入多选
+function libGroupSelectAll(up, ev) {
+  if (ev) ev.stopPropagation();
+  const list = libraryItems().filter(it => (it.g.uploader || '—') === up);
+  list.forEach(it => libSelSet.add(it.f.path));
+  syncLibBulk(); renderLibrary();
 }
 function clearLibSel() { libSelSet.clear(); syncLibBulk(); try { renderLibrary(); } catch (e) {} }
 async function bulkLibDelete() {
@@ -4754,37 +4773,34 @@ function renderLibrary() {
   if(!items.length){el.innerHTML=rvLibEmpty('还没有本地档案','到任务队列粘贴链接收一条，或添加订阅自动追更。下载完成后会按作者归档在这里。');return;}
   if(!shown.length){el.innerHTML=rvLibEmpty('没有符合条件的档案','当前搜索或筛选组合没有命中；清空条件即可回到全部档案。','resetLibFilters()','清空筛选');return;}
   const date=f=>{if(!f.mtime)return '—';const d=new Date(f.mtime);return isNaN(d)?'—':d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');};
-  const card=it=>{
-    const {g,f,manual}=it, d=date(f), image=f.kind==='image'&&/\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(f.name);
-    const cover=image?`<img src="${localImgUrl(f.path)}" alt="" loading="lazy">`:`<span>${f.kind==='video'?'VIDEO':f.kind==='article'?'ARTICLE':f.kind.toUpperCase()}</span>`;
-    return `<article class="rv-media lcard${libSelSet.has(f.path)?' sel':''}" tabindex="0" role="button" title="${escAttr(f.name)} · 查看详情" onclick="openFileDrawer('${escAttr(g.key)}','${escAttr(f.path)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}"><label class="lcard-sel" title="多选" onclick="event.stopPropagation()"><input type="checkbox" ${libSelSet.has(f.path)?'checked':''} onchange="toggleLibSel('${escAttr(f.path)}',this.checked,this)" onclick="event.stopPropagation()"></label><div class="lthumb rv-media__thumb">${cover}<span class="rv-media__kind">${kindZh(f.kind)}</span><span class="rv-media__date rv-num">${d}</span></div><div class="lcard-body rv-media__body"><div class="lcard-title rv-media__title" title="${escAttr(f.name)}">${esc(f.name)}</div><div class="lcard-meta rv-media__meta"><span>${esc(g.uploader||'—')}</span><span>${f.hasText?'<i class="rv-tag">有文稿</i>':manual?'<i class="rv-tag">手动</i>':esc(siteLabel(g.site))}</span></div></div></article>`;
+  // 1:1 preview file-row：slot-22 同位多选复选框 + 文件名 + meta + 文稿/仅文件名 tag + 打开/详情/文件夹
+  const row=it=>{
+    const {g,f,manual}=it, stem=f.name.replace(/\.[^.]+$/, '');
+    const tags = (f.hasText?'<span class="tag ok">文稿</span>':'') + (manual?'<span class="tag neutral">手动</span>':(!['video','image','article'].includes(f.kind)?'<span class="tag neutral">仅文件名</span>':''));
+    return `<div class="ks-row file-row${libSelSet.has(f.path)?' sel':''}" role="button" tabindex="0" title="${escAttr(f.name)} · 点开详情抽屉" onclick="openFileDrawer('${escAttr(g.key)}','${escAttr(f.path)}')" onkeydown="if(event.key==='Enter'){this.click()}"><span class="slot-22"><label style="display:grid;place-items:center;margin:0" onclick="event.stopPropagation()"><input type="checkbox" ${libSelSet.has(f.path)?'checked':''} onchange="toggleLibSel('${escAttr(f.path)}',this,this)" onclick="event.stopPropagation()" title="多选"></label><span class="ico">${ico(f.kind==='video'?'video':f.kind==='image'?'image':'doc',14)}</span></span><span class="row-title">${esc(stem)}</span><span class="row-meta">${esc(it.f.sizeText||'—')} · ${date(f)}</span><span class="row-gone"></span><span class="row-status">${tags}</span><span class="row-actions"><button type="button" class="ks-btn" onclick="event.stopPropagation();openMediaFile('${escAttr(f.path)}','${escAttr(f.kind)}')">打开</button><button type="button" class="ks-btn" onclick="event.stopPropagation();openPath('${escAttr(f.path)}')" title="打开所在文件夹">目录</button></span></div>`;
   };
   if(libView==='only'){
-    const rows=shown.map(it=>`<tr><td><div class="rv-titlecell" title="${escAttr(it.f.path)}">${esc(it.f.name)}</div></td><td>${kindZh(it.f.kind)}</td><td>${esc(siteLabel(it.g.site))}</td><td>${esc(it.g.uploader||'—')}</td><td class="rv-r">${esc(it.f.sizeText||'—')}</td><td class="rv-r rv-num">${date(it.f)}</td><td><button class="rv-btn rv-btn--sm" onclick="openMediaFile('${escAttr(it.f.path)}','${escAttr(it.f.kind)}')">打开</button> <button class="rv-btn rv-btn--sm" onclick="openFileDrawer('${escAttr(it.g.key)}','${escAttr(it.f.path)}')">详情</button> <button class="rv-btn rv-btn--sm" onclick="openPath('${escAttr(it.f.path)}')">文件夹</button></td></tr>`).join('');
-    el.innerHTML=`<div class="rv-tbl-wrap"><table class="rv-tbl rv-tbl--files" aria-label="仅文件名列表"><thead><tr><th>文件名</th><th>类型</th><th>站点</th><th>作者</th><th class="rv-r">大小</th><th class="rv-r">归档时间</th><th>操作</th></tr></thead><tbody>${rows}</tbody></table></div>`+(list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'');return;
+    el.innerHTML='<div class="inset-group">'+shown.map(it=>row(it)).join('')+'</div>'+(list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'');return;
   }
-  const facet=libGroup?'':libFacetHTML(items);
   // 组内下钻（libGroup）：已在「文件夹内」，直接平铺全部内容，不折叠
   if (libGroup) {
     const moreIn=list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'';
-    el.innerHTML=`<div class="rv-cards">${shown.map(it=>card(it)).join('')}</div>${moreIn}`;
+    el.innerHTML=`<div class="inset-group">${shown.map(it=>row(it)).join('')}</div>${moreIn}`;
     return;
   }
-  // 2026-12-06 主人拍板：按人名分文件夹——同人（uploader）聚合为通栏文件夹组头 + 组内卡片
-  // 二轮修正（主人反馈）：默认折叠——一人一行文件夹行，点组头展开/收起；否则 320 条铺开永远滑不到第二个人
+  // 2026-12-06 主人拍板：按人名分文件夹；1:1 preview 组头——sticky 吸顶 + 组名/站点 + 条数/大小/时间 + 全选/收起
   const byUp=new Map();
   shown.forEach(it=>{const k=it.g.uploader||'—';if(!byUp.has(k))byUp.set(k,[]);byUp.get(k).push(it);});
+  const sizeSum=its=>{let s=0;its.forEach(x=>{const n=parseFloat(x.f.sizeText)||0;s+=n;});return s;};
   const sections=[...byUp].map(([up,its])=>{
     const sites=[...new Set(its.map(x=>siteLabel(x.g.site)))].join(' / ');
     const newest=Math.max(...its.map(x=>x.f.mtime||0));
-    const kinds={};its.forEach(x=>{const k=kindZh(x.f.kind);kinds[k]=(kinds[k]||0)+1;});
-    const kindStr=Object.entries(kinds).map(([k,n])=>k+' '+n).join(' · ');
     const dstr=mt=>{if(!mt)return '';const d=new Date(mt);return isNaN(d)?'':d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');};
     const open=libUnfold.has(up);
-    return `<section class="rv-lib-sec${open?' rv-lib-sec--open':''}"><div class="rv-lib-sec__head" role="button" tabindex="0" aria-expanded="${open}" title="${open?'点击收起':'点击展开'}「${escAttr(up)}」的归档" onclick="toggleLibFold('${escAttr(up)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}"><span class="rv-lib-sec__tw" aria-hidden="true">${open?'▾':'▸'}</span><span aria-hidden="true">📁</span><b title="${escAttr(up)}">${esc(up)}</b><span class="rv-meta">${esc(sites)} · ${its.length} 条 · ${esc(kindStr)}${newest?' · 最近 '+esc(dstr(newest)):''}</span><span class="rv-spacer"></span></div>${open?`<div class="rv-cards">${its.map(it=>card(it)).join('')}</div>`:''}</section>`;
+    return `<div class="lib-group${open?'':' collapsed'}"><div class="lib-group-head" role="button" tabindex="0" aria-expanded="${open}" title="${open?'点击收起':'点击展开'}「${escAttr(up)}」的归档" onclick="toggleLibFold('${escAttr(up)}')" onkeydown="if(event.key==='Enter'){this.click()}"><span class="slot-22" style="cursor:pointer" aria-hidden="true">${open?'▾':'▸'}</span><span class="row-title">${esc(up)} <span class="row-meta" style="display:inline">${esc(sites)}</span></span><span class="row-meta">${its.length} 个文件 · 最近 ${esc(dstr(newest))||'—'}</span><span class="row-actions"><button type="button" class="ks-btn" onclick="libGroupSelectAll('${escAttr(up)}',event)">全选</button><button type="button" class="ks-btn" onclick="toggleLibFold('${escAttr(up)}')">${open?'收起':'展开'}</button></span></div>${open?`<div class="lib-files">${its.map(it=>row(it)).join('')}</div>`:''}</div>`;
   }).join('');
   const more=list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'';
-  el.innerHTML=`<div class="rv-lib-layout">${facet}<div style="min-width:0">${sections}${more}</div></div>`;
+  el.innerHTML=sections+more;
   syncLibBulk();
 }
 function resetLibFilters(){libKw='';libManualOnly=false;libFacets={site:'',kind:'',tag:'',author:'',time:'all'};const kw=$('libKw');if(kw)kw.value='';const mc=$('rvManualChip');if(mc)mc.setAttribute('aria-pressed','false');const tm=$('rvLibTime');if(tm)tm.value='all';const tg=$('rvLibTag');if(tg)tg.value='';renderLibrary();}
@@ -4896,6 +4912,8 @@ function syncLibHead() {
   const t = $('libTitle'), s2 = $('libSub');
   if (!t || !s2) return;
   const isSubs = libView === 'subs';
+  // 1:1 preview：标题只在顶栏 viewHeading；仅下钻组内时显示组名作层级导航
+  const tw = t.parentElement; if (tw) tw.style.display = (libGroup && !libKw) ? '' : 'none';
   const seg = $('libKindSeg'); if (seg) seg.style.display = (isSubs && !libKw && !libGroup) || libView === 'only' ? 'none' : '';
   const bk = $('libBackBtn'); if (bk) bk.style.display = (libGroup && !libKw) ? '' : 'none';
   const subTools = $('rvSubTools'); if (subTools) subTools.style.display = (isSubs && !libGroup) ? '' : 'none';
