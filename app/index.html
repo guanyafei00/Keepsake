@@ -1591,7 +1591,6 @@
 
     <div class="card">
       <h3>🔑 Cookie 管理 <span class="rec">多站点通用</span></h3>
-      <div class="desc">B 站登录后自动写入。其他站点（YouTube / Pixiv / X / Instagram…）可用浏览器扩展 <b>Get cookies.txt LOCALLY</b> 登录后导出 Netscape 格式 cookies.txt，在此导入——下载时会自动带上对应站点的登录态（更高清晰度、更稳定）。Cookie 只存本机。</div>
       <div class="row">
         <label>已保存站点</label>
         <div id="cookieDomains" style="flex:1"><span class="chip2">（暂无，B 站登录后自动出现 bilibili.com）</span></div>
@@ -1610,6 +1609,7 @@
         <button class="btn-mini" id="cookieReadBtn" onclick="readBrowserCookies()">🔄 一键读取并保存登录态</button>
         <span id="cookieReadState" class="note"></span>
       </div>
+      <div class="desc" style="margin:12px 0 0">B 站登录后自动写入。其他站点（YouTube / Pixiv / X / Instagram…）可用浏览器扩展 <b>Get cookies.txt LOCALLY</b> 登录后导出 Netscape 格式 cookies.txt，在此导入——下载时会自动带上对应站点的登录态（更高清晰度、更稳定）。Cookie 只存本机。</div>
       <div class="note" style="margin:6px 0 0">选了浏览器后下载与订阅检查直接带该浏览器的登录态，<b>免手动导出 cookies.txt</b>（需浏览器已登录目标站点；Chrome 新版部分站点可能加密读不到，读不到时再回落手动导入）。改完即时生效。注意：该浏览器正在运行时 Windows 会锁定 Cookie 文件导致读取失败——请先完全退出它再下载/订阅。</div>
       <div id="cookieBrowserHint" class="note" style="margin:8px 0 0;display:none"></div>
       <div class="ck-cols"><div class="ck-col">
@@ -4990,8 +4990,8 @@ function filterSetNav(q,pageId){
 }
 const RV_SET_GROUPS = [
   {name:'运行引擎',hint:'下载与转写引擎',items:['set-engines']},
-  {name:'站点登录',hint:'受控窗口与公众号',items:['set-native','set-weread']},
   {name:'Cookie 管理',hint:'登录态与归档增强',items:['set-cookies']},
+  {name:'站点登录',hint:'受控窗口与公众号',items:['set-native','set-weread']},
   {name:'下载与目录',hint:'保存位置与命名',items:['set-downloads']},
   {name:'本地转写',hint:'Whisper 字幕与文稿',items:['set-asr']},
   {name:'同步策略',hint:'并发、追更与删帖感知',items:['set-conc','set-subs','set-strategy']},

@@ -230,7 +230,7 @@ function mock(seed) {
     await page.evaluate(()=>{switchPage('settings');switchSet('__all__','page-settings',false);});await page.waitForTimeout(300);
     const r=await page.evaluate(()=>{const ids=[...document.querySelectorAll('#page-settings .setCard[id]')].map(x=>x.id);return{panels:[...document.querySelectorAll('#rvSetGrid > .rv-set > h2')].map(x=>x.textContent),cols:getComputedStyle(rvSetGrid).gridTemplateColumns.split(' ').length,ids,unique:new Set(ids).size,ext:document.querySelectorAll('#rvSetExtGrid > .rv-set').length};});
     const expected=['set-appearance','set-downloads','set-subs','set-conc','set-notify','set-update','set-strategy','set-engines','set-proxy','set-cookies','set-native','set-weread','set-asr','set-ai','set-mcp','set-bridge','set-data'];
-    assert(r.panels.join(',')==='运行引擎,站点登录,Cookie 管理,下载与目录,本地转写,同步策略'&&r.cols===2&&r.unique===17&&expected.every(id=>r.ids.includes(id))&&r.ext===4,JSON.stringify(r));   // 2026-12-06 六组等大卡 2×3 排满，通栏方案废弃
+    assert(r.panels.join(',')==='运行引擎,Cookie 管理,站点登录,下载与目录,本地转写,同步策略'&&r.cols===2&&r.unique===17&&expected.every(id=>r.ids.includes(id))&&r.ext===4,JSON.stringify(r));   // 2026-12-06 六组等大卡 2×3 排满，通栏方案废弃
   });
   await ok('小红书状态只显示API真值不冒充登录',async()=>{
     await page.waitForTimeout(100);const r=await page.evaluate(()=>({text:xhsStateCard.textContent,hasLogin:/已登录/.test(xhsStateCard.textContent),captured:xhsStateCard.textContent.includes('已捕获内容')}));assert(r.text.includes('登录状态未知')&&r.text.includes('窗口未打开')&&!r.hasLogin&&r.captured,JSON.stringify(r));

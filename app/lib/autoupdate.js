@@ -66,14 +66,20 @@ function getText(url, redirects = 0) {
       res.on('end', () => resolve(d));
     });
     req.on('error', reject);
-    req.setTimeout(15000, () => req.destroy(new Error('timeout')));
+    req.setTimeout(20000, () => req.destroy(new Error('timeout')));
   });
 }
 // 带镜像重试的文本拉取（yt-dlp SHA2-256SUMS 在 github.com，直连不通时走镜像）
+// 2026-12-07 加固：用户早高峰整机网络抖动（连 B 站都超时）时单轮直连+镜像全灭 → SUMS 拉取失败被
+// fail-closed 拒装。每个候选连试两轮（间隔 1s），第一轮撞上瞬时断网时第二轮兜底。
 async function getTextMirrored(url) {
   let lastErr = null;
-  for (const u of urlCandidates(url)) {
-    try { return await getText(u); } catch (e) { lastErr = e; }
+  const cands = urlCandidates(url);
+  for (let round = 0; round < 2; round++) {
+    if (round > 0) await new Promise(r => setTimeout(r, 1000));
+    for (const u of cands) {
+      try { return await getText(u); } catch (e) { lastErr = e; }
+    }
   }
   throw lastErr;
 }
