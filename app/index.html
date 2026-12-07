@@ -7,6 +7,8 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; object-src 'none'; frame-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'">
 <title>Keepsake — 媒体下载与订阅</title>
 <style>
+  /* 2026-12-07 苹果风格字体层：Geist Variable 随包分发（SF Pro 同族风格），拉丁/数字走 Geist，中文回落 YaHei UI（与 preview Windows 渲染一致） */
+  @font-face { font-family:'Geist'; src:url('fonts/Geist-Variable.woff2') format('woff2-variations'); font-weight:100 900; font-style:normal; font-display:swap; }
   /* ===== UI 期3 融合版骨架（2026-11-22）：毛玻璃工具栏 + 侧栏 + ⌘K 面板 + 详情抽屉 =====
      视觉/结构迁移：沿用 --acc（data-accent 三选）与 data-theme 三档变量体系，融合版系统蓝写入
      html[data-accent="brand"] 的 --acc；紫 / 绿继续生效。
@@ -14,7 +16,7 @@
      卡片角标、徽章、toast、模态一律实底（半透明纯色），零 backdrop-filter。
      167 个业务函数、102 条 IPC、38 处平台来源注释坑位全部原样保留。 */
   :root {
-    --font: -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;
+    --font: 'Geist',-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
     /* 品牌蓝（融合版系统蓝）写入 --acc 变量体系 */
     --acc:#2b5f8a; --acc2:#24506f; --accbg:#eaf1f7;
     --acc-bright:#4d7ba6; --acc-soft:#bcd3e5; --acc-border:#bcd3e5;
@@ -60,7 +62,7 @@
   body.platform-win {
     --r: 7px;             /* 原型圆角体系（2026-12-06 拍板与原型一致） */
     --r-md: 7px;
-    --font: -apple-system,BlinkMacSystemFont,"Segoe UI","Microsoft YaHei","PingFang SC",sans-serif;
+    --font: 'Geist',-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
     --win-close-hover: #E81123;
   }
   :root {
@@ -416,12 +418,10 @@
   button.x { background:none; border:0; font:inherit; font-size:13px; line-height:1.4; }   /* P0.5：动作钮语义修复，clickable div 全部换 <button> */
   .ico { width:15px; height:15px; stroke:currentColor; fill:none; stroke-width:1.8; stroke-linecap:round; stroke-linejoin:round; vertical-align:-2.5px; pointer-events:none; flex:none; }   /* P1 图标统一：pointer-events:none 保证 ℹ 热区测试/点击落在按钮本体 */
   .x:hover { background:var(--panel2); color:var(--red); }
-  .empty { position:relative; text-align:center; color:var(--txt2); font-size:13px; line-height:1.8; padding:44px 20px 40px;
-    border:1.5px dashed var(--line-strong); border-radius:var(--r); background:var(--panel2); }
-  .empty::before { content:""; display:block; width:44px; height:36px; margin:0 auto 16px;
-    border:2px solid var(--acc-border); border-radius:var(--r-xs); background-color:var(--panel);
-    background-image:linear-gradient(var(--acc-border),var(--acc-border)),linear-gradient(var(--acc-border),var(--acc-border)),linear-gradient(var(--acc-border),var(--acc-border));
-    background-size:24px 2px, 18px 2px, 20px 2px; background-position:10px 9px, 10px 17px, 10px 25px; background-repeat:no-repeat; }
+  /* 2026-12-07 .empty 对齐 preview 三态规范：左对齐实线组，撤手绘大图标 */
+  .empty { position:relative; text-align:left; color:var(--txt2); font-size:12px; line-height:1.6; padding:14px 16px;
+    border:1px solid var(--line); border-radius:var(--r); background:var(--panel); }
+  .empty::before { content:none; }
   .task.f-dim { display:none !important; }
 
   /* --- 任务队列卡墙（2026-11-25 拍板：与订阅主页同规格栅格 minmax(280px,1fr)·gap14）--- */
@@ -667,11 +667,12 @@
   .rv-progress--warn .rv-progress__i { background:var(--yellow); }
   .rv-progress--indet .rv-progress__i { width:40% !important; animation:rvIndet 1.1s infinite ease-in-out; }
   @keyframes rvIndet { from { transform:translateX(-110%); } to { transform:translateX(260%); } }
-  .rv-state, .rv-empty { padding:30px 20px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); text-align:center; color:var(--txt); }
-  .rv-state__big { font:600 26px/1.2 ui-monospace,Consolas,monospace; }
-  .rv-state__title { margin-top:8px; font-weight:650; }
-  .rv-state__desc { max-width:460px; margin:5px auto 0; color:var(--txt2); font-size:12px; line-height:1.7; }
-  .rv-state__actions { display:flex; justify-content:center; flex-wrap:wrap; gap:8px; margin-top:14px; }
+  /* 2026-12-07 空态对齐 preview 三态规范：左对齐 inset-group 形态（粗标题 + 描述 + 主按钮），撤大图标/大数字居中式 */
+  .rv-state, .rv-empty { padding:14px 16px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); text-align:left; color:var(--txt); }
+  .rv-state__big { display:none; }
+  .rv-state__title { font-weight:600; }
+  .rv-state__desc { max-width:none; margin:4px 0 0; color:var(--txt2); font-size:12px; line-height:1.6; }
+  .rv-state__actions { display:flex; justify-content:flex-start; flex-wrap:wrap; gap:8px; margin-top:10px; }
   .rv-inline-error { margin-top:6px; color:var(--red); font-size:11px; text-align:left; }
   .rv-skeleton { padding:12px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel); }
   .rv-skeleton__line { height:10px; margin:9px 0; border-radius:3px; background:linear-gradient(90deg,var(--panel2),var(--line),var(--panel2)); background-size:200% 100%; animation:rvShimmer 1.2s infinite; }
@@ -1117,10 +1118,7 @@
   background:var(--bg-sidebar); border-right:0.5px solid var(--border-subtle);
   padding:0 0 10px; gap:0;
 }
-.app .rail .brand { display:flex; align-items:center; gap:10px; padding:18px 16px 16px; border-bottom:0.5px solid var(--border-hairline); }
-.rail .brand-mark { width:26px; height:26px; border:1.5px solid var(--border-strong); border-radius:5px; display:grid; place-items:center; color:var(--text-primary); font:600 12px ui-monospace,Consolas,monospace; }
-.rail .brand-name { font-weight:650; font-size:14px; letter-spacing:.2px; color:var(--text-primary); }
-.rail .brand-sub { font-size:11px; color:var(--text-tertiary); margin-top:1px; }
+/* 2026-12-07 侧栏 brand 块已撤（1:1 preview：应用名只在标题栏），规则删除 */
 .rail .rail-nav { padding:12px 8px; display:flex; flex-direction:column; gap:2px; flex:1; min-height:0; overflow-y:auto; }
 .rail .nav-label { font-size:11px; letter-spacing:.09em; color:var(--text-tertiary); padding:10px 10px 4px; text-transform:uppercase; }
 .app .rail .nav {
@@ -1134,14 +1132,15 @@
 .rail .nav .cnt { margin-left:auto; font:600 11px ui-monospace,Consolas,monospace; color:var(--text-tertiary); background:var(--bg-active); border-radius:9px; padding:1px 7px; }
 .rail .side-sep { border-top:1px solid var(--border-hairline); margin:10px 8px; }
 .rail .nav-grp { font-size:11px; letter-spacing:.09em; color:var(--text-tertiary); padding:10px 10px 4px; text-transform:uppercase; }
+/* 2026-12-07 侧栏工具行去「链接汤」：统一中性灰、hover 才亮强调色（preview 无彩色侧栏链接） */
+.rail .side-foot .act { color:var(--text-secondary) !important; cursor:pointer; }
+.rail #updBadge { color:var(--sem-warn) !important; font-weight:600; }
+.rail .side-foot .act:hover { color:var(--accent) !important; }
 .rail .obc { margin:10px 10px 0; background:var(--bg-hover); border:1px solid var(--border-hairline); border-radius:7px; padding:12px; color:var(--text-secondary); }
 .rail .obc .obc-t { font-size:12px; font-weight:650; color:var(--text-primary); }
 .rail .side-foot { border-top:1px solid var(--border-hairline); padding:12px 14px 2px; font-size:11px; color:var(--text-tertiary); display:flex; flex-direction:column; gap:7px; }
 .rail .side-foot .frow { display:flex; align-items:center; gap:8px; color:var(--text-secondary); }
 .rail .side-foot .frow svg { width:13px; height:13px; opacity:.7; }
-.rail .side-foot .act { color:var(--accent) !important; cursor:pointer; }
-.rail #updBadge { color:var(--accent) !important; }
-.rail .side-foot .act:hover { color:var(--accent) !important; }
 .rail .side-foot .frow svg { color:var(--text-tertiary) !important; }
 .rail .side-foot .frow .act { text-decoration:none; }
 .rail .side-foot .privacy { display:flex; align-items:center; gap:6px; color:var(--text-tertiary); }
@@ -1179,7 +1178,7 @@
   .tb2 .chip[aria-pressed="true"], .tb2 .chip.on { background:var(--acc); border-color:var(--acc); color:#fff; }
   .track, .mini-prog { height:6px; background:var(--thbg); border-radius:3px; overflow:hidden; }
   .track i, .mini-prog i { display:block; height:100%; background:var(--acc); border-radius:3px; }
-  .empty { background:var(--panel); border:1px solid var(--line); border-radius:var(--r); padding:30px 20px; text-align:center; color:var(--txt2); font-size:12px; }
+  .empty { background:var(--panel); border:1px solid var(--line); border-radius:var(--r); padding:14px 16px; text-align:left; color:var(--txt2); font-size:12px; }
 
   /* ===== 守护台原型组件（2026-12-06 第三刀：组件级对齐）===== */
   .dash-head { display:flex; align-items:flex-end; justify-content:space-between; gap:12px; margin:2px 2px 14px; }
@@ -1495,8 +1494,8 @@
 
 <aside class="rail sidebar" id="sidebar" aria-label="主导航">
   <div>
-    <div class="brand"><div class="brand-mark" aria-hidden="true">K</div><div><div class="brand-name">Keepsake</div><div class="brand-sub">本地媒体保管库</div></div></div>
-    <div class="side-group-title">归档台</div>
+    <!-- 2026-12-07 1:1 preview：侧栏撤大 brand 块（应用名只在窗口标题栏），导航从「归档台」组标题起 -->
+    <div class="side-group-title" style="margin-top:10px">归档台</div>
     <nav class="side-nav" id="nav">
       <button class="side-item on" data-view="guard" onclick="go('guard')" title="归档总览、待处置告警与引擎状态"><span class="side-item-left"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2" width="5" height="5"/><rect x="9" y="2" width="5" height="5"/><rect x="2" y="9" width="5" height="5"/><rect x="9" y="9" width="5" height="5"/></svg><span>巡检</span></span><span class="side-dot" id="guardDot" style="display:none"></span></button>
       <button class="side-item" data-view="subs" onclick="go('subs')" title="订阅追更：粘贴主页地址即可添加"><span class="side-item-left"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 4h12M2 8h12M2 12h8"/><circle cx="12" cy="12" r="2"/></svg><span>订阅</span></span><span class="side-cnt" id="sideSubCnt">0</span></button>
@@ -1526,7 +1525,7 @@
 
   <!-- ============ Win 自绘标题栏（UI v4 §2.1：左图标+应用名，右最小化/最大化/关闭；仅 platform-win 显示） ============ -->
   <div class="win-titlebar" id="winTitlebar">
-    <span class="wt-gem" aria-hidden="true"></span><span class="wt-name">Keepsake · 个人媒体归档台</span>
+    <span class="wt-gem" aria-hidden="true"></span><span class="wt-name">Keepsake</span>
     <span class="wt-btns">
       <button class="wt-btn" onclick="keepsake.winCtrl('min')" title="最小化" aria-label="最小化"><svg viewBox="0 0 10 10"><path d="M0 5h10" stroke="currentColor" stroke-width="1"/></svg></button>
       <button class="wt-btn" onclick="keepsake.winCtrl('max')" title="最大化 / 还原" aria-label="最大化或还原"><svg viewBox="0 0 10 10"><rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor"/></svg></button>
@@ -3165,7 +3164,12 @@ function renderP2() {
           fail = items.filter(i => ['error','interrupted'].includes(i.status)); } catch (e) {}
     // 1:1 preview：队列策略条（并发/引擎状态 + 失败提示）替换旧 KPI 数字细条
     const failNote = fail.length ? ' · ' + fail.length + ' 项失败待重试' : '';
-    html = `<div class="banner-strip" style="margin-bottom:10px"><span class="set-desc" style="color:var(--text-secondary)">队列策略：最大并发 <b>${_queueConcurrency == null ? '—' : _queueConcurrency}</b> · 回溯并发 1 · ${fail.length ? '引擎就绪' + failNote : '引擎就绪'}</span><span class="rv-spacer"></span><button type="button" class="ks-btn" onclick="_gotoSettingsCard('set-conc')">调整并发策略</button></div>` +
+    // 1:1 preview taskInterrupted 崩溃恢复条（真实数据驱动：interrupted 状态任务 > 0 时出现，忽略后本次会话不再打扰）
+    const interruptedN = items.filter(i => i.status === 'interrupted').length;
+    const intBanner = (interruptedN > 0 && !window._intBannerHidden)
+      ? `<div class="banner-strip warn" id="taskInterrupted" style="margin-bottom:10px"><div style="display:flex;align-items:center;gap:8px;"><span class="tag warn">崩溃恢复</span><span>上次异常退出前有 ${interruptedN} 个未完成任务</span></div><div style="display:flex;gap:6px;"><button type="button" class="ks-btn pri" onclick="retryFailedAll()">全部恢复排队</button><button type="button" class="ks-btn" onclick="window._intBannerHidden=true;const b=document.getElementById('taskInterrupted');if(b)b.remove()">忽略</button></div></div>`
+      : '';
+    html = intBanner + `<div class="banner-strip" style="margin-bottom:10px"><span class="set-desc" style="color:var(--text-secondary)">队列策略：最大并发 <b>${_queueConcurrency == null ? '—' : _queueConcurrency}</b> · 回溯并发 1 · ${fail.length ? '引擎就绪' + failNote : '引擎就绪'}</span><span class="rv-spacer"></span><button type="button" class="ks-btn" onclick="_gotoSettingsCard('set-conc')">调整并发策略</button></div>` +
       `<div class="kpi-paste"><span>🔗</span><textarea id="urls" rows="1" placeholder="粘贴视频 / 图片 / 文章链接（每行一个），自动识别并加入下载队列" autocomplete="off"></textarea>` +
       `<button class="btn-dl" id="btnAdd" onclick="addUrls()">＋ 加入队列</button></div>`;
   }
