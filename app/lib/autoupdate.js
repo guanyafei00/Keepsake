@@ -15,7 +15,8 @@ function configure({ binDir, fallbackBinDir }) { BIN = binDir; FALLBACK_BIN = fa
 // ghfast.top / gh-proxy.com 是通用 URL 前缀代理：原样转发官方文件，不改动内容；
 // yt-dlp 下载后仍有官方 SHA2-256SUMS 校验兜底，gallery-dl 走 engine-stable.json 里的哈希（有就验）
 // 仅保留 gh-proxy.com：ghfast.top 实测 SSL 握手失败(exit 35)已失效
-const GH_MIRRORS = ['https://gh-proxy.com/'];
+// 2026-12-07 增补 ghfast.top 双镜像：单镜像早高峰抖动时 2 轮重试全撞同一故障点
+const GH_MIRRORS = ['https://gh-proxy.com/', 'https://ghfast.top/'];
 function urlCandidates(url) {
   const u = String(url || '');
   if (/^https:\/\/(github\.com|codeberg\.org)\//.test(u)) return [u, ...GH_MIRRORS.map(m => m + u)];
@@ -305,11 +306,14 @@ function parseEngineSha(sumsText, engine) {
   const m = /^([0-9a-fA-F]{64})\s+/.exec(line.trim());
   return m ? m[1].toLowerCase() : null;
 }
-// 从 release 下载 URL 推同 tag 的校验和文件 URL（仅 yt-dlp 官方发布 SHA2-256SUMS）
+// 从 release 下载 URL 推同 tag 的校验和文件 URL（yt-dlp 官方发布 SHA2-256SUMS）。
+// 2026-12-07 修复：仓库段从 URL 实际推导——旧版硬编码 yt-dlp/yt-dlp，master/每日构建通道
+// （yt-dlp-master-builds 仓库，tag 是日期戳）拼出 stable 仓库不存在的 tag → SUMS 恒 404 →
+// fail-closed 拒装，dev 通道引擎更新永远无法成功（用户实测踩中）
 function sumsUrlFor(engine, url) {
   if (engine !== 'yt-dlp.exe') return null;
-  const m = /releases\/download\/([^/]+)\//.exec(url);
-  return m ? 'https://github.com/yt-dlp/yt-dlp/releases/download/' + m[1] + '/SHA2-256SUMS' : null;
+  const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/releases\/download\/([^/]+)\//.exec(String(url || ''));
+  return m ? 'https://github.com/' + m[1] + '/releases/download/' + m[2] + '/SHA2-256SUMS' : null;
 }
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
