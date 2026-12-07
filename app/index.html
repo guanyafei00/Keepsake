@@ -508,6 +508,9 @@
 
   /* --- 首启引导（#28）--- */
   .ob-mask { position:fixed; inset:0; background:var(--scrim); z-index:300; display:flex; align-items:center; justify-content:center; padding:24px; }
+  /* 空格键快速预览（借鉴 Eagle QuickLook，clean-room）：浮层只读，不抢抽屉 */
+  #quickPreview { display:none; position:fixed; inset:0; background:var(--scrim); z-index:105; align-items:center; justify-content:center; padding:32px; backdrop-filter:blur(2px); }
+  #quickPreview .qp-name { max-width:76vw; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .ob-card { width:520px; max-width:100%; max-height:90vh; overflow-y:auto; background:var(--panel); border-radius:var(--r); box-shadow:var(--shadow-lg); padding:24px 26px; color:var(--txt); }
   .ob-visual { display:flex; gap:8px; height:118px; margin-bottom:16px; padding:10px; background:var(--bg); border:1px solid var(--line); border-radius:var(--r); overflow:hidden; }
   .obv-side { width:52px; display:flex; flex-direction:column; gap:9px; padding:6px 7px; background:var(--panel2); border-radius:4px; }
@@ -2211,9 +2214,22 @@ function a11yEnhance() {
     .forEach(el => { el.setAttribute('tabindex', '0'); el.setAttribute('role', 'button'); });
 }
 document.addEventListener('keydown', e => {
-  if ((e.key === 'Enter' || e.key === ' ') && e.target.getAttribute && e.target.getAttribute('role') === 'button' && e.target.tagName !== 'BUTTON') {
+  // 仅回车触发（2026-12-07）：空格键已让位给档案库 QuickLook 预览（Eagle 交互），
+  // role=button 元素回车仍可打开；原生 <button> 的空格行为不受影响
+  if (e.key === 'Enter' && e.target.getAttribute && e.target.getAttribute('role') === 'button' && e.target.tagName !== 'BUTTON') {
     e.preventDefault(); e.target.click();
   }
+});
+// 设置微交互（借鉴 PixivBatchDownloader 设置卡片化，clean-room）：点击含开关的设置行空白处=切换开关。
+// （设置名点开说明这个微交互不抄：Keepsake 的说明文案本就同行可见，再加浮层是重复信息——违背文案规则）
+document.addEventListener('click', e => {
+  const row = e.target.closest('#page-settings .row');
+  if (!row) return;
+  if (e.target.closest('input,select,button,textarea,a,details,label,.btn-mini,.note')) return;
+  const chk = row.querySelector('input[type="checkbox"]');
+  if (!chk || typeof chk.onchange !== 'function') return;
+  chk.checked = !chk.checked;
+  chk.onchange.call(chk);   // 内联 onchange="saveXxx(this.checked)" 以 chk 为 this，切换后立即落盘
 });
 let _a11yT = null;
 new MutationObserver(() => { clearTimeout(_a11yT); _a11yT = setTimeout(a11yEnhance, 150); }).observe(document.body, { childList: true, subtree: true });
@@ -2406,7 +2422,9 @@ async function addUrls(fromId) {
   if (_adding) return;
   const srcId = fromId === 'tb' ? 'tbUrl' : fromId === 'subPage' ? 'rvSubUrl' : 'urls';
   const srcEl = $(srcId);
-  const urls = ((srcEl || {}).value || '').split('\n').map(s => s.trim()).filter(Boolean);
+  // 多链接拆分（借鉴 Hitomi Downloader，clean-room）：换行 / 逗号 / 分号 / 空白皆可分隔，
+  // 一轮解析后逐条入队；URL 本身不含这些分隔符，误拆风险可忽略
+  const urls = ((srcEl || {}).value || '').split(/[\n\r]+|[,，;；]+/).map(s => s.trim()).filter(Boolean);
   if (!urls.length) return toast('先粘贴至少一个链接哦');
   _adding = true; _addingFrom = srcId; syncAddingButtons(true); subAddError('');
   const accepted = () => { if (srcEl) srcEl.value = ''; subAddError(''); };
@@ -2533,7 +2551,7 @@ const siteBadgeOf = t => {
   if (/kuaishou\.com|chenzhongtech/i.test(u) || /[\\/]kuaishou[\\/]/i.test(p)) return '快手';
   return '';
 };
-const stName = { queued:'排队中', downloading:'下载中', held:'限流冷却', done:'完成', error:'失败', canceled:'已取消', interrupted:'已中断' };   // #39 interrupted：异常退出未完成的任务
+const stName = { queued:'排队中', downloading:'下载中', held:'限流冷却', done:'完成', error:'失败', canceled:'已取消', interrupted:'已中断', ignored:'已忽略' };   // #39 interrupted：异常退出未完成的任务；ignored：用户忽略的链接（黑名单）
 const heldMin = ms => Math.max(1, Math.ceil(ms/60000));
 
 const selectedTaskIds = new Set();
@@ -2551,11 +2569,11 @@ function taskGroupOf(t) {
 function visibleTaskList() {
   const active = items.filter(t => ['queued','downloading','held'].includes(t.status));
   const done = items.filter(t => t.status === 'done');
-  const failed = items.filter(t => ['error','canceled','interrupted'].includes(t.status));
+  const failed = items.filter(t => ['error','canceled','interrupted','ignored'].includes(t.status));
   return p2TaskViewMode === 'active' ? active : p2TaskViewMode === 'done' ? done.concat(failed) : active.concat(done, failed);
 }
 function taskPill(t) {
-  const tone = t.status === 'done' ? 'ok' : ['error','canceled'].includes(t.status) ? 'err' : ['held','interrupted'].includes(t.status) ? 'warn' : ['queued','downloading'].includes(t.status) ? 'run' : '';
+  const tone = t.status === 'done' ? 'ok' : ['error','canceled'].includes(t.status) ? 'err' : ['held','interrupted'].includes(t.status) ? 'warn' : ['queued','downloading'].includes(t.status) ? 'run' : t.status === 'ignored' ? 'neutral' : '';
   return `<span class="rv-pill rv-pill--${tone}">${esc(stName[t.status] || t.status || '—')}</span>`;
 }
 function renderTaskRow(t) {
@@ -2567,8 +2585,11 @@ function renderTaskRow(t) {
   const pct = t.status === 'held' || t.status === 'queued' ? (t.progress || 0) : Math.max(0, Math.min(100, Number(t.progress) || 0));
   const options = [t._audio && '仅音频',t._subs && '字幕',t._transcribe && '转写'].filter(Boolean).join(' · ');
   const retryN = (Number(t.retryCount)||0) + '/' + (t.maxRetries != null ? t.maxRetries : '—');
+  // 队列三件套（借鉴 Tube Archivist，clean-room）：排队中→插队/忽略；活跃→忽略；ignored→重试(自动解除)/移除
   const ops = t.status==='held' ? `<button type="button" class="ks-btn" onclick="cancel('${escAttr(t.id)}')">取消</button><button type="button" class="ks-btn pri" onclick="retryTask('${escAttr(t.id)}')">重试</button>`
-    : active ? `<button type="button" class="ks-btn" onclick="cancel('${escAttr(t.id)}')">取消</button>`
+    : t.status==='queued' ? `<button type="button" class="ks-btn pri" onclick="prioritizeTask('${escAttr(t.id)}')" title="下一个并发空位立即执行">插队</button><button type="button" class="ks-btn" onclick="ignoreTask('${escAttr(t.id)}')" title="加入忽略名单：订阅追新不再重推此链接">忽略</button><button type="button" class="ks-btn" onclick="cancel('${escAttr(t.id)}')">取消</button>`
+    : t.status==='downloading' ? `<button type="button" class="ks-btn" onclick="ignoreTask('${escAttr(t.id)}')" title="停止并加入忽略名单：订阅追新不再重推此链接">忽略</button><button type="button" class="ks-btn" onclick="cancel('${escAttr(t.id)}')">取消</button>`
+    : t.status==='ignored' ? `<button type="button" class="ks-btn" onclick="retryTask('${escAttr(t.id)}')" title="重新排队并解除忽略">恢复</button><button type="button" class="ks-btn" style="color:var(--sem-err)" onclick="removeTask('${escAttr(t.id)}')" title="只删除记录">移除</button>`
     : `<button type="button" class="ks-btn" onclick="retryTask('${escAttr(t.id)}')">重试</button><button type="button" class="ks-btn" style="color:var(--sem-err)" onclick="removeTask('${escAttr(t.id)}')" title="只删除记录">移除</button>`;
   const folder = openPath ? `<button type="button" class="ks-btn" onclick="openFileFolderById('${escAttr(t.id)}')" aria-label="打开文件位置">文件夹</button>` : '';
   const cbzFolder = t.cbz ? `<button type="button" class="ks-btn" onclick="openFileFolderById('${escAttr(t.id)}|cbz')" aria-label="打开漫画册文件夹">漫画册</button>` : '';
@@ -2659,6 +2680,7 @@ async function removeTask(id) {
   _filePathMap.delete(id);
 }
 async function clearFinishedTasks() {
+  if (!confirm('清空全部已完成/失败/已取消的任务记录？\n（磁盘文件保留，仅清除列表）')) return;
   const n = await window.keepsake.clearFinished();
   toast(n ? `已清空 ${n} 条记录（磁盘文件保留）` : '没有可清空的记录');
 }
@@ -2851,9 +2873,59 @@ async function retryFailedAll() {
 async function cancelAllQueued() {
   const q = (Array.isArray(items) ? items : []).filter(t => t.status === 'queued');
   if (!q.length) { toast('没有排队中的任务'); return; }
+  if (!confirm(`取消全部 ${q.length} 个排队中的任务？\n（正在下载的不受影响；已取消的可点 ⟳ 恢复）`)) return;
   let okN = 0, badN = 0;
   for (const t of q) { try { const r = await window.keepsake.cancel(t.id); (r && r.ok === false) ? badN++ : okN++; } catch (e) { badN++; } }
   toast(`已取消 ${okN} 项${badN ? `，失败 ${badN} 项` : ''}`);
+}
+// ===== 队列三件套（借鉴 Tube Archivist，clean-room）=====
+async function prioritizeTask(id) {
+  try { const r = await window.keepsake.prioritize(id); if (r && r.ok === false) toast('只有排队中的任务可以插队'); else { try { items = await window.keepsake.snapshot(); } catch (e) {} render(); toast('已插队：当前任务完成后立即执行这一条'); } }
+  catch (e) { toast('插队失败：' + translateError(e && e.message)); }
+}
+async function ignoreTask(id) {
+  const t = (Array.isArray(items) ? items : []).find(x => x.id === id);
+  if (t && t.status === 'downloading' && !confirm('停止这个正在下载的任务，并把该链接加入忽略名单？\n（订阅追新以后不再重推此链接；可在队列页「已忽略」里解除）')) return;
+  try {
+    const r = await window.keepsake.ignoreTask(id);
+    if (r && r.ok === false) { toast('忽略失败'); return; }
+    try { items = await window.keepsake.snapshot(); } catch (e) {}
+    render();
+    toast('已忽略：此链接不再被订阅追新重推');
+  } catch (e) { toast('忽略失败：' + translateError(e && e.message)); }
+}
+// 优雅停止：不再接新任务，已开始的跑完自然停；再点恢复接新
+let _gracefulStop = false;
+async function toggleGracefulStop() {
+  _gracefulStop = !_gracefulStop;
+  try {
+    const r = await window.keepsake.gracefulStop(_gracefulStop);
+    _gracefulStop = !!r;
+    const b = $('rvGracefulBtn');
+    if (b) { b.textContent = _gracefulStop ? '▶ 恢复接新' : '⏸ 完成后暂停'; b.setAttribute('aria-pressed', String(_gracefulStop)); }
+    toast(_gracefulStop ? '优雅停止：当前任务跑完后不再接新（点「恢复接新」继续）' : '已恢复接新，队列继续自动补位');
+    render();
+  } catch (e) { _gracefulStop = !_gracefulStop; toast('操作失败：' + translateError(e && e.message)); }
+}
+// 已忽略名单：可解除（解除后订阅追新恢复正常重推）
+async function showIgnoredList() {
+  let list = [];
+  try { list = await window.keepsake.ignoredList() || []; } catch (e) {}
+  const body = list.length
+    ? `<div class="inset-group" style="max-height:320px;overflow:auto">${list.map(it => `
+        <div class="ks-row"><span class="row-title" title="${escAttr(it.url)}">${esc(it.title || it.url)}</span>
+        <span class="row-meta">${esc(it.at ? timeAgo(it.at) + '忽略' : '')}</span><span class="row-gone"></span><span class="row-status"></span>
+        <span class="row-actions"><button type="button" class="ks-btn" onclick="unignoreUrl('${escAttr(it.url)}')">解除</button></span></div>`).join('')}</div>`
+    : '<div class="rv-state"><div class="rv-state__title">忽略名单是空的</div><div class="rv-state__desc">任务卡上点「忽略」后，被忽略的链接会出现在这里。</div></div>';
+  openModal('已忽略的链接', `<p class="set-desc" style="margin-bottom:10px">这些链接不会被订阅追新重新入队。点「解除」恢复追新。</p>${body}`);
+}
+async function unignoreUrl(url) {
+  try {
+    await window.keepsake.unignore(url);
+    try { items = await window.keepsake.snapshot(); } catch (e) {}
+    closeModal(); render();
+    toast('已解除忽略：订阅追新恢复正常');
+  } catch (e) { toast('解除失败：' + translateError(e && e.message)); }
 }
 
 // ===== 页面切换 =====
@@ -2988,7 +3060,11 @@ function renderDash() {
       }
       const mx = Math.max(1, ...pts);
       const poly = pts.map((n, i) => (2 + i * 15.3).toFixed(1) + ',' + (19 - Math.round(n / mx * 15))).join(' ');
-      eng.innerHTML = '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;"><span style="font-weight:500">引擎就绪：yt-dlp · gallery-dl</span><button type="button" class="ks-btn" onclick="_gotoSettingsCard(\'set-engines\')">引擎与策略</button></div>' +
+      refreshEngineState();
+      const engOk2 = !_engState || _engState.ready;
+      const engBadge2 = engOk2 ? '引擎就绪：yt-dlp · gallery-dl · ffmpeg'
+        : `<span style="color:var(--sem-warn);font-weight:600" role="button" tabindex="0" onclick="_gotoSettingsCard('set-engines')" title="点击去引擎设置">引擎缺失：${esc((_engState.missing || []).join(' / '))}</span>`;
+      eng.innerHTML = '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">' + engBadge2 + '<button type="button" class="ks-btn" onclick="_gotoSettingsCard(\'set-engines\')">引擎与策略</button></div>' +
         '<div style="display:flex;align-items:center;gap:8px;"><span class="set-desc">近 7 日归档趋势</span><svg width="96" height="22" viewBox="0 0 96 22" aria-hidden="true"><polyline fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="' + poly + '"/></svg></div>';
     }
   }
@@ -3158,6 +3234,12 @@ function p2Kpi(icon, label, val, unit, foot, cls) {
   return `<div class="kc ${cls || ''}"><div class="k">${P2_ICO[icon] || ''}${label}</div>` +
     `<div class="v">${val}<em>${unit || ''}</em></div><div class="foot">${foot || ''}</div></div>`;
 }
+// 引擎健康态缓存（借鉴 Motrix 引擎徽章，clean-room）：真实磁盘探测由主进程完成，
+// 渲染层只缓存结果；每次 KPI 重建（15s 节奏）异步刷新一次
+let _engState = null;
+async function refreshEngineState() {
+  try { const r = await window.keepsake.engineState(); if (r) _engState = r; } catch (e) {}
+}
 function renderP2() {
   const top = $('p2Top'); if (!top) return;
   const page = (document.querySelector('.page.on') && document.querySelector('.page.on').id.replace('page-','')) || 'tasks';
@@ -3197,12 +3279,17 @@ function renderP2() {
           fail = items.filter(i => ['error','interrupted'].includes(i.status)); } catch (e) {}
     // 1:1 preview：队列策略条（并发/引擎状态 + 失败提示）替换旧 KPI 数字细条
     const failNote = fail.length ? ' · ' + fail.length + ' 项失败待重试' : '';
+    // 引擎健康徽章（借鉴 Motrix，clean-room）：真实磁盘探测，不给前端编数据；
+    // 就绪=引擎就绪；缺失=点名缺谁 + 引擎卡入口。异步刷新，本轮先渲染缓存值
+    refreshEngineState();
+    const engOk = !_engState || _engState.ready;
+    const engTxt = engOk ? '引擎就绪' : `<span style="color:var(--sem-warn);font-weight:600" role="button" tabindex="0" onclick="_gotoSettingsCard('set-engines')" title="点击去引擎设置">引擎缺失：${esc((_engState.missing || []).join(' / '))}</span>`;
     // 1:1 preview taskInterrupted 崩溃恢复条（真实数据驱动：interrupted 状态任务 > 0 时出现，忽略后本次会话不再打扰）
     const interruptedN = items.filter(i => i.status === 'interrupted').length;
     const intBanner = (interruptedN > 0 && !window._intBannerHidden)
       ? `<div class="banner-strip warn" id="taskInterrupted" style="margin-bottom:10px"><div style="display:flex;align-items:center;gap:8px;"><span class="tag warn">崩溃恢复</span><span>上次异常退出前有 ${interruptedN} 个未完成任务</span></div><div style="display:flex;gap:6px;"><button type="button" class="ks-btn pri" onclick="retryFailedAll()">全部恢复排队</button><button type="button" class="ks-btn" onclick="window._intBannerHidden=true;const b=document.getElementById('taskInterrupted');if(b)b.remove()">忽略</button></div></div>`
       : '';
-    html = intBanner + `<div class="banner-strip" style="margin-bottom:10px"><span class="set-desc" style="color:var(--text-secondary)">队列策略：最大并发 <b>${_queueConcurrency == null ? '—' : _queueConcurrency}</b> · 回溯并发 1 · ${fail.length ? '引擎就绪' + failNote : '引擎就绪'}</span><span class="rv-spacer"></span><button type="button" class="ks-btn" onclick="_gotoSettingsCard('set-conc')">调整并发策略</button></div>` +
+    html = intBanner + `<div class="banner-strip" style="margin-bottom:10px"><span class="set-desc" style="color:var(--text-secondary)">队列策略：最大并发 <b>${_queueConcurrency == null ? '—' : _queueConcurrency}</b> · 回溯并发 1 · ${engTxt}${fail.length ? ' ' + failNote : ''}${_gracefulStop ? ' · <span style="color:var(--sem-warn)">已暂停接新</span>' : ''}</span><span class="rv-spacer"></span><button type="button" class="ks-btn" onclick="_gotoSettingsCard('set-conc')">调整并发策略</button></div>` +
       `<div class="kpi-paste"><span>🔗</span><textarea id="urls" rows="1" placeholder="粘贴视频 / 图片 / 文章链接（每行一个），自动识别并加入下载队列" autocomplete="off"></textarea>` +
       `<button class="btn-dl" id="btnAdd" onclick="addUrls()">＋ 加入队列</button></div>`;
   }
@@ -3223,9 +3310,11 @@ function renderP2() {
         `<button type="button" data-v="active" onclick="p2TaskView('active',this)">进行中</button>` +
         `<button type="button" data-v="done" onclick="p2TaskView('done',this)">已完成 / 失败</button></div>` +
         `<div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap;">` +
+        `<button type="button" class="ks-btn" id="rvGracefulBtn" onclick="toggleGracefulStop()" aria-pressed="false" title="不再接新任务，已开始的跑完自然停">⏸ 完成后暂停</button>` +
         `<button type="button" class="ks-btn" id="rvRetryFailedBtn" onclick="retryFailedAll()">重试全部失败</button>` +
         `<button type="button" class="ks-btn" onclick="cancelAllQueued()">全部取消</button>` +
         `<button type="button" class="ks-btn" id="rvTaskGroupBtn" onclick="toggleTaskGrouping()" aria-pressed="false">按作者分组</button>` +
+        `<button type="button" class="ks-btn" onclick="showIgnoredList()" title="查看被忽略的链接，可解除">已忽略</button>` +
         `<button type="button" class="ks-btn" onclick="clearFinishedTasks()">清除已完成</button>` +
         `<input type="checkbox" id="rvTaskAll" aria-label="选择当前筛选结果" onchange="toggleAllTasks(this.checked)" style="margin:0 2px 0 8px"><span class="set-desc">全选</span></div>`;
       const anchor = $('rvQueueRows');
@@ -4690,7 +4779,11 @@ function renderSubsGallery() {
     else if (ui.coolLeft > 0) pri = `<button type="button" class="ks-btn" disabled data-cool-until="${s._observability.cooldownUntil}" title="站点冷却中：防止连点触发连续失败自动暂停，${coolFmt(ui.coolLeft)}后自动恢复"><b>${coolFmt(ui.coolLeft)}</b></button>`;
     else pri = `<button type="button" class="ks-btn pri" onclick="subSmartAct('${escAttr(s.id)}',event)">${paused ? '恢复追更' : '同步'}</button>`;
     const gone = delN ? `<span class="tag gone" role="button" tabindex="0" onclick="event.stopPropagation();openGoneCompare('${escAttr(s.id)}')" style="cursor:pointer">已删 ${delN}</span>` : '';
-    const meta = `${esc(subKindLabel(s.kind))} · 已归档 ${s.knownCount || 0}${bf ? ' · 回溯 ' + bf.pct + '%' : ''} · ${s.lastCheck ? esc(timeAgo(s.lastCheck)) + '检查' : (ui.recentFail ? '首检失败' : '尚未检查')}`;
+    // 订阅健康度=数字对（借鉴 Sonarr have/total，clean-room）：已归档总数 + 近 7 天新增（真实 mtime 统计）
+    const sGrp = findGroupForSub(s);
+    const week7 = Date.now() - 7 * 864e5;
+    const sWeek = sGrp && Array.isArray(sGrp.files) ? sGrp.files.filter(f => (f.mtime || 0) > week7).length : 0;
+    const meta = `${esc(subKindLabel(s.kind))} · 已归档 ${s.knownCount || 0}${sWeek ? ' · 近 7 天 +' + sWeek : ''}${bf ? ' · 回溯 ' + bf.pct + '%' : ''} · ${s.lastCheck ? esc(timeAgo(s.lastCheck)) + '检查' : (ui.recentFail ? '首检失败' : '尚未检查')}`;
     const bar = bf ? `<div class="row-progress"><i style="transform:scaleX(${Math.max(0.02, bf.pct / 100)});background:var(--sem-warn)"></i></div>` : '';
     return `<div class="ks-row" role="button" tabindex="0" style="cursor:pointer" onclick="enterSubGroup('${escAttr(s.id)}')" title="进入「${escAttr(s.name)}」的归档" onkeydown="if(event.key==='Enter'){this.click()}">${dashBadge(subKindPlat(s.kind))}<span class="row-title">${esc(s.name || '—')} <span class="row-meta" style="display:inline">${esc(subKindLabel(s.kind))}</span> ${srcIc(s.url)}</span><span class="row-meta">${meta}</span><span class="row-gone">${gone}</span><span class="row-status"><span class="tag ${toneCls(ui.tone)}">${esc(ui.label)}</span></span><span class="row-actions">${pri}<button type="button" class="ks-btn sgc-more" onclick="subMoreMenu('${escAttr(s.id)}',event)" aria-label="更多操作" title="查看归档 / 复制源地址 / 暂停 · 取消订阅" style="min-width:28px;width:28px;padding:0">···</button></span>${bar}</div>`;
   }).join('');
@@ -5675,6 +5768,63 @@ function cmdkTrigger() {
 
 // ===== 媒体库详情抽屉（毛玻璃固定面 4/4）=====
 let _drawerRetryTimer = null, _drawerReturnFocus = null;
+// ===== 空格键快速预览（借鉴 Eagle QuickLook，clean-room）=====
+// 范围：多选集（libSelSet）优先，否则当前组，否则最后点开详情的那条；←/→ 循环切换，Esc 关闭
+let _qpList = [], _qpIdx = 0;
+function qpEnsureOverlay() {
+  if (!$('quickPreview')) { const d = document.createElement('div'); d.id = 'quickPreview'; d.tabIndex = -1; document.body.appendChild(d); }
+  return $('quickPreview');
+}
+function qpCandidates() {
+  let its = [];
+  try { its = libraryItems() || []; } catch (e) { return []; }
+  if (libSelSet.size) { const set = libSelSet; its = its.filter(it => set.has(it.f.path)); }
+  else if (libGroup) its = its.filter(it => it.g.key === libGroup);
+  return its.filter(it => ['image', 'video', 'audio'].includes(it.f.kind));
+}
+function openQuickPreview(path) {
+  const cand = qpCandidates();
+  if (!_lastLibClick && !cand.length) return;
+  _qpList = cand.length ? cand : [];
+  // 目标不在候选里（如多选集为空且无组态）：退化预览最后点开的那条单文件
+  if (!_qpList.length) {
+    const all = (function(){ try { return libraryItems() || []; } catch (e) { return []; } })();
+    const hit = all.find(it => it.f.path === (_lastLibClick || path));
+    if (!hit) return;
+    _qpList = [hit];
+  }
+  _qpIdx = Math.max(0, _qpList.findIndex(it => it.f.path === (path || _lastLibClick)));
+  if (_qpIdx < 0) _qpIdx = 0;
+  qpEnsureOverlay();
+  renderQuickPreview();
+  const ov = $('quickPreview');
+  ov.style.display = 'flex';
+  try { ov.focus(); } catch (e) {}
+}
+function renderQuickPreview() {
+  const ov = $('quickPreview'); if (!ov || !_qpList.length) return;
+  const it = _qpList[_qpIdx];
+  const src = localImgUrl(it.f.path);
+  const media = it.f.kind === 'video'
+    ? `<video src="${escAttr(src)}" controls style="max-width:78vw;max-height:68vh;border-radius:10px;background:#000" onerror="this.style.display='none'"></video>`
+    : it.f.kind === 'audio'
+    ? `<audio src="${escAttr(src)}" controls style="width:min(60vw,420px)"></audio>`
+    : `<img src="${escAttr(src)}" alt="" style="max-width:78vw;max-height:68vh;object-fit:contain;border-radius:10px" onerror="this.style.display='none'">`;
+  ov.innerHTML = `<div style="display:flex;flex-direction:column;gap:12px;align-items:center">
+    ${media}
+    <div style="display:flex;gap:14px;align-items:center;color:var(--text-secondary);font-size:13px">
+      <button type="button" class="ks-btn" onclick="qpNav(-1)">← 上一个</button>
+      <span class="qp-name" title="${escAttr(it.f.path)}">${esc(it.f.name)} · ${_qpIdx + 1}/${_qpList.length}</span>
+      <button type="button" class="ks-btn" onclick="qpNav(1)">下一个 →</button>
+    </div></div>`;
+}
+function qpNav(d) { if (!_qpList.length) return; _qpIdx = (_qpIdx + d + _qpList.length) % _qpList.length; renderQuickPreview(); }
+function closeQuickPreview() {
+  _qpList = []; _qpIdx = 0;
+  const ov = $('quickPreview');
+  if (ov) { ov.style.display = 'none'; ov.innerHTML = ''; }
+}
+
 function isLibDrawerOpen() { return $('libDrawer').classList.contains('open'); }
 function closeLibDrawer() {
   const wasOpen=isLibDrawerOpen();$('libDrawer').classList.remove('open');$('libDrawerScrim').classList.remove('show');
@@ -5699,7 +5849,9 @@ function dFileOps(f) {
 }
 
 // 单文件详情抽屉（2026-11-25 反馈：进文件夹后点内容卡 ℹ，要出这条内容自己的详情，不是整组的）
+let _lastLibClick = null;   // 空格键预览（Eagle 式 QuickLook）：记住最后点开详情的那一条
 function openFileDrawer(gKey, p) {
+  _lastLibClick = p;
   const g = ((typeof libData !== 'undefined' && libData && Array.isArray(libData.groups)) ? libData.groups : []).find(x => x.key === gKey);
   const f = g ? (g.files || []).find(x => x.path === p) : null;
   if (!f) { openLibDrawer(gKey); return; }   // 文件已被移动/删除：退回整组档案，不白屏
@@ -5813,10 +5965,27 @@ document.addEventListener('keydown', e => {
     return;
   }
   if (e.key === 'Escape') {
+    if ($('quickPreview') && $('quickPreview').style.display === 'flex') { closeQuickPreview(); return; }   // 0. 空格预览浮层
     if (isCmdkOpen()) { closeCmdk(); return; }                     // 1. ⌘K 面板
     const m = $('modal');
     if (m && m.style.display === 'flex') { closeModal(); return; } // 2. 通用模态
     if (isLibDrawerOpen()) { closeLibDrawer(); return; }           // 3. 媒体库详情抽屉
+  }
+  // 空格键快速预览（借鉴 Eagle QuickLook，clean-room）：仅档案库页，输入态/面板打开时不抢键
+  if (e.key === ' ' && !e.metaKey && !e.ctrlKey && !e.altKey) {
+    const tag = (e.target.tagName || '').toLowerCase();
+    if (['input', 'textarea', 'select'].includes(tag) || e.target.isContentEditable) return;
+    const page = document.querySelector('.page.on');
+    if (!page || page.id !== 'page-lib') return;
+    if (isCmdkOpen() || ($('modal') && $('modal').style.display === 'flex') || isLibDrawerOpen()) return;
+    const target = libSelSet.size ? [...libSelSet][0] : _lastLibClick;
+    if (!target && !libGroup) return;
+    e.preventDefault();
+    openQuickPreview(target);
+  }
+  // ←/→ 在预览浮层内循环切换
+  if (($('quickPreview') && $('quickPreview').style.display === 'flex') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
+    e.preventDefault(); qpNav(e.key === 'ArrowLeft' ? -1 : 1);
   }
 });
 cmdkInput.addEventListener('input', e => renderCmdk(e.target.value));

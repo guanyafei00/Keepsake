@@ -9,6 +9,8 @@ const strategy = require('./strategy');
 const article = require('./article');   // 文章引擎：进程内执行（同 direct 先例，不 spawn 子进程）
 const { cookieBrowserWarning } = require('./browsercookies');   // 浏览器登录态预警（Windows 文件锁根因见该文件头注释）
 const { TolerantDecoder } = require('./dec');   // #46⑤ 引擎输出 UTF-8 优先、GBK 回退容错解码
+const { normalize: urlNorm } = require('./urlnorm');   // 忽略名单用保守归一化口径（与订阅去重同源）
+const { atomicWrite, readJson } = require('./jsonfile');
 
 let BIN = path.join(__dirname, '..', 'resources', 'bin');
 let ENGINES = null;   // 可写引擎目录（userData/engines）：自更新落这里；spawn 时优先取新版
@@ -24,6 +26,25 @@ let COOKIE_BROWSER = '';   // 浏览器登录态来源（''=用 cookies.txt 文�
 let BILI_LINE = '';   // B站 CDN/线路手动选线（''=自动；baidu/tencent/aliyun/wscloud/huawei=国内 CDN 线路枚举，经 --extractor-args "bilibili:cdn=<值>" 透传）
 let AUTO_CBZ = false;   // gallery-dl/direct 图组任务完成后自动把图片目录打包 CBZ（#37）
 const cbz = require('./cbz');   // #37 CBZ 打包核心：目录选取/阈值/ComicInfo/bsdtar 全在 lib/cbz.js（与媒体库手动成册共用）
+
+// ===== 忽略名单（借鉴 Tube Archivist 队列 Ignore，clean-room）=====
+// 用户对某条任务点「忽略」= 从队列移除语义 + URL 进黑名单：订阅追新再扫到同链永不重推。
+// 名单持久化在 userData/ignored-urls.json（与 tasks.json 同目录）；「解除」即从名单移除，恢复可入队。
+let IGNORE_PATH = null;
+let _ignoreUrls = new Map();   // normUrl -> { url, title, at }
+function loadIgnore() {
+  if (!IGNORE_PATH) return;
+  const arr = readJson(IGNORE_PATH, [], Array.isArray);
+  _ignoreUrls = new Map();
+  for (const it of arr) {
+    if (it && typeof it.url === 'string' && it.url) _ignoreUrls.set(urlNorm(it.url), { url: it.url, title: it.title || null, at: it.at || 0 });
+  }
+}
+function saveIgnore() {
+  if (!IGNORE_PATH) return;
+  try { atomicWrite(IGNORE_PATH, JSON.stringify([..._ignoreUrls.values()])); } catch (e) { console.warn('[queue] ignore save fail:', e.message); }
+}
+function isIgnored(url) { return _ignoreUrls.has(urlNorm(url)); }
 
 // ===== B 级错误码映射（2026-11-29）：主进程分类一次给码，前端 ERR_UI 表只管渲染 =====
 // 码表改动两端要同步：码在此生成，title/hint/下一步按钮在 index.html ERR_UI。
@@ -63,6 +84,8 @@ function configure({ binDir, cookiePath, outDir, proxy, minFreeMB, enginesDir, w
     } }));
   } catch (e) { GDL_CFG = null; console.warn('[queue] gdl config write fail:', e.message); }
   PIXIV_CFG = path.join(path.dirname(COOKIE), 'gdl-pixiv.json');
+  IGNORE_PATH = path.join(path.dirname(COOKIE), 'ignored-urls.json');
+  loadIgnore();
 }
 
 // 运行时可调项（设置页热更；与 configure 分开避免整包重读）
@@ -161,11 +184,34 @@ class DownloadQueue {
     this.order = [];
     this.active = 0;
     this._heldTimer = null;
+    this.stopNew = false;   // 优雅停止：true 时不接新任务，已开始的跑完自然停
   }
 
   add(url, meta = {}) {
     const u = String(url || '').trim();
     if (!u) return null;
+    // 忽略名单拦截：订阅追新/插件/粘贴再扫到同链，直接落成 ignored 终态（可见、可解除），不占队列
+    if (isIgnored(u)) {
+      // 同 URL 已有 ignored 记录则复用（订阅每轮扫描都会撞名单，不挡会无限堆积重复记录）
+      for (const it of this.items.values()) {
+        if (it.status === 'ignored' && it.url === u) return { ...it, duplicate: true };
+      }
+      const id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      const item = {
+        id, url: u, engine: meta.engine || 'unknown',
+        status: 'ignored', progress: 0, title: meta.title || u, uploader: meta.uploader || null,
+        filePath: null, fileCount: 0, error: '此链接已被忽略（可在队列页「已忽略」里解除）', addedAt: Date.now(),
+        _range: meta._range || null,
+        _playlistItems: meta._playlistItems || null,
+        _subs: !!meta._subs, _audio: !!meta._audio, _transcribe: !!meta._transcribe,
+        _subId: meta._subId || null,
+        _directPayload: meta._directPayload || null,
+      };
+      this.items.set(id, item);
+      this.order.push(id);
+      this.push();
+      return item;
+    }
     // 查重（同 URL 活跃任务直接返回已有项并打 duplicate 标记，UI 提示不重复入队
     // 手工挑安全字段——整包展开会把 _child/_files/_diskTimer/_runSeq 等内部
     // 句柄泄漏进 IPC 序列化（spawn 子进程对象/大数组跨进程传递是事故隐患）
@@ -251,12 +297,13 @@ class DownloadQueue {
     this.push();
   }
 
-  // 重试：error/held/canceled/done/interrupted → queued（重置进度统计，防跨次累加虚高）
+  // 重试：error/held/canceled/done/interrupted/ignored → queued（重置进度统计，防跨次累加虚高）
   // done 也允许重试——doneCard 本来就渲染了 ⟳ 按钮，点了却无响应；gallery-dl 重跑会自动跳过已有文件
   // interrupted（#39 异常退出中断）同 error 语义：一键恢复/手动 ⟳ 都走这里
   retry(id) {
     const it = this.items.get(id);
-    if (!it || !['error', 'held', 'canceled', 'done', 'interrupted'].includes(it.status)) return false;
+    if (!it || !['error', 'held', 'canceled', 'done', 'interrupted', 'ignored'].includes(it.status)) return false;
+    if (it.status === 'ignored') this._unignoreUrl(it.url);   // 重跑已忽略任务 = 用户改主意，顺带解除黑名单
     it.status = strategy.isBreakered(it.url) ? 'held' : 'queued';
     it.error = null;
     it.progress = 0;
@@ -286,6 +333,48 @@ class DownloadQueue {
     this.order = this.order.filter(id => this.items.has(id));
     this.push();
     return ids.length;
+  }
+
+  // ===== 忽略/插队/优雅停止（借鉴 Tube Archivist 队列交互，clean-room）=====
+  // 忽略：活跃任务先取消，状态落 ignored 终态 + URL 进黑名单（订阅追新不再重推）
+  ignore(id) {
+    const it = this.items.get(id);
+    if (!it || it.status === 'ignored') return false;
+    if (!['done', 'error', 'canceled', 'interrupted'].includes(it.status)) this.cancel(id);
+    it.status = 'ignored';
+    it.error = '此链接已被忽略（可在队列页「已忽略」里解除）';
+    it.progress = 0;
+    _ignoreUrls.set(urlNorm(it.url), { url: it.url, title: it.title || null, at: Date.now() });
+    saveIgnore();
+    this.push();
+    return true;
+  }
+  _unignoreUrl(url) { _ignoreUrls.delete(urlNorm(url)); saveIgnore(); }
+  // 解除忽略：从黑名单移除该 URL（已有 ignored 任务记录保留，重试即可重新排队）
+  unignore(url) {
+    const n = urlNorm(url);
+    if (!_ignoreUrls.has(n)) return false;
+    this._unignoreUrl(url);
+    this.push();
+    return true;
+  }
+  ignoredList() { return [..._ignoreUrls.values()].sort((a, b) => (b.at || 0) - (a.at || 0)); }
+
+  // 插队：把排队中的任务提到队列最前，下一个并发空位立即执行（不影响正在下载的任务）
+  prioritize(id) {
+    const it = this.items.get(id);
+    if (!it || it.status !== 'queued') return false;
+    this.order = [id, ...this.order.filter(x => x !== id)];
+    this.tick();
+    this.push();
+    return true;
+  }
+
+  // 优雅停止：不再接新任务，已开始的跑完自然停（onDone/tick 后保持空转）；取消即恢复接新
+  setGracefulStop(on) {
+    this.stopNew = !!on;
+    this.push();
+    return this.stopNew;
   }
 
   // 订阅改名后同步历史任务标题（老任务在改名前入队，标题里还带着「订阅 N」占位名）
@@ -345,7 +434,7 @@ class DownloadQueue {
         }
       }
     }
-    while (this.active < MAX_CONCURRENT) {   // 并发数热更新：读模块级值，调小立即生效
+    while (this.active < MAX_CONCURRENT && !this.stopNew) {   // 并发数热更新：读模块级值，调小立即生效；优雅停止时不接新
       const next = this.order.map(i => this.items.get(i))
         .find(it => it.status === 'queued' && !strategy.isBreakered(it.url));
       if (!next) break;
@@ -1066,4 +1155,11 @@ class DownloadQueue {
   }
 }
 
-module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError };   // isRateLimitError：#46③ 词边界单测用
+// 引擎就绪态（真实磁盘探测，不给前端编造数据）：三个引擎可执行文件齐 = ready，
+// 缺哪个如实报 missing——首次启动在线引导下载中/杀软误删都能看见
+function engineState() {
+  const missing = ['yt-dlp', 'gallery-dl', 'ffmpeg'].filter(n => !fs.existsSync(pick(exe(n))));
+  return { ready: missing.length === 0, missing };
+}
+
+module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState };   // isRateLimitError：#46③ 词边界单测用

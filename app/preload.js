@@ -49,6 +49,13 @@ contextBridge.exposeInMainWorld('keepsake', {
   addTasks: (urls, opts) => ipcRenderer.invoke('queue:add', { urls, opts }),
   cancel: (id) => ipcRenderer.invoke('queue:cancel', { id }),
   retry: (id) => ipcRenderer.invoke('queue:retry', { id }),
+  ignoreTask: (id) => ipcRenderer.invoke('queue:ignore', { id }),             // 忽略此条：入黑名单，订阅追新不再重推
+  prioritize: (id) => ipcRenderer.invoke('queue:prioritize', { id }),         // 插队：下一个并发空位立即执行
+  gracefulStop: (on) => ipcRenderer.invoke('queue:gracefulStop', { on }),     // 优雅停止：不再接新，已开始的跑完
+  gracefulState: () => ipcRenderer.invoke('queue:gracefulState'),
+  ignoredList: () => ipcRenderer.invoke('queue:ignoredList'),
+  unignore: (url) => ipcRenderer.invoke('queue:unignore', { url }),           // 解除忽略：恢复可入队
+  engineState: () => ipcRenderer.invoke('queue:engineState'),                 // 引擎就绪态（真实磁盘探测）
   removeTask: (id) => ipcRenderer.invoke('queue:remove', { id }),
   clearFinished: () => ipcRenderer.invoke('queue:clearFinished'),
   snapshot: () => ipcRenderer.invoke('queue:snapshot'),

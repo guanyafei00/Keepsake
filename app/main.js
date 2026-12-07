@@ -45,7 +45,7 @@ if (process.env.KEEPSAKE_CAPTURE) {
 
 const identify = require('./lib/identify');
 const { ClipWatcher, classifyNotifiable, withinDedupe, DEDUPE_WINDOW_MS } = require('./lib/clipwatch');
-const { DownloadQueue, configure, setBiliLine } = require('./lib/queue');
+const { DownloadQueue, configure, setBiliLine, engineState: queueEngine } = require('./lib/queue');
 const { EmbedBrowserManager } = require('./lib/embed_browser');   // #32 视频号/小红书受控内嵌浏览器
 const strategy = require('./lib/strategy');
 const observability = require('./lib/observability');
@@ -1441,6 +1441,15 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('queue:cancel', (e, { id }) => queue.cancel(id));
   ipcMain.handle('queue:retry', (e, { id }) => queue.retry(id));
+  // 忽略/插队/优雅停止（借鉴 Tube Archivist 队列交互，clean-room）
+  ipcMain.handle('queue:ignore', (e, { id }) => queue.ignore(id));
+  ipcMain.handle('queue:prioritize', (e, { id }) => queue.prioritize(id));
+  ipcMain.handle('queue:gracefulStop', (e, { on }) => queue.setGracefulStop(!!on));
+  ipcMain.handle('queue:gracefulState', () => !!queue.stopNew);
+  ipcMain.handle('queue:ignoredList', () => queue.ignoredList());
+  ipcMain.handle('queue:unignore', (e, { url }) => queue.unignore(url));
+  // 引擎就绪态（真实磁盘探测：yt-dlp/gallery-dl/ffmpeg 是否齐）
+  ipcMain.handle('queue:engineState', () => queueEngine());
   // 删除任务记录（不动磁盘文件）/ 清空全部已完-失败记录
   ipcMain.handle('queue:remove', (e, { id }) => queue.remove(id));
   ipcMain.handle('queue:clearFinished', () => queue.clearFinished());
