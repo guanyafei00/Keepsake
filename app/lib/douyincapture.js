@@ -150,8 +150,11 @@ function probe(url, { electron, note, statsDir } = {}) {
 }
 
 // ---- 转换层：aweme detail → yt-dlp info JSON（纯函数，离线单测）----
-// 格式筛选：bytevc2(h266) 全剔（播放器兼容差）；存在 h264 档时剔掉全部 h265 档
-//（Captae 实测：4K h265 仅 2.4Mbps vs 1080p h264 5.8Mbps——码率/兼容双输，无保留价值）
+// 格式筛选（2026-12-07 升级，行为规格对齐 Captae douyin.rs 公开表现，代码 clean-room 自研）：
+//   bytevc2(h266) 全剔（播放器兼容差）；
+//   H.265 改为码率感知：只剔码率低于最佳 h264 的档（抖音 4K h265 常是 2.4Mbps 伪高清——选了 2160p
+//   下到的是 1080p 观感），真正码率更高的 h265 照留；没有 h264 时 h265 全留
+//   URL 选择：play_addr.url_list 优先 CDN 直链，不用播放 API 端点；去重以 url_key（官方稳定键）优先
 function _titleTrim(desc) {
   let t = String(desc || '').trim();
   if (!t) return null;
@@ -162,6 +165,28 @@ function _titleTrim(desc) {
   const at = t.indexOf('@');
   if (at > 10 && at < 40) t = t.slice(0, at);
   return t.trim().slice(0, 120) || null;
+}
+
+// 播放 API 端点（带签名时效、经常 302 且限速）不是好直链；url_list 里通常有一个 CDN 域名候选
+const PLAY_API_RE = /\/aweme\/v1\/play|api\.amemv\.com|\/play\/\?video_id/i;
+function _pickPlayUrl(urls) {
+  const list = (Array.isArray(urls) ? urls : []).filter(Boolean);
+  if (!list.length) return null;
+  return list.find(u => !PLAY_API_RE.test(u)) || list[0];
+}
+
+// 图集：JPEG 优先（浏览器/照片应用兼容最好；url_list 里可能混 webp/heic）
+function _pickImageUrl(im) {
+  const list = (im && Array.isArray(im.url_list) ? im.url_list : []).filter(Boolean);
+  if (!list.length) return null;
+  return list.find(u => /\.jpe?g(\?|$)/i.test(u)) || list[0];
+}
+
+// create_time（unix 秒）→ yt-dlp upload_date（YYYYMMDD）；非法值给 null
+function _uploadDate(sec) {
+  const n = Number(sec);
+  if (!n || n < 1000000000) return null;
+  try { const d = new Date(n * 1000); return d.toISOString().slice(0, 10).replace(/-/g, ''); } catch (e) { return null; }
 }
 
 function detailToInfo(detail, pageUrl) {
@@ -183,7 +208,14 @@ function detailToInfo(detail, pageUrl) {
     thumbnail: thumb,
     extractor: 'douyin',
     extractor_key: 'Douyin',
-    upload_date: null,
+    upload_date: _uploadDate(detail.create_time),
+    // 互动统计（yt-dlp 标准字段；缺省不写，宁缺勿假）
+    ...(detail.statistics && typeof detail.statistics === 'object' ? {
+      view_count: Number(detail.statistics.play_count) || undefined,
+      like_count: Number(detail.statistics.digg_count) || undefined,
+      comment_count: Number(detail.statistics.comment_count) || undefined,
+      repost_count: Number(detail.statistics.share_count) || undefined,
+    } : {}),
     http_headers: { Referer: 'https://www.douyin.com/', 'User-Agent': UA_DESKTOP },
   };
 
@@ -193,7 +225,7 @@ function detailToInfo(detail, pageUrl) {
       _type: 'playlist', id: detail.aweme_id, title,
       entries: detail.images.map((im, i) => ({
         _type: 'url', ie_key: 'Douyin', id: detail.aweme_id + '-' + (i + 1),
-        url: (im.url_list || [])[0] || null, title: title + ' 图' + (i + 1), ext: 'jpg',
+        url: _pickImageUrl(im), title: title + ' 图' + (i + 1), ext: 'jpg',
       })).filter(e => e.url),
     });
   }
@@ -203,8 +235,7 @@ function detailToInfo(detail, pageUrl) {
   const fmts = [];
   for (const b of rawFormats) {
     const pa = b.play_addr || {};
-    const urls = pa.url_list || [];
-    const fmtUrl = urls[0];
+    const fmtUrl = _pickPlayUrl(pa.url_list);
     if (!fmtUrl) continue;
     const vstr = String((pa.vcodec || (b.format && b.format) || video.vcodec || '') + ' ' + (b.gear_name || '')).toLowerCase();
     const codec = String(pa.vcodec || video.vcodec || (b.play_addr && b.play_addr.vcodec) || '').toLowerCase();
@@ -212,15 +243,19 @@ function detailToInfo(detail, pageUrl) {
     const isH265 = /h265|hevc|h266|bytevc/.test(codec) || /h265|bytevc/.test(vstr);
     const bit = Number(b.bit_rate || 0);
     const size = Number(pa.data_size || 0) || null;
-    const key = b.gear_name || fmtUrl.slice(-40);
+    // url_key 是抖音官方的稳定去重键（同一档位换 CDN 域名时 key 不变）；缺省退 gear_name，再退 URL 尾段
+    const key = pa.url_key ? 'uk:' + pa.url_key : (b.gear_name || fmtUrl.slice(-40));
     if (seen.has(key)) continue;
     seen.add(key);
     fmts.push({ raw: { fmtUrl, gear: b.gear_name, bit, size, isH264, isH265 } });
   }
-  const hasH264 = fmts.some(f => f.raw.isH264);
+  const bestH264Bit = Math.max(0, ...fmts.filter(f => f.raw.isH264).map(f => f.raw.bit));
   const kept = fmts.filter(f => {
     if (/bytevc2|h266/.test(f.raw.gear || '')) return false;      // h266/bytevc2 全剔
-    if (hasH264 && f.raw.isH265 && !f.raw.isH264) return false;   // 有 h264 时 h265 全剔
+    if (f.raw.isH265 && !f.raw.isH264) {
+      if (!bestH264Bit) return true;               // 无 h264 档：h265 全留
+      return f.raw.bit >= bestH264Bit;             // 码率感知：低于最佳 h264 的 h265 是伪高清，剔
+    }
     return true;
   });
   const formats = kept.map(f => ({
@@ -236,7 +271,7 @@ function detailToInfo(detail, pageUrl) {
   }));
   if (!formats.length && video.play_addr && (video.play_addr.url_list || [])[0]) {
     formats.push({
-      format_id: 'default', url: video.play_addr.url_list[0], ext: 'mp4',
+      format_id: 'default', url: _pickPlayUrl(video.play_addr.url_list), ext: 'mp4',
       filesize: Number(video.play_addr.data_size || 0) || null, protocol: 'https',
     });
   }

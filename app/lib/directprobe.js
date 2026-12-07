@@ -15,7 +15,8 @@ const IMG_RE = /\.(jpg|jpeg|png|webp|heic|gif|ico|svg|css|js|woff2?|ts|json)(\?|
 // 移动端 UA：抖音/快手分享页按 UA 出移动版，播放器才会发起带签名的 CDN 请求
 const UA_MOBILE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1';
 // 桌面 UA：小红书网页版 __INITIAL_STATE__ 在桌面渲染最稳（移动版会跳转 App 引导页）
-const UA_XHS = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36';
+// 2026-12-07：与 lib/xhs.js 的 UA 保持一致（同分区不混两种身份——persist:xhs 复用后这是身份纪律）
+const UA_XHS = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 function sanitizeName(s, fallback = 'video') {
   const t = String(s || '').replace(/[\\/:*?"<>|\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
@@ -52,11 +53,18 @@ function pickXhsImage(im) {
   return im.url || null;
 }
 
-function parseXhsState(state) {
+function parseXhsState(state, wantId) {
   try {
     const map = state && state.note && state.note.noteDetailMap;
     if (!map) return null;
-    const cur = (state.note.currentNoteId && map[state.note.currentNoteId]) ? state.note.currentNoteId : Object.keys(map)[0];
+    // 精确选帖（2026-12-07）：只在能无歧义锁定目标笔记时才解析——
+    //   ① URL 里的 note ID（wantId）在 map 中 → 用它；② 页面 currentNoteId 在 map 中 → 用它；
+    //   ③ map 只有一条 → 无歧义，用它；④ 多条且都锁不中 → 拒绝猜测返回 null（宁可失败不下错帖）
+    const keys = Object.keys(map);
+    let cur = null;
+    if (wantId && map[wantId]) cur = wantId;
+    else if (state.note.currentNoteId && map[state.note.currentNoteId]) cur = state.note.currentNoteId;
+    else if (keys.length === 1) cur = keys[0];
     if (!cur) return null;
     const nd = map[cur] && map[cur].note;
     if (!nd) return null;
@@ -102,10 +110,15 @@ function originOf(pageUrl) {
   try { return new URL(pageUrl).origin + '/'; } catch (e) { return ''; }
 }
 
-// ---- 小红书探测：隐藏窗口读 __INITIAL_STATE__（图组/MP4 直链），兜底 webRequest 截获 MP4 ----
+// ---- 小红书探测：隐藏窗口读 __INITIAL_STATE__（图组/MP4 直链）----
+// 2026-12-07 两处升级（基准 Captae 机制文档，行为 clean-room 自研）：
+//   ① 分区复用 persist:xhs——与受控浏览器/订阅抓取共享登录态，消除「受控窗能看、粘贴框失败」的登录态不一致；
+//     代价：共享会话不能再挂 webRequest 监听（embed_browser 开窗时会注册自己的媒体截获，
+//     Electron webRequest 每事件单监听器、二次注册会顶掉它）——MP4 嗅探兜底只在临时会话保留，这里撤掉
+//   ② 精确选帖：parseXhsState 收 wantId（URL 里的 note ID），多条歧义时拒绝猜测
 function _probeXiaohongshu(pageUrl, { BrowserWindow, timeoutMs = 25000 }) {
   return new Promise(resolveP => {
-    let settled = false, win = null, mediaUrl = null, imgs = null;
+    let settled = false, win = null, imgs = null;
     let meta = { title: null, uploader: null, vid: vidOf(pageUrl) };
     const finish = (val) => {
       if (settled) return;
@@ -121,12 +134,6 @@ function _probeXiaohongshu(pageUrl, { BrowserWindow, timeoutMs = 25000 }) {
         }));
         return true;
       }
-      if (mediaUrl) {
-        finish(okResult('xiaohongshu', 'video', {
-          url: mediaUrl, title: meta.title, uploader: meta.uploader, vid: meta.vid, ua: UA_XHS, referer: 'https://www.xiaohongshu.com/',
-        }));
-        return true;
-      }
       return false;
     };
     const timer = setTimeout(() => {
@@ -135,27 +142,21 @@ function _probeXiaohongshu(pageUrl, { BrowserWindow, timeoutMs = 25000 }) {
     try {
       win = new BrowserWindow({
         show: false, width: 420, height: 760,
-        webPreferences: { partition: 'xhsprobe-' + Date.now(), javascript: true, sandbox: true },
+        webPreferences: { partition: 'persist:xhs', javascript: true, sandbox: true },
       });
-      win.webContents.session.setUserAgent(UA_XHS);
-      // 兜底截获：state 读取失败（安全验证/结构变更）时至少抓到播放器发出的 MP4
-      win.webContents.session.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, cb) => {
-        try {
-          if (details.url && !IMG_RE.test(details.url) && /\.mp4(\?|$)/i.test(details.url) && !mediaUrl) mediaUrl = details.url;
-        } catch (e) {}
-        cb({});
-      });
+      // UA 用 xhs.js 的同款（同分区同身份）；xhs.js 依赖 electron，懒加载防单测环境炸
+      try { const { UA } = require('./xhs'); if (UA) win.webContents.session.setUserAgent(UA); else win.webContents.session.setUserAgent(UA_XHS); } catch (e) { win.webContents.session.setUserAgent(UA_XHS); }
       const readState = async () => {
         try {
           const raw = await win.webContents.executeJavaScript(
             'JSON.stringify(window.__INITIAL_STATE__ && window.__INITIAL_STATE__.note ? { note: window.__INITIAL_STATE__.note } : null)', true);
           if (raw && raw !== 'null') {
-            const parsed = parseXhsState(JSON.parse(raw));
+            const parsed = parseXhsState(JSON.parse(raw), meta.vid);
             if (parsed) {
               if (parsed.title) meta.title = parsed.title;
               if (parsed.uploader) meta.uploader = parsed.uploader;
               if (parsed.vid) meta.vid = parsed.vid;
-              if (parsed.kind === 'video' && parsed.url) mediaUrl = parsed.url;
+              if (parsed.kind === 'video' && parsed.url) { finish(okResult('xiaohongshu', 'video', { url: parsed.url, title: meta.title, uploader: meta.uploader, vid: meta.vid, ua: UA_XHS, referer: 'https://www.xiaohongshu.com/' })); return; }
               if (parsed.kind === 'images' && Array.isArray(parsed.urls)) imgs = parsed.urls;
             }
           }
@@ -173,7 +174,7 @@ function _probeXiaohongshu(pageUrl, { BrowserWindow, timeoutMs = 25000 }) {
           if (!tryFinish()) finish({ ok: false, error: '未能从页面提取内容（可能需要登录或触发验证），请改用小红书受控浏览器浏览并一键归档' });
         }, 2500);
       });
-      win.webContents.on('did-fail-load', () => { if (!mediaUrl && !imgs && !settled) finish({ ok: false, error: '页面加载失败（网络不可达或链接已失效）' }); });
+      win.webContents.on('did-fail-load', () => { if (!imgs && !settled) finish({ ok: false, error: '页面加载失败（网络不可达或链接已失效）' }); });
       win.loadURL(pageUrl).catch(() => {});
     } catch (e) {
       finish({ ok: false, error: '探测窗口创建失败: ' + String(e && e.message || e).slice(0, 80) });

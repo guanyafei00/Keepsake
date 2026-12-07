@@ -18,41 +18,41 @@
   :root {
     --font: 'Geist',-apple-system,BlinkMacSystemFont,"SF Pro Text","PingFang SC","Microsoft YaHei UI","Microsoft YaHei",sans-serif;
     /* 品牌蓝（融合版系统蓝）写入 --acc 变量体系 */
-    --acc:#2b5f8a; --acc2:#24506f; --accbg:#eaf1f7;
-    --acc-bright:#4d7ba6; --acc-soft:#bcd3e5; --acc-border:#bcd3e5;
-    --bg:#f5f6f8; --panel:#ffffff; --panel2:#eef0f3;
-    --line:#e2e6eb; --line-strong:#c9d1d9;
-    --txt:#1d232b; --txt2:#68727e; --txt3:#66707c;
+    --acc:#007aff; --acc2:#0066d6; --accbg:rgba(0,122,255,.10);
+    --acc-bright:#5aa9ff; --acc-soft:#a9d1ff; --acc-border:rgba(0,122,255,.32);
+    --bg:#f7f7f7; --panel:#ffffff; --panel2:#f3f3f3;
+    --line:rgba(0,0,0,.07); --line-strong:rgba(0,0,0,.12);
+    --txt:#171717; --txt2:#525252; --txt3:#8b8b8b;
     --green:#1d7a52; --greenbg:#e9f5ef;
     --red:#b9382f; --red-strong:#9e2b24; --redbg:#fbeceb;
     --yellow:#845c0f; --yellowbg:#fdf4e3;
-    --info:#2b5f8a; --infobg:#eaf1f7;
+    --info:#007aff; --infobg:rgba(0,122,255,.10);
     /* 毛玻璃 4 固定面底色（仅此四处使用 backdrop-filter） */
     --toolbar-bg:rgba(245,246,248,.85); --sidebar-bg:rgba(245,246,248,.85);
     --drawer-bg:rgba(255,255,255,.96); --cmdk-bg:rgba(250,251,252,.96);
-    --r:7px; --r-md:7px; --r-sm:5px; --r-xs:4px;
-    --shadow-sm:0 1px 2px rgba(0,0,0,.05);
-    --shadow:0 1px 2px rgba(0,0,0,.05), 0 6px 18px rgba(0,0,0,.06);
-    --shadow-lg:0 12px 44px rgba(0,0,0,.16), 0 3px 10px rgba(0,0,0,.08);
+    --scrim:rgba(140,140,140,.5); --r:7px; --r-md:7px; --r-sm:5px; --r-xs:4px;
+    --shadow-sm:0 0 0 .5px rgba(0,0,0,.08), 0 1px 2px rgba(0,0,0,.04);
+    --shadow:0 0 0 .5px rgba(0,0,0,.08), 0 1px 2px rgba(0,0,0,.04), 0 6px 18px rgba(0,0,0,.06);
+    --shadow-lg:0 0 0 .5px rgba(0,0,0,.08), 0 12px 44px rgba(0,0,0,.16), 0 3px 10px rgba(0,0,0,.08);
     --sidebar-w:214px;
     --ease-out:cubic-bezier(.23,1,.32,1); --ease-spring:cubic-bezier(.32,.72,0,1);
   }
   html[data-accent="purple"] { --acc:#7C5BB8; --acc2:#634A96; --accbg:rgba(124,91,184,.12); --acc-bright:#9B7ED6; --acc-soft:#B49BE0; --acc-border:rgba(124,91,184,.32); }
   html[data-accent="green"]  { --acc:#2F7A55; --acc2:#245F42; --accbg:rgba(47,122,85,.12); --acc-bright:#469A72; --acc-soft:#6FB791; --acc-border:rgba(47,122,85,.32); }
   html[data-theme="dark"] {
-    --acc:#6ba6d4; --acc2:#8fc0e6; --accbg:#1e3040; --acc-bright:#8fc0e6; --acc-soft:#33516a; --acc-border:#33516a;
+    --acc:#0a84ff; --acc2:#66aaff; --accbg:rgba(10,132,255,.15); --acc-bright:#66aaff; --acc-soft:rgba(10,132,255,.28); --acc-border:rgba(10,132,255,.35);
     --bg:#11151a; --panel:#191f26; --panel2:#242b33;   /* 主理人反馈：纯黑 #000 太扎眼，上调为柔和暗灰 */
     --line:#2c343d; --line-strong:#3a444f;
     --txt:#e2e8ef; --txt2:#94a0ad; --txt3:#6c7885;
     --green:#57c394; --greenbg:#1b2d26;
     --red:#ef7a70; --red-strong:#f2938b; --redbg:#34201f;
     --yellow:#d0a24c; --yellowbg:#302718;
-    --info:#6ba6d4; --infobg:#1e3040;
+    --info:#0a84ff; --infobg:rgba(10,132,255,.15);
     --toolbar-bg:rgba(17,21,26,.85); --sidebar-bg:rgba(17,21,26,.85);
     --drawer-bg:rgba(25,31,38,.96); --cmdk-bg:rgba(25,31,38,.96);
-    --shadow-sm:0 1px 2px rgba(0,0,0,.5);
-    --shadow:0 1px 3px rgba(0,0,0,.42), 0 8px 24px rgba(0,0,0,.28);
-    --shadow-lg:0 16px 50px rgba(0,0,0,.7), 0 3px 12px rgba(0,0,0,.5);
+    --shadow-sm:0 0 0 .5px rgba(255,255,255,.07), 0 1px 2px rgba(0,0,0,.5);
+    --shadow:0 0 0 .5px rgba(255,255,255,.07), 0 1px 3px rgba(0,0,0,.42), 0 8px 24px rgba(0,0,0,.28);
+    --shadow-lg:0 0 0 .5px rgba(255,255,255,.07), 0 16px 50px rgba(0,0,0,.7), 0 3px 12px rgba(0,0,0,.5);
     --scrim: rgba(0,0,0,.5);                          /* dark 遮罩仍压黑（浅色主题才用中灰洗白） */
   }
   html[data-theme="dark"][data-accent="purple"] { --acc:#A78BDA; --acc2:#8B6BC4; --accbg:rgba(167,139,218,.15); --acc-border:rgba(167,139,218,.4); }
@@ -509,7 +509,18 @@
   /* --- 首启引导（#28）--- */
   .ob-mask { position:fixed; inset:0; background:var(--scrim); z-index:300; display:flex; align-items:center; justify-content:center; padding:24px; }
   .ob-card { width:520px; max-width:100%; max-height:90vh; overflow-y:auto; background:var(--panel); border-radius:var(--r); box-shadow:var(--shadow-lg); padding:24px 26px; color:var(--txt); }
-  .ob-card h2 { font-size:18px; margin-bottom:4px; display:flex; align-items:center; gap:8px; }
+  .ob-visual { display:flex; gap:8px; height:118px; margin-bottom:16px; padding:10px; background:var(--bg); border:1px solid var(--line); border-radius:var(--r); overflow:hidden; }
+  .obv-side { width:52px; display:flex; flex-direction:column; gap:9px; padding:6px 7px; background:var(--panel2); border-radius:4px; }
+  .obv-dot { height:7px; border-radius:3px; background:var(--line-strong); opacity:.6; }
+  .obv-dot.obv-acc { background:var(--acc); opacity:1; }
+  .obv-main { flex:1; display:flex; flex-direction:column; gap:8px; }
+  .obv-bar { height:14px; width:38%; border-radius:4px; background:var(--panel); border:1px solid var(--line); }
+  .obv-row { flex:1; display:flex; align-items:center; gap:8px; padding:0 8px; background:var(--panel); border:1px solid var(--line); border-radius:4px; }
+  .obv-row i { height:6px; border-radius:3px; background:var(--line-strong); opacity:.55; }
+  .obv-chip { width:12px; height:12px !important; border-radius:3px !important; flex:none; }
+  .obv-chip.obv-acc { background:var(--acc); opacity:1 !important; }
+  .obv-prog { width:26%; height:5px !important; background:var(--acc) !important; opacity:.85 !important; }
+  .ob-card h2 { font-size:18px; margin-bottom:4px; }
   .ob-sub { font-size:12px; color:var(--txt2); margin-bottom:16px; }
   .ob-step { display:flex; gap:12px; padding:14px 0; border-top:1px solid var(--line); }
   .ob-num { width:26px; height:26px; border-radius:50%; background:var(--accbg); color:var(--acc2); font-weight:800; font-size:13px; display:flex; align-items:center; justify-content:center; flex-shrink:0; }
@@ -1266,7 +1277,7 @@
     --toolbar-bg: var(--bg-toolbar); --sidebar-bg: var(--bg-sidebar);
     --drawer-bg: var(--bg-elevated); --cmdk-bg: var(--bg-elevated);
     --thbg: var(--bg-recessed); --rowhover: var(--bg-hover);
-    --scrim: rgba(0,0,0,.28);
+    --scrim: rgba(140,140,140,.5);   /* 2026-12-07 拍板：中灰洗白不压黑（Captae design §2 同值） */
     --r: 10px; --r-md: 10px; --r-sm: 7px; --r-xs: 6px;
     --sidebar-w: 208px;
   }
@@ -2147,14 +2158,15 @@
 <!-- 首启引导浮层（#28）：首次启动弹 3 步引导；标记 onboarded 后不再出现 -->
 <div class="ob-mask" id="onboardMask" style="display:none">
   <div class="ob-card" role="dialog" aria-modal="true" aria-label="首次使用引导">
-    <h2>💎 欢迎使用 Keepsake</h2>
+    <div class="ob-visual" aria-hidden="true"><div class="obv-side"><span class="obv-dot"></span><span class="obv-dot"></span><span class="obv-dot"></span><span class="obv-dot obv-acc"></span></div><div class="obv-main"><div class="obv-bar"></div><div class="obv-row"><i class="obv-chip"></i><i style="width:52%"></i><i style="width:18%"></i></div><div class="obv-row"><i class="obv-chip obv-acc"></i><i style="width:64%"></i><i class="obv-prog"></i></div><div class="obv-row"><i class="obv-chip"></i><i style="width:40%"></i><i style="width:14%"></i></div></div></div>
+    <h2>欢迎使用 Keepsake</h2>
     <div class="ob-sub">三步快速上手，把喜欢的内容存进本地媒体库。</div>
     <div class="ob-step">
       <div class="ob-num">1</div>
       <div class="ob-body">
         <h3>添加订阅或粘贴链接下载</h3>
         <p>订阅一个 B站UP主 / YouTube频道 / 图站用户，它会自动追更；或直接把视频/图片链接粘贴到首页「任务队列」点「加入队列」。</p>
-        <div class="ob-go"><button class="btn-mini" onclick="obGo('rss')">＋ 去添加订阅</button><button class="btn-mini" onclick="obGo('tasks')">📋 去粘贴链接</button></div>
+        <div class="ob-go"><button class="btn-mini" onclick="obGo('rss')">去添加订阅</button><button class="btn-mini" onclick="obGo('tasks')">去粘贴链接</button></div>
       </div>
     </div>
     <div class="ob-step">
@@ -2163,7 +2175,7 @@
         <h3>设置浏览器登录态 / cookies</h3>
         <p>想下载更高清、更稳定的内容？到设置里选一个已登录的浏览器（引擎自动读取），或导入 cookies.txt。登录态只存本机。</p>
         <div class="ob-warn">⚠ 浏览器读取 Cookie 时请先<strong>完全退出</strong>该浏览器——Windows 会锁定 Cookie 文件，正在运行会导致读取失败（呼应之前的登录态锁检测）。</div>
-        <div class="ob-go"><button class="btn-mini" onclick="obGo('set-cookies')">🔑 去设置登录态</button></div>
+        <div class="ob-go"><button class="btn-mini" onclick="obGo('set-cookies')">去设置登录态</button></div>
       </div>
     </div>
     <div class="ob-step">
@@ -2171,7 +2183,7 @@
       <div class="ob-body">
         <h3>删帖检测是什么</h3>
         <p>订阅的博主如果删了某篇内容，Keepsake 会在下次检查时发现并标记「已删除」，你已存到本地的那份不会被动。可在订阅页导出「删帖清单」逐条核对。</p>
-        <div class="ob-go"><button class="btn-mini" onclick="obGo('set-subs')">📤 查看删帖清单</button></div>
+        <div class="ob-go"><button class="btn-mini" onclick="obGo('set-subs')">查看删帖清单</button></div>
       </div>
     </div>
     <div class="ob-foot">
