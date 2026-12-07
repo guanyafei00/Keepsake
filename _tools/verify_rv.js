@@ -93,14 +93,14 @@ function mock(seed) {
   await ok('启动无 JS 错误',()=>assert(errors.length===0,errors.join('; ')));
   await ok('订阅源结构与四 chips',async()=>{
     await page.evaluate(()=>libViewGo('subs')); await page.waitForTimeout(100);
-    const s=await page.evaluate(()=>({title:libTitle.textContent,rows:document.querySelectorAll('#libList .rv-src:not(.rv-src--other)').length,chips:document.querySelectorAll('#rvSubFilters .rv-chip').length,tools:getComputedStyle(rvSubTools).display,p2:getComputedStyle(p2Top).display}));
+    const s=await page.evaluate(()=>({title:libTitle.textContent,rows:document.querySelectorAll('#libList .ks-row').length,chips:document.querySelectorAll('#rvSubFilters .rv-chip').length,tools:getComputedStyle(rvSubTools).display,p2:getComputedStyle(p2Top).display}));
     assert(s.title==='订阅源'&&s.rows===6&&s.chips===4&&s.tools!=='none'&&s.p2==='none',JSON.stringify(s));
   });
   await ok('六样本状态计数与过滤正交',async()=>{
     const r=await page.evaluate(()=>{
       const counts=[...document.querySelectorAll('#rvSubFilters .rv-chip__n')].map(x=>+x.textContent);
-      libKw='UP';renderSubsGallery();const search=document.querySelectorAll('#libList .rv-src:not(.rv-src--other)').length;
-      libKw='';rvSubFilterGo('attention');const attention=document.querySelectorAll('#libList .rv-src.sgc:not(.rv-src--other)').length;
+      libKw='UP';renderSubsGallery();const search=document.querySelectorAll('#libList .ks-row:not(.lib-other-row)').length;
+      libKw='';rvSubFilterGo('attention');const attention=document.querySelectorAll('#libList .ks-row:not(.lib-other-row)').length;
       rvSubFilterGo('all');return {counts,search,attention};
     });
     assert(JSON.stringify(r.counts)==='[6,2,3,1]'&&r.search===2&&r.attention===3,JSON.stringify(r));
@@ -113,16 +113,16 @@ function mock(seed) {
     await page.evaluate(()=>window.__addMode='ok');
   });
   await ok('正常同步只调用一次且冷却不可点',async()=>{
-    await page.evaluate(()=>{window.__checkCalls=0;document.querySelector('#libList .rv-src .rv-btn--primary').click();});await page.waitForTimeout(200);
+    await page.evaluate(()=>{window.__checkCalls=0;document.querySelector('#libList .ks-row .ks-btn.pri').click();});await page.waitForTimeout(200);
     const r=await page.evaluate(()=>({calls:window.__checkCalls,cool:[...document.querySelectorAll('#libList [data-cool-until]')].every(x=>x.disabled)}));
     assert(r.calls===1&&r.cool,JSON.stringify(r));
   });
   await page.evaluate(()=>{libViewGo('subs');rvSubUrl.value='';tbUrl.value='';subAddError('');}); await page.waitForTimeout(150);
   await page.screenshot({path:path.join(SHOTS,'01-subs-1440-light.png')});
-  await ok('任务单一九列表+qbar+无暂停假按钮',async()=>{
+  await ok('任务单列表 queue-row+策略条+无暂停假按钮',async()=>{
     await page.evaluate(()=>switchPage('tasks'));await page.waitForTimeout(200);
-    const r=await page.evaluate(()=>({cols:document.querySelectorAll('#rvQueueRows').length&&document.querySelectorAll('.rv-tbl--queue thead th').length,rows:document.querySelectorAll('#rvQueueRows tr[data-task-id]').length,qbar:!!document.querySelector('#kpiHost .rv-qbar'),pause:[...document.querySelectorAll('#page-tasks button')].some(x=>x.textContent.includes('暂停队列')),paste:!!document.querySelector('#kpiHost .kpi-paste #urls'),opts:['pickSubs','pickAudio','pickTrans'].every(id=>!!document.getElementById(id))}));
-    assert(r.cols===9&&r.rows===5&&r.qbar&&!r.pause&&r.paste&&r.opts,JSON.stringify(r));
+    const r=await page.evaluate(()=>({rows:document.querySelectorAll('#rvQueueRows [data-task-id]').length,noTable:!document.querySelector('.rv-tbl--queue'),policy:!!document.querySelector('#kpiHost .banner-strip'),segBtns:document.querySelectorAll('#p2TaskBar .seg button').length,pause:[...document.querySelectorAll('#page-tasks button')].some(x=>x.textContent.includes('暂停队列')),paste:!!document.querySelector('#kpiHost .kpi-paste #urls'),opts:['pickSubs','pickAudio','pickTrans'].every(id=>!!document.getElementById(id))}));
+    assert(r.rows===5&&r.noTable&&r.policy&&r.segBtns===3&&!r.pause&&r.paste&&r.opts,JSON.stringify(r));
   });
   await ok('任务页仅一套九列表且全页id唯一',async()=>{
     const r=await page.evaluate(()=>{const ids=[...document.querySelectorAll('[id]')].map(x=>x.id);return{legacy:document.querySelectorAll('#page-tasks #queue,#page-tasks #doneList').length,oldHeads:[...document.querySelectorAll('#page-tasks .sec-t')].filter(x=>/任务队列|已完成 \/ 失败/.test(x.textContent)).length,duplicates:ids.filter((x,i)=>ids.indexOf(x)!==i)};});
@@ -138,28 +138,28 @@ function mock(seed) {
     await page.evaluate(()=>{p2TaskView('active',document.querySelector('#p2TaskBar [data-v="active"]'));rvTaskAll.checked=true;rvTaskAll.dispatchEvent(new Event('change',{bubbles:true}));});
     const active=await page.evaluate(()=>selectedTaskIds.size);
     await page.evaluate(()=>p2TaskView('done',document.querySelector('#p2TaskBar [data-v="done"]')));
-    const done=await page.evaluate(()=>({n:selectedTaskIds.size,rows:document.querySelectorAll('#rvQueueRows tr[data-task-id]').length}));
+    const done=await page.evaluate(()=>({n:selectedTaskIds.size,rows:document.querySelectorAll('#rvQueueRows [data-task-id]').length}));
     assert(active===3&&done.n===0&&done.rows===2,JSON.stringify({active,done}));
     await page.evaluate(()=>p2TaskView('all',document.querySelector('#p2TaskBar [data-v="all"]')));
   });
   await page.waitForTimeout(100);await page.screenshot({path:path.join(SHOTS,'02-tasks-1440-light.png')});
-  // 2026-12-06 新契约：档案库按人分组默认折叠——量卡片前先展开全部分组
-  const unfoldLib=()=>page.evaluate(()=>[...document.querySelectorAll('#libList .rv-lib-sec__head b')].forEach(b=>{if(!libUnfold.has(b.textContent))toggleLibFold(b.textContent);}));
-  await ok('档案库默认全量+分面+手动chip',async()=>{
+  // 2026-12-07 新契约：档案库按人分组默认折叠——量卡片前先展开全部分组（组头已换 preview lib-group-head）
+  const unfoldLib=()=>page.evaluate(()=>[...new Set((libData&&libData.groups||[]).map(g=>g.uploader||'—'))].forEach(u=>{if(!libUnfold.has(u))toggleLibFold(u);}));
+  await ok('档案库默认全量+无分面侧栏+手动chip',async()=>{
     await page.evaluate(()=>libViewGo('manual'));await page.waitForTimeout(150);
     await unfoldLib();await page.waitForTimeout(100);
-    const all=await page.evaluate(()=>({title:libTitle.textContent,cards:document.querySelectorAll('#libList .rv-media').length,facets:document.querySelectorAll('#libList .rv-facet').length,result:rvLibResult.textContent,seg:getComputedStyle(libKindSeg).display}));
+    const all=await page.evaluate(()=>({title:libTitle.textContent,cards:document.querySelectorAll('#libList .ks-row.file-row').length,facets:document.querySelectorAll('#libList .rv-facet').length,result:rvLibResult.textContent,seg:getComputedStyle(libKindSeg).display}));
     await page.evaluate(()=>toggleManualOnly());
-    const manual=await page.evaluate(()=>({cards:document.querySelectorAll('#libList .rv-media').length,pressed:rvManualChip.getAttribute('aria-pressed')}));
-    assert(all.title==='档案库'&&all.cards===5&&all.facets===1&&all.result.startsWith('5 / 5')&&all.seg!=='none'&&manual.cards===1&&manual.pressed==='true',JSON.stringify({all,manual}));
+    const manual=await page.evaluate(()=>({cards:document.querySelectorAll('#libList .ks-row.file-row').length,pressed:rvManualChip.getAttribute('aria-pressed')}));
+    assert(all.title==='档案库'&&all.cards===5&&all.facets===0&&all.result.startsWith('5 / 5')&&all.seg!=='none'&&manual.cards===1&&manual.pressed==='true',JSON.stringify({all,manual}));
     await page.evaluate(()=>toggleManualOnly());
   });
-  await ok('档案分面可组合过滤',async()=>{
-    const r=await page.evaluate(()=>{libFacetSet('site','bilibili');const site=document.querySelectorAll('#libList .rv-media').length;libFacetSet('kind','视频');const both=document.querySelectorAll('#libList .rv-media').length;libFacetSet('author','UP主乙');const author=document.querySelectorAll('#libList .rv-media').length;resetLibFilters();return{site,both,author};});
+  await ok('档案筛选可组合过滤（分面侧栏撤除后走 libFacetSet 语义）',async()=>{
+    const r=await page.evaluate(()=>{libFacetSet('site','bilibili');const site=document.querySelectorAll('#libList .ks-row.file-row').length;libFacetSet('kind','视频');const both=document.querySelectorAll('#libList .ks-row.file-row').length;libFacetSet('author','UP主乙');const author=document.querySelectorAll('#libList .ks-row.file-row').length;resetLibFilters();return{site,both,author};});
     assert(r.site===3&&r.both===1&&r.author===0,JSON.stringify(r));
   });
-  await ok('点卡开430px抽屉且不直接打开文件',async()=>{
-    await page.evaluate(()=>{window.__calls=[];document.querySelector('#libList .rv-media').click();});await page.waitForTimeout(100);
+  await ok('点行开430px抽屉且不直接打开文件',async()=>{
+    await page.evaluate(()=>{window.__calls=[];document.querySelector('#libList .ks-row.file-row').click();});await page.waitForTimeout(100);
     const r=await page.evaluate(()=>({open:libDrawer.classList.contains('open'),width:libDrawer.getBoundingClientRect().width,calls:window.__calls.length,tabs:document.querySelectorAll('[data-drawer-tab]').length,fileHidden:rvDrawerFile.hidden,textHidden:rvDrawerText.hidden}));
     assert(r.open&&Math.abs(r.width-430)<1&&r.calls===0&&r.tabs===2&&!r.fileHidden&&r.textHidden,JSON.stringify(r));
     await page.evaluate(()=>setDrawerTab('text'));const tabs=await page.evaluate(()=>({file:rvDrawerFile.hidden,text:rvDrawerText.hidden,desc:rvDrawerText.textContent.trim()}));assert(tabs.file&&!tabs.text&&tabs.desc.length>0,JSON.stringify(tabs));
@@ -172,20 +172,22 @@ function mock(seed) {
     assert(opened===1&&!await page.evaluate(()=>libDrawer.classList.contains('open')));
   });
   await page.evaluate(()=>{closeLibDrawer();libViewGo('manual');});await page.waitForTimeout(600);await page.screenshot({path:path.join(SHOTS,'03-library-1440-light.png')});
-  await ok('仅文件名七列表且无假封面',async()=>{
+  await ok('仅文件名 file-row 且无假封面',async()=>{
     await page.evaluate(()=>libViewGo('only'));await page.waitForTimeout(600);
-    const r=await page.evaluate(()=>({cols:document.querySelectorAll('#libList thead th').length,rows:document.querySelectorAll('#libList tbody tr').length,media:document.querySelectorAll('#libList .rv-media').length,count:document.getElementById('l-fileOnly').textContent}));
-    assert(r.cols===7&&r.rows===2&&r.media===0&&r.count==='2',JSON.stringify(r));
+    const r=await page.evaluate(()=>({rows:document.querySelectorAll('#libList .ks-row.file-row').length,media:document.querySelectorAll('#libList .rv-media').length,btns:document.querySelectorAll('#libList .ks-row.file-row .row-actions .ks-btn').length,count:document.getElementById('l-fileOnly').textContent}));
+    assert(r.rows===2&&r.media===0&&r.btns===4&&r.count==='2',JSON.stringify(r));
     await page.screenshot({path:path.join(SHOTS,'04-only-1440-light.png')});
   });
-  await ok('仅文件名打开/详情/文件夹均可达',async()=>{
-    await page.evaluate(()=>{window.__calls=[];const bs=[...document.querySelectorAll('#libList tbody .rv-btn')];bs[0].click();bs[1].click();bs[2].click();});await page.waitForTimeout(100);
-    const r=await page.evaluate(()=>({open:window.__calls.some(x=>x[0]==='openFileLocal'),folder:window.__calls.some(x=>x[0]==='openFolder'),drawer:libDrawer.classList.contains('open')}));assert(r.open&&r.folder&&r.drawer,JSON.stringify(r));await page.evaluate(()=>closeLibDrawer());
+  await ok('仅文件名打开/目录/行点击详情均可达',async()=>{
+    await page.evaluate(()=>{window.__calls=[];const bs=[...document.querySelectorAll('#libList .ks-row.file-row .row-actions .ks-btn')];bs[0].click();bs[1].click();});await page.waitForTimeout(100);
+    const r=await page.evaluate(()=>({open:window.__calls.some(x=>x[0]==='openFileLocal'),folder:window.__calls.some(x=>x[0]==='openFolder'),drawer:libDrawer.classList.contains('open')}));assert(r.open&&r.folder&&!r.drawer,JSON.stringify(r));
+    await page.evaluate(()=>{document.querySelector('#libList .ks-row.file-row').click();});await page.waitForTimeout(100);
+    const d=await page.evaluate(()=>libDrawer.classList.contains('open'));assert(d,'行点击未开抽屉');await page.evaluate(()=>closeLibDrawer());
   });
-  await ok('任务 390px 仅表格内部滚动',async()=>{
+  await ok('任务 390px 无横向溢出',async()=>{
     await page.evaluate(()=>switchPage('tasks'));await page.setViewportSize({width:390,height:844});await page.waitForTimeout(150);
-    const r=await page.evaluate(()=>({page:document.documentElement.scrollWidth,client:document.documentElement.clientWidth,wrap:document.querySelector('#page-tasks .rv-tbl-wrap').scrollWidth,wrapClient:document.querySelector('#page-tasks .rv-tbl-wrap').clientWidth}));
-    assert(r.page<=r.client+1&&r.wrap>r.wrapClient,JSON.stringify(r));await page.screenshot({path:path.join(SHOTS,'02-tasks-390-light.png')});await page.setViewportSize({width:1440,height:900});
+    const r=await page.evaluate(()=>({page:document.documentElement.scrollWidth,client:document.documentElement.clientWidth}));
+    assert(r.page<=r.client+1,JSON.stringify(r));await page.screenshot({path:path.join(SHOTS,'02-tasks-390-light.png')});await page.setViewportSize({width:1440,height:900});
   });
   await ok('订阅 390px 页面无横向溢出',async()=>{
     await page.setViewportSize({width:390,height:844});await page.waitForTimeout(150);
@@ -226,27 +228,30 @@ function mock(seed) {
     const model=await page.evaluate(()=>({page:document.querySelector('.page.on').id,visible:getComputedStyle(document.getElementById('set-asr')).display,loaded:!!window._asrData}));
     assert(model.page==='page-settings'&&model.visible!=='none'&&model.loaded,JSON.stringify(model));
   });
-  await ok('设置4分段（preview 终态）+17旧id唯一保留',async()=>{
-    await page.evaluate(()=>{switchPage('settings');switchSet('__all__','page-settings',false);});await page.waitForTimeout(300);
-    const r=await page.evaluate(()=>{const ids=[...document.querySelectorAll('#page-settings .setCard[id]')].map(x=>x.id);return{panels:[...document.querySelectorAll('#rvSetGrid > .rv-set > h2')].map(x=>x.textContent),cols:getComputedStyle(rvSetGrid).gridTemplateColumns.split(' ').length,ids,unique:new Set(ids).size,ext:document.querySelectorAll('#rvSetExtGrid > .rv-set').length};});
+  await ok('设置 seg 子页制（preview 终态）+17旧id唯一保留',async()=>{
+    await page.evaluate(()=>{switchPage('settings');switchSet('rvgroup:站点通行证','page-settings',false);});await page.waitForTimeout(300);
+    const r=await page.evaluate(()=>{const ids=[...document.querySelectorAll('#page-settings .setCard[id]')].map(x=>x.id);return{panels:[...document.querySelectorAll('#rvSetGrid > .rv-set > h2')].map(x=>x.textContent),visible:document.querySelectorAll('#rvSetGrid [data-set-panel]:not([hidden])').length,total:document.querySelectorAll('#rvSetGrid [data-set-panel]').length,display:getComputedStyle(rvSetGrid).display,ids,unique:new Set(ids).size,ext:!document.getElementById('rvSetExtGrid')};});
     const expected=['set-appearance','set-downloads','set-subs','set-conc','set-notify','set-update','set-strategy','set-engines','set-proxy','set-cookies','set-native','set-weread','set-asr','set-ai','set-mcp','set-bridge','set-data'];
-    assert(r.panels.join(',')==='站点通行证,下载与引擎,转写与 AI,存储与同步'&&r.cols===2&&r.unique===17&&expected.every(id=>r.ids.includes(id))&&r.ext===0,JSON.stringify(r));   // 2026-12-07 preview 终态：系统页 4 平级分段，全平铺零折叠
+    assert(r.panels.join(',')==='站点通行证,下载与引擎,转写与 AI,存储与同步'&&r.display==='flex'&&r.total===4&&r.visible===1&&r.unique===17&&expected.every(id=>r.ids.includes(id))&&r.ext,JSON.stringify(r));
   });
   await ok('小红书状态只显示API真值不冒充登录',async()=>{
     await page.waitForTimeout(100);const r=await page.evaluate(()=>({text:xhsStateCard.textContent,hasLogin:/已登录/.test(xhsStateCard.textContent),captured:xhsStateCard.textContent.includes('已捕获内容')}));assert(r.text.includes('登录状态未知')&&r.text.includes('窗口未打开')&&!r.hasLogin&&r.captured,JSON.stringify(r));
   });
-  await ok('设置搜索定位代理且空结果诚实',async()=>{
-    await page.evaluate(()=>{rvSetSearch.value='代理';filterSetNav('代理');});const hit=await page.evaluate(()=>({count:rvSetSearchCount.textContent,open:document.getElementById('set-proxy').open,visible:!document.getElementById('set-proxy').hidden,first:filterSetNav('代理')}));assert(hit.open&&hit.visible&&hit.first==='set-proxy'&&/匹配 [1-9]/.test(hit.count),JSON.stringify(hit));
-    await page.evaluate(()=>{rvSetSearch.value='绝对不存在的设置xyz';filterSetNav('绝对不存在的设置xyz');});const miss=await page.evaluate(()=>({empty:!rvSetEmpty.hidden,count:rvSetSearchCount.textContent}));assert(miss.empty&&miss.count.includes('0'),JSON.stringify(miss));
-    await page.evaluate(()=>{rvSetSearch.value='';filterSetNav('');switchSet('__all__','page-settings',false);});
+  await ok('设置 seg 子页切换与单卡直达',async()=>{
+    await page.evaluate(()=>switchSet('rvgroup:下载与引擎','page-settings',false));await page.waitForTimeout(150);
+    const tab=await page.evaluate(()=>({on:(document.querySelector('#rvSetNav .setNavItem.on')||{}).textContent||null,visible:[...document.querySelectorAll('#rvSetGrid [data-set-panel]')].filter(p=>!p.hidden).map(p=>p.dataset.setPanel),conc:!document.getElementById('set-conc').closest('[data-set-panel][hidden]')}));
+    assert(tab.on==='下载与引擎'&&tab.visible.join(',')==='下载与引擎'&&tab.conc,JSON.stringify(tab));
+    await page.evaluate(()=>_gotoSettingsCard('set-proxy'));await page.waitForTimeout(150);
+    const direct=await page.evaluate(()=>({on:(document.querySelector('#rvSetNav .setNavItem.on')||{}).textContent||null,open:document.getElementById('set-proxy').open,visible:!document.getElementById('set-proxy').closest('[data-set-panel][hidden]')}));
+    assert(direct.on==='存储与同步'&&direct.open&&direct.visible,JSON.stringify(direct));
   });
   await ok('旧set-id直达仍展开对应卡且侧栏小红书只开窗',async()=>{
     await page.evaluate(()=>obGo('set-cookies'));await page.waitForTimeout(100);const r=await page.evaluate(()=>({page:document.querySelector('.page.on').id,open:document.getElementById('set-cookies').open}));assert(r.page==='page-settings'&&r.open,JSON.stringify(r));
     await page.evaluate(()=>{window.__calls=[];document.getElementById('xhsWinBtn').click();});await page.waitForTimeout(100);const x=await page.evaluate(()=>({calls:window.__calls.filter(x=>x[0]==='openXhs').length,page:document.querySelector('.page.on').id}));assert(x.calls===1&&x.page==='page-settings',JSON.stringify(x));
   });
   await page.evaluate(()=>switchSet('__all__','page-settings',false));await page.waitForTimeout(150);await page.screenshot({path:path.join(SHOTS,'06-settings-1440-light.png')});
-  await ok('设置390px单列且页面无横向溢出',async()=>{
-    await page.setViewportSize({width:390,height:844});await page.waitForTimeout(150);const r=await page.evaluate(()=>({cols:getComputedStyle(rvSetGrid).gridTemplateColumns.split(' ').length,scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth}));assert(r.cols===1&&r.scroll<=r.client+1,JSON.stringify(r));await page.screenshot({path:path.join(SHOTS,'06-settings-390-light.png')});
+  await ok('设置390px单列平铺且页面无横向溢出',async()=>{
+    await page.setViewportSize({width:390,height:844});await page.waitForTimeout(150);const r=await page.evaluate(()=>({display:getComputedStyle(rvSetGrid).flexDirection,scroll:document.documentElement.scrollWidth,client:document.documentElement.clientWidth}));assert(r.display==='column'&&r.scroll<=r.client+1,JSON.stringify(r));await page.screenshot({path:path.join(SHOTS,'06-settings-390-light.png')});
   });
   await ok('六视图1440暗色截图且无页面横向溢出',async()=>{
     await page.setViewportSize({width:1440,height:900});await page.evaluate(()=>{currentUi.theme='dark';document.documentElement.dataset.theme='dark';switchSet('__all__','page-settings',false);});await page.waitForTimeout(200);
