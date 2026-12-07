@@ -278,7 +278,7 @@
 
   /* --- 主区 --- */
   .main { flex:1; min-width:0; display:flex; flex-direction:column; overflow:hidden; }
-  .page { display:none; flex:1; overflow-y:auto; padding:20px 26px 26px; min-height:0; }
+  .page { display:none; flex:1; overflow-y:auto; padding:20px 26px 26px; min-height:0; width:100%; max-width:1332px; margin:0 auto; }
   .page.on { display:block; }
   /* 旧伪元素页题（无头断言依赖 content，视觉由顶栏承担，kv2-on 下隐藏） */
   .page::before { content:""; display:block; }
@@ -291,7 +291,7 @@
   .kv2-on .page::before { display:none; }
 
   /* --- P2 顶栏（页面标题 + 主操作）--- */
-  .topbar { display:flex; align-items:center; gap:14px; flex:0 0 auto; padding:20px 26px 0; flex-wrap:wrap; }
+  .topbar { display:flex; align-items:center; gap:14px; flex:0 0 auto; padding:20px 26px 0; flex-wrap:wrap; width:100%; max-width:1332px; margin:0 auto; }
   .topbar .tb-t { font-size:25px; font-weight:800; letter-spacing:.01em; color:var(--txt); line-height:1.2; }
   .topbar .tb-c { font-size:12px; color:var(--txt2); margin-top:4px; }
   /* 任务页：粘贴栏内嵌顶栏（2026-11-23 拍板：与「＋加入队列」按钮二合一，不再有第二个粘贴栏） */
@@ -307,9 +307,9 @@
   .topbar .tb-act.pri { background:var(--acc); border-color:var(--acc); color:#fff; }   /* 原型 .btn.primary */
   .topbar .tb-act.pri:hover { color:#fff; filter:brightness(1.06); }
   .topbar .tb-act svg { width:16px; height:16px; flex:none; }
-  #kpiHost { padding:14px 26px 0; flex:0 0 auto; }
+  #kpiHost { padding:14px 26px 0; flex:0 0 auto; width:100%; max-width:1332px; margin:0 auto; }
   #kpiHost:empty { display:none; }
-  #optsHost { flex:0 0 auto; display:none; padding:8px 26px 10px; }
+  #optsHost { flex:0 0 auto; display:none; padding:8px 26px 10px; width:100%; max-width:1332px; margin:0 auto; }
   #optsHost .opts { margin:0; }
   /* 任务页粘贴投递台：收在 4 个状态卡下方（2026-11-23 拍板） */
   .kpi-paste { display:flex; align-items:center; gap:10px; padding:10px 14px; margin-top:18px; max-width:720px; background:var(--bg-surface); border:0.5px solid var(--border-subtle); border-radius:10px; transition:border-color .18s ease; }   /* 2026-12-07 统一两处粘贴框：720px 定宽 + 54px 高 + preview hairline 壳 */
