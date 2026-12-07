@@ -1410,6 +1410,28 @@
   /* 横幅提示条 */
   .banner-strip { background:var(--bg-surface); border:0.5px solid var(--border-subtle); border-radius:10px; padding:9px 14px; margin-bottom:12px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
   .banner-strip.warn { border-color:rgba(255,159,10,.35); background:var(--sem-warn-bg); }
+  /* —— 骨架屏（pulse，两主题安全）+ 页面进场动画刻度 —— */
+  :root { --dur-1:150ms; --dur-2:220ms; --dur-3:320ms; }
+  .skel { border-radius:var(--r-md); background:var(--panel2); animation:skelPulse 1.3s ease-in-out infinite; }
+  @keyframes skelPulse { 0%,100% { opacity:1; } 50% { opacity:.5; } }
+  .page.on { animation:pageIn var(--dur-2) var(--ease-out); }
+  @keyframes pageIn { from { opacity:0; transform:translateY(4px); } to { opacity:1; transform:none; } }
+  /* —— 档案库网格视图（卡片瀑布流；图片 file:// 直链封面，16:10 cover 裁切，标题两行省略） —— */
+  .lib-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:12px; }
+  .lib-card { position:relative; background:var(--bg-surface); border:0.5px solid var(--border-hairline); border-radius:10px; overflow:hidden; cursor:pointer; transition:transform var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out), border-color var(--dur-1) ease; }
+  .lib-card:hover { transform:translateY(-2px); box-shadow:0 6px 18px rgba(0,0,0,.10); border-color:var(--border-strong); }
+  .lib-card__thumb { aspect-ratio:16/10; background:var(--panel2); display:grid; place-items:center; color:var(--text-tertiary); overflow:hidden; }
+  .lib-card__thumb img { width:100%; height:100%; object-fit:cover; display:block; }
+  .lib-card__body { padding:7px 10px 9px; }
+  .lib-card__name { font-size:12.5px; font-weight:600; color:var(--text-primary); line-height:1.35; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+  .lib-card__meta { margin-top:2px; font-size:11px; color:var(--text-tertiary); }
+  /* —— 窄窗口自适应：行次要列收起 —— */
+  @media (max-width:1080px) {
+    .ks-row.file-row { grid-template-columns:22px minmax(0,1fr) auto 136px; }
+    .ks-row.file-row > .row-meta, .ks-row.file-row > .row-status { display:none; }
+    .ks-row.media-row { grid-template-columns:22px 34px minmax(0,1fr) 86px; }
+    .ks-row.media-row > .row-meta, .ks-row.media-row > .row-status, .ks-row.media-row > .row-gone { display:none; }
+  }
 
   /* 档案库吸顶组头 & 同位多选 */
   .slot-22 { width:22px; height:22px; display:grid; place-items:center; color:var(--text-secondary); position:relative; }
@@ -1569,8 +1591,8 @@
   <div class="page" id="page-tasks">
     <div id="p2TaskBarHost"></div>
     <div class="rv-bulk" id="rvTaskBulk" hidden><b>已选 <span id="rvTaskSelected" class="rv-num">0</span> 项</b><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" id="rvBulkRetry" onclick="bulkTasks('retry')">批量重新排队</button><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" id="rvBulkCancel" onclick="bulkTasks('cancel')">批量取消</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearTaskSelection()">取消选择</button></div>
-    <div class="inset-group" id="rvQueueRows"><div class="ks-row" style="height:34px"><span class="row-meta" style="grid-column:2/6">加载中…</span></div></div>
-    <div class="hint" style="margin:10px 2px 0">站点限流冷却中的任务不占下载名额，其他站点继续下载；探测中显示不确定进度，未知信息显示 —。</div>
+    <div class="inset-group" id="rvQueueRows"><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:42%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:31%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:37%;margin:auto 14px"></span></div></div>
+    <div class="hint" style="margin:10px 2px 0">限流冷却中的任务不占下载名额。</div>
     <!-- 粘贴栏已上移内嵌顶栏（#urls/#btnAdd 由 renderP2 注入），此处不再有第二个加入队列 -->
     <div id="probeStrip" style="display:none;margin:8px 2px 0;font-size:12px;color:var(--txt2);padding:7px 11px;background:var(--panel);border:1px dashed var(--line);border-radius:var(--r-md)"></div>
     <div class="opts rv-chiprow" style="margin-top:12px">
@@ -1622,16 +1644,17 @@
       <select class="rv-btn" id="rvLibTime" aria-label="按归档时间筛选" onchange="libFacetSet('time',this.value)"><option value="all">全部时间</option><option value="7">近 7 天</option><option value="30">近 30 天</option></select>
       <select class="rv-btn" id="rvLibTag" aria-label="按标记筛选" onchange="libFacetSet('tag',this.value)"><option value="">全部标记</option><option value="text">有文稿</option><option value="manual">手动保存</option><option value="only">仅文件名</option></select>
       <button class="rv-btn" id="rvLibSort" onclick="toggleLibSort()">最新归档 ↓</button>
+      <button class="rv-btn" id="rvLibGridBtn" onclick="toggleLibGrid()" title="列表 / 网格切换" aria-pressed="false">▦ 网格</button>
       <span class="rv-spacer"></span><span class="rv-meta" id="rvLibResult">—</span>
     </div>
     <div class="bulk-bar" id="libBulkBar" role="toolbar" aria-label="批量操作"><b>已选 <span id="libBulkN" class="rv-num">0</span> 项</b><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" onclick="bulkLibDelete()">移入回收站</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearLibSel()">取消选择</button></div>
     <div id="libList"><div class="empty">还没有下载任何媒体——用工具栏「粘贴链接下载」单独收一条，或添加订阅自动追更</div></div>
-    <div class="lib-footnote">只读展示，任何情况下都不会自动删除你的文件 · 点卡片打开档案抽屉；打开文件、转写、AI、来源与删除检测都在抽屉内</div>
+    <div class="lib-footnote">只读展示，绝不自动删除文件 · 打开文件、转写、删除检测都在档案抽屉内</div>
   </div>
 
   <!-- 巡检（1:1 还原 preview：4 等分无洞 metric-strip + 待处置 ks-row 列表 + 引擎/趋势条 + 近期入库 media-row；数据全走现有 renderDash 管道，零新 IPC） -->
   <div class="page on" id="page-dash">
-    <div class="metric-strip" id="dashKpis"><div class="empty">加载中…</div></div>
+    <div class="metric-strip" id="dashKpis"><div style="padding:12px 16px"><div class="skel" style="height:10px;width:52px"></div><div class="skel" style="height:18px;width:84px;margin-top:8px"></div></div><div style="padding:12px 16px"><div class="skel" style="height:10px;width:44px"></div><div class="skel" style="height:18px;width:70px;margin-top:8px"></div></div><div style="padding:12px 16px"><div class="skel" style="height:10px;width:58px"></div><div class="skel" style="height:18px;width:64px;margin-top:8px"></div></div><div style="padding:12px 16px"><div class="skel" style="height:10px;width:48px"></div><div class="skel" style="height:18px;width:76px;margin-top:8px"></div></div></div>
     <div class="sec-head">
       <span class="sec-title" id="dashTodoTitle">待处置事项</span>
       <button type="button" class="ks-btn" onclick="go('subs')">全部订阅</button>
@@ -2566,7 +2589,7 @@ function render() {
   if ($('q-cnt')) $('q-cnt').textContent = active.length;
   const list = visibleTaskList(), body = $('rvQueueRows');
   if (body) {
-    if (!list.length) body.innerHTML = `<div class="rv-state"><div class="rv-state__title">${items.length?'当前筛选下没有任务':'队列空空如也'}</div><div class="rv-state__desc">${items.length?'切换上方状态筛选查看其他任务。':'粘贴一条链接，或添加订阅让新内容自动进入队列。'}</div><div class="rv-state__actions"><button class="rv-btn rv-btn--primary" onclick="focusPasteBox()">粘贴链接</button><button class="rv-btn" onclick="libViewGo('subs')">去添加订阅</button></div></div>`;
+    if (!list.length) body.innerHTML = `<div class="rv-state"><div class="rv-state__title">${items.length?'当前筛选下没有任务':'队列空空如也'}</div><div class="rv-state__desc">${items.length?'切换上方状态筛选查看其他任务。':'粘贴链接，或添加订阅自动追更。'}</div><div class="rv-state__actions"><button class="rv-btn rv-btn--primary" onclick="focusPasteBox()">粘贴链接</button><button class="rv-btn" onclick="libViewGo('subs')">去添加订阅</button></div></div>`;
     else if (_taskGrouped) {
       const groups = new Map(); list.forEach(t=>{const g=taskGroupOf(t);if(!groups.has(g))groups.set(g,[]);groups.get(g).push(t);});
       body.innerHTML = [...groups].map(([g,ts])=>{const open=_openGroups.has('rv|'+g),withPath=ts.find(t=>t.filePath||t._destPath),dir=withPath?(withPath.filePath||withPath._destPath).replace(/[\\/][^\\/]+$/,''):'';if(dir)_groupDirMap.set('rv|'+g,dir);return `<div class="ks-row" style="height:36px;cursor:pointer;background:var(--bg-recessed)" onclick="toggleTaskGroup('rv','${escAttr(g)}')" aria-expanded="${open}"><span class="row-title" style="font-weight:600">${open?'▾':'▸'} ${esc(g)}</span><span class="row-meta">${ts.length} 个任务</span><span class="row-gone"></span><span class="row-status"></span><span class="row-actions">${dir?`<button type="button" class="ks-btn" onclick="event.stopPropagation();openGroupFolder('rv','${escAttr(g)}')">打开组文件夹</button>`:''}</span></div>`+(open?ts.map(renderTaskRow).join(''):'');}).join('');
@@ -3027,7 +3050,7 @@ function renderTrans() {
   const rows=[...byPath.values()].map(it=>({...it,state:it.asr?.state||(it.f.hasText?'done':''),mtime:it.f.mtime||0})).sort((a,b)=>b.mtime-a.mtime);
   const cnt=$('transCnt');if(cnt)cnt.textContent=rows.length;
   const summary=$('rvTransSummary');if(summary)summary.textContent=rows.length?`完成 ${rows.filter(r=>r.state==='done').length} · 处理中 ${rows.filter(r=>['preparing','running'].includes(r.state)).length} · 失败 ${rows.filter(r=>r.state==='error').length}`:'—';
-  if(!rows.length){el.innerHTML='<div class="rv-state"><div class="rv-state__big">0</div><div class="rv-state__title">还没有转写文稿</div><div class="rv-state__desc">下载时勾「转写」，或在档案抽屉里对音视频点「转写」。模型在本地运行，音频不会上传。</div><div class="rv-state__actions"><button class="rv-btn rv-btn--primary" onclick="libViewGo(\'manual\')">去档案库生成</button><button class="rv-btn" onclick="checkTransModel()">检查模型</button></div></div>';return;}
+  if(!rows.length){el.innerHTML='<div class="rv-state"><div class="rv-state__title">还没有转写文稿</div><div class="rv-state__desc">下载时勾「转写」，或对音视频点「转写」。本地运行，音频不上传。</div><div class="rv-state__actions"><button class="rv-btn rv-btn--primary" onclick="libViewGo(\'manual\')">去档案库生成</button><button class="rv-btn" onclick="checkTransModel()">检查模型</button></div></div>';return;}
   const shown=rows.slice(0,200);
   const tr=r=>{
     const p=r.f.path, state=r.state==='done'?'完成':r.state==='running'?(r.asr.pct!=null?`转写中 ${r.asr.pct}%`:'转写中'):r.state==='preparing'?'准备中':r.state==='error'?'失败':'—';
@@ -4490,6 +4513,7 @@ const dfThumb = f => f.kind === 'image'
 
 async function loadLibrary(force) {
   if (libData && !force) { renderLibrary(); return; }
+  if (force) { try { libData = null; renderLibrary(); } catch (e) {} }   // 刷新先出骨架屏，扫描完成后填充
   libData = await window.keepsake.libraryScan();
   renderLibrary();
 }
@@ -4529,6 +4553,19 @@ function localImgUrl(p) {
 }
 // 来源视图筛选：all / manual（手动添加视图 = 缺口①，入口在侧栏；页内另有 libKind 类型分段）
 let libView = 'subs';          // 侧栏视图：subs（订阅主页，默认）/ only（仅文件名）/ manual（手动添加）；「所有归档」入口已于 2026-11-25 撤除
+let libGrid = false;           // 档案库列表/网格双视图（2026-12-07 拍板）；localStorage 记忆
+function toggleLibGrid(){
+  libGrid=!libGrid;
+  try { localStorage.setItem('keepsake-libgrid', libGrid?'1':'0'); } catch(e){}
+  syncLibGridBtn(); renderLibrary();
+}
+function syncLibGridBtn(){
+  const b=$('rvLibGridBtn'); if(!b)return;
+  b.textContent=libGrid?'☰ 列表':'▦ 网格';
+  b.setAttribute('aria-pressed',libGrid?'true':'false');
+}
+try { libGrid = localStorage.getItem('keepsake-libgrid')==='1'; } catch(e){}
+if (typeof syncLibGridBtn === 'function' && document.getElementById('rvLibGridBtn')) syncLibGridBtn();
 let libKind = 'all';           // 页内类型分段：all / video / image（与侧栏视图正交）
 let libGroup = null;           // 所有归档组内视图：null=组卡网格；=组 key 时显示该组全部内容（点组卡进入，2026-11-23 拍板）
 // 设计稿色板：订阅头像色（按名哈希）+ 平台色点
@@ -4773,7 +4810,8 @@ async function bulkLibDelete() {
 }
 
 function renderLibrary() {
-  const el=$('libList'); if(!el||!libData)return;
+  const el=$('libList'); if(!el)return;
+  if(!libData){el.innerHTML='<div class="inset-group"><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:38%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:26%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:33%;margin:auto 14px"></span></div></div>';return;}
   syncLibHead();
   const items=libraryItems(), onlyCnt=items.filter(it=>it.only).length, manualCnt=items.filter(it=>it.manual).length;
   if($('l-fileAll'))$('l-fileAll').textContent=items.length;
@@ -4798,8 +4836,8 @@ function renderLibrary() {
   const LIMIT=400, shown=list.slice(0,LIMIT);
   const count=$('rvLibResult');if(count)count.textContent=`${list.length} / ${items.length} 条`;
   const author=$('rvLibAuthor');if(author){const names=[...new Set(items.map(it=>it.g.uploader||'—'))].sort((a,b)=>a.localeCompare(b,'zh-CN'));author.innerHTML='<option value="">全部作者</option>'+names.map(n=>`<option value="${escAttr(n)}" ${libFacets.author===n?'selected':''}>${esc(n)}</option>`).join('');}
-  if(!items.length){el.innerHTML=rvLibEmpty('还没有本地档案','到任务队列粘贴链接收一条，或添加订阅自动追更。下载完成后会按作者归档在这里。');return;}
-  if(!shown.length){el.innerHTML=rvLibEmpty('没有符合条件的档案','当前搜索或筛选组合没有命中；清空条件即可回到全部档案。','resetLibFilters()','清空筛选');return;}
+  if(!items.length){el.innerHTML=rvLibEmpty('还没有本地档案','粘贴链接收一条，或添加订阅自动追更。');return;}
+  if(!shown.length){el.innerHTML=rvLibEmpty('没有符合条件的档案','清空筛选即可回到全部。','resetLibFilters()','清空筛选');return;}
   const date=f=>{if(!f.mtime)return '—';const d=new Date(f.mtime);return isNaN(d)?'—':d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');};
   // 1:1 preview file-row：slot-22 同位多选复选框 + 文件名 + meta + 文稿/仅文件名 tag + 打开/详情/文件夹
   const row=it=>{
@@ -4807,13 +4845,22 @@ function renderLibrary() {
     const tags = (f.hasText?'<span class="tag ok">文稿</span>':'') + (manual?'<span class="tag neutral">手动</span>':(!['video','image','article'].includes(f.kind)?'<span class="tag neutral">仅文件名</span>':''));
     return `<div class="ks-row file-row${libSelSet.has(f.path)?' sel':''}" role="button" tabindex="0" title="${escAttr(f.name)} · 点开详情抽屉" onclick="openFileDrawer('${escAttr(g.key)}','${escAttr(f.path)}')" onkeydown="if(event.key==='Enter'){this.click()}"><span class="slot-22"><label style="display:grid;place-items:center;margin:0" onclick="event.stopPropagation()"><input type="checkbox" ${libSelSet.has(f.path)?'checked':''} onchange="toggleLibSel('${escAttr(f.path)}',this,this)" onclick="event.stopPropagation()" title="多选"></label><span class="ico">${ico(f.kind==='video'?'video':f.kind==='image'?'image':'doc',14)}</span></span><span class="row-title" title="${escAttr(stem)}">${esc(stem)}</span><span class="row-meta">${esc(it.f.sizeText||'—')} · ${date(f)}</span><span class="row-gone"></span><span class="row-status">${tags}</span><span class="row-actions"><button type="button" class="ks-btn" onclick="event.stopPropagation();openMediaFile('${escAttr(f.path)}','${escAttr(f.kind)}')">打开</button><button type="button" class="ks-btn" onclick="event.stopPropagation();openPath('${escAttr(f.path)}')" title="打开所在文件夹">目录</button></span></div>`;
   };
+  // 网格卡（瀑布流）：图片 file:// 直链封面 16:10 cover 裁切；视频/文档给类型图标卡；标题两行省略
+  const card=it=>{
+    const {g,f}=it, stem=f.name.replace(/\.[^.]+$/, '');
+    const thumb=f.kind==='image'
+      ?`<img loading="lazy" alt="" src="${localImgUrl(f.path)}" onerror="this.remove()">`
+      :`${ico(f.kind==='video'?'video':'doc',26)}`;
+    return `<div class="lib-card" role="button" tabindex="0" title="${escAttr(f.name)} · 点开详情抽屉" onclick="openFileDrawer('${escAttr(g.key)}','${escAttr(f.path)}')" onkeydown="if(event.key==='Enter'){this.click()}"><div class="lib-card__thumb">${thumb}</div><div class="lib-card__body"><div class="lib-card__name">${esc(stem)}</div><div class="lib-card__meta">${esc(f.sizeText||'—')} · ${date(f)}</div></div></div>`;
+  };
+  const listHtml=arr=>libGrid?'<div class="lib-grid">'+arr.map(it=>card(it)).join('')+'</div>':'<div class="inset-group">'+arr.map(it=>row(it)).join('')+'</div>';
   if(libView==='only'){
-    el.innerHTML='<div class="inset-group">'+shown.map(it=>row(it)).join('')+'</div>'+(list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'');return;
+    el.innerHTML=listHtml(shown)+(list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'');return;
   }
   // 组内下钻（libGroup）：已在「文件夹内」，直接平铺全部内容，不折叠
   if (libGroup) {
     const moreIn=list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'';
-    el.innerHTML=`<div class="inset-group">${shown.map(it=>row(it)).join('')}</div>${moreIn}`;
+    el.innerHTML=listHtml(shown)+moreIn;
     return;
   }
   // 2026-12-06 主人拍板：按人名分文件夹；1:1 preview 组头——sticky 吸顶 + 组名/站点 + 条数/大小/时间 + 全选/收起
@@ -4825,7 +4872,7 @@ function renderLibrary() {
     const newest=Math.max(...its.map(x=>x.f.mtime||0));
     const dstr=mt=>{if(!mt)return '';const d=new Date(mt);return isNaN(d)?'':d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');};
     const open=libUnfold.has(up);
-    return `<div class="lib-group${open?'':' collapsed'}"><div class="lib-group-head" role="button" tabindex="0" aria-expanded="${open}" title="${open?'点击收起':'点击展开'}「${escAttr(up)}」的归档" onclick="toggleLibFold('${escAttr(up)}')" onkeydown="if(event.key==='Enter'){this.click()}"><span class="slot-22" style="cursor:pointer" aria-hidden="true">${open?'▾':'▸'}</span><span class="row-title">${esc(up)} <span class="row-meta" style="display:inline">${esc(sites)}</span></span><span class="row-meta">${its.length} 个文件 · 最近 ${esc(dstr(newest))||'—'}</span><span class="row-actions"><button type="button" class="ks-btn" onclick="libGroupSelectAll('${escAttr(up)}',event)">全选</button><button type="button" class="ks-btn" onclick="toggleLibFold('${escAttr(up)}')">${open?'收起':'展开'}</button></span></div>${open?`<div class="lib-files">${its.map(it=>row(it)).join('')}</div>`:''}</div>`;
+    return `<div class="lib-group${open?'':' collapsed'}"><div class="lib-group-head" role="button" tabindex="0" aria-expanded="${open}" title="${open?'点击收起':'点击展开'}「${escAttr(up)}」的归档" onclick="toggleLibFold('${escAttr(up)}')" onkeydown="if(event.key==='Enter'){this.click()}"><span class="slot-22" style="cursor:pointer" aria-hidden="true">${open?'▾':'▸'}</span><span class="row-title">${esc(up)} <span class="row-meta" style="display:inline">${esc(sites)}</span></span><span class="row-meta">${its.length} 个文件 · 最近 ${esc(dstr(newest))||'—'}</span><span class="row-actions"><button type="button" class="ks-btn" onclick="libGroupSelectAll('${escAttr(up)}',event)">全选</button><button type="button" class="ks-btn" onclick="toggleLibFold('${escAttr(up)}')">${open?'收起':'展开'}</button></span></div>${open?(libGrid?`<div class="lib-grid" style="padding:10px 12px">${its.map(it=>card(it)).join('')}</div>`:`<div class="lib-files">${its.map(it=>row(it)).join('')}</div>`):''}</div>`;
   }).join('');
   const more=list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'';
   el.innerHTML=sections+more;
