@@ -1618,34 +1618,20 @@
     <div class="lib-footnote">只读展示，任何情况下都不会自动删除你的文件 · 点卡片打开档案抽屉；打开文件、转写、AI、来源与删除检测都在抽屉内</div>
   </div>
 
-  <!-- 巡检（preview 终态：4 等分无洞指标带 + 删帖告警带 + 待处置列表 + 引擎/趋势条 + 双卡 + 近期入库；数据全走现有 renderDash 管道） -->
+  <!-- 巡检（1:1 还原 preview：4 等分无洞 metric-strip + 待处置 ks-row 列表 + 引擎/趋势条 + 近期入库 media-row；数据全走现有 renderDash 管道，零新 IPC） -->
   <div class="page on" id="page-dash">
-    <div class="dash-slimhead"><span id="dashSub">你的归档资产总览</span><span class="dh-ops-slim"><button type="button" class="dh-link" onclick="checkAllSubs()">立即同步全部</button><button type="button" class="dh-link pri" onclick="go('subs')">＋ 添加订阅</button></span></div>
     <div class="metric-strip" id="dashKpis"><div class="empty">加载中…</div></div>
-    <div id="dashBand"></div>
     <div class="sec-head">
       <span class="sec-title" id="dashTodoTitle">待处置事项</span>
       <button type="button" class="ks-btn" onclick="go('subs')">全部订阅</button>
     </div>
     <div class="inset-group" id="dashTodo"><div class="ks-row" style="height:34px"><span class="row-meta" style="grid-column:2/6">一切正常 · 无待处置事项</span></div></div>
     <div class="banner-strip" id="dashEngineBar" style="display:none"></div>
-    <div class="grid2-dash">
-      <div class="dash-card">
-        <div class="dc-head"><b>归档趋势</b><span class="dc-sub">近 14 天 · 按归档日</span>
-          <select class="dc-sel" id="dashTrendSrc" onchange="renderDash()" aria-label="按来源筛选趋势"><option value="">全部来源</option></select>
-        </div>
-        <div id="dashTrend"><div class="empty" style="border:0;background:none">暂无归档数据</div></div>
-      </div>
-      <div class="dash-card">
-        <div class="dc-head"><b>来源健康度</b><span class="dc-sub" id="dashHealthCnt">成功同步 · 近 7 天</span></div>
-        <div id="dashHealth"><div class="empty" style="border:0;background:none;padding:12px 4px">加载中…</div></div>
-      </div>
-    </div>
     <div class="sec-head">
       <span class="sec-title">近期入库成果</span>
       <button type="button" class="ks-btn" onclick="go('library')">进入档案库</button>
     </div>
-    <div class="dash-table" id="dashRecent"><div class="empty" style="border:0;background:none;padding:22px">还没有归档内容——添加订阅或粘贴链接后，新内容会出现在这里</div></div>
+    <div class="inset-group" id="dashRecent"><div class="ks-row" style="height:34px"><span class="row-meta" style="grid-column:2/6">还没有归档内容——添加订阅或粘贴链接后，新内容会出现在这里</span></div></div>
   </div>
 
   <!-- 转写文稿（六视图改版新增：本地 whisper / AI 文稿产物一览；只读 items，零新 IPC） -->
@@ -2884,118 +2870,97 @@ function renderDash() {
   const paused = subs.filter(s => s.paused || s.userPaused);
   const goneSubs = subs.filter(s => (s.sourceDeleted || 0) > 0);
   const totalGone = subs.reduce((a, s) => a + (s.sourceDeleted || 0), 0);
-  const failN = (Array.isArray(items) ? items : []).filter(t => t.status === 'error' && (t.endTs || t.ts || t.doneAt || 0) > weekAgo).length;
-  // 页头：更新时间取扫描时刻
-  const subEl = $('dashSub');
-  if (subEl) subEl.textContent = '你的归档资产总览' + (libData && libData.scannedAt ? ' · 更新于 ' + dashAgo(libData.scannedAt) : '');
-  // KPI 四卡（原型布局：大数字 + 灰色小注，异常卡红）
+  const tasks = Array.isArray(items) ? items : [];
+  const runningN = tasks.filter(t => t.status === 'downloading').length;
+  const heldN = tasks.filter(t => t.status === 'held').length;
+  const failedTasks = tasks.filter(t => t.status === 'error' && (t.endTs || t.ts || t.doneAt || 0) > weekAgo);
+  const failN = failedTasks.length;
+  // KPI：4 等分无洞指标带（1:1 preview metric-cell：k/v/sub 三行，点击跳对应视图）
   const kp = $('dashKpis');
   if (kp) {
+    const cap = window._dlCapacity;
+    const freeTxt = (cap && cap.available && Number.isFinite(cap.freeBytes)) ? esc(_fmtBytes(cap.freeBytes)) : '—';
+    const capSub = (cap && cap.available && Number.isFinite(cap.usedBytes)) ? '已用 ' + esc(_fmtBytes(cap.usedBytes)) : '容量查询暂不可用';
     const needN = goneSubs.length + failN;
+    const healthy = subs.filter(s => !(s.paused || s.userPaused) && !(s.lastError && (!s.lastCheck || (s.lastFailAt || 0) > (s.lastCheck || 0)))).length;
     kp.innerHTML =
-      '<div class="kpi-card"><div class="k-label">已归档条目</div><div class="k-num">' + dashFmtN(totalArc) + '</div><div class="k-sub">' + (weekNew ? '<span class="green">本周 +' + weekNew + '</span>' : '近 7 天无新增') + '</div></div>' +
-      '<div class="kpi-card"><div class="k-label">活跃订阅</div><div class="k-num">' + (subs.length - paused.length) + '</div><div class="k-sub">' + (paused.length ? paused.length + ' 个已暂停' : '<span class="green">全部正常</span>') + '</div></div>' +
-      '<div class="kpi-card"><div class="k-label">本地占用</div><div class="k-num">' + esc(fmtBytes((libData && libData.totalSize) || 0)) + '</div><div class="k-sub">' + dashFmtN(files.length) + ' 个本地文件</div></div>' +
-      '<div class="kpi-card"><div class="k-label">需要处理</div><div class="k-num' + (needN ? ' red' : '') + '">' + needN + '</div><div class="k-sub">' + (needN ? goneSubs.length + ' 源删除原帖 · ' + failN + ' 项失败' : '一切正常') + '</div></div>';
+      '<button type="button" class="metric-cell" onclick="go(\'library\')"><span class="metric-k">累计归档 / 本周新增</span><span class="metric-v">' + dashFmtN(totalArc) + (weekNew ? ' <span style="font-size:13px;color:var(--sem-ok)">+' + weekNew + '</span>' : '') + '</span><span class="metric-sub">总占用 ' + esc(fmtBytes((libData && libData.totalSize) || 0)) + (weekNew ? '' : ' · 近 7 天无新增') + '</span></button>' +
+      '<button type="button" class="metric-cell" onclick="_gotoSettingsCard(\'set-downloads\')"><span class="metric-k">磁盘余量</span><span class="metric-v">' + freeTxt + '</span><span class="metric-sub">' + capSub + '</span></button>' +
+      '<button type="button" class="metric-cell" onclick="go(\'subs\')"><span class="metric-k">订阅健康度</span><span class="metric-v">' + dashFmtN(healthy) + ' / ' + dashFmtN(subs.length) + '</span><span class="metric-sub">' + (needN ? '<span style="color:var(--sem-warn)">' + goneSubs.length + ' 删帖 · ' + failN + ' 失败</span>' : (subs.length ? (paused.length ? paused.length + ' 个已暂停' : '全部正常') : '还没有订阅')) + '</span></button>' +
+      '<button type="button" class="metric-cell" onclick="go(\'tasks\')"><span class="metric-k">后台管道</span><span class="metric-v">' + (runningN ? runningN + ' 运行' : '空闲') + '</span><span class="metric-sub">' + ((heldN || failN) ? heldN + ' 挂起 · ' + failN + ' 失败' : '无挂起 · 无失败') + '</span></button>';
   }
-  // 删帖告警带（守护台第一屏：源头删了，收藏还在——差异化前置）
-  const band = $('dashBand');
-  if (band) {
-    if (goneSubs.length) {
-      const n = totalGone;
-      band.innerHTML = '<div class="dash-band"><div class="db-txt"><b>检测到 ' + goneSubs.length + ' 个订阅源删除了原帖（共 ' + n + ' 条）</b><span>本地副本仍然完好。可到订阅源核对受影响的订阅，或导出删帖清单逐条对照。</span></div>' +
-        '<div class="db-ops"><button type="button" class="btn-mini" onclick="libViewGo(\'subs\')">查看订阅源</button><button type="button" class="btn-mini" onclick="exportGone()">导出删帖清单</button></div></div>';
-    } else band.innerHTML = '';
+  // 待处置事项（1:1 preview：ks-row 列表——删帖对照 / 登录态修复 / 失败任务重试；空态一行）
+  const todo = $('dashTodo');
+  const todoTitle = $('dashTodoTitle');
+  const todoRows = [];
+  for (const s of goneSubs) todoRows.push({
+    site: s.url, title: '「' + esc(s.name || s.url || '订阅') + '」检测到 ' + s.sourceDeleted + ' 条源头内容已删除',
+    meta: '本地副本完好', gone: '<span class="tag gone">已删 ' + s.sourceDeleted + '</span>', status: '<span class="tag ok">正常</span>',
+    act: '<button type="button" class="ks-btn" onclick="exportGone()">对照</button>'
+  });
+  for (const s of subs) {
+    if (s.paused || s.userPaused) continue;
+    if (!(s.lastError && (!s.lastCheck || (s.lastFailAt || 0) > (s.lastCheck || 0)))) continue;
+    todoRows.push({
+      site: s.url, title: '「' + esc(s.name || s.url || '订阅') + '」检查失败，登录态可能失效',
+      meta: esc(String(friendlySubFail(s.lastError) || '').replace(/\s+/g, ' ').slice(0, 48)), gone: '', status: '<span class="tag err">需关注</span>',
+      act: '<button type="button" class="ks-btn pri" onclick="checkSub(\'' + escAttr(s.id) + '\')">重试</button>'
+    });
   }
-  // 归档趋势：近 14 天按归档日分桶，来源下拉筛选
-  const sel = $('dashTrendSrc');
-  if (sel) {
-    const cur = sel.value;
-    const sites = [...new Set(groups.map(g => g.site))];
-    sel.innerHTML = '<option value="">全部来源</option>' + sites.map(s => '<option value="' + escAttr(s) + '"' + (s === cur ? ' selected' : '') + '>' + esc(siteLabel(s)) + '</option>').join('');
-  }
-  const tr = $('dashTrend');
-  if (tr) {
-    if (!files.length) tr.innerHTML = '<div class="empty" style="border:0;background:none">暂无归档数据</div>';
+  for (const t of failedTasks.slice(0, 3)) todoRows.push({
+    site: t.url || '', title: esc(prettyTaskTitle(t)), meta: esc(String(t.error || t.err || '').replace(/\s+/g, ' ').slice(0, 48)) || '任务失败',
+    gone: '', status: '<span class="tag err">失败</span>',
+    act: '<button type="button" class="ks-btn" onclick="retryTask(\'' + escAttr(t.id) + '\')">重试</button>'
+  });
+  if (todoTitle) todoTitle.textContent = '待处置事项' + (todoRows.length ? '（' + todoRows.length + '）' : '');
+  if (todo) todo.innerHTML = todoRows.length ? todoRows.map(r =>
+    '<div class="ks-row">' + dashBadge(r.site) + '<span class="row-title">' + r.title + '</span><span class="row-meta">' + r.meta + '</span><span class="row-gone">' + r.gone + '</span><span class="row-status">' + r.status + '</span><span class="row-actions">' + r.act + '</span></div>'
+  ).join('') : '<div class="ks-row" style="height:34px"><span class="row-meta" style="grid-column:2/6">一切正常 · 无待处置事项</span></div>';
+  // 引擎条 + 近 7 日趋势 sparkline（1:1 preview banner-strip：左引擎/策略按钮，右 sparkline）
+  const eng = $('dashEngineBar');
+  if (eng) {
+    if (!files.length && !subs.length) { eng.style.display = 'none'; eng.innerHTML = ''; }
     else {
-      const src = sel ? sel.value : '';
-      const dayN = 14;
+      eng.style.display = '';
       const d0 = new Date(); d0.setHours(0, 0, 0, 0);
-      const buckets = [];
-      for (let i = dayN - 1; i >= 0; i--) buckets.push({ t: d0.getTime() - i * 864e5, n: 0 });
-      for (const it of files) {
-        if (src && it.g.site !== src) continue;
-        const idx = Math.floor(((it.f.mtime || 0) - buckets[0].t) / 864e5);
-        if (idx >= 0 && idx < dayN) buckets[idx].n++;
+      const pts = [];
+      for (let i = 6; i >= 0; i--) {
+        const t0 = d0.getTime() - i * 864e5, t1 = t0 + 864e5;
+        pts.push(files.filter(it => (it.f.mtime || 0) >= t0 && (it.f.mtime || 0) < t1).length);
       }
-      const max = Math.max(1, ...buckets.map(b => b.n));
-      const bars = buckets.map((b, i) => {
-        const h = Math.max(3, Math.round(b.n / max * 126));
-        const d = new Date(b.t);
-        const lbl = (d.getMonth() + 1) + '/' + d.getDate();
-        return '<div class="bar" style="height:' + h + 'px"' + (b.n ? ' title="' + lbl + ' 归档 ' + b.n + ' 条"' : '') + '><em>' + (b.n || '') + '</em></div>';
-      }).join('');
-      const x = buckets.map((b, i) => {
-        const d = new Date(b.t);
-        const lbl = (d.getMonth() + 1) + '/' + d.getDate();
-        return '<span>' + (i % 4 === 0 || i === dayN - 1 ? lbl : '') + '</span>';
-      }).join('');
-      tr.innerHTML = '<div class="dash-tbars">' + bars + '</div><div class="dash-tx">' + x + '</div>';
+      const mx = Math.max(1, ...pts);
+      const poly = pts.map((n, i) => (2 + i * 15.3).toFixed(1) + ',' + (19 - Math.round(n / mx * 15))).join(' ');
+      eng.innerHTML = '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;"><span style="font-weight:500">引擎就绪：yt-dlp · gallery-dl</span><button type="button" class="ks-btn" onclick="_gotoSettingsCard(\'set-engines\')">引擎与策略</button></div>' +
+        '<div style="display:flex;align-items:center;gap:8px;"><span class="set-desc">近 7 日归档趋势</span><svg width="96" height="22" viewBox="0 0 96 22" aria-hidden="true"><polyline fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="' + poly + '"/></svg></div>';
     }
   }
-  // 来源健康度：近 7 天任务成功率（items 按 _subId 归属）；无历史看 lastCheck
-  const health = $('dashHealth');
-  if (health) {
-    const hc = $('dashHealthCnt'); if (hc) hc.textContent = subs.length ? '成功同步 · 近 7 天' : '';
-    if (!subs.length) health.innerHTML = '<div class="empty" style="border:0;background:none;padding:12px 4px">还没有订阅——添加后这里显示每个来源的同步健康度</div>';
-    else {
-      const hist = {};
-      for (const t of (Array.isArray(items) ? items : [])) {
-        const ts = t.endTs || t.ts || t.doneAt || 0;
-        if (!t._subId || ts < weekAgo) continue;
-        const h = hist[t._subId] || (hist[t._subId] = { ok: 0, bad: 0 });
-        if (t.status === 'done') h.ok++; else if (t.status === 'error' || t.status === 'fail') h.bad++;
-      }
-      // 2026-12-06 二次拍板：不折叠、不用展开按钮——全量列出，容器限高+隐藏滚动条（CSS #dashHealth）
-      health.innerHTML = subs.slice().sort((a, b) => (b.lastCheck || 0) - (a.lastCheck || 0)).map(s => {
-        const fail = !!(s.lastError && (!s.lastCheck || (s.lastFailAt || 0) > (s.lastCheck || 0)));
-        const h = hist[s.id];
-        const hasHist = h && (h.ok + h.bad) > 0;
-        let pct, col;
-        if (s.paused || s.userPaused) { pct = hasHist ? Math.round(h.ok / (h.ok + h.bad) * 100) : null; col = 'var(--yellow,#8a6d1a)'; }
-        else if (fail) { pct = hasHist ? Math.round(h.ok / (h.ok + h.bad) * 100) : 0; col = 'var(--danger,#b9382f)'; }
-        else if (hasHist) { pct = Math.round(h.ok / (h.ok + h.bad) * 100); col = 'var(--ok,#1d7a52)'; }
-        else { pct = s.lastCheck ? 100 : null; col = 'var(--ok,#1d7a52)'; }
-        const tip = escAttr((s.name || s.url || '') + (s.lastError ? ' · ' + String(s.lastError).slice(0, 80) : ''));
-        const right = pct == null
-          ? '<span style="grid-column:3/-1;text-align:right;font-size:11px;color:var(--txt3)">待首检</span>'
-          : '<span class="hbar"><i style="width:' + Math.max(4, pct) + '%;background:' + col + '"></i></span><span class="pct">' + pct + '%</span>';
-        return '<div class="dash-hrow" title="' + tip + '"><span class="dot-mini" style="background:' + col + '"></span><span class="nm">' + esc(s.name || s.url || '订阅') + '</span>' + right + '</div>';
-      }).join('');
-    }
-  }
-  // 最近归档：表格化（标题/作者/站点/归档时间/大小/状态），状态胶囊按源头删除判定
+  // 近期入库成果（1:1 preview：media-row——站点徽章 + 形态图标 + 文稿/删帖角标 + 打开按钮）
   const rc = $('dashRecent');
   if (rc) {
-    if (!files.length) rc.innerHTML = '<div class="empty" style="border:0;background:none;padding:22px">还没有归档内容——添加订阅或粘贴链接后，新内容会出现在这里</div>';
+    if (!files.length) rc.innerHTML = '<div class="ks-row" style="height:34px"><span class="row-meta" style="grid-column:2/7">还没有归档内容——添加订阅或粘贴链接后，新内容会出现在这里</span></div>';
     else {
       files.sort((a, b) => (b.f.mtime || 0) - (a.f.mtime || 0));
       const goneKeys = new Set(goneSubs.map(s => dashSiteKey(s.url)).filter(Boolean));
-      const yest = new Date(now - 864e5);
-      const sameDay = (a, b) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
-      const head = '<div class="dash-cols"><span>标题</span><span>作者</span><span>站点</span><span>归档时间</span><span style="text-align:right">大小</span><span style="text-align:right">状态</span></div>';
-      const rows = files.slice(0, 10).map(it => {
+      rc.innerHTML = files.slice(0, 8).map(it => {
         const stem = it.f.name.replace(/\.[^.]+$/, '');
-        const d = new Date(it.f.mtime || now);
-        const hm = String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
-        const dt = sameDay(d, new Date(now)) ? '今天 ' + hm : sameDay(d, yest) ? '昨天 ' + hm : (d.getMonth() + 1) + '/' + d.getDate() + ' ' + hm;
+        const meta = dashAgo(it.f.mtime || now) + ' · ' + esc(it.f.sizeText || fmtBytes(it.f.size || 0));
         const gone = goneKeys.has(dashSiteKey(it.g.site));
-        const pill = gone ? '<span class="pill gone">源头已删</span>' : '<span class="pill done">已归档</span>';
-        return '<div class="dash-trow" onclick="openMediaFile(\'' + escAttr(it.f.path) + '\',\'' + it.f.kind + '\')" title="' + escAttr(stem) + '"><span class="nm">' + esc(stem) + '</span><span class="au">' + esc(it.g.uploader || '—') + '</span><span class="site-tag">' + esc(siteLabel(it.g.site)) + '</span><span class="dt">' + dt + '</span><span class="sz">' + esc(it.f.sizeText || fmtBytes(it.f.size || 0)) + '</span><span class="pill-w">' + pill + '</span></div>';
+        const docTag = it.f.hasText ? '<span class="tag ok">文稿</span>' : '';
+        const pill = gone ? '<span class="tag gone">源头已删</span>' : '<span class="tag ok">已归档</span>';
+        const kindIco = ico(it.f.kind === 'audio' ? 'headphone' : it.f.kind === 'image' ? 'image' : it.f.kind === 'video' ? 'video' : 'doc', 12);
+        return '<div class="ks-row media-row">' + dashBadge(it.g.site) + '<span class="thumb-mini">' + kindIco + '</span><span class="row-title" title="' + escAttr(stem) + '">' + esc(stem) + '</span><span class="row-meta">' + meta + '</span><span class="row-gone">' + docTag + '</span><span class="row-status">' + pill + '</span><span class="row-actions"><button type="button" class="ks-btn" onclick="openMediaFile(\'' + escAttr(it.f.path) + '\',\'' + it.f.kind + '\')">打开</button></span></div>';
       }).join('');
-      rc.innerHTML = head + rows;
     }
   }
+}
+// 站点徽章（1:1 preview site-badge：单字母 + 品牌色底；未收录站点取站点名首字）
+function dashBadge(site) {
+  const s = String(site || '').toLowerCase();
+  const map = [[/bilibili|b23\.tv/, 'B', 'site-bili'], [/xiaohongshu|xhslink/, '红', 'site-xhs'], [/pixiv/, 'P', 'site-pixiv'], [/youtube|youtu\.be/, 'Y', 'site-yt'], [/zhihu/, '知', 'site-zh'], [/douyin|iesdouyin/, '抖', 'site-dy'], [/weixin|weibo/, '微', 'site-zh'], [/(^|\.)x\.com|twitter/, 'X', 'site-yt']];
+  for (const [re, ch, cls] of map) if (re.test(s)) return '<span class="site-badge ' + cls + '">' + ch + '</span>';
+  let label = '?';
+  try { if (typeof siteLabel === 'function') label = String(siteLabel(s) || s || '?'); } catch (e) {}
+  return '<span class="site-badge" style="background:var(--bg-active);color:var(--text-secondary)">' + esc(label.slice(0, 1).toUpperCase() || '?') + '</span>';
 }
 // 订阅 url → 站点关键词（bilibili/x/xiaohongshu…），用于把「源头已删」标到对应归档行
 function dashSiteKey(u) { const m = String(u || '').match(/^(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+)/i); return m ? m[1].toLowerCase() : ''; }
@@ -3840,6 +3805,9 @@ async function refreshSubsObservability() {
     ]);
     const byId = new Map((statuses || []).map(s => [s.id, s]));
     subsItems = subsItems.map(s => ({ ...s, _observability: byId.get(s.id) || null }));
+    // 巡检 KPI「磁盘余量」格的数据源（renderDash 同步渲染，只能读缓存）
+    window._dlCapacity = capacity || null;
+    try { if (typeof renderDash === 'function' && libData) renderDash(); } catch (e) {}
     if (!capacityEl) return;
     if (!capacity || !capacity.available) {
       capacityEl.textContent = `下载目录容量暂不可用 · ${capacity && capacity.unavailableReason ? capacity.unavailableReason : '查询失败'} · 查询时间 ${capacity && capacity.measuredAt ? _fmtWhen(capacity.measuredAt) : '未知'}`;
