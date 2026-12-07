@@ -1242,6 +1242,210 @@
   .pill.gone { color:var(--danger,#b9382f); background:rgba(185,56,47,.09); }
   html[data-theme="dark"] .pill.done { background:rgba(29,122,82,.16); }
   html[data-theme="dark"] .pill.gone { background:rgba(185,56,47,.16); }
+
+  /* ===== preview.html 终态设计层（2026-12-07 主人拍板「设计按这个来」全量落地）=====
+     策略：追加覆盖层重定义旧变量（层叠在后=胜出）→ 既有样式整体换血；preview 组件类全量引入。
+     Apple HIG：0.5px hairline / 语义五色 / tabular-nums / 单一强调色 / 13px 紧凑密度。
+     Windows 真机保留自绘标题栏 + Mica（不用原型 macOS traffic lights）。 */
+  :root, html[data-theme="light"] {
+    --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+    --font-mono: "Cascadia Mono", "JetBrains Mono", Consolas, monospace;
+    --ease: cubic-bezier(0.25, 0.1, 0.25, 1);
+    --chrome-alpha: 0.88;
+    --bg-canvas: #F5F5F7; --bg-sidebar: rgba(236,236,239,var(--chrome-alpha)); --bg-toolbar: rgba(245,245,247,var(--chrome-alpha));
+    --bg-surface: #FFFFFF; --bg-elevated: #FFFFFF; --bg-recessed: #E5E5EA;
+    --bg-hover: rgba(0,0,0,0.045); --bg-active: rgba(0,0,0,0.08);
+    --text-primary: #1D1D1F; --text-secondary: #6E6E73; --text-tertiary: #98989D;
+    --border-hairline: rgba(0,0,0,0.08); --border-subtle: rgba(0,0,0,0.11); --border-strong: rgba(0,0,0,0.16);
+    --sem-ok:#248A3D; --sem-ok-bg:rgba(36,138,61,.11); --sem-warn:#C93400; --sem-warn-bg:rgba(201,52,0,.10);
+    --sem-err:#D70015; --sem-err-bg:rgba(215,0,21,.10); --sem-cool:#636366; --sem-cool-bg:rgba(99,99,102,.11);
+    --sem-gone:#8944AB; --sem-gone-bg:rgba(137,68,171,.11);
+    --shadow-pop: 0 12px 32px rgba(0,0,0,.14), 0 0 0 0.5px var(--border-strong);
+    /* 旧变量 → 新 token 映射（1200 行旧样式自动换血） */
+    --bg: var(--bg-canvas); --panel: var(--bg-surface); --panel2: var(--bg-recessed);
+    --line: var(--border-hairline); --line-strong2: var(--border-strong);
+    --txt: var(--text-primary); --txt2: var(--text-secondary); --txt3: var(--text-tertiary);
+    --green: var(--sem-ok); --greenbg: var(--sem-ok-bg);
+    --red: var(--sem-err); --redbg: var(--sem-err-bg);
+    --yellow: var(--sem-warn); --yellowbg: var(--sem-warn-bg);
+    --info: var(--accent); --infobg: var(--accent-soft);
+    --toolbar-bg: var(--bg-toolbar); --sidebar-bg: var(--bg-sidebar);
+    --drawer-bg: var(--bg-elevated); --cmdk-bg: var(--bg-elevated);
+    --thbg: var(--bg-recessed); --rowhover: var(--bg-hover);
+    --scrim: rgba(0,0,0,.28);
+    --r: 10px; --r-md: 10px; --r-sm: 7px; --r-xs: 6px;
+    --sidebar-w: 208px;
+  }
+  html[data-theme="dark"] {
+    --bg-canvas: #1C1C1E; --bg-sidebar: rgba(38,38,41,var(--chrome-alpha)); --bg-toolbar: rgba(28,28,30,var(--chrome-alpha));
+    --bg-surface: #252528; --bg-elevated: #2C2C30; --bg-recessed: #151517;
+    --bg-hover: rgba(255,255,255,0.055); --bg-active: rgba(255,255,255,0.10);
+    --text-primary: rgba(255,255,255,0.92); --text-secondary: rgba(235,235,245,0.60); --text-tertiary: rgba(235,235,245,0.36);
+    --border-hairline: rgba(255,255,255,0.08); --border-subtle: rgba(255,255,255,0.12); --border-strong: rgba(255,255,255,0.18);
+    --sem-ok:#30D158; --sem-ok-bg:rgba(48,209,88,.14); --sem-warn:#FF9F0A; --sem-warn-bg:rgba(255,159,10,.14);
+    --sem-err:#FF453A; --sem-err-bg:rgba(255,69,58,.14); --sem-cool:#8E8E93; --sem-cool-bg:rgba(142,142,147,.16);
+    --sem-gone:#BF5AF2; --sem-gone-bg:rgba(191,90,242,.15);
+    --shadow-pop: 0 14px 36px rgba(0,0,0,.48), 0 0 0 0.5px var(--border-strong);
+    --bg:#1C1C1E; --panel:#252528; --panel2:#151517;
+    --line:rgba(255,255,255,0.08); --txt:rgba(255,255,255,0.92); --txt2:rgba(235,235,245,0.60); --txt3:rgba(235,235,245,0.36);
+    --toolbar-bg:var(--bg-toolbar); --sidebar-bg:var(--bg-sidebar);
+    --drawer-bg:#2C2C30; --cmdk-bg:#2C2C30;
+    --thbg:#151517; --rowhover:rgba(255,255,255,0.055);
+    --scrim: rgba(0,0,0,.40);
+  }
+  :root, html[data-accent="brand"] { --accent:#007AFF; --accent-soft:rgba(0,122,255,.13); --acc:var(--accent); --acc2:var(--accent); --accbg:var(--accent-soft); --acc-bright:var(--accent); --acc-soft:var(--accent-soft); --acc-border:var(--accent-soft); }
+  html[data-theme="dark"], html[data-theme="dark"][data-accent="brand"] { --accent:#0A84FF; --accent-soft:rgba(10,132,255,.18); --acc:#0A84FF; --acc2:#0A84FF; --accbg:rgba(10,132,255,.18); }
+  html[data-accent="purple"], html[data-accent="indigo"] { --accent:#5856D6; --accent-soft:rgba(88,86,214,.13); --acc:#5856D6; --acc2:#5856D6; --accbg:rgba(88,86,214,.13); }
+  html[data-theme="dark"][data-accent="purple"], html[data-theme="dark"][data-accent="indigo"] { --accent:#5E5CE6; --accent-soft:rgba(94,92,230,.18); --acc:#5E5CE6; --acc2:#5E5CE6; --accbg:rgba(94,92,230,.18); }
+  html[data-accent="green"], html[data-accent="teal"] { --accent:#0071A4; --accent-soft:rgba(0,113,164,.13); --acc:#0071A4; --acc2:#0071A4; --accbg:rgba(0,113,164,.13); }
+  html[data-theme="dark"][data-accent="green"], html[data-theme="dark"][data-accent="teal"] { --accent:#30B0C7; --accent-soft:rgba(48,176,199,.18); --acc:#30B0C7; --acc2:#30B0C7; --accbg:rgba(48,176,199,.18); }
+
+  /* ===== preview 组件类（Apple Source List / Inset Grouped / metric strip / ks-row）===== */
+  .app { container-type: inline-size; container-name: app; }
+  .hidden { display:none !important; }
+  .kbd { font-family:var(--font-mono); font-size:10.5px; padding:0 5px; height:17px; line-height:17px; border-radius:4px; background:var(--bg-surface); border:0.5px solid var(--border-subtle); color:var(--text-tertiary); }
+
+  /* 侧栏 → Apple Source List */
+  .side-group-title { font-size:11px; font-weight:600; color:var(--text-tertiary); padding:4px 8px; }
+  .side-nav { display:flex; flex-direction:column; gap:2px; }
+  .side-item { width:100%; height:30px; padding:0 9px; border-radius:7px; display:flex; align-items:center; justify-content:space-between; gap:8px; font-size:13px; font-weight:500; color:var(--text-secondary); transition:background 120ms var(--ease), color 120ms var(--ease); }
+  .side-item .ric { width:16px; height:16px; flex:none; opacity:.85; }   /* 图标规则：旧 .rail .nav .ric 选择器不匹配新类名链，竖排根因 */
+  .side-item .side-item-left span { white-space:nowrap; }
+  .side-item .side-cnt { margin-left:auto; flex:none; font:600 11px ui-monospace,Consolas,monospace; color:var(--text-tertiary); }
+  .side-item .side-dot { width:6px; height:6px; border-radius:50%; background:var(--sem-err); flex:none; }
+  .side-item:hover { background:var(--bg-hover); color:var(--text-primary); }
+  .side-item.on { background:var(--accent-soft); color:var(--accent); font-weight:600; }
+  .side-item-left { display:flex; align-items:center; gap:8px; min-width:0; }
+  .side-cnt { font-size:11.5px; color:var(--text-tertiary); font-weight:500; }
+  .side-item.on .side-cnt { color:var(--accent); opacity:.85; }
+  .side-dot { width:6px; height:6px; border-radius:50%; background:var(--sem-warn); flex:none; }
+  .side-pulse { width:100%; padding:7px 9px; border-radius:8px; background:var(--bg-hover); display:flex; align-items:center; justify-content:space-between; font-size:12px; color:var(--text-secondary); }
+  .side-pulse:hover { background:var(--bg-active); color:var(--text-primary); }
+
+  /* 顶栏 */
+  .toolbar-top { height:52px; padding:0 18px; flex-shrink:0; background:var(--bg-toolbar); backdrop-filter:none; border-bottom:0.5px solid var(--border-hairline); display:flex; align-items:center; justify-content:space-between; gap:12px; }
+  .view-heading { font-size:15px; font-weight:600; letter-spacing:-0.015em; white-space:nowrap; }
+  .toolbar-right { display:flex; align-items:center; gap:10px; flex:1; justify-content:flex-end; min-width:0; }
+
+  /* NSSearchField 同构输入壳 */
+  .ks-field-shell { height:29px; padding:0 8px 0 9px; border-radius:7px; background:var(--bg-recessed); border:0.5px solid var(--border-subtle); display:flex; align-items:center; gap:6px; transition:border-color 140ms var(--ease), box-shadow 140ms var(--ease); }
+  .ks-field-shell:focus-within { border-color:var(--accent); box-shadow:0 0 0 3px var(--accent-soft); }
+  .ks-field-shell input, .ks-field-shell select { flex:1; min-width:0; border:none; outline:none; background:transparent; font-size:12.5px; color:var(--text-primary); }
+  .ks-field-shell input::placeholder { color:var(--text-tertiary); }
+
+  /* 按钮 / 分段 / 标签 */
+  .ks-btn { height:26px; padding:0 10px; border-radius:6px; font-size:12px; font-weight:500; background:var(--bg-elevated); border:0.5px solid var(--border-subtle); color:var(--text-primary); display:inline-flex; align-items:center; justify-content:center; gap:5px; white-space:nowrap; transition:background 120ms var(--ease), transform 80ms var(--ease); }
+  .ks-btn:hover { background:var(--bg-active); }
+  .ks-btn:active { transform:scale(0.98); }
+  .ks-btn.pri { background:var(--accent); border-color:transparent; color:#fff; }
+  .ks-btn.pri:hover { filter:brightness(1.08); }
+  .ks-btn.danger { color:var(--sem-err); }
+  .btn-more { width:24px; height:24px; border-radius:5px; display:grid; place-items:center; color:var(--text-tertiary); }
+  .btn-more:hover { background:var(--bg-active); color:var(--text-primary); }
+  .seg { display:inline-flex; background:var(--bg-recessed); border-radius:7px; padding:2px; gap:2px; flex-wrap:wrap; }
+  .seg button { height:23px; padding:0 9px; border-radius:5px; font-size:12px; font-weight:500; color:var(--text-secondary); }
+  .seg button.on { background:var(--bg-elevated); color:var(--text-primary); box-shadow:0 1px 2px rgba(0,0,0,.22), 0 0 0 0.5px var(--border-hairline); }
+  .tag { height:20px; padding:0 7px; border-radius:5px; font-size:11px; font-weight:500; display:inline-flex; align-items:center; white-space:nowrap; }
+  .tag.ok { color:var(--sem-ok); background:var(--sem-ok-bg); }
+  .tag.warn { color:var(--sem-warn); background:var(--sem-warn-bg); }
+  .tag.err { color:var(--sem-err); background:var(--sem-err-bg); }
+  .tag.cool { color:var(--sem-cool); background:var(--sem-cool-bg); }
+  .tag.gone { color:var(--sem-gone); background:var(--sem-gone-bg); }
+  .tag.neutral { color:var(--text-secondary); background:var(--bg-active); }
+
+  /* 4 等分无洞指标带 */
+  .metric-strip { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); background:var(--bg-surface); border-radius:10px; border:0.5px solid var(--border-hairline); overflow:hidden; margin-bottom:14px; }
+  .dash-slimhead { display:flex; align-items:center; justify-content:space-between; gap:12px; margin:0 0 12px; }
+  .dash-slimhead > span:first-child { font-size:12.5px; color:var(--text-tertiary); }
+  .dh-ops-slim { display:flex; gap:14px; }
+  .dh-ops-slim .dh-link.pri { color:var(--accent); }
+  .metric-cell { padding:11px 14px; text-align:left; border-right:0.5px solid var(--border-hairline); display:flex; flex-direction:column; gap:2px; background:none; border-top:none; border-bottom:none; border-left:none; }
+  .metric-cell:last-child { border-right:none; }
+  .metric-cell:hover { background:var(--bg-hover); }
+  .metric-k { font-size:11.5px; font-weight:500; color:var(--text-secondary); }
+  .metric-v { font-size:20px; line-height:25px; font-weight:600; letter-spacing:-0.02em; font-variant-numeric:tabular-nums; }
+  .metric-sub { font-size:11px; color:var(--text-tertiary); }
+  .metric-sub .ok { color:var(--sem-ok); } .metric-sub .err { color:var(--sem-err); } .metric-sub .warn { color:var(--sem-warn); }
+
+  .sec-head { display:flex; align-items:center; justify-content:space-between; margin:14px 0 6px; padding:0 4px; gap:8px; }
+  .sec-title { font-size:12px; font-weight:600; color:var(--text-secondary); }
+
+  /* Inset Grouped 列表 + 缩进发丝线 */
+  .inset-group { background:var(--bg-surface); border-radius:10px; border:0.5px solid var(--border-hairline); margin-bottom:12px; overflow:clip; }
+  .ks-row { position:relative; display:grid; height:42px; align-items:center; gap:10px; padding:0 14px; grid-template-columns:22px minmax(0,1fr) auto 68px 82px 86px; }
+  .ks-row::after { content:""; position:absolute; left:46px; right:14px; bottom:0; height:0.5px; background:var(--border-hairline); }
+  .ks-row:last-child::after { display:none; }
+  .ks-row:hover { background:var(--bg-hover); }
+  .ks-row.queue-row { height:50px; grid-template-columns:22px minmax(0,1fr) auto 86px 86px; }
+  .ks-row.media-row { height:46px; grid-template-columns:22px 34px minmax(0,1fr) auto 68px 82px 86px; }
+  .ks-row.media-row::after { left:90px; }
+  .ks-row.file-row { height:40px; grid-template-columns:22px minmax(0,1fr) auto 60px 60px 136px; }
+  .row-title { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; font-weight:500; }
+  .row-meta { font-size:12px; color:var(--text-secondary); white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .row-gone, .row-status { display:flex; justify-content:flex-end; }
+  .row-actions { display:flex; justify-content:flex-end; align-items:center; gap:4px; }
+  .row-actions .ks-btn { min-width:52px; }
+  .row-progress { position:absolute; left:0; right:0; bottom:0; height:2px; }
+  .row-progress > i { display:block; height:100%; background:var(--accent); transform-origin:left; border-radius:2px; }
+  .site-badge { width:22px; height:22px; border-radius:6px; display:grid; place-items:center; font-size:10.5px; font-weight:700; flex:none; }
+  .site-bili { background:rgba(10,132,255,.16); color:#38BDF8; }
+  .site-pixiv { background:rgba(94,92,230,.18); color:#818CF8; }
+  .site-xhs { background:rgba(255,69,58,.16); color:#FF6961; }
+  .site-yt { background:rgba(255,69,58,.16); color:#FF6961; }
+  .site-zh { background:rgba(10,132,255,.16); color:#60A5FA; }
+  .site-dy { background:rgba(48,209,88,.14); color:var(--sem-ok); }
+  .thumb-mini { width:34px; height:22px; border-radius:5px; background:var(--bg-recessed); border:0.5px solid var(--border-subtle); display:grid; place-items:center; color:var(--text-secondary); overflow:hidden; flex:none; }
+  .thumb-mini img { width:100%; height:100%; object-fit:cover; }
+
+  .toolbar-inline { display:flex; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; margin-bottom:10px; }
+
+  /* 横幅提示条 */
+  .banner-strip { background:var(--bg-surface); border:0.5px solid var(--border-subtle); border-radius:10px; padding:9px 14px; margin-bottom:12px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
+  .banner-strip.warn { border-color:rgba(255,159,10,.35); background:var(--sem-warn-bg); }
+
+  /* 档案库吸顶组头 & 同位多选 */
+  .slot-22 { width:22px; height:22px; display:grid; place-items:center; color:var(--text-secondary); }
+  .slot-22 input[type="checkbox"] { display:none; width:15px; height:15px; accent-color:var(--accent); margin:0; cursor:pointer; }
+  .lib-files .ks-row:hover .slot-22 .ico, .multi-active .lib-files .slot-22 .ico { display:none; }
+  .lib-files .ks-row:hover .slot-22 input[type="checkbox"], .multi-active .lib-files .slot-22 input[type="checkbox"] { display:block; }
+  /* 档案库卡片同位多选（preview 终态原则：复选框替换封面左上角 20px 位，0 步进 0 位移） */
+  .lcard { position:relative; }
+  .lcard .lcard-sel { position:absolute; top:8px; left:8px; width:22px; height:22px; display:none; place-items:center; background:var(--bg-elevated); border:0.5px solid var(--border-hairline); border-radius:6px; z-index:3; cursor:pointer; }
+  .lcard:hover .lcard-sel, .multi-active .lcard .lcard-sel { display:grid; }
+  .lcard .lcard-sel input[type="checkbox"] { width:15px; height:15px; accent-color:var(--accent); margin:0; }
+  .lcard.sel { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+  .lcard.sel .rv-media__kind, .lcard.sel .rv-media__date { display:none; }
+  .bulk-bar { position:sticky; top:0; z-index:25; margin-bottom:10px; background:var(--bg-elevated); border:1px solid var(--accent); border-radius:10px; box-shadow:var(--shadow-pop); padding:8px 14px; display:none; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
+  .bulk-bar.open { display:flex; }
+
+  /* 设置行（平铺 100% 不折叠） */
+  .set-row { position:relative; min-height:46px; padding:9px 14px; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
+  .set-row::after { content:""; position:absolute; left:14px; right:14px; bottom:0; height:0.5px; background:var(--border-hairline); }
+  .set-row:last-child::after { display:none; }
+  .set-desc { font-size:12px; color:var(--text-secondary); }
+  .ks-switch { width:36px; height:20px; border-radius:99px; background:var(--bg-active); position:relative; transition:background 160ms var(--ease); flex-shrink:0; border:none; padding:0; }
+  .ks-switch::after { content:""; position:absolute; left:2px; top:2px; width:16px; height:16px; border-radius:50%; background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.3); transition:transform 160ms var(--ease); }
+  .ks-switch.on { background:var(--sem-ok); }
+  .ks-switch.on::after { transform:translateX(16px); }
+
+  /* Omnibar 确认卡 */
+  .omni-wrap { position:relative; width:340px; max-width:100%; }
+  .omni-card { position:absolute; right:0; top:36px; width:440px; max-width:calc(100vw - 24px); z-index:90; background:var(--bg-elevated); border-radius:10px; box-shadow:var(--shadow-pop); padding:12px 14px; display:none; flex-direction:column; gap:10px; }
+  .omni-card.open { display:flex; }
+
+  @container app (max-width: 680px) {
+    .metric-strip { grid-template-columns:repeat(2,minmax(0,1fr)); }
+    .metric-cell:nth-child(2n) { border-right:none; }
+    .metric-cell:nth-child(-n+2) { border-bottom:0.5px solid var(--border-hairline); }
+    .ks-row, .ks-row.queue-row, .ks-row.media-row, .ks-row.file-row { height:56px; padding:6px 12px; gap:2px 8px; grid-template-columns:22px minmax(0,1fr) 74px 76px; grid-template-rows:22px 20px; }
+    .ks-row::after { left:42px; }
+    .ks-row .thumb-mini, .ks-row .btn-desktop { display:none; }
+    .ks-row .row-title { grid-column:2/3; grid-row:1/2; }
+    .ks-row .row-meta { grid-column:2/3; grid-row:2/3; font-size:11px; }
+    .ks-row .row-status { grid-column:3/4; grid-row:1/2; }
+    .ks-row .row-gone { grid-column:3/4; grid-row:2/3; }
+    .ks-row .row-actions { grid-column:4/5; grid-row:1/3; }
+  }
 </style>
 </head>
 <body>
@@ -1277,28 +1481,31 @@
 <div class="app" id="app">
 
 <aside class="rail sidebar" id="sidebar" aria-label="主导航">
-  <div class="brand"><div class="brand-mark" aria-hidden="true">K</div><div><div class="brand-name">Keepsake</div><div class="brand-sub">本地媒体保管库</div></div></div>
-  <nav class="rail-nav" id="nav">
-    <div class="nav-label">工作台</div>
-    <div class="nav on" data-page="dash" onclick="switchPage('dash')" title="归档总览、删帖告警与来源健康度"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2" width="5" height="5"/><rect x="9" y="2" width="5" height="5"/><rect x="2" y="9" width="5" height="5"/><rect x="9" y="9" width="5" height="5"/></svg>守护台</div>
-    <div class="nav" data-page="lib" data-nav="subs" onclick="libViewGo('subs')" title="所有订阅主页收在这里，粘贴主页地址即可添加"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 4h12M2 8h12M2 12h8"/><circle cx="12" cy="12" r="2"/></svg>订阅源 <span class="cnt" id="sideSubCnt">0</span></div>
-    <div class="nav" data-page="tasks" onclick="switchPage('tasks')" title="下载、转写与重试的实时状态"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 4h10M3 8h10M3 12h6"/></svg>任务队列 <span class="cnt" id="q-cnt">0</span></div>
-    <div class="nav" data-nav="manual" onclick="libViewGo('manual')" title="单独保存的内容（无订阅归属）；「仅文件名」内容从页内筛选进入"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="3" width="12" height="10" rx="1"/><path d="M2 10l4-3 3 2 2-2 3 3"/></svg>档案库 <span class="cnt" id="l-fileManual">0</span></div>
-    <div class="nav" data-nav="only" onclick="libViewGo('only')" title="没有可预览封面、只有文件名的内容"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M12 3 2.5 13h19z" transform="scale(.8) translate(1.6 1)"/><line x1="8" y1="7" x2="8" y2="9.5"/><circle cx="8" cy="11.2" r=".6" fill="currentColor"/></svg>仅文件名 <span class="cnt" id="l-fileOnly">0</span></div>
-    <div class="nav" data-page="trans" onclick="switchPage('trans')" title="本地 whisper 转写与 AI 文稿产物一览"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 3h10v10H3zM5.5 6h5M5.5 9h5M5.5 12h3"/></svg>转写文稿</div>
-    <div class="nav-label">受控浏览</div>
-    <div class="nav" id="xhsWinBtn" onclick="openXhsWin()" title="打开小红书受控浏览器：浏览笔记页后点窗口内【📥 归档】一键保存图文/视频"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3" y="3" width="10" height="10" rx="2.5"/><path d="M6 10V6l4 4V6"/></svg>小红书</div>
-    <div class="nav-label">系统</div>
-    <div class="nav" data-page="settings" onclick="switchPage('settings')" title="主题、保存位置、通知推送、引擎与限流策略等全部偏好"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="2.5"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/></svg>设置</div>
-  </nav>
+  <div>
+    <div class="brand"><div class="brand-mark" aria-hidden="true">K</div><div><div class="brand-name">Keepsake</div><div class="brand-sub">本地媒体保管库</div></div></div>
+    <div class="side-group-title">归档台</div>
+    <nav class="side-nav" id="nav">
+      <button class="side-item on" data-view="guard" onclick="go('guard')" title="归档总览、待处置告警与引擎状态"><span class="side-item-left"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2" width="5" height="5"/><rect x="9" y="2" width="5" height="5"/><rect x="2" y="9" width="5" height="5"/><rect x="9" y="9" width="5" height="5"/></svg><span>巡检</span></span><span class="side-dot" id="guardDot" style="display:none"></span></button>
+      <button class="side-item" data-view="subs" onclick="go('subs')" title="订阅追更：粘贴主页地址即可添加"><span class="side-item-left"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 4h12M2 8h12M2 12h8"/><circle cx="12" cy="12" r="2"/></svg><span>订阅</span></span><span class="side-cnt" id="sideSubCnt">0</span></button>
+      <button class="side-item" data-view="tasks" onclick="go('tasks')" title="下载、转写与重试的实时状态"><span class="side-item-left"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 4h10M3 8h10M3 12h6"/></svg><span>任务</span></span><span class="side-cnt" id="q-cnt">0</span></button>
+      <button class="side-item" data-view="library" onclick="go('library')" title="所有本地已归档媒体，支持同位多选批量操作"><span class="side-item-left"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="3" width="12" height="10" rx="1"/><path d="M2 10l4-3 3 2 2-2 3 3"/></svg><span>档案</span></span><span class="side-cnt" id="l-fileManual">0</span><span id="l-fileOnly" hidden>0</span><span id="l-fileAll" hidden>0</span></button>
+      <button class="side-item" data-view="system" onclick="go('system')" title="引擎、登录凭据与本地策略等全部偏好"><span class="side-item-left"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="2.5"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/></svg><span>系统</span></span></button>
+    </nav>
+  </div>
   <div class="obc" id="obCard" style="display:none">
     <div class="obc-t">上手清单<span class="act" style="margin-left:auto;cursor:pointer;color:var(--txt3)" onclick="dismissOnboard()" title="关闭后不再出现">✕</span></div>
     <div id="obcItems"></div>
   </div>
   <div class="side-foot">
+    <button class="side-pulse" id="sidePulse" onclick="go('tasks')" title="后台管道状态">
+      <span style="display:flex;align-items:center;gap:6px;"><span style="width:6px;height:6px;border-radius:50%;background:var(--accent);"></span><span id="sidePulseTxt">空闲</span></span>
+      <span id="sidePulseErr" style="color:var(--sem-err);font-weight:500;display:none">异常</span>
+    </button>
     <div class="frow"><svg viewBox="0 0 256 256" fill="currentColor"><path d="M224,144v64a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8V144a8,8,0,0,1,16,0v56H208V144a8,8,0,0,1,16,0Zm-101.66,5.66a8,8,0,0,0,11.32,0l40-40a8,8,0,0,0-11.32-11.32L136,124.69V32a8,8,0,0,0-16,0v92.69L93.66,98.34a8,8,0,0,0-11.32,11.32Z"/></svg><span id="loginBadge" class="act" onclick="openLogin()">登录 B 站</span></div>
+    <div class="frow"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3" y="3" width="10" height="10" rx="2.5"/><path d="M6 10V6l4 4V6"/></svg><span class="act" id="xhsWinBtn" onclick="openXhsWin()">小红书受控浏览</span></div>
+    <div class="frow"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 3h10v10H3zM5.5 6h5M5.5 9h5M5.5 12h3"/></svg><span class="act" onclick="switchPage('trans')">转写文稿</span></div>
     <div class="frow"><svg viewBox="0 0 256 256" fill="currentColor"><path d="M208,40H48A16,16,0,0,0,32,56v56c0,52.72,25.52,84.67,46.93,102.19,23.06,18.86,46,25.27,47,25.53a8,8,0,0,0,4.2,0c1-.26,23.91-6.67,47-25.53C198.48,196.67,224,164.72,224,112V56A16,16,0,0,0,208,40Zm0,72c0,37.07-13.66,67.16-40.6,89.42A129.3,129.3,0,0,1,128,223.62a128.25,128.25,0,0,1-38.92-21.81C61.82,179.51,48,149.3,48,112l0-56,160,0Z"/></svg>限流规则 <span class="act" onclick="refreshRules()" id="rulesVer">自动更新</span></div>
-    <div class="frow"><svg viewBox="0 0 256 256" fill="currentColor"><path d="M224,48V96a8,8,0,0,1-8,8H168a8,8,0,0,1,0-16h28.69L182.06,73.37a79.56,79.56,0,0,0-56.13-23.43h-.45A79.52,79.52,0,0,0,69.59,72.71,8,8,0,0,1,58.41,61.27a96,96,0,0,1,135,.79L208,76.69V48a8,8,0,0,1,16,0ZM186.41,183.29a80,80,0,0,1-112.47-.66L59.31,168H88a8,8,0,0,0,0-16H40a8,8,0,0,0-8,8v48a8,8,0,0,1,16,0V179.31l14.63,14.63A95.43,95.43,0,0,0,130,222.06h.53a95.36,95.36,0,0,0,67.07-27.33,8,8,0,0,0-11.18-11.44Z"/></svg><span class="act" onclick="checkUpd()">检查引擎更新</span> <span id="updBadge" onclick="doUpdate()">可更新!</span></div>
+    <div class="frow"><svg viewBox="0 0 256 256" fill="currentColor"><path d="M224,48V96a8,8,0,0,1-8,8H168a8,8,0,0,1,0-16h28.69L182.06,73.37a79.56,79.56,0,0,0-56.13-23.43h-.45A79.52,79.52,0,0,0,69.59,72.71,8,8,0,0,1,58.41,61.27a96,96,0,0,1,135,.79L208,76.69V48a8,8,0,0,1,16,0ZM186.41,183.29a80,80,0,0,1-112.47-.66L59.31,168H88a8,8,0,0,0,0-16H40a8,8,0,0,0-8,8v48a8,8,0,0,1,16,0V179.31l14.63,14.63A95.43,95.43,0,0,0,130,222.06h.53a95.36,95.36,0,0,0,67.07-27.33,8,8,0,0,0-11.18-11.44Z"/></svg><span class="act" onclick="checkEngines()">检查引擎更新</span> <span id="updBadge" onclick="doUpdate()">可更新!</span></div>
     <div class="privacy"><span class="dot"></span><span>本地运行 · 隐私安全</span></div>
   </div>
 
@@ -1316,21 +1523,26 @@
 
   <!-- ============ 工具栏（毛玻璃固定面 1/4）：UI v4 §4 定稿——粘贴框+归档+Ctrl+K+状态簇；
        媒体库页切搜索框（§6 搜索入口），其余页显示粘贴识别 ============ -->
-  <header class="toolbar" id="topbar">
+  <header class="toolbar toolbar-top" id="topbar">
     <button type="button" class="tb-burger" id="sidebarToggle" title="侧栏" aria-label="切换侧栏"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6.5" x2="20" y2="6.5"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17.5" x2="20" y2="17.5"/></svg></button>
-    <div class="tb-paste" id="tbPasteWrap">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-      <input id="tbUrl" placeholder="粘贴链接：单帖进队列，主页建订阅，自动识别" autocomplete="off" spellcheck="false" onkeydown="if(event.key==='Enter')addUrls('tb')">
-      <button class="btn-dl tb-go" id="btnTbAdd" onclick="addUrls('tb')">归档</button>
-      <kbd class="tb-kbd" id="tbCmdk" onclick="openCmdk()" title="命令面板：搜索媒体与指令" style="cursor:pointer">Ctrl K</kbd>
+    <div class="view-heading" id="viewHeading">巡检</div>
+    <div class="toolbar-right">
+      <div class="omni-wrap" id="tbPasteWrap">
+        <div class="ks-field-shell">
+          <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="color:var(--text-tertiary)"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
+          <input id="tbUrl" placeholder="粘贴链接归档 / 订阅，或 Ctrl+K 检索…" autocomplete="off" spellcheck="false" onkeydown="if(event.key==='Enter'){const v=this.value.trim();if(v&&!/^https?:\\/\\//i.test(v)&&!/^www\\./i.test(v)){openCmdk(v);}else{addUrls('tb');}}" oninput="omniHint(this.value)">
+          <kbd class="tb-kbd" id="tbCmdk" onclick="openCmdk()" title="命令面板：搜索媒体与指令" style="cursor:pointer">Ctrl K</kbd>
+        </div>
+        <div class="omni-card" id="omniCard"></div>
+      </div>
+      <div class="search ks-field-shell" id="tbSearchWrap" style="display:none;width:340px">
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" style="color:var(--text-tertiary)"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/></svg>
+        <input id="libKw" placeholder="过滤创作者或文件名…" autocomplete="off" spellcheck="false" oninput="if(typeof renderSideSubs==='function')renderSideSubs();setLibKw(this.value)">
+        <kbd class="tb-kbd">Ctrl K</kbd>
+      </div>
+      <div class="tb-status" id="tbStatus"></div>
+      <button type="button" class="btn ks-btn pri" onclick="checkAllSubs()" title="全部订阅增量检查一次">全部同步</button>
     </div>
-    <div class="search" id="tbSearchWrap" style="display:none">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/></svg>
-      <input id="libKw" placeholder="搜索媒体，或按 Ctrl+K 调出命令面板" autocomplete="off" spellcheck="false" oninput="if(typeof renderSideSubs==='function')renderSideSubs();setLibKw(this.value)">
-      <kbd class="tb-kbd">Ctrl K</kbd>
-    </div>
-    <div class="tb-spacer"></div>
-    <div class="tb-status" id="tbStatus"></div>
   </header>
 
   <!-- ============ 工作区：侧栏 + 主内容 + 详情抽屉 ============ -->
@@ -1401,24 +1613,22 @@
       <button class="rv-btn" id="rvLibSort" onclick="toggleLibSort()">最新归档 ↓</button>
       <span class="rv-spacer"></span><span class="rv-meta" id="rvLibResult">—</span>
     </div>
+    <div class="bulk-bar" id="libBulkBar" role="toolbar" aria-label="批量操作"><b>已选 <span id="libBulkN" class="rv-num">0</span> 项</b><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" onclick="bulkLibDelete()">移入回收站</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearLibSel()">取消选择</button></div>
     <div id="libList"><div class="empty">还没有下载任何媒体——用工具栏「粘贴链接下载」单独收一条，或添加订阅自动追更</div></div>
     <div class="lib-footnote">只读展示，任何情况下都不会自动删除你的文件 · 点卡片打开档案抽屉；打开文件、转写、AI、来源与删除检测都在抽屉内</div>
   </div>
 
-  <!-- 守护台（2026-12-06 第三刀：按原型组件级重建——页头 / 4 大 KPI 卡 / 删帖警戒条 / 趋势+健康度双卡 / 最近归档表；零新 IPC） -->
+  <!-- 巡检（preview 终态：4 等分无洞指标带 + 删帖告警带 + 待处置列表 + 引擎/趋势条 + 双卡 + 近期入库；数据全走现有 renderDash 管道） -->
   <div class="page on" id="page-dash">
-    <div class="dash-head">
-      <div class="dh-t">
-        <h2>守护台</h2>
-        <p id="dashSub">你的归档资产总览</p>
-      </div>
-      <div class="dh-ops">
-        <button type="button" class="dh-btn" onclick="checkAllSubs()">立即同步全部</button>
-        <button type="button" class="dh-btn pri" onclick="switchPage('subs')">＋ 添加订阅</button>
-      </div>
-    </div>
-    <div class="dash-kpis" id="dashKpis"><div class="empty">加载中…</div></div>
+    <div class="dash-slimhead"><span id="dashSub">你的归档资产总览</span><span class="dh-ops-slim"><button type="button" class="dh-link" onclick="checkAllSubs()">立即同步全部</button><button type="button" class="dh-link pri" onclick="go('subs')">＋ 添加订阅</button></span></div>
+    <div class="metric-strip" id="dashKpis"><div class="empty">加载中…</div></div>
     <div id="dashBand"></div>
+    <div class="sec-head">
+      <span class="sec-title" id="dashTodoTitle">待处置事项</span>
+      <button type="button" class="ks-btn" onclick="go('subs')">全部订阅</button>
+    </div>
+    <div class="inset-group" id="dashTodo"><div class="ks-row" style="height:34px"><span class="row-meta" style="grid-column:2/6">一切正常 · 无待处置事项</span></div></div>
+    <div class="banner-strip" id="dashEngineBar" style="display:none"></div>
     <div class="grid2-dash">
       <div class="dash-card">
         <div class="dc-head"><b>归档趋势</b><span class="dc-sub">近 14 天 · 按归档日</span>
@@ -1431,9 +1641,9 @@
         <div id="dashHealth"><div class="empty" style="border:0;background:none;padding:12px 4px">加载中…</div></div>
       </div>
     </div>
-    <div class="dash-thead">
-      <b>最近归档</b><span class="dc-sub">按归档时间倒序</span>
-      <button type="button" class="dh-link" onclick="libViewGo('subs')">查看全部 →</button>
+    <div class="sec-head">
+      <span class="sec-title">近期入库成果</span>
+      <button type="button" class="ks-btn" onclick="go('library')">进入档案库</button>
     </div>
     <div class="dash-table" id="dashRecent"><div class="empty" style="border:0;background:none;padding:22px">还没有归档内容——添加订阅或粘贴链接后，新内容会出现在这里</div></div>
   </div>
@@ -2150,6 +2360,22 @@ function subAddError(message) {
   if (box) { box.textContent = message || ''; box.hidden = !message; }
   if (input) input.setAttribute('aria-invalid', message ? 'true' : 'false');
 }
+// ===== Omnibar 提示卡（preview 终态：输入时识别类型提示，Enter 走 addUrls 确认卡链路）=====
+function omniHint(v) {
+  const card = $('omniCard'); if (!card) return;
+  const s = (v || '').trim();
+  if (!s) { card.classList.remove('open'); card.innerHTML = ''; return; }
+  const isUrl = /^https?:\/\//i.test(s) || /^www\./i.test(s);
+  card.innerHTML = isUrl
+    ? `<div class="omni-row"><b>链接已识别</b><span class="rv-meta">Enter 归档 · 单帖入队，主页地址自动建订阅</span></div>`
+    : `<div class="omni-row"><b>本地检索</b><span class="rv-meta">非链接输入 → Enter 调出 Ctrl+K 全文搜索</span></div>`;
+  card.classList.add('open');
+}
+document.addEventListener('click', (e) => {
+  const w = $('tbPasteWrap'), c = $('omniCard');
+  if (c && c.classList.contains('open') && w && !w.contains(e.target)) { c.classList.remove('open'); }
+}, true);
+
 async function addUrls(fromId) {
   if (_adding) return;
   const srcId = fromId === 'tb' ? 'tbUrl' : fromId === 'subPage' ? 'rvSubUrl' : 'urls';
@@ -2587,18 +2813,48 @@ async function cancel(id) { await window.keepsake.cancel(id); }
 async function retryTask(id) { await window.keepsake.retry(id); }
 
 // ===== 页面切换 =====
+// ===== preview 终态五工作区路由（2026-12-07）：guard/subs/tasks/library/system → 现有页面管道 =====
+const VIEW_TITLES = { guard:'巡检', subs:'订阅', tasks:'任务', library:'档案', system:'系统' };
+function markSide(page, lv) {
+  document.querySelectorAll('.side-item[data-view]').forEach(n => {
+    const v = n.dataset.view;
+    const on = (v === 'guard' && page === 'dash') ||
+      (v === 'subs' && page === 'lib' && (lv === 'subs' || lv === 'all')) ||
+      (v === 'tasks' && page === 'tasks') ||
+      (v === 'library' && page === 'lib' && lv !== 'subs' && lv !== 'all') ||
+      (v === 'system' && page === 'settings') ||
+      (v === 'guard' && page === 'trans');
+    n.classList.toggle('on', on);
+  });
+  const h = $('viewHeading'); if (h) {
+    h.textContent = page === 'trans' ? '转写文稿'
+      : page === 'settings' ? '系统'
+      : page === 'lib' ? (lv === 'subs' || lv === 'all' ? '订阅' : '档案')
+      : page === 'tasks' ? '任务'
+      : page === 'dash' ? '巡检' : h.textContent;
+  }
+}
+function go(view) {
+  if (view === 'guard') switchPage('dash');
+  else if (view === 'subs') libViewGo('subs');
+  else if (view === 'tasks') switchPage('tasks');
+  else if (view === 'library') libViewGo(libView === 'subs' ? 'manual' : (libView || 'manual'));
+  else if (view === 'system') switchPage('settings');
+  markSide(view === 'guard' ? 'dash' : view === 'system' ? 'settings' : view === 'tasks' ? 'tasks' : 'lib', view === 'subs' ? 'subs' : 'manual');
+  try { renderP2(); } catch (e) {}
+}
+
 function switchPage(p) {
   // 六视图改版（2026-12-06）：strategy/adv 不再独立成页，重定向到设置页（策略卡 set-strategy / 引擎卡 set-engines）
   if (p === 'strategy') { _gotoSettingsCard('set-strategy', true); return; }
   if (p === 'adv') { _gotoSettingsCard('set-engines', false); return; }
-  document.querySelectorAll('.nav').forEach(n => n.classList.toggle('on', n.dataset.page === p || (n.dataset.nav === 'subs' && p === 'lib' && (typeof libView === 'undefined' || libView === 'subs'))));
+  document.querySelectorAll('.side-item[data-view]').forEach(n => n.classList.remove('on'));   // preview 五工作区侧栏：高亮由 markSide 统一管
   document.querySelectorAll('.page').forEach(n => n.classList.toggle('on', n.id === 'page-' + p));
-  // 订阅管理页已撤：rss 页面不存在，进订阅主页走 switchPage('lib') + libView='subs'
-  // 每次进媒体库都强制重扫磁盘：文件夹里手动删/加了文件也要如实反映（本地扫描快，分片异步不卡 UI）
-  if (p === 'lib') { libDirty = false; loadLibrary(true); syncLibNav(); }   // 高亮按当前视图归位（cmdk/顶栏直达媒体库时侧栏不挂空）
+  if (p === 'lib') { libDirty = false; loadLibrary(true); }
   if (p === 'settings') { loadSettings(); loadCookieInfo(); loadPixivState(); loadAsr().then(initMirrorSelect).catch(() => {}); loadEngines(); loadXhsState(); }
   if (p === 'dash') { try { renderDash(); } catch (e) {} }
   if (p === 'trans') { try { renderTrans(); loadAsr().then(()=>renderTrans()).catch(()=>{}); } catch (e) {} }
+  markSide(p, typeof libView === 'undefined' ? 'manual' : libView);
 }
 // 设置卡直达：切设置页 + 点亮对应卡（strategy 重定向带规则刷新）
 function _gotoSettingsCard(cardId, refreshRulesFirst) {
@@ -4476,6 +4732,31 @@ function libFacetHTML(items) {
 function rvLibEmpty(title,desc,action='switchPage(\'tasks\')',label='去任务队列') {
   return `<div class="rv-state"><div class="rv-state__title">${esc(title)}</div><div class="rv-state__desc">${esc(desc)}</div><div class="rv-state__actions"><button class="rv-btn rv-btn--primary" onclick="${action}">${esc(label)}</button></div></div>`;
 }
+// ===== 档案库卡片同位多选（preview 终态：0 位移复选框 + 吸顶 bulk-bar）=====
+const libSelSet = new Set();
+function syncLibBulk() {
+  const bar = $('libBulkBar'), n = $('libBulkN'), list = $('libList');
+  if (n) n.textContent = libSelSet.size;
+  if (bar) bar.classList.toggle('open', libSelSet.size > 0);
+  if (list) list.classList.toggle('multi-active', libSelSet.size > 0);
+}
+function toggleLibSel(path, on, el) {
+  if (on) libSelSet.add(path); else libSelSet.delete(path);
+  if (el) { const c = el.closest('.lcard'); if (c) c.classList.toggle('sel', on); }
+  syncLibBulk();
+}
+function clearLibSel() { libSelSet.clear(); syncLibBulk(); try { renderLibrary(); } catch (e) {} }
+async function bulkLibDelete() {
+  if (!libSelSet.size) return;
+  if (!confirm(`确定把选中的 ${libSelSet.size} 项移入系统回收站？（可从回收站找回）`)) return;
+  const paths = [...libSelSet];
+  let ok = 0;
+  for (const p of paths) { try { const r = await window.keepsake.libTrash(p); if (r && r.ok !== false) ok++; } catch (e) {} }
+  toast(`已移入回收站 ${ok}/${paths.length} 项`);
+  libSelSet.clear(); syncLibBulk();
+  libDirty = true; loadLibrary(true);
+}
+
 function renderLibrary() {
   const el=$('libList'); if(!el||!libData)return;
   syncLibHead();
@@ -4508,7 +4789,7 @@ function renderLibrary() {
   const card=it=>{
     const {g,f,manual}=it, d=date(f), image=f.kind==='image'&&/\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(f.name);
     const cover=image?`<img src="${localImgUrl(f.path)}" alt="" loading="lazy">`:`<span>${f.kind==='video'?'VIDEO':f.kind==='article'?'ARTICLE':f.kind.toUpperCase()}</span>`;
-    return `<article class="rv-media lcard" tabindex="0" role="button" title="${escAttr(f.name)} · 查看详情" onclick="openFileDrawer('${escAttr(g.key)}','${escAttr(f.path)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}"><div class="lthumb rv-media__thumb">${cover}<span class="rv-media__kind">${kindZh(f.kind)}</span><span class="rv-media__date rv-num">${d}</span></div><div class="lcard-body rv-media__body"><div class="lcard-title rv-media__title" title="${escAttr(f.name)}">${esc(f.name)}</div><div class="lcard-meta rv-media__meta"><span>${esc(g.uploader||'—')}</span><span>${f.hasText?'<i class="rv-tag">有文稿</i>':manual?'<i class="rv-tag">手动</i>':esc(siteLabel(g.site))}</span></div></div></article>`;
+    return `<article class="rv-media lcard${libSelSet.has(f.path)?' sel':''}" tabindex="0" role="button" title="${escAttr(f.name)} · 查看详情" onclick="openFileDrawer('${escAttr(g.key)}','${escAttr(f.path)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();this.click()}"><label class="lcard-sel" title="多选" onclick="event.stopPropagation()"><input type="checkbox" ${libSelSet.has(f.path)?'checked':''} onchange="toggleLibSel('${escAttr(f.path)}',this.checked,this)" onclick="event.stopPropagation()"></label><div class="lthumb rv-media__thumb">${cover}<span class="rv-media__kind">${kindZh(f.kind)}</span><span class="rv-media__date rv-num">${d}</span></div><div class="lcard-body rv-media__body"><div class="lcard-title rv-media__title" title="${escAttr(f.name)}">${esc(f.name)}</div><div class="lcard-meta rv-media__meta"><span>${esc(g.uploader||'—')}</span><span>${f.hasText?'<i class="rv-tag">有文稿</i>':manual?'<i class="rv-tag">手动</i>':esc(siteLabel(g.site))}</span></div></div></article>`;
   };
   if(libView==='only'){
     const rows=shown.map(it=>`<tr><td><div class="rv-titlecell" title="${escAttr(it.f.path)}">${esc(it.f.name)}</div></td><td>${kindZh(it.f.kind)}</td><td>${esc(siteLabel(it.g.site))}</td><td>${esc(it.g.uploader||'—')}</td><td class="rv-r">${esc(it.f.sizeText||'—')}</td><td class="rv-r rv-num">${date(it.f)}</td><td><button class="rv-btn rv-btn--sm" onclick="openMediaFile('${escAttr(it.f.path)}','${escAttr(it.f.kind)}')">打开</button> <button class="rv-btn rv-btn--sm" onclick="openFileDrawer('${escAttr(it.g.key)}','${escAttr(it.f.path)}')">详情</button> <button class="rv-btn rv-btn--sm" onclick="openPath('${escAttr(it.f.path)}')">文件夹</button></td></tr>`).join('');
@@ -4536,6 +4817,7 @@ function renderLibrary() {
   }).join('');
   const more=list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'';
   el.innerHTML=`<div class="rv-lib-layout">${facet}<div style="min-width:0">${sections}${more}</div></div>`;
+  syncLibBulk();
 }
 function resetLibFilters(){libKw='';libManualOnly=false;libFacets={site:'',kind:'',tag:'',author:'',time:'all'};const kw=$('libKw');if(kw)kw.value='';const mc=$('rvManualChip');if(mc)mc.setAttribute('aria-pressed','false');const tm=$('rvLibTime');if(tm)tm.value='all';const tg=$('rvLibTag');if(tg)tg.value='';renderLibrary();}
 function renderLibraryLegacy() {
@@ -5031,16 +5313,10 @@ function filterSetNav(q,pageId){
   return first;
 }
 const RV_SET_GROUPS = [
-  {name:'运行引擎',hint:'下载与转写引擎',items:['set-engines']},
-  {name:'Cookie 管理',hint:'登录态与归档增强',items:['set-cookies']},
-  {name:'站点登录',hint:'受控窗口与公众号',items:['set-native','set-weread']},
-  {name:'下载与目录',hint:'保存位置与命名',items:['set-downloads']},
-  {name:'本地转写',hint:'Whisper 字幕与文稿',items:['set-asr']},
-  {name:'同步策略',hint:'并发、追更与删帖感知',items:['set-conc','set-subs','set-strategy']},
-  {name:'通知与更新',hint:'通知、推送与版本',items:['set-notify','set-update'],ext:true},
-  {name:'外观与网络',hint:'主题与代理',items:['set-appearance','set-proxy'],ext:true},
-  {name:'高级能力',hint:'AI、MCP 与浏览器插件',items:['set-ai','set-mcp','set-bridge'],ext:true},
-  {name:'数据与备份',hint:'磁盘保护与迁移',items:['set-data'],ext:true},
+  {name:'站点通行证',hint:'登录态、Cookie 与公众号',items:['set-native','set-weread','set-cookies']},
+  {name:'下载与引擎',hint:'引擎、保存位置与并发',items:['set-engines','set-downloads','set-conc']},
+  {name:'转写与 AI',hint:'Whisper、AI 与浏览器插件',items:['set-asr','set-ai','set-mcp','set-bridge']},
+  {name:'存储与同步',hint:'追更、删帖感知、通知与备份',items:['set-subs','set-strategy','set-data','set-notify','set-update','set-appearance','set-proxy']},
 ];
 function _setPanel(group, primary) {
   // 2026-12-06 主人截图反馈「扩展卡只剩标题+大片空白」：根因是 ext 卡用 <details> 默认收起，
@@ -5064,7 +5340,7 @@ function initSettingsPages() {
   _setGroupIds['page-settings']={};
   for(const group of RV_SET_GROUPS){
     const primary=!group.ext,{panel,content}=_setPanel(group,primary);
-    if(group.name==='站点登录'){
+    if(group.name==='站点通行证'){
       const state=document.createElement('div');state.id='xhsStateCard';state.className='rv-set__state';state.innerHTML='<span>小红书会话</span><span class="rv-pill rv-pill--warn">状态未知</span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" onclick="loadXhsState()">刷新状态</button><button type="button" class="rv-btn rv-btn--sm rv-btn--primary" onclick="openXhsWin()">打开受控窗</button><button type="button" class="rv-btn rv-btn--sm" onclick="switchPage(\'tasks\')">查看任务队列</button>';content.appendChild(state);
       const steps=document.createElement('div');steps.className='rv-meta';steps.style.margin='0 0 8px';steps.textContent='浏览笔记 → 点窗口内「📥 归档」→ 在任务队列查看。登录态仅存本机。';content.appendChild(steps);
     }
@@ -5224,10 +5500,10 @@ let cmdkResults = [];   // {type:'action'|'group', ...}
 let cmdkSel = 0;
 
 function isCmdkOpen() { return cmdkOverlay.classList.contains('open'); }
-function openCmdk() {
+function openCmdk(prefill) {
   cmdkOverlay.classList.add('open');
-  cmdkInput.value = '';
-  renderCmdk('');
+  cmdkInput.value = prefill || '';
+  renderCmdk(prefill || '');
   setTimeout(() => cmdkInput.focus(), 50);
 }
 function closeCmdk() { cmdkOverlay.classList.remove('open'); cmdkInput.blur(); }
@@ -5576,12 +5852,7 @@ $('libKindSeg').addEventListener('click', e => {
 // ===== 第三阶段：侧栏设计图化 —— 手动添加入口 + 订阅主页单入口 =====
 // 侧栏视图高亮（视图项 data-nav / 媒体库默认项 data-page）——switchPage('lib') 与 libViewGo 共用
 function syncLibNav() {
-  document.querySelectorAll('.sidebar .nav').forEach(n => {
-    const on = (libView === 'manual' && n.dataset.nav === 'manual') ||
-      (libView === 'only' && n.dataset.nav === 'only') ||
-      ((libView === 'subs' || libView === 'all') && n.dataset.nav === 'subs');
-    n.classList.toggle('on', on);
-  });
+  markSide('lib', libView);   // preview 五工作区侧栏：档案/订阅共用 data-view，由 markSide 归一
 }
 function libViewGo(v) {
   switchPage('lib');

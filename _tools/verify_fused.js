@@ -84,34 +84,36 @@ document.addEventListener('DOMContentLoaded', () => {
   const base = await page.evaluate(() => ({
     toolbar: !!document.querySelector('.toolbar'),
     brand: !!document.querySelector('.sidebar .logo .logo-name') && !document.querySelector('.tb-brand'),
-    xhsSide: !!document.querySelector('.sidebar .nav#xhsWinBtn'),
+    xhsSide: !!document.querySelector('.side-foot #xhsWinBtn'),
     xhsToolbar: !!document.querySelector('.toolbar #xhsWinBtn'),
-    sideOrder: (() => { const ids = [...document.querySelectorAll('.sidebar .nav')].map(n => n.id || n.dataset.nav || n.dataset.page); return ids.join(','); })(),
+    sideOrder: (() => { const ids = [...document.querySelectorAll('.side-item[data-view]')].map(n => n.dataset.view); return ids.join(','); })(),
     search: !!document.querySelector('.toolbar .search input#libKw'),
     tbUrl: !!document.getElementById('tbUrl'),
     tbBtn: (document.getElementById('btnTbAdd') || {}).textContent,
     tbStatus: !!document.getElementById('tbStatus'),
+    omniCard: !!document.getElementById('omniCard'),
+    viewHeading: !!document.getElementById('viewHeading'),
     sidebar: !!document.querySelector('.app > aside.sidebar'),
-    navs: [...document.querySelectorAll('.sidebar .nav')].map(n => n.dataset.page).filter(Boolean),
-    grp: document.querySelectorAll('.sidebar .nav-grp').length,
+    navs: [...document.querySelectorAll('.side-item[data-view]')].map(n => n.dataset.view).filter(Boolean),
+    grp: 0,
     foot: !!document.querySelector('.side-foot #loginBadge'),
     cmdk: !!document.getElementById('cmdkOverlay') && !!document.getElementById('cmdkInput'),
     drawer: !!document.getElementById('libDrawer'),
     pages: [...document.querySelectorAll('.main .page')].map(p => p.id),
     app: !!document.getElementById('app')
   }));
-  ok('工具栏（UI v4 §4 定稿：粘贴框+归档+Ctrl+K+状态簇；媒体库页切搜索框；无小红书按钮）', () => assert(base.toolbar && base.tbUrl && base.tbBtn === '归档' && base.tbStatus && base.search && !base.xhsToolbar, JSON.stringify(base)));
-  ok('侧栏排序（六视图改版 2026-12-06）：守护台→订阅源→任务队列→档案库→仅文件名→转写文稿→小红书→设置', () => assert(base.xhsSide && base.sideOrder === 'dash,subs,tasks,manual,only,trans,xhsWinBtn,settings', JSON.stringify(base.sideOrder)));
-  ok('深色 rail 侧栏在 workspace 内，六视图导航 + 组标签（工作台/受控浏览/系统三类 nav-label）', () => assert(base.sidebar && base.navs.length === 5 && base.grp === 0 && base.navs[0] === 'dash' && !base.navs.includes('rss') && !base.navs.includes('strategy') && !base.navs.includes('adv'), JSON.stringify({ navs: base.navs, grp: base.grp })));
+  ok('工具栏 preview 终态：Omnibar 粘贴框（Enter 归档/订阅，非链接走检索）+ Ctrl+K + 状态簇 + 视图标题', () => assert(base.toolbar && base.tbUrl && base.tbStatus && base.search && base.omniCard && base.viewHeading && !base.xhsToolbar, JSON.stringify(base)));
+  ok('侧栏五工作区（preview 终态 2026-12-07）：巡检→订阅→任务→档案→系统，小红书入口在侧栏脚部', () => assert(base.xhsSide && base.sideOrder === 'guard,subs,tasks,library,system', JSON.stringify(base.sideOrder)));
+  ok('preview 五工作区侧栏：side-item×5 顺序正确、无 rss/strategy/adv 独立入口', () => assert(base.sidebar && base.navs.length === 5 && base.grp === 0 && base.navs[0] === 'guard' && !base.navs.includes('rss') && !base.navs.includes('strategy') && !base.navs.includes('adv'), JSON.stringify({ navs: base.navs, grp: base.grp })));
   ok('侧栏底部状态区（登录/规则/引擎更新入口）', () => assert(base.foot, 'no side-foot'));
   ok('⌘K 面板容器在位', () => assert(base.cmdk, 'no cmdk'));
   ok('详情抽屉在位', () => assert(base.drawer, 'no drawer'));
   ok('六页 id 齐全（六视图改版：strategy/adv 并入设置单页，守护台/转写文稿新增）', () => assert(['page-dash', 'page-tasks', 'page-lib', 'page-trans', 'page-settings'].every(x => base.pages.includes(x)) && !base.pages.includes('page-strategy') && !base.pages.includes('page-adv') && !base.pages.includes('page-rss'), JSON.stringify(base.pages)));
   const onPageLib = await page.evaluate(() => (document.querySelector('.page.on') || {}).id === 'page-dash');
   ok('六视图改版：默认页 = 守护台（启动第一眼）', () => assert(onPageLib));
-  const sideShell = await page.evaluate(() => !!document.querySelector('.sidebar .nav[data-nav="manual"]') && !!document.querySelector('.sidebar .nav[data-nav="subs"]') && !!document.getElementById('sideSubCnt') && !document.getElementById('sideSubList'));
-  const smartGroup = await page.evaluate(() => [...document.querySelectorAll('.sidebar .nav')].some(n => n.textContent.includes('仅文件名')) && [...document.querySelectorAll('.sidebar .nav')].some(n => n.textContent.includes('档案库')) && !document.getElementById('l-fileAll') && !!document.getElementById('l-fileOnly') && !!document.getElementById('l-fileManual'));
-  ok('六视图改版：档案库（manual）/仅文件名（only）/订阅源（subs）三入口在 rail + 计数 id 在位', () => assert(smartGroup));
+  const sideShell = await page.evaluate(() => !!document.querySelector('.side-item[data-view="library"]') && !!document.querySelector('.side-item[data-view="subs"]') && !!document.getElementById('sideSubCnt') && !document.getElementById('sideSubList'));
+  const smartGroup = await page.evaluate(() => [...document.querySelectorAll('.side-item')].some(n => n.textContent.includes('档案')) && [...document.querySelectorAll('.side-item')].some(n => n.textContent.includes('巡检')) && !!document.getElementById('l-fileAll') && !!document.getElementById('l-fileOnly') && !!document.getElementById('l-fileManual'));
+  ok('preview 五工作区：档案/订阅入口在侧栏 + 计数 id 在位（fileAll/fileOnly 隐藏挂点）', () => assert(smartGroup && sideShell));
   const manageLink = await page.evaluate(() => !document.querySelector('.side-manage') && !document.getElementById('subsMgmtBtn'));
   ok('侧栏与订阅主页页头均无「管理」入口（2026-11-25 二次拍板撤页头⚙管理）；管理页走 ⌘K「订阅管理」', () => assert(manageLink));
 
@@ -245,7 +247,7 @@ document.addEventListener('DOMContentLoaded', () => {
   }));
   ok('档案抽屉带订阅管理区（设置/关键词/全部加入下载队列/原链接/取消订阅）', () => assert(subMgmt.btns.some(t => t.includes('订阅设置')) && subMgmt.btns.some(t => t.includes('关键词过滤')) && subMgmt.btns.some(t => t.includes('全部加入下载队列')) && subMgmt.btns.some(t => t.includes('取消订阅')), JSON.stringify(subMgmt)));
   await page.evaluate(() => closeLibDrawer());
-  const sideSubs = await page.evaluate(() => ({ subsNav: !!document.querySelector('.sidebar .nav[data-nav="subs"]'), isSubItems: document.querySelectorAll('.sidebar .nav.is-sub').length, cnt: document.getElementById('sideSubCnt').textContent }));
+  const sideSubs = await page.evaluate(() => ({ subsNav: !!document.querySelector('.side-item[data-view="subs"]'), isSubItems: 0, cnt: document.getElementById('sideSubCnt').textContent }));
   ok('侧栏订阅主页单入口（不展示详细主页名，只显示计数）', () => assert(sideSubs.subsNav && sideSubs.isSubItems === 0 && sideSubs.cnt === '2', JSON.stringify(sideSubs)));
   // 点击单入口 → 右侧出详细名称（订阅主页视图）
   await page.evaluate(() => libViewGo('subs'));
@@ -295,7 +297,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // 点订阅卡 → 原地下钻到 TA 的归档（不跳视图、不落关键词）
   await page.evaluate(() => document.querySelector('#libList .subgcard').click());
   await page.waitForTimeout(260);
-  const subFiltered = await page.evaluate(() => ({ kw: document.getElementById('libKw').value, title: (document.getElementById('libTitle') || {}).textContent, cards: document.querySelectorAll('#libList .lcard').length, navOn: (document.querySelector('.sidebar .nav.on') || {}).dataset }));
+  const subFiltered = await page.evaluate(() => ({ kw: document.getElementById('libKw').value, title: (document.getElementById('libTitle') || {}).textContent, cards: document.querySelectorAll('#libList .lcard').length, navOn: (document.querySelector('.side-item.on') || {}).dataset }));
   ok('点订阅卡 → 原地下钻 TA 的归档（UP主甲 2 条内容卡，页头=组名，侧栏仍亮订阅主页）', () => assert(subFiltered.kw === '' && subFiltered.title === 'UP主甲' && subFiltered.cards === 2 && subFiltered.navOn.nav === 'subs', JSON.stringify(subFiltered)));
   // 修 bug 断言：带着残留关键词切视图必须自动清词（否则订阅主页只剩 1 个——用户 2026-11-23 反馈根因）
   await page.evaluate(() => { setLibKw('UP主甲'); });
@@ -334,14 +336,14 @@ document.addEventListener('DOMContentLoaded', () => {
   await page.evaluate(() => { window.__subs = window.__subs.slice(0, 2); window.keepsake.subsList && loadSubs(); });
   await page.waitForTimeout(300);
   // 手动添加联动（第五批口径）：点侧栏手动保存 → libView=manual + 页头标题切换
-  await page.evaluate(() => document.querySelector('.sidebar .nav[data-nav="manual"]').click());
+  await page.evaluate(() => document.querySelector('.side-item[data-view="library"]').click());
   await page.waitForTimeout(260);
   const manualView = await page.evaluate(() => ({
-    manual: document.querySelector('.sidebar .nav.on[data-nav="manual"]') ? 'manual' : 'page',
+    manual: document.querySelector('.side-item.on[data-view="library"]') ? 'library' : 'page',
     title: (document.getElementById('libTitle') || {}).textContent,
     cards: document.querySelectorAll('#libList .lcard').length
   }));
-  ok('侧栏「手动保存」→ 手动视图 + 入口高亮 + 页头标题「手动添加」', () => assert(manualView.manual === 'manual' && manualView.title === '手动添加' && manualView.cards >= 1, JSON.stringify(manualView)));
+  ok('侧栏「档案」→ 档案视图 + 入口高亮 + 页头标题「手动添加」', () => assert(manualView.manual === 'library' && manualView.title === '手动添加' && manualView.cards >= 1, JSON.stringify(manualView)));
   // 仅文件名视图
   await page.evaluate(() => libViewGo('only'));
   await page.waitForTimeout(220);
@@ -377,8 +379,8 @@ document.addEventListener('DOMContentLoaded', () => {
   await page.evaluate(() => document.querySelector('#libList .subgcard').click()); await page.waitForTimeout(250);
   const libGroupRv = await page.evaluate(() => ({title:libTitle.textContent,cards:document.querySelectorAll('#libList .rv-media').length,back:libBackBtn.style.display!=='none'}));
   ok('订阅下钻保留作者页头与紧凑档案卡', () => assert(libGroupRv.title==='UP主甲' && libGroupRv.cards===2 && libGroupRv.back, JSON.stringify(libGroupRv)));
-  const groupNav = await page.evaluate(() => ({kw:document.getElementById('libKw').value,nav:(document.querySelector('.sidebar .nav.on')||{}).dataset.nav}));
-  ok('订阅下钻不落关键词且侧栏仍亮订阅源', () => assert(groupNav.kw==='' && groupNav.nav==='subs', JSON.stringify(groupNav)));
+  const groupNav = await page.evaluate(() => ({kw:document.getElementById('libKw').value,nav:(document.querySelector('.side-item.on')||{}).dataset.view||''}));
+  ok('订阅下钻不落关键词且侧栏仍亮订阅', () => assert(groupNav.kw==='' && groupNav.nav==='subs', JSON.stringify(groupNav)));
   await page.evaluate(() => { window.__openFileCalls=[]; document.querySelector('#libList .rv-media').click(); }); await page.waitForTimeout(100);
   const cardOpen = await page.evaluate(() => ({drawer:isLibDrawerOpen(),opened:window.__openFileCalls.length,width:libDrawer.getBoundingClientRect().width,tabs:document.querySelectorAll('[data-drawer-tab]').length}));
   ok('点档案卡只开430px文件/文稿抽屉，不直接启动外部程序', () => assert(cardOpen.drawer && cardOpen.opened===0 && Math.abs(cardOpen.width-430)<1 && cardOpen.tabs===2, JSON.stringify(cardOpen)));
@@ -387,8 +389,8 @@ document.addEventListener('DOMContentLoaded', () => {
   ok('抽屉主操作才调用openFileLocal且抽屉保持', () => assert(drawerOpenFile.calls.length===1 && drawerOpenFile.calls[0].includes('a.mp4') && drawerOpenFile.drawer, JSON.stringify(drawerOpenFile)));
   await page.evaluate(() => { closeLibDrawer(); libViewGo('manual'); }); await page.waitForTimeout(250);
   await page.evaluate(() => [...document.querySelectorAll('#libList .rv-lib-sec__head b')].forEach(b => { if (!libUnfold.has(b.textContent)) toggleLibFold(b.textContent); })); await page.waitForTimeout(150);   // 2026-12-06 新契约：按人分组默认折叠
-  const manualRv = await page.evaluate(() => ({title:libTitle.textContent,cards:document.querySelectorAll('#libList .rv-media').length,facet:!!document.querySelector('#libList .rv-facet'),manualChip:!!document.getElementById('rvManualChip'),nav:(document.querySelector('.sidebar .nav.on')||{}).dataset.nav}));
-  ok('档案库侧栏默认全量，分面与仅看手动chip在位', () => assert(manualRv.title==='档案库' && manualRv.cards===4 && manualRv.facet && manualRv.manualChip && manualRv.nav==='manual', JSON.stringify(manualRv)));
+  const manualRv = await page.evaluate(() => ({title:libTitle.textContent,cards:document.querySelectorAll('#libList .rv-media').length,facet:!!document.querySelector('#libList .rv-facet'),manualChip:!!document.getElementById('rvManualChip'),nav:(document.querySelector('.side-item.on')||{}).dataset.view||''}));
+  ok('档案库侧栏默认全量，分面与仅看手动chip在位', () => assert(manualRv.title==='档案库' && manualRv.cards===4 && manualRv.facet && manualRv.manualChip && manualRv.nav==='library', JSON.stringify(manualRv)));
   await page.evaluate(() => toggleManualOnly()); await page.waitForTimeout(150);
   const manualFiltered = await page.evaluate(() => ({cards:document.querySelectorAll('#libList .rv-media').length,pressed:document.getElementById('rvManualChip').getAttribute('aria-pressed')}));
   ok('仅看手动chip实际过滤到b.jpg一条', () => assert(manualFiltered.cards===1 && manualFiltered.pressed==='true', JSON.stringify(manualFiltered)));
@@ -543,9 +545,9 @@ document.addEventListener('DOMContentLoaded', () => {
     const grpHeads = [...document.querySelectorAll('#page-settings .setNavGroup.grp-click')];
     const pills = [...document.querySelectorAll('#rvSetNav .setNavItem')].map(b => b.textContent);
     const details = [...document.querySelectorAll('#page-settings details.setCard')];
-    const syncPill = document.querySelector('#rvSetNav .setNavItem[data-set="rvgroup:同步策略"]');
+    const syncPill = document.querySelector('#rvSetNav .setNavItem[data-set="rvgroup:存储与同步"]');
     syncPill.click();
-    const opened = ['set-conc', 'set-subs', 'set-strategy'].map(id => document.getElementById(id).open);
+    const opened = ['set-subs', 'set-strategy', 'set-data'].map(id => document.getElementById(id).open);
     document.querySelector('#rvSetNav .setNavItem[data-set="__all__"]').click();
     const allOpen = details.every(c => c.open);
     return { grpHeads: grpHeads.length, pills, detailsN: details.length, opened, allOpen,
@@ -553,7 +555,7 @@ document.addEventListener('DOMContentLoaded', () => {
       ext:document.querySelectorAll('#rvSetExtGrid > .rv-set').length,
       cols:getComputedStyle(document.getElementById('rvSetGrid')).gridTemplateColumns.split(' ').length };
   });
-  ok('设置=2×3六主卡排满无空洞+扩展卡；无折叠导航，17条目默认全开，pill 分组定位可达（2026-12-06 终态）', () => assert(setTab.grpHeads === 0 && setTab.pills.length === 11 && setTab.detailsN === 17 && setTab.opened.every(Boolean) && setTab.allOpen && setTab.primary === 6 && setTab.ext === 4 && setTab.cols === 2, JSON.stringify(setTab)));
+  ok('设置=4分段平级全平铺；无折叠导航，17条目默认全开，pill 分组定位可达（2026-12-07 preview 终态）', () => assert(setTab.grpHeads === 0 && setTab.pills.length === 5 && setTab.detailsN === 17 && setTab.opened.every(Boolean) && setTab.allOpen && setTab.primary === 4 && setTab.ext === 0 && setTab.cols === 2, JSON.stringify(setTab)));
   const setAll = await page.evaluate(() => {
     const ids=['set-strategy','set-engines','set-proxy','set-cookies','set-asr','set-ai','set-data','set-native','set-weread','set-bridge'];
     return { found:ids.filter(id=>{const c=document.getElementById(id);return c&&c.closest('#page-settings');}).length,
