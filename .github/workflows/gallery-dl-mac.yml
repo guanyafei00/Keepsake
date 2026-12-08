@@ -6,7 +6,7 @@
 #   - 资产 gallery-dl-mac.json       → sha256 校验清单（与资产同 Release 双资产交叉校验，
 #                                      拉不到 manifest 一律 fail-closed 拒装）
 # GPL 合规：gallery-dl 为 GPL-3.0，构建自公开源码 tag，源码获取方式随 manifest 的 source 字段明示。
-# 触发：手动 dispatch / 每月 1 日定时（跟进上游新版本）
+# 触发：手动 dispatch（主人拍板 2026-12-08）/ 每月 1 日定时（跟进上游新版本）
 name: gallery-dl mac build
 
 on:
