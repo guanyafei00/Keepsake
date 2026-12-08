@@ -729,7 +729,8 @@ app.whenReady().then(() => {
         const fin = v => { if (!done) { done = true; resolve(v); } };
         p.on('close', () => {
           const m = /Duration:\s*(\d+):(\d+):(\d+)[.,](\d+)/.exec(err);
-          fin(m ? m[1] * 3600 + m[2] * 60 + m[3] + ('0.' + m[4]) * 1 : null);
+          // 2026-12-08 修存量 bug：m[3] 未做数值转换，0+0+'02' 走字符串拼接（'0020'→20s，长视频更离谱）
+          fin(m ? m[1] * 3600 + m[2] * 60 + Number(m[3]) + ('0.' + m[4]) * 1 : null);
         });
         p.on('error', () => fin(null));
         setTimeout(() => { try { p.kill(); } catch (e) {} fin(null); }, 10000);
@@ -805,6 +806,43 @@ app.whenReady().then(() => {
     log.info('source', `来源记录 ${files.length} 个文件 ← ${it.url}`);
     buildSnap(it, files).catch(() => {});   // §7 快照异步补存（§ 规格唯一授权后端改动）
   };
+
+  // 存量视频补封面（2026-12-08 主人反馈「视频只能显示占位图标么」）：快照机制（v0.3.10）之前归档的
+  // 视频没有 snap.cover → 网格卡只有图标。boot 后台逐个 ffmpeg 抽帧回填 source-index（幂等：
+  // 已有有效 cover 的跳过；extractThumb 对同文件天然幂等）。失败静默降级，不影响主流程。
+  async function backfillCovers() {
+    try {
+      if (!fs.existsSync(_SNAP_FFMPEG)) return;
+      const r = await library.scan();
+      const jobs = [];
+      for (const g of r.groups) for (const f of g.files) {
+        if (f.kind !== 'video') continue;
+        const rec = source.get(f.path);
+        if (rec && rec.snap && rec.snap.cover && fs.existsSync(rec.snap.cover)) continue;
+        if (!rec) continue;   // 来源索引建立前的最老文件无记录可回填（诚实局限，与来源徽标同界）
+        jobs.push(f);
+      }
+      if (!jobs.length) return;
+      let done = 0;
+      for (const f of jobs) {   // 串行：后台低优先级，不与下载任务抢 IO
+        try {
+          const dur = await probeDuration(f.path);
+          const thumb = await extractThumb(f.path);
+          if (!thumb && !dur) continue;
+          const snap = Object.assign({}, (source.get(f.path) || {}).snap || {});   // 合并保留 text/date 等
+          if (thumb) snap.cover = thumb;
+          if (dur) snap.dur = Math.round(dur * 10) / 10;
+          source.updateSnap([f.path], snap);
+          done++;
+        } catch (e) {}
+      }
+      if (done) {
+        log.info('source', `存量视频补封面 ${done}/${jobs.length} 个`);
+        if (win && !win.isDestroyed()) win.webContents.send('library:changed');
+      }
+    } catch (e) { log.warn('source', '存量补封面失败（不影响主流程）: ' + (e.message || e)); }
+  }
+  setTimeout(() => { backfillCovers().catch(() => {}); }, 10000);   // boot 10s 后台跑，避开启动窗口期
 
   // 图站任务 CBZ 打包完成提示（打包本身在 queue._maybeCbz 异步进行，这里只管播报）
   queue.onCbz = (it, out) => {
