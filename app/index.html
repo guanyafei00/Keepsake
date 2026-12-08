@@ -4724,7 +4724,21 @@ function focusPasteBox() {
   i.focus(); i.scrollIntoView({ block: 'center', behavior: 'smooth' });
 }
 // 订阅名 ↔ 归档组匹配（2026-11-25 放宽：先精确，再双向包含 ≥2 字符，取文件数最多的组）
+function subGroupIndex() {
+  if (!libData || !Array.isArray(libData.groups)) return new Map();
+  if (libData._subIdx) return libData._subIdx;
+  const m = new Map();
+  for (const g of libData.groups) for (const f of (g.files || [])) {
+    const sid = f.src && f.src.subId;
+    if (sid && !m.has(sid)) m.set(sid, g);   // 来源索引记录的 subId 是权威归属，优先于名字猜测
+  }
+  libData._subIdx = m;
+  return m;
+}
 function findGroupForSub(s) {
+  if (!s) return null;
+  const byId = subGroupIndex().get(s.id);
+  if (byId) return byId;
   const groups = (typeof libData !== 'undefined' && libData && Array.isArray(libData.groups)) ? libData.groups : [];
   const nm = String((s && s.name) || '').trim().toLowerCase();
   if (!nm) return null;
@@ -4815,7 +4829,12 @@ function enterSubGroup(id) {
   const s = (subsItems || []).find(x => x.id === id);
   if (!s) return;
   const g = findGroupForSub(s);
-  if (!g) { toast('「' + s.name + '」还没有归档内容——追更下载后自动出现在这里'); return; }
+  if (!g) {
+    // 名字匹配不到归档文件夹：不谎报「没有内容」——订阅明明有计数，多半是目录名与订阅名对不上
+    if ((s.knownCount || 0) > 0 && confirm(`「${s.name}」有 ${s.knownCount} 条已归档，但没能按名字匹配到归档文件夹。\n要打开下载目录找一下吗？`)) openSubFolder(s.id);
+    else toast('「' + s.name + '」还没有归档内容——追更下载后自动出现在这里');
+    return;
+  }
   libGroup = g.key;
   libKw = ''; const kwBox = $('libKw'); if (kwBox) kwBox.value = '';
   try { renderLibrary(); } catch (e) {}
@@ -5253,6 +5272,15 @@ async function trashFile(p) {
   const r = await window.keepsake.libTrash(p);
   if (!r.ok) return toast('删除失败：' + (r.reason || '') + '——重试一次，或检查文件占用');
   toast('已移入回收站');
+  loadLibrary(true);
+}
+// 整组一键删除（2026-12-08 用户要求）：{站点}/{UP主} 文件夹整体移入回收站，可恢复
+async function trashGroupAsk(key, uploader, count) {
+  if (!confirm(`把「${uploader}」的全部 ${count} 个文件移入系统回收站？\n整个文件夹一次性进回收站，可在回收站恢复；\n订阅和追更不受影响，之后有新内容会重新下载。`)) return;
+  const r = await window.keepsake.libTrashGroup(key);
+  if (!r.ok) return toast('删除失败：' + (r.reason || '') );
+  toast(`「${uploader}」已移入回收站`);
+  libGroup = null;
   loadLibrary(true);
 }
 async function transcribeFile(p) {
@@ -5961,6 +5989,7 @@ function openLibDrawer(key) {
       <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="openPath('${escAttr(g.files[0] ? g.files[0].path : g.key)}')">${ico('folder-open',14)} 打开文件夹</button>
       ${hasAv ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="transcribeGroup('${escAttr(g.key)}')">${ico('text',14)} 全组转写</button>` : ''}
       <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="summarizeGroup('${escAttr(g.key)}')">${ico('spark',14)} 专题总结</button>
+      <button type="button" class="btn-mini" style="color:var(--red)" onclick="trashGroupAsk('${escAttr(g.key)}','${escAttr(g.uploader)}',${g.fileCount || 0})">${ico('trash',14)} 一键删除</button>
     </div>
     ${subMgmt}
     <div class="d-filelist">${files.map((f, i) => `

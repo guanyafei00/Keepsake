@@ -85,6 +85,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   settingsSetQueue: (max, rate) => ipcRenderer.invoke('settings:setQueue', { max, rate }),
   settingsSetBackfillParallel: (n) => ipcRenderer.invoke('settings:setBackfillParallel', { n }),
   libTrash: (filePath) => ipcRenderer.invoke('lib:trash', { filePath }),
+  libTrashGroup: (key) => ipcRenderer.invoke('lib:trashGroup', { key }),
   libraryScan: () => ipcRenderer.invoke('library:scan'),
   libraryMakeCbz: (p) => ipcRenderer.invoke('library:makeCbz', { p }),   // #37 媒体库一键成册（散图目录 → .cbz 漫画册）
   articleOpen: (filePath) => ipcRenderer.invoke('article:open', { filePath }),     // 文章引擎：浏览器打开本地存档

@@ -2714,6 +2714,28 @@ app.whenReady().then(() => {
     if (win && !win.isDestroyed()) win.webContents.send('library:changed');
     return { ok: true };
   });
+  // 整组删除（2026-12-08 用户要求）：{站点}/{UP主} 目录整体移入回收站（可恢复，非永久删除）
+  // 三重闸：key 必须两段且非特殊分组；目标路径必须 insideOutDir 且恰好两层；存在性检查
+  ipcMain.handle('lib:trashGroup', async (e, { key } = {}) => {
+    const segs = String(key || '').split('|');
+    if (segs.length !== 2 || !segs[0].trim() || !segs[1].trim()
+      || segs[0].trim() === '未分类' || segs[1].trim() === '（根目录文件）') {
+      return { ok: false, reason: '该分组不支持整体删除（无独立文件夹）' };
+    }
+    const outDir = path.resolve(settings.get().outDir);
+    const target = insideOutDir(path.join(outDir, segs[0], segs[1]));
+    if (!target) return { ok: false, reason: '路径越界' };
+    const rel = path.relative(outDir, target);
+    if (!rel || rel.split(path.sep).length !== 2) return { ok: false, reason: '分组路径异常，拒绝删除' };
+    if (!fs.existsSync(target)) return { ok: false, reason: '文件夹不存在（可能已被删除，刷新即可）' };
+    try {
+      await shell.trashItem(target);   // 整目录一次进回收站，恢复时也是一个整体
+    } catch (err) {
+      return { ok: false, reason: '移入回收站失败（文件可能被占用）：' + String(err.message || err).slice(0, 100) };
+    }
+    if (win && !win.isDestroyed()) win.webContents.send('library:changed');
+    return { ok: true };
+  });
 
   // ===== 文章引擎（M-A2/A3）=====
   // 阅读已存档文章：article 目录里的 index.html 用系统默认浏览器/浏览器内核打开
