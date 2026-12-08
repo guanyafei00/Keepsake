@@ -404,7 +404,7 @@
   .tl-d { width:9px; height:9px; border-radius:50%; border:1.5px solid var(--line); flex:none; box-sizing:border-box; }
   .tl-s.done { color:var(--txt2); } .tl-s.done .tl-d { background:var(--acc); border-color:var(--acc); }
   .tl-s.now { color:var(--acc); } .tl-s.now .tl-d { border-color:var(--acc); animation:obcBreath 1.8s ease-in-out infinite; }
-  .tl-s.fail { color:#e5484d; } .tl-s.fail .tl-d { background:#e5484d; border-color:#e5484d; }
+  .tl-s.fail { color:var(--sem-err); } .tl-s.fail .tl-d { background:var(--sem-err); border-color:var(--sem-err); }
   .tl-s.skip { opacity:.4; } .tl-s.skip .tl-d { border-style:dashed; }
   .tl-l { flex:1; height:1.5px; background:var(--line); min-width:8px; }
   .tl-l.on { background:var(--acc); }
@@ -1265,7 +1265,8 @@
     --bg-hover: rgba(0,0,0,0.045); --bg-active: rgba(0,0,0,0.08);
     --text-primary: #1D1D1F; --text-secondary: #6E6E73; --text-tertiary: #98989D;
     --border-hairline: rgba(0,0,0,0.08); --border-subtle: rgba(0,0,0,0.11); --border-strong: rgba(0,0,0,0.16);
-    --sem-ok:#248A3D; --sem-ok-bg:rgba(36,138,61,.11); --sem-warn:#C93400; --sem-warn-bg:rgba(201,52,0,.10);
+    --sem-ok:#248A3D; --sem-ok-bg:rgba(36,138,61,.11); --sem-warn:#C93400;
+  --on-acc:#fff; --sem-warn-bg:rgba(201,52,0,.10);
     --sem-err:#D70015; --sem-err-bg:rgba(215,0,21,.10); --sem-cool:#636366; --sem-cool-bg:rgba(99,99,102,.11);
     --sem-gone:#8944AB; --sem-gone-bg:rgba(137,68,171,.11);
     --shadow-pop: 0 12px 32px rgba(0,0,0,.14), 0 0 0 0.5px var(--border-strong);
@@ -1290,7 +1291,8 @@
     --bg-hover: rgba(255,255,255,0.055); --bg-active: rgba(255,255,255,0.10);
     --text-primary: rgba(255,255,255,0.92); --text-secondary: rgba(235,235,245,0.60); --text-tertiary: rgba(235,235,245,0.36);
     --border-hairline: rgba(255,255,255,0.08); --border-subtle: rgba(255,255,255,0.12); --border-strong: rgba(255,255,255,0.18);
-    --sem-ok:#30D158; --sem-ok-bg:rgba(48,209,88,.14); --sem-warn:#FF9F0A; --sem-warn-bg:rgba(255,159,10,.14);
+    --sem-ok:#30D158; --sem-ok-bg:rgba(48,209,88,.14); --sem-warn:#FF9F0A;
+  --on-acc:#fff; --sem-warn-bg:rgba(255,159,10,.14);
     --sem-err:#FF453A; --sem-err-bg:rgba(255,69,58,.14); --sem-cool:#8E8E93; --sem-cool-bg:rgba(142,142,147,.16);
     --sem-gone:#BF5AF2; --sem-gone-bg:rgba(191,90,242,.15);
     --shadow-pop: 0 14px 36px rgba(0,0,0,.48), 0 0 0 0.5px var(--border-strong);
@@ -1634,7 +1636,7 @@
     </div>
     <div id="rvSubTools">
       <div class="rv-addbar">
-        <span>🔗</span><input id="rvSubUrl" aria-label="订阅或内容链接" aria-describedby="rvSubError" autocomplete="off" spellcheck="false" placeholder="粘贴订阅主页或单帖链接，新内容自动归档到本地" onkeydown="if(event.key==='Enter')addUrls('subPage')">
+        <span>${ico('link',15)}</span><input id="rvSubUrl" aria-label="订阅或内容链接" aria-describedby="rvSubError" autocomplete="off" spellcheck="false" placeholder="粘贴订阅主页或单帖链接，新内容自动归档到本地" onkeydown="if(event.key==='Enter')addUrls('subPage')">
         <button class="rv-btn rv-btn--primary" id="rvSubAddBtn" type="button" onclick="addUrls('subPage')">识别并添加</button>
       </div>
       <div id="rvSubError" class="rv-inline-error" role="alert" hidden></div>
@@ -1886,7 +1888,7 @@
     </div>
 
     <div class="card">
-      <h3>📝 本地转写（Whisper）<span class="rec">推荐 Turbo</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:#fff;margin-left:6px">本地 AI</span></h3>
+      <h3>📝 本地转写（Whisper）<span class="rec">推荐 Turbo</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:var(--on-acc);margin-left:6px">本地 AI</span></h3>
       <div class="desc">下载转写模型到本机，<b>音频不会上传任何服务器</b>，模型下载后完全离线可用 · 下载任务勾「📝 转写」或媒体库点 📝 即可生成带时间戳的字幕（SRT）和文字稿（TXT）</div>
       <div id="asrModelList"><div class="empty">加载中…</div></div>
       <div class="row" style="margin:12px 0 0">
@@ -1988,7 +1990,7 @@
     </div>
 
     <div class="card">
-      <h3>✨ AI 文稿助理 <span class="rec">BYOK 自备 Key</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:#fff;margin-left:6px">本地 AI</span></h3>
+      <h3>✨ AI 文稿助理 <span class="rec">BYOK 自备 Key</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:var(--on-acc);margin-left:6px">本地 AI</span></h3>
       <div class="desc">对已转写的文字稿跑 <b>AI 摘要 / 翻译</b>。填任意 <b>OpenAI 兼容接口</b>（OpenAI / DeepSeek / 硅基流动 / Ollama / LM Studio 均可）。Key 只存本机 settings.json，不经任何第三方。媒体库文件点 ✨ 即可使用，结果存为同名 <code>.ai.md</code>。</div>
       <div class="row">
         <label>接口地址</label>
@@ -2018,7 +2020,7 @@
     </div>
 
     <div class="card">
-      <h3>🤖 AI 助手接入 (MCP) <span class="rec">实验功能</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:#fff;margin-left:6px">本地 AI</span></h3>
+      <h3>🤖 AI 助手接入 (MCP) <span class="rec">实验功能</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:var(--on-acc);margin-left:6px">本地 AI</span></h3>
       <div class="desc">让 <b>Claude Desktop / Cursor</b> 等 AI 助手直接查询本地归档（关键词搜库、字幕全文检索、订阅状态、导出文件路径），并可请求触发订阅检查（走站点错峰闸，AI 无法绕过限流）。每次调用都记入本机审计日志；<b>AI 永远拿不到 Cookie 等凭据</b>。</div>
       <div class="row">
         <label>启用 MCP 服务器</label>
@@ -2039,7 +2041,7 @@
     </div>
 
     <div class="card">
-      <h3>🔗 浏览器插件 <span class="rec">实验功能</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:#fff;margin-left:6px">本地插件</span></h3>
+      <h3>🔗 浏览器插件 <span class="rec">实验功能</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:var(--on-acc);margin-left:6px">本地插件</span></h3>
       <div class="desc">在 Chrome / Edge 里刷到内容，右键「保存到 Keepsake」一键推进队列，不用切窗口复制粘贴。只监听本机回环地址，需配对码配对一次；每次调用都记入本机审计日志；<b>插件拿不到 Cookie 等凭据</b>，只是推链接。</div>
       <div class="row">
         <label>启用浏览器插件桥</label>
@@ -2472,7 +2474,7 @@ function renderConfirmCard(card) {
     : (card.mode === 'gdl' ? '<div style="font-size:12px;color:var(--txt2);margin-top:10px">图站归档由 gallery-dl 引擎处理（无 yt-dlp 元数据可探测），已按域名识别</div>' : '');
   const btns = card.mode === 'fail'
     ? '<button class="btn-mini" style="color:var(--acc2)" onclick="doConfirmAdd()">⚠ 仍要添加</button>'
-    : '<button class="btn-dl" style="padding:8px 18px" onclick="doConfirmAdd()">⬇ 开始下载</button>';
+    : '<button class="btn-dl" style="padding:8px 18px" onclick="doConfirmAdd()">开始下载</button>';
   openModal('确认下载', `
     <div style="display:flex;gap:14px;align-items:flex-start">
       ${card.cover ? `<img src="${escAttr(card.cover)}" style="width:180px;height:112px;object-fit:cover;border-radius:var(--r-md);background:var(--panel2);flex-shrink:0" onerror="this.style.display='none'">` : ''}
@@ -2533,7 +2535,7 @@ async function doConfirmAdd() {
     }
   }
   _confirm = null;
-  try { await _doAddTasks([url], opts); } catch (err) { toast('加入队列失败：' + (err && err.message ? err.message : '未知错误')); }
+  try { await _doAddTasks([url], opts); } catch (err) { toast('加入队列失败：' + (err && err.message ? err.message : '未知错误') + '——检查链接格式或网络后重试'); }
   closeModal();
 }
 function cancelConfirm() { _confirm = null; closeModal(); }
@@ -2665,7 +2667,7 @@ function openFileFolderById(id) {
   if (!p) return toast('找不到该任务的文件路径');
   openFileFolder(p);
 }
-function openSubLink(id) { window.keepsake.openSubUrl(id).then(r => { if (r && !r.ok) toast(r.reason || '打开失败'); }).catch(() => toast('打开失败')); }
+function openSubLink(id) { window.keepsake.openSubUrl(id).then(r => { if (r && !r.ok) toast(r.reason || '打开失败'); }).catch(() => toast('打开失败——链接可能已失效')); }
 async function openLibSource(p) {
   let r = null;
   try { r = await window.keepsake.openLibSource(p); } catch (e) {}
@@ -2693,14 +2695,14 @@ async function openChannelsWin(url) {
     const r = await window.keepsake.openChannels(url);
     if (r && r.ok) toast(url ? '已打开分享页：播放后点窗口内【📥 归档】即可保存' : (r.reused ? '视频号受控浏览器已唤起（登录态已保留）' : '视频号受控浏览器已打开：首次使用请在窗口里扫码登录，播放后点【📥 归档】'));
     else toast((r && r.reason) || '打开失败');
-  } catch (e) { toast('打开失败：' + (e && e.message || '未知错误')); }
+  } catch (e) { toast('打开失败：' + (e && e.message || '未知错误') + '——文件可能已被移动，刷新试试'); }
 }
 async function openXhsWin() {
   try {
     const r = await window.keepsake.openXhs();
     if (r && r.ok) { toast(r.reused ? '小红书受控浏览器已唤起（登录态已保留）' : '小红书受控浏览器已打开：打开笔记页后点【📥 归档】即可保存'); loadXhsState(); }
     else toast((r && r.reason) || '打开失败');
-  } catch (e) { toast('打开失败：' + translateError(e && e.message || '未知错误')); }
+  } catch (e) { toast('打开失败：' + translateError(e && e.message || '未知错误') + '——文件可能已被移动，刷新试试'); }
 }
 async function loadXhsState() {
   const card=$('xhsStateCard');if(!card)return;
@@ -2714,21 +2716,21 @@ async function openDouyinWin() {
     const r = await window.keepsake.openDouyin();
     if (r && r.ok) toast(r.reused ? '抖音受控浏览器已唤起（登录态已保留）' : '抖音受控浏览器已打开：建议先登录，播放后点【📥 归档】或直接回粘贴框加链接');
     else toast((r && r.reason) || '打开失败');
-  } catch (e) { toast('打开失败：' + (e && e.message || '未知错误')); }
+  } catch (e) { toast('打开失败：' + (e && e.message || '未知错误') + '——文件可能已被移动，刷新试试'); }
 }
 async function openKuaishouWin() {
   try {
     const r = await window.keepsake.openKuaishou();
     if (r && r.ok) toast(r.reused ? '快手受控浏览器已唤起（登录态已保留）' : '快手受控浏览器已打开：建议先登录，播放后点【📥 归档】或直接回粘贴框加链接');
     else toast((r && r.reason) || '打开失败');
-  } catch (e) { toast('打开失败：' + (e && e.message || '未知错误')); }
+  } catch (e) { toast('打开失败：' + (e && e.message || '未知错误') + '——文件可能已被移动，刷新试试'); }
 }
 async function openZhihuWin() {
   try {
     const r = await window.keepsake.openZhihu();
     if (r && r.ok) toast(r.reused ? '知乎受控浏览器已唤起（登录态已保留）' : '知乎受控浏览器已打开：建议登录一次（订阅检查游客态被风控拦时会自动提示）');
     else toast((r && r.reason) || '打开失败');
-  } catch (e) { toast('打开失败：' + (e && e.message || '未知错误')); }
+  } catch (e) { toast('打开失败：' + (e && e.message || '未知错误') + '——文件可能已被移动，刷新试试'); }
 }
 async function clearNativeSession(site) {
   const name = site === 'xhs' ? '小红书' : site === 'douyin' ? '抖音' : site === 'kuaishou' ? '快手' : site === 'zhihu' ? '知乎' : '视频号';
@@ -2737,7 +2739,7 @@ async function clearNativeSession(site) {
     const r = await window.keepsake.clearNativeSession(site);
     toast(r && r.ok ? name + ' 登录会话已清理' : (r && r.reason) || '清理失败');
     if(site==='xhs')loadXhsState();
-  } catch (e) { toast('清理失败：' + (e && e.message || '未知错误')); }
+  } catch (e) { toast('清理失败：' + (e && e.message || '未知错误') + '——检查文件是否被占用后重试'); }
 }
 
 // ===== 转写状态 =====
@@ -2781,7 +2783,7 @@ window.keepsake.onAsrDone(d => {
 });
 window.keepsake.onAsrError(d => {
   recordAsrEvent(d,'error');asrStates[d.filePath].reason=d.reason;
-  toast('转写失败：' + (d.reason || '').slice(0, 80));
+  toast('转写失败：' + (d.reason || '').slice(0, 80) + '——可在设置里换模型后重试');
   if (document.getElementById('page-lib').classList.contains('on')) loadLibrary(true);
   if (document.getElementById('page-trans').classList.contains('on')) renderTrans();
 });
@@ -2796,7 +2798,7 @@ async function loadAsr() {
     const isActive = m.downloaded && active === m.id;
     return `
     <div class="model">
-      <div class="mi">${isActive ? '🟢' : m.downloaded ? '✅' : '📦'}</div>
+      <div class="mi">${isActive ? '<span style="color:var(--sem-ok)">' + ico('check',16) + '</span>' : m.downloaded ? '<span style="color:var(--sem-ok)">' + ico('check',16) + '</span>' : '<span style="color:var(--text-tertiary)">' + ico('box',16) + '</span>'}</div>
       <div class="mt">
         <b>${esc(m.label)}</b>${m.rec ? '<span class="rec">推荐</span>' : ''}
         <div class="d">${prog ? '下载中 ' + window._asrProg[m.id] + '%' : (m.downloaded ? (isActive ? '使用中 · 转写将用此模型' : '已下载 · 完全离线可用') : '未下载 · 下载后即离线可用')}</div>
@@ -2804,21 +2806,21 @@ async function loadAsr() {
       </div>
       ${isActive ? '<span class="dl-state ok">使用中</span>'
         : m.downloaded ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="setActiveModel('${m.id}')">设为默认</button>
-        <button type="button" class="btn-mini" style="color:var(--danger,#e5484d)" onclick="delModel('${m.id}','${esc(m.label).replace(/'/g, '&#39;')}')" title="删除模型文件，释放磁盘空间">🗑 删除</button>`
-        : prog ? `<button type="button" class="btn-mini" style="color:var(--danger,#e5484d)" onclick="cancelDlModel('${m.id}')">✕ 取消</button>` : `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="dlModel('${m.id}')">⬇ 下载</button>`}
+        <button type="button" class="btn-mini" style="color:var(--sem-err)" onclick="delModel('${m.id}','${esc(m.label).replace(/'/g, '&#39;')}')" title="删除模型文件，释放磁盘空间">删除</button>`
+        : prog ? `<button type="button" class="btn-mini" style="color:var(--sem-err)" onclick="cancelDlModel('${m.id}')">取消</button>` : `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="dlModel('${m.id}')">下载</button>`}
     </div>`;
   }).join('');
 }
 async function delModel(id, label) {
   if (!confirm(`删除「${label}」的模型文件？删除后转写将不可用，直到重新下载其他模型。`)) return;
   const r = await window.keepsake.asrDeleteModel(id);
-  if (!r.ok) return toast('删除失败：' + (r.reason || ''));
+  if (!r.ok) return toast('删除失败：' + (r.reason || '') + '——重试一次，或检查文件占用');
   toast(`已删除，释放 ${r.freedMB}MB 磁盘空间 ✓`);
   loadAsr();
 }
 async function setActiveModel(id) {
   const r = await window.keepsake.asrSetModel(id);
-  if (!r.ok) return toast('切换失败：' + (r.reason || ''));
+  if (!r.ok) return toast('切换失败：' + (r.reason || '') + '——重试一次');
   toast('已设为默认转写模型 ✓');
   loadAsr();
 }
@@ -2830,7 +2832,7 @@ async function dlModel(id) {
     window._asrProg[id] = 100;
     toast('模型下载完成 ✓');
     loadAsr();
-  } catch (e) { if (e.message !== '已取消') toast('下载失败：' + e.message); loadAsr(); }
+  } catch (e) { if (e.message !== '已取消') toast('下载失败：' + e.message + '——检查网络或代理后重试'); loadAsr(); }
 }
 async function cancelDlModel(id) {
   const r = await window.keepsake.asrCancelDownload(id);
@@ -2888,11 +2890,11 @@ async function ignoreTask(id) {
   if (t && t.status === 'downloading' && !confirm('停止这个正在下载的任务，并把该链接加入忽略名单？\n（订阅追新以后不再重推此链接；可在队列页「已忽略」里解除）')) return;
   try {
     const r = await window.keepsake.ignoreTask(id);
-    if (r && r.ok === false) { toast('忽略失败'); return; }
+    if (r && r.ok === false) { toast('忽略失败——重试一次'); return; }
     try { items = await window.keepsake.snapshot(); } catch (e) {}
     render();
     toast('已忽略：此链接不再被订阅追新重推');
-  } catch (e) { toast('忽略失败：' + translateError(e && e.message)); }
+  } catch (e) { toast('忽略失败：' + translateError(e && e.message) + '——重试一次'); }
 }
 // 优雅停止：不再接新任务，已开始的跑完自然停；再点恢复接新
 let _gracefulStop = false;
@@ -2925,7 +2927,7 @@ async function unignoreUrl(url) {
     try { items = await window.keepsake.snapshot(); } catch (e) {}
     closeModal(); render();
     toast('已解除忽略：订阅追新恢复正常');
-  } catch (e) { toast('解除失败：' + translateError(e && e.message)); }
+  } catch (e) { toast('解除失败：' + translateError(e && e.message) + '——重试一次'); }
 }
 
 // ===== 页面切换 =====
@@ -3290,7 +3292,7 @@ function renderP2() {
       ? `<div class="banner-strip warn" id="taskInterrupted" style="margin-bottom:10px"><div style="display:flex;align-items:center;gap:8px;"><span class="tag warn">崩溃恢复</span><span>上次异常退出前有 ${interruptedN} 个未完成任务</span></div><div style="display:flex;gap:6px;"><button type="button" class="ks-btn pri" onclick="retryFailedAll()">全部恢复排队</button><button type="button" class="ks-btn" onclick="window._intBannerHidden=true;const b=document.getElementById('taskInterrupted');if(b)b.remove()">忽略</button></div></div>`
       : '';
     html = intBanner + `<div class="banner-strip" style="margin-bottom:10px"><span class="set-desc" style="color:var(--text-secondary)">队列策略：最大并发 <b>${_queueConcurrency == null ? '—' : _queueConcurrency}</b> · 回溯并发 1 · ${engTxt}${fail.length ? ' ' + failNote : ''}${_gracefulStop ? ' · <span style="color:var(--sem-warn)">已暂停接新</span>' : ''}</span><span class="rv-spacer"></span><button type="button" class="ks-btn" onclick="_gotoSettingsCard('set-conc')">调整并发策略</button></div>` +
-      `<div class="kpi-paste"><span>🔗</span><textarea id="urls" rows="1" placeholder="粘贴视频 / 图片 / 文章链接（每行一个），自动识别并加入下载队列" autocomplete="off"></textarea>` +
+      `<div class="kpi-paste"><span>${ico('link',15)}</span><textarea id="urls" rows="1" placeholder="粘贴视频 / 图片 / 文章链接（每行一个），自动识别并加入下载队列" autocomplete="off"></textarea>` +
       `<button class="btn-dl" id="btnAdd" onclick="addUrls()">＋ 加入队列</button></div>`;
   }
   // lib 页不渲染 KPI 卡组：已收藏数/占用已在页内工具行（l-sum），重复信息只添乱（设计图主视图也无 KPI）
@@ -3422,13 +3424,13 @@ async function saveMinFree() {
 // v0.1.9 并发/限速（队列参数进设置页）
 async function saveQueue() {
   const r = await window.keepsake.settingsSetQueue(Number($('maxConcurrentSel').value) || 2, Number($('rateLimitInput').value) || 0);
-  if (!r.ok) return toast('保存失败');
+  if (!r.ok) return toast('保存失败——检查磁盘空间与权限后重试');
   toast(`已保存：同时 ${r.maxConcurrent} 个任务${r.rateLimitMB ? ' · 限速 ' + r.rateLimitMB + ' MB/s' : ' · 不限速'} ✓`);
 }
 // #30 回溯并发数（设置页可调，持久化；范围 1-6）
 async function saveBackfillParallel() {
   const r = await window.keepsake.settingsSetBackfillParallel(Number($('backfillParallelSel').value) || 3);
-  if (!r.ok) return toast('保存失败');
+  if (!r.ok) return toast('保存失败——检查磁盘空间与权限后重试');
   toast(`已保存：回溯并发 ${r.backfillParallel} 个 ✓`);
 }
 // 删帖清单导出（CSV，Excel 可直接打开）
@@ -3439,12 +3441,12 @@ async function exportGone() {
 }
 async function doExport() {
   const r = await window.keepsake.settingsExport();
-  if (!r.ok) { if (r.reason !== '已取消') toast('导出失败：' + r.reason); return; }
+  if (!r.ok) { if (r.reason !== '已取消') toast('导出失败：' + r.reason + '——检查目标文件夹权限'); return; }
   toast(`迁移包已导出 ✓（${r.counts.subs} 个订阅，${r.counts.settings} 项设置）— 含 AI Key 明文，请妥善保管`);   // 明文 Key 风险提示
 }
 async function doImport() {
   const r = await window.keepsake.settingsImport();
-  if (!r.ok) { if (r.reason !== '已取消') toast('导入失败：' + (r.reason || '')); return; }
+  if (!r.ok) { if (r.reason !== '已取消') toast('导入失败：' + (r.reason || '') + '——确认是本应用导出的 JSON 文件'); return; }
   toast(`导入完成 ✓ 设置 ${r.settingsApplied} 项 · 订阅 +${r.subsAdded}${r.subsSkipped ? `（跳过已有 ${r.subsSkipped}）` : ''}${r.errors && r.errors.length ? ` · ${r.errors.length} 条失败` : ''}`);
   loadSettings();
 }
@@ -3463,7 +3465,7 @@ async function checkAppUpdate() {
   const notesHtml = r.notes ? `<div class="hint" style="margin:6px 0 8px;line-height:1.7">${esc(r.notes).replace(/\n/g, '<br>')}</div>` : '';
   el.innerHTML = `发现新版本 <b>${r.version}</b>（当前 ${r.current}）${notesHtml}
     <span class="btn-mini" style="color:var(--acc2)" onclick="openSrc('${escAttr(r.page || 'https://github.com/guanyafei00/Keepsake/releases')}')" title="打开 GitHub 发布页，手动下载安装包">🔗 去 GitHub 下载</span>
-    <button type="button" class="btn-mini" style="color:var(--txt2)" onclick="applyAppUpdate()" title="软件内下载并静默安装（私有仓库期可能因无登录态失败）">⬇ 软件内安装</button>`;
+    <button type="button" class="btn-mini" style="color:var(--txt2)" onclick="applyAppUpdate()" title="软件内下载并静默安装（私有仓库期可能因无登录态失败）">软件内安装</button>`;
 }
 async function applyAppUpdate() {
   const u = window._pendingAppUpdate;
@@ -3538,7 +3540,7 @@ async function loadEngines() {
         const opts = chans.map(x => `<option value="${x.key}">${escAttr(x.label)}</option>`).join('');
         state = `<span id="engBtns-${u.engine}" style="display:inline-flex;gap:6px;align-items:center">
           <select id="engSel-${u.engine}" onchange="engSelChange('${u.engine}')" style="max-width:170px;padding:6px 9px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt);outline:none">${opts}</select>
-          <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="applyEngineUpdateSel('${u.engine}')" title="下载所选版本并替换（悬停下拉框看更新内容）">⬇ 更新</button>
+          <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="applyEngineUpdateSel('${u.engine}')" title="下载所选版本并替换（悬停下拉框看更新内容）">更新</button>
         </span>`;
       }
       const desc = chans.length
@@ -3546,7 +3548,7 @@ async function loadEngines() {
         : `已是最新（${local || '未安装'}）`;
       return `
       <div class="model">
-        <div class="mi">${chans.length ? '⬆️' : '✅'}</div>
+        <div class="mi">${chans.length ? '<span style="color:var(--sem-warn)">' + ico('dl',16) + '</span>' : '<span style="color:var(--sem-ok)">' + ico('check',16) + '</span>'}</div>
         <div class="mt"><b>${u.engine.replace('.exe', '')}</b>
           <div class="d">${desc}</div>
           <div id="engProg-${u.engine}" style="display:none;margin-top:6px">
@@ -3686,7 +3688,7 @@ async function initMcpCard() {
           '</div>' +
           '<div style="margin-top:6px;display:flex;gap:8px;align-items:center">' +
           '<button class="btn-mini" onclick="mcpExportLog()">📤 导出记录</button>' +
-          '<button class="btn-mini" style="color:#e5484d" onclick="mcpClearLog()">🗑 清空记录</button>' +
+          '<button class="btn-mini" style="color:var(--sem-err)" onclick="mcpClearLog()">清空记录</button>' +
           '<span style="font-size:11px;color:var(--txt3)">原始日志在本机 mcp-calls.jsonl</span></div>';
       }
     }
@@ -3796,7 +3798,7 @@ async function saveNotifyRemote() {
     webhookUrl: $('nrWebhookInput').value.trim(),
     events: { gone: $('nrEvGone').checked, subNew: $('nrEvSubNew').checked, queueDone: $('nrEvQueueDone').checked, subPaused: $('nrEvSubPaused').checked },
   });
-  if (!r || r.ok === false) return toast('保存失败');
+  if (!r || r.ok === false) return toast('保存失败——检查磁盘空间与权限后重试');
   toast($('nrEnableChk').checked ? '手机推送已开启 ✓（配置后点「发送测试推送」验证）' : '手机推送已关闭');
   $('nrTokenInput').value = '';   // 密文不回显，清输入防误认为明文未存
 }
@@ -4035,7 +4037,7 @@ function editSubOpts(id) {
       </div>
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soPaused" ${s.userPaused ? 'checked' : ''}> ⏸ 暂停此订阅（不自动检查、不自动下载，已下载文件保留）</label>
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soTranscribe" ${s.autoTranscribe ? 'checked' : ''}> 📝 新下载自动转写（下载完成即后台转写出字幕和文稿）</label>
-      <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soSubs" ${s.autoSubs ? 'checked' : ''}> ⬇ 新下载抓官方字幕（B站/YouTube 等有字幕源才有效；拿不到不阻塞下载）</label>
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soSubs" ${s.autoSubs ? 'checked' : ''}> 新下载抓官方字幕（B站/YouTube 等有字幕源才有效；拿不到不阻塞下载）</label>
       <div>
         <div style="font-size:12px;color:var(--txt2);margin-bottom:5px">分组（留空 = 未分组，最多 20 字）</div>
         <input id="soGroup" value="${escAttr(s.group || '')}" placeholder="如：追更 / 学习 / 保存" style="width:100%;box-sizing:border-box;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
@@ -4372,7 +4374,7 @@ async function fetchAiModels() {
 let _aiBusy = false;
 function aiPanel(p) {
   const fname = p.split(/[\\/]/).pop();
-  openModal('✨ AI 内容助理 · ' + esc(fname), `
+  openModal('AI 内容助理 · ' + esc(fname), `
     <div style="font-size:12px;color:var(--txt2);margin-bottom:10px">对该内容的文本（视频转写稿 / 笔记正文 / 文章正文）运行 AI，结果保存为同名 <code>.ai.md</code> 并可复制。较长内容约需一两分钟。</div>
     <div style="display:flex;gap:8px;margin-bottom:10px">
       <button class="btn-mini" style="color:var(--acc2)" onclick="aiRun('${escAttr(p)}','summary')">📋 摘要要点</button>
@@ -4439,7 +4441,7 @@ async function loadWereadState() {
       card.className = 'hint wr-bad';
       card.innerHTML = st.expired
         ? '<b style="color:var(--red)">登录已过期 · 追更检查已暂停</b>（其他订阅不受影响）。<span class="act" style="cursor:pointer;text-decoration:underline" onclick="wereadLoginFlow()">重新扫码登录</span> 或 <span class="act" style="cursor:pointer;text-decoration:underline" onclick="wereadClearExpiredFlow()">我已重新登录，重试检查</span>'
-        : '<b style="color:#c88a00">未登录</b> · 先扫码登录才能追更公众号（不影响其他订阅）。';
+        : '<b style="color:var(--sem-warn)">未登录</b> · 先扫码登录才能追更公众号（不影响其他订阅）。';
       const loginBtn = $('wrLoginBtn'), outBtn = $('wrLogoutBtn');
       if (loginBtn) { loginBtn.style.display = ''; loginBtn.textContent = st.expired ? '🔑 重新扫码登录' : '🔑 扫码登录'; }
       if (outBtn) outBtn.style.display = 'none';
@@ -4783,7 +4785,7 @@ function renderSubsGallery() {
     const sGrp = findGroupForSub(s);
     const week7 = Date.now() - 7 * 864e5;
     const sWeek = sGrp && Array.isArray(sGrp.files) ? sGrp.files.filter(f => (f.mtime || 0) > week7).length : 0;
-    const meta = `${esc(subKindLabel(s.kind))} · 已归档 ${s.knownCount || 0}${sWeek ? ' · 近 7 天 +' + sWeek : ''}${bf ? ' · 回溯 ' + bf.pct + '%' : ''} · ${s.lastCheck ? esc(timeAgo(s.lastCheck)) + '检查' : (ui.recentFail ? '首检失败' : '尚未检查')}`;
+    const meta = `${esc(subKindLabel(s.kind))} · 已归档 ${s.knownCount == null ? '<span style="color:var(--text-tertiary)">–</span>' : s.knownCount}${sWeek ? ' · 近 7 天 +' + sWeek : ''}${bf ? ' · 回溯 ' + bf.pct + '%' : ''} · ${s.lastCheck ? esc(timeAgo(s.lastCheck)) + '检查' : (ui.recentFail ? '首检失败' : '尚未检查')}`;
     const bar = bf ? `<div class="row-progress"><i style="transform:scaleX(${Math.max(0.02, bf.pct / 100)});background:var(--sem-warn)"></i></div>` : '';
     return `<div class="ks-row" role="button" tabindex="0" style="cursor:pointer" onclick="enterSubGroup('${escAttr(s.id)}')" title="进入「${escAttr(s.name)}」的归档" onkeydown="if(event.key==='Enter'){this.click()}">${dashBadge(subKindPlat(s.kind))}<span class="row-title">${esc(s.name || '—')} <span class="row-meta" style="display:inline">${esc(subKindLabel(s.kind))}</span> ${srcIc(s.url)}</span><span class="row-meta">${meta}</span><span class="row-gone">${gone}</span><span class="row-status"><span class="tag ${toneCls(ui.tone)}">${esc(ui.label)}</span></span><span class="row-actions">${pri}<button type="button" class="ks-btn sgc-more" onclick="subMoreMenu('${escAttr(s.id)}',event)" aria-label="更多操作" title="查看归档 / 复制源地址 / 暂停 · 取消订阅" style="min-width:28px;width:28px;padding:0">···</button></span>${bar}</div>`;
   }).join('');
@@ -5161,7 +5163,7 @@ async function makeCbz(p) {
 async function summarizeGroup(key) {
   const g = (libData.groups || []).find(x => x.key === key);
   if (!g) return;
-  openModal('✨ 专题总结 · ' + esc(g.uploader), `
+  openModal('专题总结 · ' + esc(g.uploader), `
     <div style="font-size:12px;color:var(--txt2);margin-bottom:10px">正在把组内可总结文本（转写稿 / 笔记正文 / 文章正文，最多 20 篇）交给 AI 做专题综述，长内容约需一两分钟…</div>
     <div id="gsumOut" style="white-space:pre-wrap;font-size:13px;line-height:1.7;background:rgba(127,127,127,.08);border-radius:var(--r-sm);padding:12px;max-height:46vh;overflow:auto">⏳ 生成中…</div>`);
   try {
@@ -5231,7 +5233,7 @@ async function trashFile(p) {
   const name = p.split('\\').pop().split('/').pop();
   if (!confirm(`把「${name}」移入系统回收站？\n（可在回收站恢复；订阅/任务记录不受影响）`)) return;
   const r = await window.keepsake.libTrash(p);
-  if (!r.ok) return toast('删除失败：' + (r.reason || ''));
+  if (!r.ok) return toast('删除失败：' + (r.reason || '') + '——重试一次，或检查文件占用');
   toast('已移入回收站');
   loadLibrary(true);
 }
@@ -5342,7 +5344,7 @@ async function refreshRules() {
 async function refreshLoginBadge() {
   const s = await window.keepsake.loginState();
   const b = $('loginBadge');
-  b.textContent = s.loggedIn ? '✅ 已登录 B 站' : '🔑 登录 B 站';
+  b.textContent = s.loggedIn ? '已登录 B 站' : '登录 B 站';
   b.onclick = s.loggedIn ? logoutBili : openLogin;
 }
 async function openLogin() {

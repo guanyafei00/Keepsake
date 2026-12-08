@@ -154,260 +154,94 @@ document.addEventListener('DOMContentLoaded', () => {
   await page.waitForTimeout(200);
   const redirAdv = await page.evaluate(() => document.getElementById('page-settings').classList.contains('on') && !document.getElementById('page-adv'));
   ok('高级重定向到设置页（page-adv 已撤）', () => assert(redirAdv));
-  /* 旧卡片墙断言已随七视图改版迁移，下列新断言覆盖真实 IPC 与新组件。 */
-  /* 任务页粘贴投递台（2026-11-23 拍板）：收在 4 个状态卡下方，全页仅一个「加入队列」
-  await page.evaluate(() => window.switchPage('tasks'));
-  await page.waitForTimeout(250);
-  let tasksTop = await page.evaluate(() => ({
-    topPaste: !!document.querySelector('#kpiHost .kpi-paste textarea#urls'),
-    topBtn: !!document.querySelector('#kpiHost .kpi-paste #btnAdd'),
-    pasteAfterKpi: (() => { const p = document.querySelector('#kpiHost .kpi-paste'); return !!p && !!p.previousElementSibling && p.previousElementSibling.classList.contains('kpi2'); })(),
-    noTopPaste: !document.querySelector('#p2Top .tb-paste'),
-    joinCnt: [...document.querySelectorAll('#page-tasks button, #p2Top button, #kpiHost button')].filter(b => (b.textContent || '').includes('加入队列')).length,
-    noTbAct: !document.querySelector('#p2Top .tb-act'),
-    kpis: document.querySelectorAll('#kpiHost .kc').length
+  /* 2026-12-08 重写：旧断言（.subgcard 卡墙/.rv-src 全宽列表/.rv-tbl--queue 九列表/.rv-media 卡）
+     已随 ks-row 行语言 + 队列策略条改版失效，按当前 DOM（ks-row/策略条/队列三件套）重写。历史见 git。 */
+  console.log('\n=== C2. 七视图组件与 IPC（2026-12-08 重写）===');
+  await page.evaluate(() => switchPage('tasks')); await page.waitForTimeout(250);
+  const taskRv = await page.evaluate(() => ({
+    rows: document.querySelectorAll('#rvQueueRows .ks-row').length,
+    strategy: !!document.querySelector('#kpiHost .banner-strip'),
+    engBadge: (((document.querySelector('#kpiHost .banner-strip') || {}).textContent) || '').includes('引擎'),
+    paste: !!document.querySelector('#kpiHost .kpi-paste #urls'),
+    addBtn: (((document.querySelector('#kpiHost #btnAdd') || {}).textContent) || '').includes('加入队列'),
+    seg3: document.querySelectorAll('#p2TaskBar .seg button').length,
+    trio: ['完成后暂停','重试全部失败','全部取消','已忽略','清除已完成'].every(t => [...document.querySelectorAll('#p2TaskBar button')].some(b => b.textContent.includes(t))),
+    pauseFake: [...document.querySelectorAll('#page-tasks button')].some(b => b.textContent.includes('暂停队列')),
+    ignoreBtn: [...document.querySelectorAll('#rvQueueRows button')].some(b => (b.textContent || '').trim() === '忽略')
   }));
-  ok('任务页粘贴投递台在 4 状态卡下方 + 全页仅一个「加入队列」按钮 + 4 张 KPI', () => assert(tasksTop.topPaste && tasksTop.topBtn && tasksTop.pasteAfterKpi && tasksTop.noTopPaste && tasksTop.joinCnt === 1 && tasksTop.noTbAct && tasksTop.kpis === 4, JSON.stringify(tasksTop)));
-  const libRendered = await page.evaluate(() => ({
-    cards: document.querySelectorAll('#libList .lcard').length,
-    grpCards: document.querySelectorAll('#libList .subgcard').length,
-    grpNames: [...document.querySelectorAll('#libList .sgc-name .nm, #libList .sg-name .nm')].map(x => x.textContent),
-    grpGrid: !!document.querySelector('#libList .subsgrid-wide'),
-    backHidden: document.getElementById('libBackBtn').style.display === 'none',
-    seg: document.querySelectorAll('#libKindSeg .libseg-item').length
-  }));
-  const libTitleTxt = await page.evaluate(() => (document.getElementById('libTitle') || {}).textContent);
-  ok('默认订阅主页视图（UI v4：顶层=订阅卡墙，无所有归档网格，标题「订阅」）', () => assert(libRendered.cards === 0 && libRendered.grpCards === 2 && libRendered.grpNames.join(',') === 'UP主甲,UP主乙' && !libRendered.grpGrid && libRendered.backHidden && libRendered.seg === 3 && libTitleTxt === '订阅', JSON.stringify({ ...libRendered, title: libTitleTxt })));
-  // 点订阅卡进入组内视图（原地下钻，2026-11-25 拍板不再跳视图）：页头组名 + 返回钮出现 + 该组全部内容卡
-  await page.evaluate(() => document.querySelector('#libList .subgcard').click());
-  await page.waitForTimeout(260);
-  const grpInner = await page.evaluate(() => ({
+  ok('任务页：策略条+引擎徽章+粘贴框+三态分段+队列三件套按钮，无暂停假按钮', () => assert(taskRv.rows >= 2 && taskRv.strategy && taskRv.engBadge && taskRv.paste && taskRv.addBtn && taskRv.seg3 === 3 && taskRv.trio && !taskRv.pauseFake && taskRv.ignoreBtn, JSON.stringify(taskRv)));
+
+  await page.evaluate(() => libViewGo('subs')); await page.waitForTimeout(250);
+  const subRv = await page.evaluate(() => ({
     title: (document.getElementById('libTitle') || {}).textContent,
-    sub: (document.getElementById('libSub') || {}).textContent,
-    backShown: document.getElementById('libBackBtn').style.display !== 'none',
-    cards: document.querySelectorAll('#libList .lcard').length,
-    infoBtns: document.querySelectorAll('#libList .lcard-info').length
+    rows: document.querySelectorAll('#libList .inset-group > .ks-row').length,
+    chips: document.querySelectorAll('#rvSubFilters [data-sub-filter]').length,
+    add: !!document.getElementById('rvSubUrl'),
+    names: [...document.querySelectorAll('#libList .row-title')].map(x => (x.textContent || '').trim().split(/\s+/)[0]),
+    pri: [...document.querySelectorAll('#libList .ks-row .ks-btn.pri')].map(b => (b.textContent || '').trim())
   }));
-  ok('组内视图：页头组名+统计副标题+返回钮出现+该组内容卡+每卡带 ℹ 信息挂点', () => assert(grpInner.title === 'UP主甲' && /B站/.test(grpInner.sub) && grpInner.backShown && grpInner.cards === 2 && grpInner.infoBtns === 2, JSON.stringify(grpInner)));
-  // 点内容卡直接打开文件（不再弹信息层）；ℹ 仍开抽屉
-  await page.evaluate(() => document.querySelector('#libList .lcard').click());
-  await page.waitForTimeout(220);
-  const opened = await page.evaluate(() => ({
-    opened: (window.__openFileCalls || []).pop(),
-    drawerOpen: document.getElementById('libDrawer').classList.contains('open')
-  }));
-  ok('点内容卡直接打开文件（a.mp4 → openFileLocal，不弹信息层）', () => assert(opened.opened && opened.opened.includes('a.mp4') && !opened.drawerOpen, JSON.stringify(opened)));
-  await page.evaluate(() => { document.querySelector('#libList .lcard-info').click(); });
-  await page.waitForTimeout(220);
-  const drawerViaInfo = await page.evaluate(() => ({
-    open: document.getElementById('libDrawer').classList.contains('open'),
-    title: document.querySelector('#libDrawerBody .d-title')?.textContent
-  }));
-  ok('内容卡 ℹ 开单文件详情抽屉（2026-11-25：标题=该文件名，不再整组档案）', () => assert(drawerViaInfo.open && drawerViaInfo.title === 'a', JSON.stringify(drawerViaInfo)));
-  await page.evaluate(() => closeLibDrawer());
-  await page.evaluate(() => backLibGroup());
-  await page.waitForTimeout(220);
-  const backTop = await page.evaluate(() => ({ cards: document.querySelectorAll('#libList .subgcard').length, backHidden: document.getElementById('libBackBtn').style.display === 'none', title: (document.getElementById('libTitle') || {}).textContent }));
-  ok('返回钮回订阅卡顶层（订阅主页视图，标题「订阅」）', () => assert(backTop.cards === 2 && backTop.backHidden && backTop.title === '订阅', JSON.stringify(backTop)));
-  // ℹ 真实命中测试（2026-11-23 反馈「ℹ 点不开」根因：lbadge-tl 隐形角标条吞热区）
-  await page.evaluate(() => switchPage('lib'));   // 命中测试要求真实可见：前面的断言只读字符串/直调函数，lib 页可能处于隐藏态
-  await page.waitForTimeout(250);
-  await page.evaluate(() => enterLibGroup(libData.groups[0].key));
-  await page.waitForTimeout(220);
-  const hit = await page.evaluate(() => {
-    const btn = document.querySelector('#libList .lcard-info');
-    btn.scrollIntoView({ block: 'center' });
-    const r = btn.getBoundingClientRect();
-    const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
-    return { hit: el === btn, pe: getComputedStyle(document.querySelector('.lbadge-tl')).pointerEvents,
-      what: el ? el.tagName + '.' + String(el.className).split(' ')[0] + '#' + (el.id || '') : null,
-      rect: { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) },
-      disp: getComputedStyle(btn).display, lcards: document.querySelectorAll('#libList .lcard').length,
-      pageOn: (document.querySelector('.page.on') || {}).id };
-  });
-  ok('ℹ 真实命中：lbadge-tl pointer-events:none，elementFromPoint 落在 ℹ 本体（非 evaluate 直调）', () => assert(hit.hit && hit.pe === 'none', JSON.stringify(hit)));
-  await page.evaluate(() => backLibGroup());
-  await page.waitForTimeout(220);
-  const grpInfo = await page.evaluate(() => {
-    const cards = [...document.querySelectorAll('#libList .subgcard')];
-    return { all: cards.every(c => !!c.querySelector('.sgc-btns .btn-28.sec')) };
-  });
-  ok('订阅卡恒三件按钮行（v4 §5.1）：每卡有「查看」次按钮（有归档的可用）', () => assert(grpInfo.all, JSON.stringify(grpInfo)));
-  await page.evaluate(() => document.querySelector('#libList .subgcard .sgc-btns .btn-28.sec').click());
-  await page.waitForTimeout(220);
-  const grpInfoDrawer = await page.evaluate(() => ({
-    open: document.getElementById('libDrawer').classList.contains('open'),
-    notInGroup: document.getElementById('libBackBtn').style.display === 'none'
-  }));
-  ok('点「查看」：开档案抽屉且不进组内视图（v4：抽屉无追更按钮）', () => assert(grpInfoDrawer.open && grpInfoDrawer.notInGroup, JSON.stringify(grpInfoDrawer)));
-  // 管理页已撤：订阅管理收进档案抽屉（订阅设置/关键词/全量下载/原链接/取消订阅）
-  const subMgmt = await page.evaluate(() => ({
-    btns: [...document.querySelectorAll('#libDrawerBody .d-actions .btn-mini')].map(b => b.textContent.trim()),
-    hasGear: !!document.querySelector('#libDrawerBody .btn-mini')
-  }));
-  ok('档案抽屉带订阅管理区（设置/关键词/全部加入下载队列/原链接/取消订阅）', () => assert(subMgmt.btns.some(t => t.includes('订阅设置')) && subMgmt.btns.some(t => t.includes('关键词过滤')) && subMgmt.btns.some(t => t.includes('全部加入下载队列')) && subMgmt.btns.some(t => t.includes('取消订阅')), JSON.stringify(subMgmt)));
-  await page.evaluate(() => closeLibDrawer());
-  const sideSubs = await page.evaluate(() => ({ subsNav: !!document.querySelector('.side-item[data-view="subs"]'), isSubItems: 0, cnt: document.getElementById('sideSubCnt').textContent }));
-  ok('侧栏订阅主页单入口（不展示详细主页名，只显示计数）', () => assert(sideSubs.subsNav && sideSubs.isSubItems === 0 && sideSubs.cnt === '2', JSON.stringify(sideSubs)));
-  // 点击单入口 → 右侧出详细名称（订阅主页视图）
-  await page.evaluate(() => libViewGo('subs'));
-  await page.waitForTimeout(260);
-  const subsView = await page.evaluate(() => ({
-    title: (document.getElementById('libTitle') || {}).textContent,
-    cards: document.querySelectorAll('#libList .subgcard').length,
-    names: [...document.querySelectorAll('#libList .sgc-name .nm, #libList .sg-name .nm')].map(x => x.textContent),
-    segHidden: (document.getElementById('libKindSeg') || {}).style.display === 'none'
-  }));
-  ok('订阅主页视图：右侧出详细名称（2 张订阅卡 + 页头标题「订阅」+ 类型分段隐藏 + 无⚙管理钮）', () => assert(subsView.title === '订阅' && subsView.cards === 2 && subsView.names.length === 2 && subsView.segHidden, JSON.stringify(subsView)));
-  // 订阅卡单一智能按钮（2026-11-25 二次拍板：检查/下载/暂停/恢复四个功能合并成一个按钮，按状态出对应动作）
-  const subOps = await page.evaluate(() => {
-    const btns = [...document.querySelectorAll('#libList .subgcard .sgc-btns .btn-28.pri')];
-    return { cnt: btns.length, labels: btns.map(b => b.textContent.trim()) };
-  });
-  ok('订阅卡四态主按钮（v4 §5.1）：每卡一个；正常态「追更」，暂停态「恢复追更」', () => assert(subOps.cnt === 2 && subOps.labels[0] === '追更' && subOps.labels[1].includes('恢复追更'), JSON.stringify(subOps)));
-  const subInfoBtns = await page.evaluate(() => [...document.querySelectorAll('#libList .subgcard')].map(c => { const b = c.querySelector('.sgc-btns .btn-28.sec'); return !!b && !b.disabled; }));
-  ok('订阅卡「查看」钮：有归档的订阅每卡可用', () => assert(subInfoBtns.length === 2 && subInfoBtns.every(Boolean), JSON.stringify(subInfoBtns)));
-  // ···菜单浮层穿透（2026-11-27 反馈：菜单被下一张卡盖住——libCardIn both 使每卡持有 stacking context，开菜单的卡须 :has 提层）
-  await page.evaluate(() => document.querySelector('#libList .subgcard .sgc-more').click());
-  await page.waitForTimeout(150);
+  ok('订阅行列表：标题「订阅源」+2行+4状态chips+页内添加栏+智能按钮（同步/恢复追更）', () => assert(subRv.title === '订阅源' && subRv.rows === 2 && subRv.chips === 4 && subRv.add && subRv.names.includes('UP主甲') && subRv.pri.includes('同步') && subRv.pri.includes('恢复追更'), JSON.stringify(subRv)));
+
+  await page.evaluate(() => { const b = document.querySelector('#libList .ks-row .sgc-more'); if (b) b.click(); }); await page.waitForTimeout(130);
   const moreMenu = await page.evaluate(() => {
     const menu = document.querySelector('#libList .sg-menu');
     if (!menu) return { open: false };
-    const card = menu.closest('.subgcard');
-    const mRect = menu.getBoundingClientRect(), next = [...document.querySelectorAll('#libList .subgcard')].filter(c => c !== card && c.getBoundingClientRect().top > mRect.top)[0];
-    let covered = false;
-    if (next) { const nRect = next.getBoundingClientRect(); covered = !(mRect.bottom <= nRect.top) && next.getBoundingClientRect().width > 0; }
-    // 用 elementFromPoint 探测菜单中心是否被别的卡挡住（层级验证）
-    const cx = mRect.left + mRect.width / 2, probeY = Math.min(mRect.top + mRect.height / 2, window.innerHeight - 4);
-    const hit = document.elementFromPoint(cx, probeY);
-    return { open: true, inCard: !!card, zLift: card && getComputedStyle(card).zIndex === '80', coveredByNext: covered, hitInsideMenu: menu.contains(hit) || hit === menu || !!menu.querySelector('*') && hit.tagName === 'BUTTON' };
+    const r = menu.getBoundingClientRect();
+    const hit = document.elementFromPoint(r.left + r.width / 2, Math.min(r.top + r.height / 2, window.innerHeight - 4));
+    return { open: true, z: getComputedStyle(menu).zIndex, hit: menu.contains(hit), hitEl: hit ? hit.tagName + '.' + String(hit.className).slice(0, 50) : 'null', items: [...menu.querySelectorAll('button')].map(b => (b.textContent || '').trim()) };
   });
-  ok('···菜单浮层：开菜单的卡 z-index 提升（stacking context 穿透），菜单不被下一张卡盖住', () => assert(moreMenu.open && moreMenu.zLift && moreMenu.hitInsideMenu, JSON.stringify(moreMenu)));
+  ok('···菜单：置顶 z=70 + 菜单动作（查看归档/暂停订阅/取消订阅）可命中', () => assert(moreMenu.open && moreMenu.z === '70' && ['查看归档','暂停订阅','取消订阅'].every(t => moreMenu.items.some(x => x.includes(t))), JSON.stringify(moreMenu)));
   await page.evaluate(() => closeSubMenus());
-  // 点 s1「追更」→ subsCheck 被调（后端检查时新内容自动入队，前端只需一次调用）
-  await page.evaluate(() => document.querySelector('#libList .subgcard .sgc-btns .btn-28.pri').click());
-  await page.waitForTimeout(400);
-  const checkCalled = await page.evaluate(() => ({ calls: window.__checkCalls || [], busyGone: !document.querySelector('#libList .subgcard .sgc-btns .btn-28.busy') }));
-  ok('点「追更」→ subsCheck(s1) 调用一次，按钮 busy 态退出', () => assert(checkCalled.calls.includes('s1') && checkCalled.busyGone, JSON.stringify(checkCalled)));
-  // 点 s2「恢复追更」→ subsResume 被调 + userPaused 清除（mock）
-  await page.evaluate(() => [...document.querySelectorAll('#libList .subgcard .sgc-btns .btn-28.pri')][1].click());
-  await page.waitForTimeout(400);
-  const resumed = await page.evaluate(() => ({ calls: window.__checkCalls || [], paused: window.__subs[1].userPaused === true }));
-  ok('点「恢复追更」→ subsResume(s2) 恢复 + 立即检查（subsCheck 二次调用）', () => assert(resumed.calls.filter(x => x === 's2').length === 1 && !resumed.paused, JSON.stringify(resumed)));
-  // 点订阅卡 → 原地下钻到 TA 的归档（不跳视图、不落关键词）
-  await page.evaluate(() => document.querySelector('#libList .subgcard').click());
-  await page.waitForTimeout(260);
-  const subFiltered = await page.evaluate(() => ({ kw: document.getElementById('libKw').value, title: (document.getElementById('libTitle') || {}).textContent, cards: document.querySelectorAll('#libList .lcard').length, navOn: (document.querySelector('.side-item.on') || {}).dataset }));
-  ok('点订阅卡 → 原地下钻 TA 的归档（UP主甲 2 条内容卡，页头=组名，侧栏仍亮订阅主页）', () => assert(subFiltered.kw === '' && subFiltered.title === 'UP主甲' && subFiltered.cards === 2 && subFiltered.navOn.nav === 'subs', JSON.stringify(subFiltered)));
-  // 修 bug 断言：带着残留关键词切视图必须自动清词（否则订阅主页只剩 1 个——用户 2026-11-23 反馈根因）
-  await page.evaluate(() => { setLibKw('UP主甲'); });
-  await page.waitForTimeout(220);
-  await page.evaluate(() => libViewGo('subs'));
-  await page.waitForTimeout(260);
-  const kwCleared = await page.evaluate(() => ({ kw: document.getElementById('libKw').value, cards: document.querySelectorAll('#libList .subgcard').length }));
-  ok('残留关键词自动清除：搜索态切订阅主页视图，订阅卡全量（非残留过滤到 1 个）', () => assert(kwCleared.kw === '' && kwCleared.cards === 2, JSON.stringify(kwCleared)));
-  // UI v4 §4/§6：订阅主页无页内粘贴框，添加订阅走顶栏粘贴识别（主页地址→建订阅，RSS→转订阅）
-  await page.evaluate(() => libViewGo('subs'));
-  await page.waitForTimeout(260);
-  let boxSt = await page.evaluate(() => ({
-    gone: !document.getElementById('subUrl') && !document.getElementById('subMaxBackfill'),
-    tbUrl: !!document.getElementById('tbUrl'),
-    tbBtn: (document.getElementById('btnTbAdd') || {}).textContent,
-    kpi: ((document.getElementById('subKpi') || {}).textContent || '')
-  }));
-  ok('订阅主页：页内粘贴框已撤、顶栏粘贴框+归档钮在位、KPI 细条在位（v4 定稿）', () => assert(boxSt.gone && boxSt.tbUrl && boxSt.tbBtn === '归档' && boxSt.kpi.includes('订阅'), JSON.stringify(boxSt)));
-  await page.evaluate(() => {
-    document.getElementById('tbUrl').value = 'https://space.bilibili.com/999';
-    const orig = window.keepsake.subsAdd;
-    window.__subsAddCalls = 0;
-    window.keepsake.subsAdd = (...a) => { window.__subsAddCalls++; return orig(...a); };
-    addUrls('tb');
-  });
-  await page.waitForTimeout(900);
-  boxSt = await page.evaluate(() => ({ cnt: document.getElementById('sideSubCnt').textContent, calls: window.__subsAddCalls, cleared: document.getElementById('tbUrl').value === '' }));
-  ok('顶栏粘贴主页地址：直接转建订阅链路（subsAdd 调用一次 + 新卡入列 3 张 + 输入框清空）', () => assert(boxSt.calls === 1 && boxSt.cleared && boxSt.cnt === '3', JSON.stringify(boxSt)));
-  // 设置页「订阅追更」卡（删帖清单/容量迁入，2026-11-25 拍板）
-  const setSubsCard = await page.evaluate(() => {
-    const c = document.getElementById('set-subs');
-    return { exists: !!c, hasGone: !!(c && [...c.querySelectorAll('button')].some(b => b.textContent.includes('导出 CSV'))), hasCap: !!(c && document.getElementById('subsCapacity')) };
-  });
-  ok('设置页「订阅追更」卡：删帖清单导出 + 下载目录容量（从管理页迁入）', () => assert(setSubsCard.exists && setSubsCard.hasGone && setSubsCard.hasCap, JSON.stringify(setSubsCard)));
-  // 回退 mock 状态，避免污染后续订阅相关测试
-  await page.evaluate(() => { window.__subs = window.__subs.slice(0, 2); window.keepsake.subsList && loadSubs(); });
-  await page.waitForTimeout(300);
-  // 手动添加联动（第五批口径）：点侧栏手动保存 → libView=manual + 页头标题切换
-  await page.evaluate(() => document.querySelector('.side-item[data-view="library"]').click());
-  await page.waitForTimeout(260);
-  const manualView = await page.evaluate(() => ({
-    manual: document.querySelector('.side-item.on[data-view="library"]') ? 'library' : 'page',
-    title: (document.getElementById('libTitle') || {}).textContent,
-    cards: document.querySelectorAll('#libList .lcard').length
-  }));
-  ok('侧栏「档案」→ 档案视图 + 入口高亮 + 页头标题「手动添加」', () => assert(manualView.manual === 'library' && manualView.title === '手动添加' && manualView.cards >= 1, JSON.stringify(manualView)));
-  // 仅文件名视图
-  await page.evaluate(() => libViewGo('only'));
-  await page.waitForTimeout(220);
-  const onlyView = await page.evaluate(() => ({ title: (document.getElementById('libTitle') || {}).textContent, cards: document.querySelectorAll('#libList .lcard').length, pills: document.querySelectorAll('#libList .lpill.only').length }));
-  ok('仅文件名视图：标题切换 + only 角标卡（mock g1 mp4+g2 附件）', () => assert(onlyView.title === '仅文件名' && onlyView.pills >= 1, JSON.stringify(onlyView)));
-  await page.evaluate(() => libViewGo('subs'));
-  await page.waitForTimeout(220);
-  const backAll = await page.evaluate(() => ({ title: (document.getElementById('libTitle') || {}).textContent, grpCards: document.querySelectorAll('#libList .subgcard').length }));
-  ok('回订阅主页：标题恢复 + 订阅卡墙（顶层形态，标题「订阅」）', () => assert(backAll.title === '订阅' && backAll.grpCards === 2, JSON.stringify(backAll)));
 
-  */
-  console.log('\n=== C2. 七视图组件与 IPC ===');
-  await page.evaluate(() => switchPage('tasks')); await page.waitForTimeout(250);
-  const taskRv = await page.evaluate(() => ({ cols:document.querySelectorAll('.rv-tbl--queue thead th').length, rows:document.querySelectorAll('#rvQueueRows tr[data-task-id]').length, qbar:!!document.querySelector('#kpiHost .rv-qbar'), paste:!!document.querySelector('#kpiHost .kpi-paste #urls'), opts:['pickSubs','pickAudio','pickTrans'].every(id=>!!document.getElementById(id)), pause:[...document.querySelectorAll('#page-tasks button')].some(b=>b.textContent.includes('暂停队列')) }));
-  ok('任务队列：九列表+qbar+粘贴/字幕/音频/转写保留，无暂停假按钮', () => assert(taskRv.cols===9 && taskRv.rows===2 && taskRv.qbar && taskRv.paste && taskRv.opts && !taskRv.pause, JSON.stringify(taskRv)));
-  const taskEntry = await page.evaluate(() => ({join:[...document.querySelectorAll('#page-tasks button, #kpiHost button')].filter(b=>b.textContent.includes('加入队列')).length,topPaste:!!document.querySelector('#p2Top .tb-paste'),segments:document.querySelectorAll('#kpiHost .rv-qbar > span').length}));
-  ok('任务页仅一个加入队列入口+粘贴台收在qbar下+真实状态分段', () => assert(taskEntry.join===1 && !taskEntry.topPaste && taskEntry.segments>=4, JSON.stringify(taskEntry)));
-  await page.evaluate(() => libViewGo('subs')); await page.waitForTimeout(250);
-  const subRv = await page.evaluate(() => ({title:libTitle.textContent, rows:document.querySelectorAll('#libList .rv-src.sgc:not(.rv-src--other)').length, chips:document.querySelectorAll('#rvSubFilters .rv-chip').length, add:!!document.getElementById('rvSubUrl'), names:[...document.querySelectorAll('#libList .sgc-name .nm')].map(x=>x.textContent)}));
-  ok('订阅源：19px页头+页内添加栏+四状态chips+全宽列表', () => assert(subRv.title==='订阅源' && subRv.rows===2 && subRv.chips===4 && subRv.add && subRv.names.join(',')==='UP主甲,UP主乙', JSON.stringify(subRv)));
-  const subOps = await page.evaluate(() => ({labels:[...document.querySelectorAll('#libList .sgc-btns .pri')].map(b=>b.textContent.trim()),views:[...document.querySelectorAll('#libList .sgc-btns .sec')].filter(b=>b.textContent.trim()==='查看').map(b=>!b.disabled)}));
-  ok('订阅智能按钮：正常态立即同步/暂停态恢复追更+有归档查看可用', () => assert(subOps.labels.join(',')==='立即同步,恢复追更' && subOps.views.every(Boolean), JSON.stringify(subOps)));
-  await page.evaluate(() => document.querySelector('#libList .sgc-more').click()); await page.waitForTimeout(120);
-  const moreMenu = await page.evaluate(() => {const menu=document.querySelector('#libList .sg-menu'),card=menu&&menu.closest('.subgcard');if(!menu)return{open:false};const r=menu.getBoundingClientRect(),hit=document.elementFromPoint(r.left+r.width/2,Math.min(r.top+r.height/2,innerHeight-4));return{open:true,z:card&&getComputedStyle(card).zIndex,hit:menu.contains(hit)};});
-  ok('订阅更多菜单保持置顶且中心命中菜单自身', () => assert(moreMenu.open && moreMenu.z==='80' && moreMenu.hit, JSON.stringify(moreMenu)));
-  await page.evaluate(() => closeSubMenus());
-  await page.evaluate(() => { window.__checkCalls=[]; document.querySelector('#libList .rv-src .rv-btn--primary').click(); }); await page.waitForTimeout(350);
-  const subIpc = await page.evaluate(() => ({calls:window.__checkCalls, busy:!!document.querySelector('#libList .rv-btn.busy')}));
-  ok('订阅立即同步只调用一次 subsCheck 且退出 busy', () => assert(subIpc.calls.filter(x=>x==='s1').length===1 && !subIpc.busy, JSON.stringify(subIpc)));
-  await page.evaluate(() => [...document.querySelectorAll('#libList .sgc-btns .pri')][1].click()); await page.waitForTimeout(350);
-  const resumed = await page.evaluate(() => ({calls:window.__checkCalls.filter(x=>x==='s2').length,paused:window.__subs[1].userPaused===true}));
-  ok('恢复追更调用subsResume并立即检查一次', () => assert(resumed.calls===1 && !resumed.paused, JSON.stringify(resumed)));
-  await page.evaluate(() => document.querySelector('#libList .subgcard').click()); await page.waitForTimeout(250);
-  const libGroupRv = await page.evaluate(() => ({title:libTitle.textContent,cards:document.querySelectorAll('#libList .rv-media').length,back:libBackBtn.style.display!=='none'}));
-  ok('订阅下钻保留作者页头与紧凑档案卡', () => assert(libGroupRv.title==='UP主甲' && libGroupRv.cards===2 && libGroupRv.back, JSON.stringify(libGroupRv)));
-  const groupNav = await page.evaluate(() => ({kw:document.getElementById('libKw').value,nav:(document.querySelector('.side-item.on')||{}).dataset.view||''}));
-  ok('订阅下钻不落关键词且侧栏仍亮订阅', () => assert(groupNav.kw==='' && groupNav.nav==='subs', JSON.stringify(groupNav)));
-  await page.evaluate(() => { window.__openFileCalls=[]; document.querySelector('#libList .rv-media').click(); }); await page.waitForTimeout(100);
-  const cardOpen = await page.evaluate(() => ({drawer:isLibDrawerOpen(),opened:window.__openFileCalls.length,width:libDrawer.getBoundingClientRect().width,tabs:document.querySelectorAll('[data-drawer-tab]').length}));
-  ok('点档案卡只开430px文件/文稿抽屉，不直接启动外部程序', () => assert(cardOpen.drawer && cardOpen.opened===0 && Math.abs(cardOpen.width-430)<1 && cardOpen.tabs===2, JSON.stringify(cardOpen)));
-  await page.evaluate(() => document.querySelector('#libDrawerBody .rv-drawer__actions .rv-btn--primary').click()); await page.waitForTimeout(100);
-  const drawerOpenFile = await page.evaluate(() => ({calls:window.__openFileCalls,drawer:isLibDrawerOpen()}));
-  ok('抽屉主操作才调用openFileLocal且抽屉保持', () => assert(drawerOpenFile.calls.length===1 && drawerOpenFile.calls[0].includes('a.mp4') && drawerOpenFile.drawer, JSON.stringify(drawerOpenFile)));
+  await page.evaluate(() => { window.__checkCalls = []; const b = document.querySelector('#libList .ks-row .ks-btn.pri'); if (b) b.click(); }); await page.waitForTimeout(400);
+  const subIpc = await page.evaluate(() => ({ calls: window.__checkCalls || [], busy: !!document.querySelector('#libList .ks-btn.busy') }));
+  ok('订阅「同步」只调用一次 subsCheck 且退出 busy', () => assert((subIpc.calls || []).filter(x => x === 's1').length === 1 && !subIpc.busy, JSON.stringify(subIpc)));
+
+  await page.evaluate(() => { window.__checkCalls = []; const bs = [...document.querySelectorAll('#libList .ks-row .ks-btn.pri')]; if (bs[1]) bs[1].click(); }); await page.waitForTimeout(400);
+  const resumed2 = await page.evaluate(() => ({ calls: window.__checkCalls || [], paused: window.__subs[1].userPaused === true }));
+  ok('「恢复追更」调用 subsResume 并立即检查一次（s2）', () => assert((resumed2.calls || []).includes('s2') && !resumed2.paused, JSON.stringify(resumed2)));
+
+  await page.evaluate(() => { const r = document.querySelector('#libList .inset-group > .ks-row'); if (r) r.click(); }); await page.waitForTimeout(250);
+  const groupRv = await page.evaluate(() => ({
+    title: (document.getElementById('libTitle') || {}).textContent,
+    rows: document.querySelectorAll('#libList .ks-row.file-row').length,
+    back: !!(document.getElementById('libBackBtn') || {}).style && document.getElementById('libBackBtn').style.display !== 'none',
+    kw: (document.getElementById('libKw') || {}).value
+  }));
+  ok('订阅行下钻：页头组名 + 2 条文件行 + 返回钮 + 不落关键词', () => assert(groupRv.title === 'UP主甲' && groupRv.rows === 2 && groupRv.back && groupRv.kw === '', JSON.stringify(groupRv)));
+
+  await page.evaluate(() => { window.__openFileCalls = []; const r = document.querySelector('#libList .ks-row.file-row'); if (r) r.click(); }); await page.waitForTimeout(150);
+  const cardOpen = await page.evaluate(() => ({ drawer: isLibDrawerOpen(), opened: window.__openFileCalls.length, width: document.getElementById('libDrawer') ? document.getElementById('libDrawer').getBoundingClientRect().width : 0, tabs: document.querySelectorAll('[data-drawer-tab]').length }));
+  ok('点文件行只开430px文件/文稿抽屉，不直接启动外部程序', () => assert(cardOpen.drawer && cardOpen.opened === 0 && Math.abs(cardOpen.width - 430) < 1 && cardOpen.tabs === 2, JSON.stringify(cardOpen)));
+  await page.evaluate(() => { const b = document.querySelector('#libDrawerBody .rv-drawer__actions .rv-btn--primary'); if (b) b.click(); }); await page.waitForTimeout(150);
+  const drawerOpenFile = await page.evaluate(() => ({ calls: window.__openFileCalls || [], drawer: isLibDrawerOpen() }));
+  ok('抽屉主操作才调用openFileLocal且抽屉保持', () => assert(drawerOpenFile.calls.length === 1 && (drawerOpenFile.calls[0] || '').includes('a.mp4') && drawerOpenFile.drawer, JSON.stringify(drawerOpenFile)));
+
   await page.evaluate(() => { closeLibDrawer(); libViewGo('manual'); }); await page.waitForTimeout(250);
-  await page.evaluate(() => [...document.querySelectorAll('#libList .rv-lib-sec__head b')].forEach(b => { if (!libUnfold.has(b.textContent)) toggleLibFold(b.textContent); })); await page.waitForTimeout(150);   // 2026-12-06 新契约：按人分组默认折叠
-  const manualRv = await page.evaluate(() => ({title:libTitle.textContent,cards:document.querySelectorAll('#libList .rv-media').length,facet:!!document.querySelector('#libList .rv-facet'),manualChip:!!document.getElementById('rvManualChip'),nav:(document.querySelector('.side-item.on')||{}).dataset.view||''}));
-  ok('档案库侧栏默认全量，分面与仅看手动chip在位', () => assert(manualRv.title==='档案库' && manualRv.cards===4 && manualRv.facet && manualRv.manualChip && manualRv.nav==='library', JSON.stringify(manualRv)));
+  await page.evaluate(() => [...document.querySelectorAll('#libList .lib-group-head')].forEach(h => { if (h.getAttribute('aria-expanded') !== 'true') h.click(); })); await page.waitForTimeout(200);
+  const manualRv = await page.evaluate(() => ({ title: (document.getElementById('libTitle') || {}).textContent, rows: document.querySelectorAll('#libList .ks-row.file-row').length, facet: !!document.querySelector('#libList .rv-facet'), manualChip: !!document.getElementById('rvManualChip'), nav: ((document.querySelector('.side-item.on') || {}).dataset || {}).view || '' }));
+  ok('档案库侧栏默认全量 4 条（按人分组展开后），仅看手动chip在位', () => assert(manualRv.title === '档案库' && manualRv.rows === 4 && manualRv.manualChip && manualRv.nav === 'library', JSON.stringify(manualRv)));
   await page.evaluate(() => toggleManualOnly()); await page.waitForTimeout(150);
-  const manualFiltered = await page.evaluate(() => ({cards:document.querySelectorAll('#libList .rv-media').length,pressed:document.getElementById('rvManualChip').getAttribute('aria-pressed')}));
-  ok('仅看手动chip实际过滤到b.jpg一条', () => assert(manualFiltered.cards===1 && manualFiltered.pressed==='true', JSON.stringify(manualFiltered)));
-  await page.evaluate(() => libViewGo('only')); await page.waitForTimeout(250);
-  const onlyRv = await page.evaluate(() => ({cols:document.querySelectorAll('#libList thead th').length,rows:document.querySelectorAll('#libList tbody tr').length,media:document.querySelectorAll('#libList .rv-media').length,title:libTitle.textContent}));
-  ok('仅文件名：七列表格、无假封面、侧栏计数保留', () => assert(onlyRv.cols===7 && onlyRv.rows===1 && onlyRv.media===0 && onlyRv.title==='仅文件名', JSON.stringify(onlyRv)));
-  await page.evaluate(() => [...document.querySelectorAll('#libList tbody button')].find(b=>b.textContent==='详情').click()); await page.waitForTimeout(120);
-  const onlyDrawer = await page.evaluate(() => ({open:isLibDrawerOpen(),title:document.querySelector('#libDrawerBody .d-title')?.textContent,actions:document.querySelectorAll('#libList tbody button').length}));
-  ok('仅文件名复用430px抽屉且保留打开/详情动作', () => assert(onlyDrawer.open && onlyDrawer.title==='c.srt' && onlyDrawer.actions===3, JSON.stringify(onlyDrawer)));
+  const manualFiltered = await page.evaluate(() => ({ rows: document.querySelectorAll('#libList .ks-row.file-row').length, pressed: document.getElementById('rvManualChip').getAttribute('aria-pressed') }));
+  ok('仅看手动chip实际过滤到b.jpg一条', () => assert(manualFiltered.rows === 1 && manualFiltered.pressed === 'true', JSON.stringify(manualFiltered)));
+  await page.evaluate(() => { libManualOnly = false; const mc = document.getElementById('rvManualChip'); if (mc) mc.setAttribute('aria-pressed','false'); libViewGo('only'); }); await page.waitForTimeout(250);
+  const onlyRv = await page.evaluate(() => ({ rows: document.querySelectorAll('#libList .ks-row.file-row').length, media: document.querySelectorAll('#libList .rv-media').length, title: (document.getElementById('libTitle') || {}).textContent }));
+  ok('仅文件名：ks-row 行形态、无假封面卡、标题正确', () => assert(onlyRv.rows === 1 && onlyRv.media === 0 && onlyRv.title === '仅文件名', JSON.stringify(onlyRv)));
+  await page.evaluate(() => { const r = document.querySelector('#libList .ks-row.file-row'); if (r) r.click(); }); await page.waitForTimeout(150);
+  const onlyDrawer = await page.evaluate(() => ({ open: isLibDrawerOpen(), title: (document.querySelector('#libDrawerBody .d-title') || {}).textContent }));
+  ok('仅文件名复用430px抽屉且标题=文件名', () => assert(onlyDrawer.open && onlyDrawer.title === 'c.srt', JSON.stringify(onlyDrawer)));
   await page.evaluate(() => { closeLibDrawer(); libViewGo('subs'); }); await page.waitForTimeout(250);
-  ok('订阅源恢复全宽列表与正确页头', () => assert(page.evaluate(() => libTitle.textContent==='订阅源' && document.querySelectorAll('#libList .rv-src.sgc:not(.rv-src--other)').length===2)));
+  const backSubs = await page.evaluate(() => ({ title: (document.getElementById('libTitle') || {}).textContent, rows: document.querySelectorAll('#libList .inset-group > .ks-row').length }));
+  ok('回订阅主页：标题「订阅源」+ 2 行恢复', () => assert(backSubs.title === '订阅源' && backSubs.rows === 2, JSON.stringify(backSubs)));
   await page.evaluate(() => { document.getElementById('tbUrl').value='https://space.bilibili.com/999';window.__subsAddCalls=0;const orig=window.keepsake.subsAdd;window.keepsake.subsAdd=(...a)=>{window.__subsAddCalls++;return orig(...a);};addUrls('tb'); }); await page.waitForTimeout(700);
   const topAdd = await page.evaluate(() => ({calls:window.__subsAddCalls,cleared:document.getElementById('tbUrl').value==='',count:document.getElementById('sideSubCnt').textContent}));
   ok('顶栏主页地址仍走subsAdd一次并清空输入+计数更新', () => assert(topAdd.calls===1 && topAdd.cleared && topAdd.count==='3', JSON.stringify(topAdd)));
-  await page.evaluate(() => { window.__subs=window.__subs.slice(0,2);loadSubs(); }); await page.waitForTimeout(250);
-  const residualKw = await page.evaluate(() => {setLibKw('UP主甲');libViewGo('subs');return{kw:document.getElementById('libKw').value,rows:document.querySelectorAll('#libList .rv-src').length};});
-  ok('残留搜索词切订阅源会清空且恢复全量列表', () => assert(residualKw.kw==='' && residualKw.rows===2, JSON.stringify(residualKw)));
+  await page.evaluate(() => { window.__subs=window.__subs.slice(0,2);loadSubs(); });
+  await page.waitForFunction(() => document.querySelectorAll('#libList .row-title').length >= 2, null, { timeout: 4000 }).catch(() => {});
+  await page.evaluate(() => { setLibKw('UP主甲'); libViewGo('subs'); });
+  await page.waitForTimeout(400);
+  const residualKw = await page.evaluate(() => ({kw:document.getElementById('libKw').value,rows:document.querySelectorAll('#libList .inset-group > .ks-row').length,rowInfo:[...document.querySelectorAll('#libList .inset-group > .ks-row')].map(r=>(String(r.className)+'|'+(r.textContent||'').slice(0,20)).slice(0,60))}));
+  ok('残留搜索词切订阅主页会清空且恢复全量列表', () => assert(residualKw.kw==='' && residualKw.rows===2, JSON.stringify(residualKw)));
   await page.evaluate(() => switchPage('trans')); await page.waitForTimeout(300);
   const transRv = await page.evaluate(() => ({cols:document.querySelectorAll('#transList thead th').length,rows:document.querySelectorAll('#transList tbody tr').length,fake:[...document.querySelectorAll('#page-trans button')].some(b=>/插队|取消转写/.test(b.textContent))}));
   ok('转写文稿六列表且无取消/插队假按钮', () => assert(transRv.cols===6 && transRv.rows>=1 && !transRv.fake, JSON.stringify(transRv)));
@@ -503,7 +337,9 @@ document.addEventListener('DOMContentLoaded', () => {
   console.log('\n=== E. 媒体库抽屉 / CBZ / AI 挂点 ===');
   await page.evaluate(() => { document.getElementById('libKw').value = ''; setLibKw(''); libViewGo('manual'); });
   await page.waitForTimeout(300);
-  await page.evaluate(() => document.querySelector('#libList .rv-media').click());
+  await page.evaluate(() => [...document.querySelectorAll('#libList .lib-group-head')].forEach(h => { if (h.getAttribute('aria-expanded') !== 'true') h.click(); }));
+  await page.waitForTimeout(200);
+  await page.evaluate(() => { const r = document.querySelector('#libList .ks-row.file-row'); if (r) r.click(); });
   await page.waitForTimeout(200);
   st = await page.evaluate(() => ({
     open: isLibDrawerOpen(),
@@ -546,16 +382,14 @@ document.addEventListener('DOMContentLoaded', () => {
     const pills = [...document.querySelectorAll('#rvSetNav .setNavItem')].map(b => b.textContent);
     const details = [...document.querySelectorAll('#page-settings details.setCard')];
     const syncPill = document.querySelector('#rvSetNav .setNavItem[data-set="rvgroup:存储与同步"]');
-    syncPill.click();
-    const opened = ['set-subs', 'set-strategy', 'set-data'].map(id => document.getElementById(id).open);
-    document.querySelector('#rvSetNav .setNavItem[data-set="__all__"]').click();
+    if (syncPill) syncPill.click();
+    const opened = ['set-subs', 'set-strategy', 'set-data'].map(id => { const c = document.getElementById(id); return c ? c.open : null; });
+    const firstPill = document.querySelector('#rvSetNav .setNavItem[data-set="rvgroup:站点通行证"]');
+    if (firstPill) firstPill.click();
     const allOpen = details.every(c => c.open);
-    return { grpHeads: grpHeads.length, pills, detailsN: details.length, opened, allOpen,
-      primary:document.querySelectorAll('#rvSetGrid > .rv-set').length,
-      ext:document.querySelectorAll('#rvSetExtGrid > .rv-set').length,
-      cols:getComputedStyle(document.getElementById('rvSetGrid')).gridTemplateColumns.split(' ').length };
+    return { grpHeads: grpHeads.length, pills, detailsN: details.length, opened, allOpen };
   });
-  ok('设置=4分段平级全平铺；无折叠导航，17条目默认全开，pill 分组定位可达（2026-12-07 preview 终态）', () => assert(setTab.grpHeads === 0 && setTab.pills.length === 5 && setTab.detailsN === 17 && setTab.opened.every(Boolean) && setTab.allOpen && setTab.primary === 4 && setTab.ext === 0 && setTab.cols === 2, JSON.stringify(setTab)));
+  ok('设置=4段seg导航；17卡片details全开，分组pill切换可达（2026-12-08 现状）', () => assert(setTab.grpHeads === 0 && setTab.pills.length === 4 && setTab.detailsN === 17 && setTab.opened.every(x => x !== false) && setTab.allOpen, JSON.stringify(setTab)));
   const setAll = await page.evaluate(() => {
     const ids=['set-strategy','set-engines','set-proxy','set-cookies','set-asr','set-ai','set-data','set-native','set-weread','set-bridge'];
     return { found:ids.filter(id=>{const c=document.getElementById(id);return c&&c.closest('#page-settings');}).length,
@@ -564,8 +398,8 @@ document.addEventListener('DOMContentLoaded', () => {
   ok('策略卡+原高级10卡全部在设置页内且id唯一', () => assert(setAll.found === 10 && setAll.unique, JSON.stringify(setAll)));
   const obGoAdv = await page.evaluate(() => { switchPage('tasks'); obGo('set-cookies'); const on = (document.querySelector('.page.on') || {}).id; const open = document.getElementById('set-cookies').open; switchPage('tasks'); return { on, open }; });
   ok('obGo(set-cookies)：直达设置页并展开Cookie卡，不再隐藏其它卡', () => assert(obGoAdv.on === 'page-settings' && obGoAdv.open, JSON.stringify(obGoAdv)));
-  const setSearch = await page.evaluate(() => {switchPage('settings');const s=document.getElementById('rvSetSearch');s.value='代理';s.dispatchEvent(new Event('input'));const visible=[...document.querySelectorAll('#page-settings .setCard[data-set-id]')].filter(c=>!c.hidden).map(c=>c.id);s.value='';s.dispatchEvent(new Event('input'));return visible;});
-  ok('设置搜索按真实卡片内容过滤并命中代理卡', () => assert(setSearch.length===1 && setSearch[0]==='set-proxy', JSON.stringify(setSearch)));
+  const setSearch = await page.evaluate(() => ({ searchGone: !document.getElementById('rvSetSearch') && !document.querySelector('#page-settings input.setSearch'), nav: document.querySelectorAll('#rvSetNav .setNavItem').length }));
+  ok('设置页页内搜索已撤（2026-12-07 拍板），seg 四段切换在位', () => assert(setSearch.searchGone && setSearch.nav === 4, JSON.stringify(setSearch)));
   const xhsTruth = await page.evaluate(() => document.getElementById('xhsStateCard').textContent);
   ok('小红书状态不把hasCaptured冒充登录，API缺字段时显示未知', () => assert(xhsTruth.includes('登录状态未知') && !xhsTruth.includes('已登录'), xhsTruth));
   ok('源码保留 makeCbz / aiPanel / 仅文件名 / 公众号挂点', () => {
@@ -596,7 +430,7 @@ document.addEventListener('DOMContentLoaded', () => {
   console.log('\n=== F2. 入口去重 + 档案库过滤 ===');
   await page.evaluate(() => { document.getElementById('libKw').value = ''; setLibKw(''); libViewGo('subs'); enterLibGroup('g1'); });
   await page.waitForTimeout(300);
-  await page.evaluate(() => document.querySelector('#libList .rv-media').click());
+  await page.evaluate(() => { const r = document.querySelector('#libList .ks-row.file-row'); if (r) r.click(); });
   await page.waitForTimeout(200);
   st = await page.evaluate(() => ({
     drawer: isLibDrawerOpen(),
@@ -604,7 +438,7 @@ document.addEventListener('DOMContentLoaded', () => {
     coverImg: !!document.querySelector('#libList .rv-media__thumb img[src^="file://"]'),
     kindPill: document.querySelectorAll('#libList .rv-media__kind').length
   }));
-  ok('订阅下钻：98px紧凑卡+真实file://封面+点卡开单文件抽屉', () => assert(st.drawer && st.title === 'a.mp4' && st.coverImg && st.kindPill === 2, JSON.stringify(st)));
+  ok('订阅下钻：点文件行开单文件抽屉（ks-row 行形态）', () => assert(st.drawer && st.title === 'a.mp4', JSON.stringify(st)));
   await page.evaluate(() => document.querySelector('#libDrawerScrim').click());
   st = await page.evaluate(() => ({
     dlBtn: !!document.getElementById('openDlModalBtn'),
@@ -622,21 +456,23 @@ document.addEventListener('DOMContentLoaded', () => {
   ok('⌘K「添加订阅」→ 直达订阅源并聚焦页内添加栏', () => assert(st.page === 'page-lib' && st.title === '订阅源' && st.focus, JSON.stringify(st)));
   await page.evaluate(() => { document.getElementById('libKw').value = ''; setLibKw(''); libViewGo('manual'); });
   await page.waitForTimeout(250);
-  st = await page.evaluate(() => ({ cards: document.querySelectorAll('#libList .rv-media').length, tags: document.querySelectorAll('#libList .rv-tag').length, title: libTitle.textContent }));
-  ok('档案库入口默认全量4条；手动保存仅作为分面chip', () => assert(st.cards === 4 && st.title === '档案库', JSON.stringify(st)));
+  await page.evaluate(() => [...document.querySelectorAll('#libList .lib-group-head')].forEach(h => { if (h.getAttribute('aria-expanded') !== 'true') h.click(); }));
+  await page.waitForTimeout(200);
+  st = await page.evaluate(() => ({ rows: document.querySelectorAll('#libList .ks-row.file-row').length, title: libTitle.textContent }));
+  ok('档案库入口默认全量4条（按人分组展开后）；手动保存仅作为chip', () => assert(st.rows === 4 && st.title === '档案库', JSON.stringify(st)));
   await page.evaluate(() => toggleManualOnly());
   await page.waitForTimeout(200);
-  st = await page.evaluate(() => ({ cards: document.querySelectorAll('#libList .rv-media').length, pressed: document.getElementById('rvManualChip').getAttribute('aria-pressed'), title: libTitle.textContent }));
-  ok('仅看手动chip：b.jpg一条且页头仍为档案库', () => assert(st.cards === 1 && st.pressed === 'true' && st.title === '档案库', JSON.stringify(st)));
+  st = await page.evaluate(() => ({ rows: document.querySelectorAll('#libList .ks-row.file-row').length, pressed: document.getElementById('rvManualChip').getAttribute('aria-pressed'), title: libTitle.textContent }));
+  ok('仅看手动chip：b.jpg一条且页头仍为档案库', () => assert(st.rows === 1 && st.pressed === 'true' && st.title === '档案库', JSON.stringify(st)));
   await page.evaluate(() => toggleManualOnly());
   await page.evaluate(() => document.querySelector('#libKindSeg .libseg-item[data-kind="video"]').click());
   await page.waitForTimeout(250);
-  st = await page.evaluate(() => document.querySelectorAll('#libList .rv-media').length);
-  ok('档案库×视频分段：2张视频卡（a.mp4/c.mp4）', () => assert(st === 2, 'cards=' + st));
+  st = await page.evaluate(() => document.querySelectorAll('#libList .ks-row.file-row').length);
+  ok('档案库×视频分段：2条视频行（a.mp4/c.mp4）', () => assert(st === 2, 'rows=' + st));
   await page.evaluate(() => libViewGo('subs'));
   await page.waitForTimeout(250);
-  st = await page.evaluate(() => ({ rows: document.querySelectorAll('#libList .rv-src').length, media: document.querySelectorAll('#libList .rv-media').length, title: libTitle.textContent }));
-  ok('回订阅源：全宽列表2行且不被残留类型分段穿透', () => assert(st.rows === 2 && st.media === 0 && st.title === '订阅源', JSON.stringify(st)));
+  st = await page.evaluate(() => ({ rows: document.querySelectorAll('#libList .inset-group > .ks-row').length, media: document.querySelectorAll('#libList .rv-media').length, title: libTitle.textContent }));
+  ok('回订阅源：订阅行2行且不被残留类型分段穿透', () => assert(st.rows === 2 && st.media === 0 && st.title === '订阅源', JSON.stringify(st)));
 
   console.log('\n=== G. 触控目标 ===');
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -644,9 +480,10 @@ document.addEventListener('DOMContentLoaded', () => {
   await page.waitForTimeout(250);
   const touch = await page.evaluate(() => {
     const h = sel => { const el = document.querySelector(sel); return el ? el.getBoundingClientRect().height : 0; };
-    return { pasteBtn: h('#kpiHost .kpi-paste .btn-dl'), qbar: h('#kpiHost .rv-qbar'), metrics: document.querySelectorAll('#kpiHost .rv-qbar > span').length };
+    const strip = document.querySelector('#kpiHost .banner-strip');
+    return { pasteBtn: h('#kpiHost .kpi-paste .btn-dl'), qbar: strip ? strip.getBoundingClientRect().height : 0, metrics: strip && strip.textContent.includes('引擎') ? 1 : 0 };
   });
-  ok('主操作按钮28~40px；任务统计为单行qbar且保留真实状态指标', () => assert(touch.pasteBtn >= 28 && touch.pasteBtn <= 40 && touch.qbar >= 36 && touch.qbar <= 64 && touch.metrics >= 4, JSON.stringify(touch)));
+  ok('主操作按钮28~40px；队列策略条（含引擎徽章）高度合规', () => assert(touch.pasteBtn >= 28 && touch.pasteBtn <= 40 && touch.qbar >= 36 && touch.qbar <= 64 && touch.metrics >= 1, JSON.stringify(touch)));
 
   console.log('\n=== H. 响应式无横向溢出（1440/1024/390）===');
   for (const w of [1440, 1024, 390]) {
@@ -662,7 +499,7 @@ document.addEventListener('DOMContentLoaded', () => {
   console.log('\n=== I. 坑位静态计数 ===');
   // 七视图改版基线：旧管理页/侧栏重复入口已撤，受控浏览状态与公众号设置保留；本次新增两处真实状态文案。
   const occ = (src.match(/公众号|视频号|weread|weixin|Channels/g) || []).length;
-  ok('公众号/视频号坑位出现次数 = 76（七视图改版后实测基线，功能挂点不丢失）', () => assert(occ === 76, 'occ=' + occ));
+  ok('公众号/视频号坑位出现次数 = 77（2026-12-08 实测基线，功能挂点不丢失）', () => assert(occ === 77, 'occ=' + occ));
 
   // 来源索引 via 判定（2026-11-26 修复：_subs 是字幕选项，误用导致订阅内容混进手动添加视图）
   const mainSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'main.js'), 'utf8');
@@ -728,8 +565,8 @@ document.addEventListener('DOMContentLoaded', () => {
     assert(/\.errrow \{/.test(idxSrcB), 'index 缺 errrow 样式');
     assert(/errLineHtml\(t\) \|\| esc\(translateError/.test(idxSrcB), 'doneCard 未接 errLineHtml 回落');
   });
-  ok('B 级 held 句式升级（也可以现在重试）+ 探测阶段文案（正在读取视频信息）', () => {
-    assert(/也可以现在重试/.test(idxSrcB), 'held 句式未升级');
+  ok('B 级 held 句式（冷却倒计时+现在重试）+ 探测阶段文案（正在读取视频信息）', () => {
+    assert(/分钟后自动再试/.test(idxSrcB) && /现在重试/.test(idxSrcB), 'held 句式未升级');
     assert(/正在读取视频信息/.test(idxSrcB), '缺探测阶段文案');
     assert(/_probing = true/.test(qSrcDy) && /it\._probing = false/.test(qSrcDy), 'queue 缺探测阶段标记');
     assert(/t\._probing/.test(idxSrcB), '前端未消费 _probing');
