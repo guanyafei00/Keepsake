@@ -762,6 +762,8 @@
   .rv-set { min-width:0; padding:0; border:0; background:transparent; overflow:visible; scroll-margin-top:12px; }
   .rv-set > summary, .rv-set > h2, .rv-set > .rv-meta { display:none; }   /* 段名由 seg tab 表达，1:1 无组内标题 */
   .rv-set > div:last-child { padding:0; display:flex; flex-direction:column; gap:12px; }
+  /* 2026-12-08 主人反馈「切换没过渡动画」：seg 子页进场复用 pageIn 同刻度（220ms 淡入+上移 4px），chip 激活态加 dur-1 过渡 */
+  [data-set-panel]:not([hidden]) { animation:pageIn var(--dur-2) var(--ease-out); }
   .rv-set__line { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:7px 0; border-bottom:1px solid var(--panel2); font-size:12px; }
   .rv-set__line:last-child { border-bottom:0; }
   .rv-set__label { min-width:0; color:var(--txt); }
@@ -1355,7 +1357,7 @@
   .btn-more { width:24px; height:24px; border-radius:5px; display:grid; place-items:center; color:var(--text-tertiary); }
   .btn-more:hover { background:var(--bg-active); color:var(--text-primary); }
   .seg { display:inline-flex; background:var(--bg-recessed); border-radius:7px; padding:2px; gap:2px; flex-wrap:wrap; }
-  .seg button { height:23px; padding:0 9px; border-radius:5px; font-size:12px; font-weight:500; color:var(--text-secondary); }
+  .seg button { height:23px; padding:0 9px; border-radius:5px; font-size:12px; font-weight:500; color:var(--text-secondary); transition:background-color var(--dur-1) ease, color var(--dur-1) ease, box-shadow var(--dur-1) ease; }
   .seg button.on { background:var(--bg-elevated); color:var(--text-primary); box-shadow:0 1px 2px rgba(0,0,0,.22), 0 0 0 0.5px var(--border-hairline); }
   .tag { height:20px; padding:0 7px; border-radius:5px; font-size:11px; font-weight:500; display:inline-flex; align-items:center; white-space:nowrap; }
   .tag.ok { color:var(--sem-ok); background:var(--sem-ok-bg); }
