@@ -755,26 +755,27 @@
   .rv-media__title { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; font-weight:550; }
   .rv-media__meta { display:flex; justify-content:space-between; gap:6px; margin-top:4px; color:var(--txt2); font-size:11px; }
   .rv-tag { padding:1px 4px; border:1px solid var(--rv-ok-line); border-radius:3px; background:var(--greenbg); color:var(--green); font-size:11px; }
-  /* 1:1 preview 系统视图：seg 四段子页制，段内单列 inset-group 平铺（无 2 列等高网格 / 无组标题 / 无折叠） */
+  /* 1:1 preview 系统视图：seg 四段子页制（无 2 列等高网格 / 无组标题 / 无折叠）。
+     2026-12-08 二修：主人反馈「设置项模块挤成一坨、没有圆角」→ 撤 inset-group 平铺，
+     改为与其他板块一致：每模块独立卡片（hairline 壳 + 10px 圆角 + 12px 间距），段容器只做透明栈 */
   .rv-set-grid { display:flex; flex-direction:column; gap:12px; }
-  .rv-set { min-width:0; padding:0; border:0.5px solid var(--border-hairline); border-radius:10px; background:var(--bg-surface); overflow:clip; scroll-margin-top:12px; }
+  .rv-set { min-width:0; padding:0; border:0; background:transparent; overflow:visible; scroll-margin-top:12px; }
   .rv-set > summary, .rv-set > h2, .rv-set > .rv-meta { display:none; }   /* 段名由 seg tab 表达，1:1 无组内标题 */
-  .rv-set > div:last-child { padding:0; }
+  .rv-set > div:last-child { padding:0; display:flex; flex-direction:column; gap:12px; }
   .rv-set__line { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:7px 0; border-bottom:1px solid var(--panel2); font-size:12px; }
   .rv-set__line:last-child { border-bottom:0; }
   .rv-set__label { min-width:0; color:var(--txt); }
   .rv-set__label small { display:block; margin-top:2px; color:var(--txt3); font-size:11px; font-weight:400; }
   .rv-set__value { min-width:0; max-width:58%; display:flex; align-items:center; justify-content:flex-end; flex-wrap:wrap; gap:6px; text-align:right; }
   .rv-path { padding:2px 6px; border:1px solid var(--line); border-radius:4px; background:var(--panel2); color:var(--txt2); font:11px ui-monospace,Consolas,monospace; overflow-wrap:anywhere; }
-  .rv-set .setCard { margin:0; padding:10px 12px; background:transparent; border-bottom:0.5px solid var(--border-hairline); border-radius:0; }
-  .rv-set .setCard:last-child { border-bottom:0; }
+  .rv-set .setCard { margin:0; padding:12px 14px; background:var(--bg-surface); border:0.5px solid var(--border-hairline); border-radius:10px; }
   .rv-set .setCard > h3 { margin-bottom:8px; }
-  .rv-set details.setCard { padding:0; overflow:visible; }
-  .rv-set details.setCard > summary { padding:10px 12px; margin:0 -12px; cursor:default; color:var(--text-primary); font-size:12.5px; font-weight:600; list-style:none; }
+  .rv-set details.setCard { padding:0; overflow:clip; }
+  .rv-set details.setCard > summary { padding:11px 14px; margin:0; cursor:default; color:var(--text-primary); font-size:12.5px; font-weight:600; list-style:none; }
   .rv-set details.setCard > summary::before { content:none; }
   .rv-set details.setCard[open] > summary { border-bottom:0.5px solid var(--border-hairline); margin-bottom:0; }
   .rv-set details.setCard > .setCardInner { padding:10px 12px 12px; }
-  .rv-set__state { display:flex; flex-wrap:wrap; gap:6px; margin:0; padding:8px 12px; border-bottom:0.5px solid var(--border-hairline); background:transparent; font-size:11px; color:var(--txt2); }
+  .rv-set__state { display:flex; flex-wrap:wrap; gap:6px; margin:0; padding:10px 14px; border:0.5px solid var(--border-hairline); border-radius:10px; background:var(--bg-surface); font-size:11px; color:var(--txt2); }
   .rv-set__state .rv-spacer { min-width:10px; }
   .rv-set [hidden] { display:none !important; }
   .rv-set .row { flex-wrap:wrap; }
