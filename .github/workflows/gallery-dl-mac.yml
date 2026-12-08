@@ -39,8 +39,10 @@ jobs:
 
       - name: Build single-file binary
         run: |
-          python3 -m pip install --upgrade pip pyinstaller
-          PYTHONPATH=src python3 -m PyInstaller \
+          # macos-latest 的 Homebrew Python 为 externally-managed → venv 内构建
+          python3 -m venv .venv
+          .venv/bin/pip install --upgrade pip pyinstaller
+          PYTHONPATH=src .venv/bin/python -m PyInstaller \
             --onefile --clean --noconfirm \
             --collect-all gallery_dl \
             --name gallery-dl-macos \
