@@ -1,8 +1,8 @@
 {
   "name": "keepsake",
   "productName": "Keepsake",
-  "version": "0.3.10",
-  "description": "Keepsake — subscription-style personal media archiver/backuper for Windows",
+  "version": "0.3.11",
+  "description": "Keepsake — subscription-style personal media archiver for Windows and macOS",
   "author": "Keepsake",
   "license": "MIT",
   "private": true,
