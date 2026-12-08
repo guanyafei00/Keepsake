@@ -2977,7 +2977,9 @@ function switchPage(p) {
   if (p === 'adv') { _gotoSettingsCard('set-engines', false); return; }
   document.querySelectorAll('.side-item[data-view]').forEach(n => n.classList.remove('on'));   // preview 五工作区侧栏：高亮由 markSide 统一管
   document.querySelectorAll('.page').forEach(n => n.classList.toggle('on', n.id === 'page-' + p));
-  if (p === 'lib') { libDirty = false; loadLibrary(true); }
+  // 2026-12-08 主人反馈「点订阅/档案总卡一会」：不再每次切换都全库重扫磁盘（骨架屏→扫描→重渲染必然卡顿）。
+  // 有缓存直接渲染；只有脏标记（任务完成推送/回收站删除）或首次进入才扫描。数据新鲜度由 onLibraryRefresh 推送保障。
+  if (p === 'lib') { if (libDirty) { libDirty = false; loadLibrary(true); } else loadLibrary(false); }
   if (p === 'settings') { loadSettings(); loadCookieInfo(); loadPixivState(); loadAsr().then(initMirrorSelect).catch(() => {}); loadEngines(); loadXhsState(); }
   if (p === 'dash') { try { renderDash(); } catch (e) {} }
   if (p === 'trans') { try { renderTrans(); loadAsr().then(()=>renderTrans()).catch(()=>{}); } catch (e) {} }
@@ -4623,7 +4625,8 @@ const dfThumb = f => f.kind === 'image'
 
 async function loadLibrary(force) {
   if (libData && !force) { renderLibrary(); return; }
-  if (force) { try { libData = null; renderLibrary(); } catch (e) {} }   // 刷新先出骨架屏，扫描完成后填充
+  if (force) { try { libData = null; renderLibrary(); } catch (e) {} }
+  else if (!libData) { try { renderLibrary(); } catch (e) {} }   // 2026-12-08 首次进入（无缓存）也先出骨架屏，与强扫同观感
   libData = await window.keepsake.libraryScan();
   renderLibrary();
 }
