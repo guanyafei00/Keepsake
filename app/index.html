@@ -449,7 +449,11 @@
   .card h3 .rec { font-size:12px; color:var(--acc2); background:var(--accbg); border-radius:var(--r-xs); padding:1px 8px; font-weight:700; }
   .card .desc { font-size:12px; color:var(--txt2); margin-bottom:12px; line-height:1.7; }
   .row { display:flex; align-items:center; gap:10px; margin-bottom:10px; }
-  .row label { width:128px; font-size:12px; color:var(--txt2); flex-shrink:0; }
+  /* 2026-12-08 主人截图反馈：勾选框帮助文字被当字段列压成 128px 三行挤团——
+     128px 定宽只该给行首字段名 label；行内后续 label（勾选框说明）弹性宽 + 行距 */
+  .row label { font-size:12px; color:var(--txt2); flex-shrink:0; }
+  .row > label:first-child { width:128px; }
+  .row > label:not(:first-child) { width:auto; flex:1; line-height:1.6; cursor:default; }
   .row input, .row select { flex:1; background:var(--thbg); border:1px solid var(--line); color:var(--txt); border-radius:var(--r); padding:7px 11px; font-size:12px; outline:none; min-height:32px; transition:border-color .18s ease; }
   /* 2026-12-06 主人反馈复选框巨大：.row input 同优先级后写覆盖了 15px checkbox 规则 → 复选框恢复小方框 */
   .row input[type="checkbox"] { flex:none; width:15px; height:15px; min-height:0; padding:0; margin:0; background:none; border:none; vertical-align:-2px; }
@@ -905,7 +909,7 @@
   .lpill.only { background:var(--yellow,#FF9500); }
   .lcard-body { padding:10px 12px 12px; }
   .lcard-title { font-size:14px;font-weight:600;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
-  .lcard-meta { font-size:12px;color:var(--txt2);margin-top:4px;display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums; }
+  .lcard-meta { font-size:12px;line-height:1.6;color:var(--txt2);margin-top:4px;display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums; }
   .lcard-meta .sep { opacity:.45; }
   .side-cnt { margin-left:auto; font-size:12px; font-weight:600; color:var(--txt3); font-variant-numeric:tabular-nums; }
   .side-sub { display:flex; align-items:center; gap:8px; height:32px; padding:0 10px; border-radius:var(--r-sm); cursor:pointer; color:var(--txt2); font-size:12px; white-space:nowrap; overflow:hidden; transition:background 150ms var(--ease-out),color 150ms var(--ease-out); }
@@ -1601,7 +1605,7 @@
     <div class="inset-group" id="rvQueueRows"><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:42%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:31%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:37%;margin:auto 14px"></span></div></div>
     <div class="hint" style="margin:10px 2px 0">限流冷却中的任务不占下载名额。</div>
     <!-- 粘贴栏已上移内嵌顶栏（#urls/#btnAdd 由 renderP2 注入），此处不再有第二个加入队列 -->
-    <div id="probeStrip" style="display:none;margin:8px 2px 0;font-size:12px;color:var(--txt2);padding:7px 11px;background:var(--panel);border:1px dashed var(--line);border-radius:var(--r-md)"></div>
+    <div id="probeStrip" style="display:none;margin:8px 2px 0;font-size:12px;line-height:1.6;color:var(--txt2);padding:7px 11px;background:var(--panel);border:1px dashed var(--line);border-radius:var(--r-md)"></div>
     <div class="opts rv-chiprow" style="margin-top:12px">
       <span class="pick" id="pickSubs" onclick="togglePick('pickSubs')"><span class="box">✓</span><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-dl"></use></svg> 带字幕 <span class="n">自动抓中文字幕</span></span>
       <span class="pick" id="pickAudio" onclick="togglePick('pickAudio')"><span class="box">✓</span><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-headphone"></use></svg> 仅音频 <span class="n">转 mp3，体积小</span></span>
@@ -1706,11 +1710,11 @@
       </div>
       <div class="row">
         <label>减少动效</label>
-        <label style="display:flex;gap:7px;align-items:center;cursor:pointer;font-size:13px"><input type="checkbox" id="uiMotionReduce" onchange="saveUiAppearance()">关闭过渡与动画（无障碍 / 低配机兜底）</label>
+        <label style="display:flex;gap:7px;align-items:flex-start;cursor:pointer"><input type="checkbox" id="uiMotionReduce" onchange="saveUiAppearance()">关闭过渡与动画（无障碍 / 低配机兜底）</label>
       </div>
       <div class="row" style="margin-bottom:0">
         <label>减少透明度</label>
-        <label style="display:flex;gap:7px;align-items:center;cursor:pointer;font-size:13px"><input type="checkbox" id="uiOpacitySolid" onchange="saveUiAppearance()">毛玻璃换实底（对应 Windows 关闭透明效果）</label>
+        <label style="display:flex;gap:7px;align-items:flex-start;cursor:pointer"><input type="checkbox" id="uiOpacitySolid" onchange="saveUiAppearance()">毛玻璃换实底（对应 Windows 关闭透明效果）</label>
       </div>
       <!-- 2026-11-21 主人拍板：界面风格锁死默认 grid，原禁用下拉框已删（无选项可切）。
            settings 仍持久化 layout 字段并强制回退 grid，老用户数据自动收敛，不受影响。 -->
@@ -1740,7 +1744,7 @@
       </div>
       <div class="row" style="margin-bottom:0">
         <label>下载目录容量</label>
-        <div id="subsCapacity" style="flex:1;font-size:12px;color:var(--txt2)">查询中…</div>
+        <div id="subsCapacity" style="flex:1;font-size:12px;line-height:1.6;color:var(--txt2)">查询中…</div>
       </div>
       <div class="note" style="margin:8px 0 0">默认每 10 分钟自动增量检查（单次轻量请求）；每个订阅可在 ℹ 档案抽屉「订阅设置」里单独调频率（10/30/60 分钟）。UP 主删除源视频不会删除你已下载的文件。</div>
     </div>
@@ -2010,7 +2014,7 @@
       <div class="row" style="margin-bottom:0">
         <label></label>
         <button class="btn-mini" type="button" onclick="saveAiConfig()">保存</button>
-        <span id="aiCfgState" style="font-size:12px;color:var(--txt2)"></span>
+        <span id="aiCfgState" style="font-size:12px;line-height:1.6;color:var(--txt2)"></span>
       </div>
       <div style="margin-top:12px;padding:8px 12px;border-radius:var(--r-sm,6px);background:var(--accbg,#F0F9FF);font-size:12px;color:var(--txt2,#525b66)">Key 只存本机 <code style="font-family:Consolas,monospace">settings.json</code>，摘要 / 翻译结果存为同名 <code style="font-family:Consolas,monospace">.ai.md</code>，不经任何第三方。</div>
     </div>
@@ -2021,19 +2025,19 @@
       <div class="row">
         <label>启用 MCP 服务器</label>
         <input type="checkbox" id="mcpOnChk" onchange="saveMcpOn(this.checked)" style="transform:scale(1.2)">
-        <span style="font-size:12px;color:var(--txt2)">关闭时 AI 连上后也看不到任何工具</span>
+        <span style="font-size:12px;line-height:1.6;color:var(--txt2)">关闭时 AI 连上后也看不到任何工具</span>
       </div>
       <div class="row" style="margin-bottom:0">
         <label>Claude Desktop 配置</label>
         <div style="flex:1">
-          <div style="font-size:12px;color:var(--txt2);margin-bottom:6px">在 Claude Desktop → 设置 → 开发者 → 编辑配置的 <code style="font-family:Consolas,monospace">claude_desktop_config.json</code> 里加：</div>
+          <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:6px">在 Claude Desktop → 设置 → 开发者 → 编辑配置的 <code style="font-family:Consolas,monospace">claude_desktop_config.json</code> 里加：</div>
           <textarea id="mcpConfBox" readonly rows="5" style="width:100%;font-family:Consolas,monospace;font-size:12px;background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:var(--r-md);padding:8px;box-sizing:border-box"></textarea>
           <button class="btn-mini" onclick="copyMcpConf()" style="margin-top:6px">复制配置</button>
-          <span id="mcpExePath" style="font-size:12px;color:var(--txt2);margin-left:8px"></span>
+          <span id="mcpExePath" style="font-size:12px;line-height:1.6;color:var(--txt2);margin-left:8px"></span>
         </div>
       </div>
       <div class="note" style="margin:6px 0 0">Cursor 用户在 MCP 设置里加同一条 stdio 命令即可。触发检查需主程序正在运行（30 秒内被取走执行）。</div>
-      <div id="mcpRecent" style="margin-top:10px;font-size:12px;color:var(--txt2)"></div>
+      <div id="mcpRecent" style="margin-top:10px;font-size:12px;line-height:1.6;color:var(--txt2)"></div>
     </div>
 
     <div class="card">
@@ -2042,17 +2046,17 @@
       <div class="row">
         <label>启用浏览器插件桥</label>
         <input type="checkbox" id="bridgeOnChk" onchange="saveBridgeOn(this.checked)" style="transform:scale(1.2)">
-        <span style="font-size:12px;color:var(--txt2)" id="bridgeStateTxt">默认关闭——插件推链接会被拒收</span>
+        <span style="font-size:12px;line-height:1.6;color:var(--txt2)" id="bridgeStateTxt">默认关闭——插件推链接会被拒收</span>
       </div>
       <div class="row" style="margin-bottom:0">
         <label>配对</label>
         <div style="flex:1">
-          <div style="font-size:12px;color:var(--txt2);margin-bottom:6px">开启后点「生成配对码」，在浏览器插件的配对框里粘贴（10 分钟有效，只能用一次）：</div>
+          <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:6px">开启后点「生成配对码」，在浏览器插件的配对框里粘贴（10 分钟有效，只能用一次）：</div>
           <div style="display:flex;gap:8px;align-items:center">
             <button class="btn-mini" onclick="newBridgePairToken()">生成配对码</button>
             <code id="bridgeTokenBox" style="display:none;font-family:Consolas,monospace;font-size:13px;background:var(--panel2);border:1px solid var(--line);border-radius:var(--r-sm);padding:5px 10px;user-select:all"></code>
           </div>
-          <div id="bridgeMeta" style="font-size:12px;color:var(--txt2);margin-top:8px"></div>
+          <div id="bridgeMeta" style="font-size:12px;line-height:1.6;color:var(--txt2);margin-top:8px"></div>
           <button class="btn-mini" onclick="bridgeRevokeNow()" style="margin-top:8px">撤销已配对的浏览器</button>
         </div>
       </div>
@@ -2070,7 +2074,7 @@
       <div class="row" style="margin-bottom:0">
         <label></label>
         <button class="btn-mini" style="color:var(--acc2)" onclick="checkAppUpdate()">检查更新</button>
-        <span id="appUpdateResult" style="font-size:12px;color:var(--txt2)"></span>
+        <span id="appUpdateResult" style="font-size:12px;line-height:1.6;color:var(--txt2)"></span>
       </div>
     </div>
 
@@ -2092,7 +2096,7 @@
       <div class="desc">这个来源由第三方阅读服务提供，登录态会定期失效；失效后公众号订阅会暂停检查，其他订阅不受影响。重新扫码即可恢复。</div>
       <div class="row" style="margin-bottom:0">
         <label>当前状态</label>
-        <span id="wrSetState" style="flex:1;font-size:12px;color:var(--txt2)">查询中…</span>
+        <span id="wrSetState" style="flex:1;font-size:12px;line-height:1.6;color:var(--txt2)">查询中…</span>
         <button class="btn-mini" onclick="wereadLoginFlow()">扫码登录</button>
         <button class="btn-mini" onclick="wereadClearExpiredFlow()">⟳ 重试检查</button>
       </div>
@@ -2467,7 +2471,7 @@ function renderConfirmCard(card) {
   if (card.domain) metaBits.push(esc(card.domain));
   const note = card.mode === 'fail'
     ? '<div style="font-size:12px;color:var(--red);margin-top:10px">' + esc(card.reason || '无法解析此链接') + '——可以直接添加，入队后引擎会再次尝试</div>'
-    : (card.mode === 'gdl' ? '<div style="font-size:12px;color:var(--txt2);margin-top:10px">图站归档由 gallery-dl 引擎处理（无 yt-dlp 元数据可探测），已按域名识别</div>' : '');
+    : (card.mode === 'gdl' ? '<div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-top:10px">图站归档由 gallery-dl 引擎处理（无 yt-dlp 元数据可探测），已按域名识别</div>' : '');
   const btns = card.mode === 'fail'
     ? '<button class="btn-mini" style="color:var(--acc2)" onclick="doConfirmAdd()">仍要添加</button>'
     : '<button class="btn-dl" style="padding:8px 18px" onclick="doConfirmAdd()">开始下载</button>';
@@ -2476,8 +2480,8 @@ function renderConfirmCard(card) {
       ${card.cover ? `<img src="${escAttr(card.cover)}" style="width:180px;height:112px;object-fit:cover;border-radius:var(--r-md);background:var(--panel2);flex-shrink:0" onerror="this.style.display='none'">` : ''}
       <div style="flex:1;min-width:0">
         <div style="font-weight:700;font-size:14px;word-break:break-all">${titleLine}</div>
-        <div style="font-size:12px;color:var(--txt2);margin-top:6px">${badge}${metaBits.length ? ' · ' + metaBits.join(' · ') : ''}</div>
-        <div style="font-size:12px;color:var(--txt2);word-break:break-all;margin-top:8px">${esc(url || '')}</div>
+        <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-top:6px">${badge}${metaBits.length ? ' · ' + metaBits.join(' · ') : ''}</div>
+        <div style="font-size:12px;line-height:1.6;color:var(--txt2);word-break:break-all;margin-top:8px">${esc(url || '')}</div>
       </div>
     </div>${_plPickerHTML(card)}${note}
     <div style="text-align:right;margin-top:14px;display:flex;gap:8px;justify-content:flex-end">
@@ -4030,18 +4034,18 @@ function editSubOpts(id) {
   openModal('订阅设置 · ' + s.name, `
     <div style="display:flex;flex-direction:column;gap:12px;font-size:13px">
       <div>
-        <div style="font-size:12px;color:var(--txt2);margin-bottom:5px">订阅名称（最多 40 字；改名后队列里的历史任务标题同步更新）</div>
+        <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:5px">订阅名称（最多 40 字；改名后队列里的历史任务标题同步更新）</div>
         <input id="soName" value="${escAttr(s.name || '')}" placeholder="如：徐珺大哥" style="width:100%;box-sizing:border-box;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
       </div>
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soPaused" ${s.userPaused ? 'checked' : ''}> ⏸ 暂停此订阅（不自动检查、不自动下载，已下载文件保留）</label>
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soTranscribe" ${s.autoTranscribe ? 'checked' : ''}> 新下载自动转写（下载完成即后台转写出字幕和文稿）</label>
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soSubs" ${s.autoSubs ? 'checked' : ''}> 新下载抓官方字幕（B站/YouTube 等有字幕源才有效；拿不到不阻塞下载）</label>
       <div>
-        <div style="font-size:12px;color:var(--txt2);margin-bottom:5px">分组（留空 = 未分组，最多 20 字）</div>
+        <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:5px">分组（留空 = 未分组，最多 20 字）</div>
         <input id="soGroup" value="${escAttr(s.group || '')}" placeholder="如：追更 / 学习 / 保存" style="width:100%;box-sizing:border-box;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
       </div>
       <div>
-        <div style="font-size:12px;color:var(--txt2);margin-bottom:5px">${s.kind === 'weread' ? '检查频率（公众号追更下限 30 分钟，间隔越长越稳）' : '检查频率（间隔越长越省请求，也更稳）'}</div>
+        <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:5px">${s.kind === 'weread' ? '检查频率（公众号追更下限 30 分钟，间隔越长越稳）' : '检查频率（间隔越长越省请求，也更稳）'}</div>
         <select id="soInterval" style="width:100%;padding:8px 11px;font:inherit;background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:var(--r-md);outline:none">
           ${s.kind === 'weread'
             ? '<option value="30" ' + (s.intervalMin === 30 ? 'selected' : '') + '>每 30 分钟</option><option value="60" ' + (s.intervalMin === 60 ? 'selected' : '') + '>每 60 分钟</option>'
@@ -4052,7 +4056,7 @@ function editSubOpts(id) {
         </select>
       </div>
       <div>
-        <div style="font-size:12px;color:var(--txt2);margin-bottom:5px">只下最新（追更连载只留最新几话时用；开启后跳过的旧增量不再补下）</div>
+        <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:5px">只下最新（追更连载只留最新几话时用；开启后跳过的旧增量不再补下）</div>
         <select id="soLatestN" style="width:100%;padding:8px 11px;font:inherit;background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:var(--r-md);outline:none">
           <option value="0" ${!s.latestN ? 'selected' : ''}>不限制（新内容全下）</option>
           <option value="1" ${s.latestN === 1 ? 'selected' : ''}>只下最新 1 条</option>
@@ -4062,7 +4066,7 @@ function editSubOpts(id) {
         </select>
       </div>
       <div>
-        <div style="font-size:12px;color:var(--txt2);margin-bottom:5px">回溯条数上限（点 ⤓ 全量回溯时，从最新往回数只取 N 条；后续追新增量不受影响）</div>
+        <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:5px">回溯条数上限（点 ⤓ 全量回溯时，从最新往回数只取 N 条；后续追新增量不受影响）</div>
         <select id="soMaxBackfill" style="width:100%;padding:8px 11px;font:inherit;background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:var(--r-md);outline:none">
           <option value="0" ${!s.maxBackfill ? 'selected' : ''}>不限（回溯全部历史）</option>
           <option value="10" ${s.maxBackfill === 10 ? 'selected' : ''}>最新 10 条</option>
@@ -4148,7 +4152,7 @@ function openGoneCompare(subId) {
       `<span class="g-date">${local.length ? local.length + ' 个本地文件' : '本地文件未匹配'}${gAt ? ' · ' + gAt + ' 检测到删除' : ''}</span>` +
       `<span class="g-ok">${local.length ? '本地完好 ✓' : ''}</span></button>`;
   }).join('');
-  openModal('源头已删清单 · ' + s.name, `<div style="font-size:12px;color:var(--txt2);margin-bottom:8px">这些源帖在连续两轮检查中都消失，判定为源头删除；本地文件不受影响。点任意一行看源头与本地对照。</div><div class="gone-list">${rows || '明细将在下轮检查后同步'}</div>`);
+  openModal('源头已删清单 · ' + s.name, `<div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:8px">这些源帖在连续两轮检查中都消失，判定为源头删除；本地文件不受影响。点任意一行看源头与本地对照。</div><div class="gone-list">${rows || '明细将在下轮检查后同步'}</div>`);
 }
 // 删帖三层 · 证据层（§5.3）：左「源头（已删除）」vs 右「本地存档（完好）」
 // 老数据降级（规格 §7 允许）：源封面/原文案快照旧版本未落库，左栏用帖子 ID + 源链接 + 检测说明交代，不留空
@@ -4200,13 +4204,13 @@ function openGoneItem(subId, gid) {
         <div style="flex:1;min-width:0">
           <div style="display:flex;align-items:center;gap:6px;margin-bottom:6px"><b style="color:var(--red)">源头（已删除）</b></div>
           <div style="font-size:13px;font-weight:600;color:var(--txt);line-height:1.4">${esc(origTitle)}</div>
-          <div style="font-size:12px;color:var(--txt2);margin-top:4px">${esc(s.name)}${snap && snap.date ? ' · 发布 ' + esc(String(snap.date).slice(0, 10)) : (f0 && f0.mtime ? ' · 发布 ' + timeAgo(f0.mtime) : '')}</div>
+          <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-top:4px">${esc(s.name)}${snap && snap.date ? ' · 发布 ' + esc(String(snap.date).slice(0, 10)) : (f0 && f0.mtime ? ' · 发布 ' + timeAgo(f0.mtime) : '')}</div>
         </div>
       </div>
       <div style="font-size:12px;color:var(--txt2);line-height:1.8">
         ${url ? `<div style="margin-top:2px"><span style="text-decoration:line-through;word-break:break-all">${esc(url)}</span></div>
         <div style="color:var(--red);margin-top:4px">${ico('warn',12)} 此链接已无法访问${delDate ? ' · ' + delDate + ' 检测到删除' : ''}</div>` : ''}
-        ${snap && snap.text ? `<div style="margin-top:8px;padding:7px 9px;background:var(--panel);border-radius:var(--r-sm);border:1px solid var(--line);max-height:110px;overflow-y:auto;font-size:12px;color:var(--txt2);white-space:pre-wrap">${esc(snap.text)}</div><div style="font-size:11px;color:var(--txt3);margin-top:2px">原文案快照（归档时保存）</div>`
+        ${snap && snap.text ? `<div style="margin-top:8px;padding:7px 9px;background:var(--panel);border-radius:var(--r-sm);border:1px solid var(--line);max-height:110px;overflow-y:auto;font-size:12px;line-height:1.6;color:var(--txt2);white-space:pre-wrap">${esc(snap.text)}</div><div style="font-size:11px;color:var(--txt3);margin-top:2px">原文案快照（归档时保存）</div>`
           : `<div style="margin-top:8px;padding:7px 9px;background:var(--panel);border-radius:var(--r-sm);border:1px dashed var(--line);color:var(--txt3)">原文案快照未保存（旧版本归档数据）</div>`}
       </div></div>`;
   // 右栏：可播放预览 / 文件名 / 大小·张数·时长 / 归档时间 / 字幕文稿 / 绿字结论
@@ -4233,7 +4237,7 @@ function openGoneItem(subId, gid) {
       <div style="margin-top:8px;color:var(--green);font-size:12px;font-weight:600">${ico('check',12)} ${verdict}</div></div>`;
   const foot = `
     <div style="display:flex;align-items:center;gap:10px;margin-top:14px;flex-wrap:wrap">
-      <span style="font-size:12px;color:var(--txt2)">帖子 ID ${esc(gid)} · 本地文件 ${local.length} 个${delAt && src && src.at ? ' · 归档早于删除 ' + Math.max(0, Math.ceil((delAt - src.at) / 86400000)) + ' 天' : ''}</span>
+      <span style="font-size:12px;line-height:1.6;color:var(--txt2)">帖子 ID ${esc(gid)} · 本地文件 ${local.length} 个${delAt && src && src.at ? ' · 归档早于删除 ' + Math.max(0, Math.ceil((delAt - src.at) / 86400000)) + ' 天' : ''}</span>
       <span style="flex:1"></span>
       ${first && isVideo ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="openPath('${escAttr(first)}')">${ico('play',13)} 播放本地文件</button>` : ''}
       ${first ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="window.keepsake.openFolder('${escAttr(first).replace(/\\/g, '\\\\')}')">${ico('folder-open',13)} 打开所在文件夹</button>` : ''}
@@ -4303,7 +4307,7 @@ function closeModal() { $('modal').style.display = 'none'; }
 function editKw(id) {
   const s = subsItems.find(x => x.id === id); if (!s) return;
   openModal('关键词过滤 · ' + s.name, `
-    <div style="font-size:12px;color:var(--txt2);margin-bottom:8px">多个关键词用逗号或空格分隔；<b>留空 = 全部下载</b>。新内容的标题/文件名含任一关键词才会自动下载（跟踪计数照常更新）。</div>
+    <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:8px">多个关键词用逗号或空格分隔；<b>留空 = 全部下载</b>。新内容的标题/文件名含任一关键词才会自动下载（跟踪计数照常更新）。</div>
     <input id="kwInput" value="${esc((s.kw || []).join(', '))}" style="width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;font-size:13px;background:var(--panel2);color:var(--txt)">
     <div style="text-align:right;margin-top:10px"><button class="btn-mini" style="color:var(--acc2)" onclick="saveKw('${id}')">保存</button></div>`);
   setTimeout(() => { const i = $('kwInput'); if (i) i.focus(); }, 60);
@@ -4373,7 +4377,7 @@ let _aiBusy = false;
 function aiPanel(p) {
   const fname = p.split(/[\\/]/).pop();
   openModal('AI 内容助理 · ' + esc(fname), `
-    <div style="font-size:12px;color:var(--txt2);margin-bottom:10px">对该内容的文本（视频转写稿 / 笔记正文 / 文章正文）运行 AI，结果保存为同名 <code>.ai.md</code> 并可复制。较长内容约需一两分钟。</div>
+    <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:10px">对该内容的文本（视频转写稿 / 笔记正文 / 文章正文）运行 AI，结果保存为同名 <code>.ai.md</code> 并可复制。较长内容约需一两分钟。</div>
     <div style="display:flex;gap:8px;margin-bottom:10px">
       <button class="btn-mini" style="color:var(--acc2)" onclick="aiRun('${escAttr(p)}','summary')">摘要要点</button>
       <button class="btn-mini" style="color:var(--acc2)" onclick="aiRun('${escAttr(p)}','translate')">翻译成中文</button>
@@ -5165,7 +5169,7 @@ async function summarizeGroup(key) {
   const g = (libData.groups || []).find(x => x.key === key);
   if (!g) return;
   openModal('专题总结 · ' + esc(g.uploader), `
-    <div style="font-size:12px;color:var(--txt2);margin-bottom:10px">正在把组内可总结文本（转写稿 / 笔记正文 / 文章正文，最多 20 篇）交给 AI 做专题综述，长内容约需一两分钟…</div>
+    <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:10px">正在把组内可总结文本（转写稿 / 笔记正文 / 文章正文，最多 20 篇）交给 AI 做专题综述，长内容约需一两分钟…</div>
     <div id="gsumOut" style="white-space:pre-wrap;font-size:13px;line-height:1.7;background:rgba(127,127,127,.08);border-radius:var(--r-sm);padding:12px;max-height:46vh;overflow:auto">⏳ 生成中…</div>`);
   try {
     // 文件清单由前端 libData 提供，主进程不再全量重扫媒体库
@@ -5185,7 +5189,7 @@ function srcBadge(f) {
   if (!s || !s.url) return '';
   const via = s.via === 'sub'
     ? '<span style="font-size:12px;color:var(--info);background:var(--infobg);border-radius:var(--r-xs);padding:1px 6px">订阅</span>'
-    : '<span style="font-size:12px;color:var(--txt2);background:var(--panel2);border-radius:var(--r-xs);padding:1px 6px">单条</span>';
+    : '<span style="font-size:12px;line-height:1.6;color:var(--txt2);background:var(--panel2);border-radius:var(--r-xs);padding:1px 6px">单条</span>';
   return ` · ${via} <a href="#" onclick="openSrc('${escAttr(s.url)}');return false" title="打开来源页面：${escAttr(s.url)}" style="text-decoration:none">来源</a>`;
 }
 async function openSrc(u) {
@@ -5278,7 +5282,7 @@ async function loadStrategy() {
           <tr><th>站点</th><th>基础间隔</th><th>熔断阈值</th><th>冷却时长</th><th>退避档位</th><th>来源</th></tr>
           ${snap.defaults.map(d => `
           <tr>
-            <td style="font-weight:600">${esc(d.host)}${d.note ? `<div style="font-weight:400;font-size:12px;color:var(--txt2)">${esc(d.note)}</div>` : ''}</td>
+            <td style="font-weight:600">${esc(d.host)}${d.note ? `<div style="font-weight:400;font-size:12px;line-height:1.6;color:var(--txt2)">${esc(d.note)}</div>` : ''}</td>
             <td>${d.sleep}s</td>
             <td>${d.breakerThreshold} 连败</td>
             <td>${Math.round(d.breakerCooldownMs / 60000)} 分钟</td>
@@ -5915,7 +5919,7 @@ function openLibDrawer(key) {
             `<span class="g-tag">源头已删</span><span class="g-title">${esc(id)}</span>` +
             `<span class="g-date">${local.length ? local.length + ' 个本地文件' : '本地文件未匹配'}</span>` +
             `<span class="g-ok">${local.length ? '本地完好 ✓' : ''}</span></button>`;
-        }).join('') || '<div style="padding:8px 10px;font-size:12px;color:var(--txt2)">明细将在下轮检查后同步</div>'}</div>
+        }).join('') || '<div style="padding:8px 10px;font-size:12px;line-height:1.6;color:var(--txt2)">明细将在下轮检查后同步</div>'}</div>
       </div>` : ''}
     <div class="d-actions">
       <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="editSubOpts('${escAttr(sub.id)}')">${ico('gear',14)} 订阅设置</button>
