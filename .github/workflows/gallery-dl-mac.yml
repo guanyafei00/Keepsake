@@ -21,16 +21,19 @@ jobs:
   build-mac:
     runs-on: macos-latest
     steps:
-      - name: Resolve latest gallery-dl tag (with gallery-dl.exe published, same criteria as win)
+      - name: Resolve latest gallery-dl tag
         id: tag
         run: |
-          TAG=$(curl -s "https://codeberg.org/api/v1/repos/mikf/gallery-dl/releases?limit=10" | \
-            python3 -c "
-import json,sys
-for r in json.load(sys.stdin):
-    if any(a['name']=='gallery-dl.exe' for a in (r.get('assets') or [])):
-        print(r['tag_name']); break
-")
+          TAG=$(curl -s "https://codeberg.org/api/v1/repos/mikf/gallery-dl/releases?limit=10" \
+            | python3 <<'PYEOF'
+          import json, sys
+          rows = json.load(sys.stdin)
+          for r in rows:
+              if any(a["name"] == "gallery-dl.exe" for a in (r.get("assets") or [])):
+                  print(r["tag_name"])
+                  break
+          PYEOF
+          )
           if [ -z "$TAG" ]; then echo "no tag with exe found"; exit 1; fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Using gallery-dl $TAG"
