@@ -11,6 +11,19 @@ let BIN = null;          // 可写引擎目录（userData/engines）：更新落
 let FALLBACK_BIN = null; // 随包目录（resources/bin）：本地版本探测的回退位
 function configure({ binDir, fallbackBinDir }) { BIN = binDir; FALLBACK_BIN = fallbackBinDir || null; }
 
+// ===== 平台映射（2026-12-08 Mac 实锤修复：更新链路此前全按 Windows .exe 命名，Mac 上
+// localVersion 恒 null → 「有更新」恒真 → 手动更新把 Windows PE 二进制下载进 userData/engines，
+// toast 显示「引擎已更新到 null」）=====
+// Mac：首启 engines_boot 装无后缀 mac 二进制（yt-dlp/ffmpeg/gallery-dl）；更新通道只提供 yt-dlp
+// （官方 yt-dlp_macos 资产 + 官方 SHA2-256SUMS 的 yt-dlp_macos 行校验）；gallery-dl 上游不发 mac
+// 二进制（Codeberg/GitHub 只有 .exe 与源码包），mac 更新通道如实不提供，随首启版本使用。
+const IS_MAC = process.platform === 'darwin';
+// 逻辑名 → 本机二进制文件名：入参两种历史形态都收（'yt-dlp' / 'yt-dlp.exe'）
+function binName(engine) {
+  const k = String(engine || '').replace(/\.exe$/, '');
+  return IS_MAC ? k : k + '.exe';
+}
+
 // 国内镜像回退（用户反馈：直连 GitHub/Codeberg 失败时自动换镜像重试）
 // ghfast.top / gh-proxy.com 是通用 URL 前缀代理：原样转发官方文件，不改动内容；
 // yt-dlp 下载后仍有官方 SHA2-256SUMS 校验兜底，gallery-dl 走 engine-stable.json 里的哈希（有就验）
@@ -131,6 +144,10 @@ function download(url, dest, onProgress) {
 // 堵死 renderer 被攻破后借 applyUpdate 任意下载/任意路径写 exe 的口子）。
 // 每个引擎允许多个来源：官方稳定版 + 官方/自建开发版。
 const ENGINE_ALLOW = {
+  'yt-dlp': [   // macOS：资产 yt-dlp_macos（官方稳定版 + 官方 master 构建），URL 前缀模式同 win
+    /^https:\/\/github\.com\/yt-dlp\/yt-dlp\/releases\/download\//,
+    /^https:\/\/github\.com\/yt-dlp\/yt-dlp-master-builds\/releases\/download\//
+  ],
   'yt-dlp.exe': [
     /^https:\/\/github\.com\/yt-dlp\/yt-dlp\/releases\/download\//,                 // 稳定版
     /^https:\/\/github\.com\/yt-dlp\/yt-dlp-master-builds\/releases\/download\//    // 官方 master 构建（每日）
@@ -145,7 +162,7 @@ const ENGINE_ALLOW = {
 async function latestYtDlp() {
   const loc = await getRedirect('https://github.com/yt-dlp/yt-dlp/releases/latest');
   const tag = (loc.match(/tag\/(.+?)(?:\?|$)/) || [])[1];
-  return { version: tag, url: `https://github.com/yt-dlp/yt-dlp/releases/download/${tag}/yt-dlp.exe`,
+  return { version: tag, url: `https://github.com/yt-dlp/yt-dlp/releases/download/${tag}/${IS_MAC ? 'yt-dlp_macos' : 'yt-dlp.exe'}`,
     page: 'https://github.com/yt-dlp/yt-dlp/releases/tag/' + tag,
     notes: await ghReleaseBody('yt-dlp/yt-dlp', tag) };
 }
@@ -153,7 +170,7 @@ async function latestYtDlp() {
 async function latestYtDlpNightly() {
   const loc = await getRedirect('https://github.com/yt-dlp/yt-dlp-master-builds/releases/latest');
   const tag = (loc.match(/tag\/(.+?)(?:\?|$)/) || [])[1];
-  return { version: tag, url: `https://github.com/yt-dlp/yt-dlp-master-builds/releases/download/${tag}/yt-dlp.exe`,
+  return { version: tag, url: `https://github.com/yt-dlp/yt-dlp-master-builds/releases/download/${tag}/${IS_MAC ? 'yt-dlp_macos' : 'yt-dlp.exe'}`,
     page: 'https://github.com/yt-dlp/yt-dlp-master-builds/releases/tag/' + tag,
     notes: '官方每日自动构建，含最新修复（未经过完整测试，偶尔有副作用）' };
 }
@@ -231,9 +248,11 @@ function cmpVer(a, b) {
 function isDevVer(v) { return /-dev|-nightly|master/i.test(String(v || '')); }
 function localVersion(engine) {
   return new Promise(resolve => {
+    if (!BIN) return resolve(null);   // 未 configure 直接 null（防 path.join(null) TypeError 击穿 checkAll）
     // 主目录优先（自更新新版），回退随包目录（首装未更新时 bundled 版也算本地版本）
-    const exe = fs.existsSync(path.join(BIN, engine)) ? path.join(BIN, engine)
-      : (FALLBACK_BIN && fs.existsSync(path.join(FALLBACK_BIN, engine)) ? path.join(FALLBACK_BIN, engine) : path.join(BIN, engine));
+    const bin = binName(engine);
+    const exe = fs.existsSync(path.join(BIN, bin)) ? path.join(BIN, bin)
+      : (FALLBACK_BIN && fs.existsSync(path.join(FALLBACK_BIN, bin)) ? path.join(FALLBACK_BIN, bin) : path.join(BIN, bin));
     if (!fs.existsSync(exe)) return resolve(null);
     let child;
     try { child = spawn(exe, ['--version'], { windowsHide: true }); }
@@ -250,7 +269,7 @@ function localVersion(engine) {
 // 上游 API 全断 → 稳定版信息回落 Pages 固化元数据（engine-stable.json，jsdelivr 镜像兜底）
 async function checkAll() {
   const [yLocal, gLocal, yRemote, gRemote, yNightly, devMeta, stableMeta] = await Promise.all([
-    localVersion('yt-dlp.exe'), localVersion('gallery-dl.exe'),
+    localVersion('yt-dlp'), IS_MAC ? Promise.resolve(null) : localVersion('gallery-dl'),
     latestYtDlp().catch(() => null), latestGalleryDl().catch(() => null),
     latestYtDlpNightly().catch(() => null), getDevMeta(), getStableMeta()
   ]);
@@ -273,13 +292,15 @@ async function checkAll() {
   }
   const out = [];
   if (yUse) out.push({
-    engine: 'yt-dlp.exe', local: yLocal,
+    engine: IS_MAC ? 'yt-dlp' : 'yt-dlp.exe', local: yLocal,
     remote: yUse.version, url: yUse.url,
     needUpdate: yLocal !== String(yUse.version).replace(/^v/, ''),
-    stable: { version: yUse.version, url: yUse.url, sha256: yUse.sha256 || '', notes: yUse.notes || '', page: yUse.page || (yRemote ? yRemote.page : '') || '' },
+    // sha256 语义：win 继承清单（那是 yt-dlp.exe 的哈希）；mac 清单哈希对应 .exe 资产不可复用，
+    // 置空走 updateEngine 的官方 SUMS 实时校验（yt-dlp_macos 行），拉不到 SUMS 时 fail-closed 拒装
+    stable: { version: yUse.version, url: yUse.url, sha256: IS_MAC ? '' : (yUse.sha256 || ''), notes: yUse.notes || '', page: yUse.page || (yRemote ? yRemote.page : '') || '' },
     dev: yNightly ? { version: yNightly.version, url: yNightly.url, sha256: '', notes: yNightly.notes || '', page: yNightly.page || '', built: '' } : null
   });
-  if (gUse) out.push({
+  if (gUse && !IS_MAC) out.push({
     engine: 'gallery-dl.exe', local: gLocal,
     remote: gUse.version, url: gUse.url,
     needUpdate: gLocal !== String(gUse.version).replace(/^v/, ''),
@@ -311,7 +332,7 @@ function parseEngineSha(sumsText, engine) {
 // （yt-dlp-master-builds 仓库，tag 是日期戳）拼出 stable 仓库不存在的 tag → SUMS 恒 404 →
 // fail-closed 拒装，dev 通道引擎更新永远无法成功（用户实测踩中）
 function sumsUrlFor(engine, url) {
-  if (engine !== 'yt-dlp.exe') return null;
+  if (!(engine === 'yt-dlp.exe' || (IS_MAC && engine === 'yt-dlp'))) return null;
   const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/releases\/download\/([^/]+)\//.exec(String(url || ''));
   return m ? 'https://github.com/' + m[1] + '/releases/download/' + m[2] + '/SHA2-256SUMS' : null;
 }
@@ -363,7 +384,8 @@ async function updateEngine(engine, url, onProgress, expectSha) {
   let expect = null;
   if (sumsUrl) {
     const sumsText = await getTextMirrored(sumsUrl).catch(() => null);
-    expect = sumsText ? parseEngineSha(sumsText, engine) : null;
+    // SUMS 行名按下载资产名（mac 的 yt-dlp 二进制在官方 SUMS 里叫 yt-dlp_macos）
+    expect = sumsText ? parseEngineSha(sumsText, IS_MAC && engine === 'yt-dlp' ? 'yt-dlp_macos' : engine) : null;
     if (!expect) {
       try { fs.unlinkSync(tmp); } catch (e) {}
       throw new Error('官方 SHA2-256SUMS 拉取失败——拒绝安装未校验的引擎更新（防供应链劫持），请稍后重试');
@@ -409,4 +431,4 @@ async function updateEngine(engine, url, onProgress, expectSha) {
   return { engine, newVersion: v, backup: bak, hashChecked, installDir: BIN };
 }
 
-module.exports = { configure, checkAll, updateEngine, localVersion, cmpVer, isDevVer, getJsonPublic: getJson, downloadPublic: download, sha256File, parseEngineSha, sumsUrlFor };
+module.exports = { configure, checkAll, updateEngine, localVersion, cmpVer, isDevVer, getJsonPublic: getJson, downloadPublic: download, sha256File, parseEngineSha, sumsUrlFor, _binName: binName, _allow: ENGINE_ALLOW, _isMac: () => IS_MAC };

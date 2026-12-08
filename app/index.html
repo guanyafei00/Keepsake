@@ -494,8 +494,11 @@
   .setHead { display:flex; align-items:baseline; gap:10px; flex-wrap:wrap; margin:0 2px 12px; padding-bottom:8px; border-bottom:1px solid var(--line); }
   .setHead b { font-size:14px; }
   .setHead span { font-size:12px; color:var(--txt2); }
-  .setCard > .desc { font-size:12px; line-height:1.65; color:var(--txt2); margin-bottom:12px; }
-  .setCard > .note, .setCard .row > .note { font-size:12px; line-height:1.6; color:var(--txt2); }
+  /* 2026-12-08 修复：v0.3.10 设置卡运行时重构为 details.setCard > .setCardInner，直接子代选择器全部失配
+     （.setCard>.desc 0 匹配）→ desc/note 掉回 body 13px/1.45，字变大行距变密（用户反馈「所有页面没有行间距」）。
+     放宽为后代选择器，同时兼容旧平铺结构 */
+  .setCard .desc { font-size:12px; line-height:1.65; color:var(--txt2); margin-bottom:12px; }
+  .setCard .note { font-size:12px; line-height:1.6; color:var(--txt2); }
   .setCard .row { margin-bottom:8px; }
   .setCard { border:1px solid var(--line); border-radius:var(--r); }
   .setCard > h3 { padding-bottom:10px; border-bottom:1px solid var(--line); margin-bottom:12px; }
@@ -3551,7 +3554,9 @@ async function loadEngines() {
         </div>
         <div>${state}</div>
       </div>`;
-    }).join('') + `<div class="d" style="opacity:.65;margin-top:4px">开发版 = 上游最新代码（修复快但未充分测试）；稳定版 = 正式发布（更稳）。选哪个看你要新修复还是要安稳。</div>`;
+    }).join('') + (navigator.userAgent.includes('Mac')
+      ? `<div class="d" style="opacity:.65;margin-top:4px">macOS：yt-dlp 可在此自动更新（官方 mac 版资产 + 官方校验和）；gallery-dl 上游不发布 mac 二进制，随首次安装版本使用，需要更新可在终端执行 <b>python3 -m pip install -U gallery-dl</b> 后重启软件。</div>`
+      : `<div class="d" style="opacity:.65;margin-top:4px">开发版 = 上游最新代码（修复快但未充分测试）；稳定版 = 正式发布（更稳）。选哪个看你要新修复还是要安稳。</div>`);
     // 渲染完给每个下拉挂上初始悬停提示
     list.forEach(u => { if ($('engSel-' + u.engine)) engSelChange(u.engine); });
     _engRetryUsed = false;
@@ -3602,7 +3607,7 @@ async function applyEngineUpdate(engine, channel) {
       if (btns) btns.style.display = '';
       return toast('引擎更新失败：' + ((r && r.reason) || '未知原因'));
     }
-    toast(`引擎已更新到 ${r.newVersion} ✓ 之后的下载立即用上新引擎`);
+    toast(`引擎已更新到 ${r.newVersion || '新版'} ✓ 之后的下载立即用上新引擎`);
     loadEngines();
   } catch (e) {
     if (prog) prog.style.display = 'none';

@@ -19,10 +19,13 @@ function runEngine(binDir) {
     });
   });
 
+  // 平台命名：win 随包 .exe；mac 首启 engines_boot 装无后缀 mac 二进制
+  // （2026-12-08 修复：此前硬编码 .exe，Mac 上健康徽章永远报缺引擎）
+  const en = n => n + (process.platform === 'win32' ? '.exe' : '');
   return Promise.all([
-    run(path.join(binDir, 'yt-dlp.exe'), ['--version']),
-    run(path.join(binDir, 'gallery-dl.exe'), ['--version']),
-    run(path.join(binDir, 'ffmpeg.exe'), ['-version'], 10000)
+    run(path.join(binDir, en('yt-dlp')), ['--version']),
+    run(path.join(binDir, en('gallery-dl')), ['--version']),
+    run(path.join(binDir, en('ffmpeg')), ['-version'], 10000)
   ]).then(([y, g, f]) => ({
     ytDlp: { ok: y.ok, version: (y.out || y.error || '').split('\n')[0], ms: y.ms },
     galleryDl: { ok: g.ok, version: (g.out || g.error || '').split('\n')[0], ms: g.ms },

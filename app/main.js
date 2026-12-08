@@ -891,6 +891,15 @@ app.whenReady().then(() => {
 
   // 发布闸门②配套：安装包不捆绑 gallery-dl（GPL-3.0）与 ffmpeg，首启在线引导下载
   // win：下载 gallery-dl.exe + ffmpeg.exe 到 userData/engines；mac：三件套到 userData/engines
+  // Mac 残留清理（v0.3.10 受害用户）：旧版更新链路在 Mac 上误下载过 Windows PE 二进制
+  // （engines 目录里的 *.exe，Mac 无法执行，纯垃圾 ~30MB）。命名修复后更新通道不再产生，清一次
+  if (process.platform === 'darwin') {
+    try {
+      for (const f of fs.readdirSync(binDir())) {
+        if (f.toLowerCase().endsWith('.exe')) { try { fs.unlinkSync(path.join(binDir(), f)); console.log('[boot] mac 清理误装的 Windows 引擎残留:', f); } catch (e) {} }
+      }
+    } catch (e) {}
+  }
   enginesBoot.ensureEngines(binDir()).then(r => {
     if (r && r.installed && r.installed.length) {
       log.info('boot', 'engines installed: ' + r.installed.join(', '));
