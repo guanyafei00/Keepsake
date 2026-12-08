@@ -24,17 +24,10 @@ jobs:
       - name: Resolve latest gallery-dl tag
         id: tag
         run: |
-          TAG=$(curl -s "https://codeberg.org/api/v1/repos/mikf/gallery-dl/releases?limit=10" \
-            | python3 <<'PYEOF'
-          import json, sys
-          rows = json.load(sys.stdin)
-          for r in rows:
-              if any(a["name"] == "gallery-dl.exe" for a in (r.get("assets") or [])):
-                  print(r["tag_name"])
-                  break
-          PYEOF
-          )
-          if [ -z "$TAG" ]; then echo "no tag with exe found"; exit 1; fi
+          # Codeberg API 对 runner IP 限流（实测返回非 JSON）→ 改 git ls-remote 取最新稳定 tag
+          TAG=$(git ls-remote --tags https://github.com/mikf/gallery-dl.git \
+            | awk -F/ '{print $NF}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
+          if [ -z "$TAG" ]; then echo "no tag found"; exit 1; fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Using gallery-dl $TAG"
 
