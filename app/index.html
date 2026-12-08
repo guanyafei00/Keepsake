@@ -333,12 +333,7 @@
   .kpi2 .kc.ok .v, .kpi2 .kc.ok .k svg { color:var(--green); }
 
   /* --- 任务页：投递台 + 任务卡 --- */
-  .paste-box { display:flex; gap:10px; align-items:center; background:var(--panel); border:1px solid var(--line); border-radius:var(--r); padding:12px 14px; transition:border-color .18s ease; }
-  .paste-box:focus-within { border-color:var(--acc-border); background:#fff; }
-  .paste-box span { font-size:18px; }
   textarea { border:none; outline:none; resize:none; font:inherit; color:var(--txt); background:transparent; }
-  .paste-box textarea { flex:1; font-size:14px; min-height:44px; }
-  .paste-box input[type="text"] { flex:1; min-width:0; border:none; outline:none; font:inherit; font-size:14px; color:var(--txt); background:transparent; }
   .btn-dl { background:var(--acc); border:1px solid var(--acc); color:#fff; font-weight:550; font-size:12px; padding:8px 14px; border-radius:var(--r); cursor:pointer; white-space:nowrap; transition:background .18s ease,border-color .18s ease; }   /* 原型 .btn.primary */
   .btn-dl:hover { background:#2b2b2b; }
   html[data-theme="dark"] .btn-dl:hover { background:#4d7ba6; border-color:#4d7ba6; }   /* dark 主按钮 hover 提亮一档（原型 hover #24527a 的暗色对应） */
@@ -861,8 +856,6 @@
     .topbar { padding:16px 18px 0; }
     #kpiHost { padding:12px 18px 0; }
     .page { padding:18px 18px 24px; }
-    .paste-box { flex-wrap:wrap; }
-    .paste-box .btn-dl { width:100%; justify-content:center; display:flex; }
     .setWrap { flex-direction:column; }
     .setNav { width:100%; }
     .setNavInner { position:static; max-height:none; }
@@ -1523,6 +1516,7 @@
     <symbol id="i-tag" viewBox="0 0 24 24"><path d="M3.5 12.2V4.5a1 1 0 0 1 1-1h7.7a2 2 0 0 1 1.4.6l7 7a2 2 0 0 1 0 2.8l-6.3 6.3a2 2 0 0 1-2.8 0l-7.4-7.4a2 2 0 0 1-.6-1.6z"/><circle cx="8.5" cy="8.5" r="1.3"/></symbol>
     <symbol id="i-globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/></symbol>
     <symbol id="i-spark" viewBox="0 0 24 24"><path d="M12 3l2.3 5.2 5.7.6-4.3 3.9 1.2 5.6L12 15.6l-4.9 2.7 1.2-5.6L4 8.8l5.7-.6z"/></symbol>
+<symbol id="i-palette" viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 0 .3 18c1.5 0 2-1 1.4-2.1-.7-1.3.2-2.4 1.6-2.4H17a4 4 0 0 0 4-4C21 7.5 17 3 12 3z"/><circle cx="7.5" cy="11" r="1"/><circle cx="10" cy="7.5" r="1"/><circle cx="14.5" cy="7" r="1"/></symbol><symbol id="i-gauge" viewBox="0 0 24 24"><path d="M4 15a8 8 0 0 1 16 0"/><path d="M12 15l3.5-3.5"/><path d="M3.5 19h17"/></symbol><symbol id="i-window" viewBox="0 0 24 24"><rect x="3" y="4.5" width="18" height="15" rx="2.5"/><path d="M3 9.5h18"/></symbol><symbol id="i-key" viewBox="0 0 24 24"><circle cx="8" cy="14" r="4"/><path d="M11 11l8.5-8.5M16.5 5.5l2 2M14 8l2 2"/></symbol><symbol id="i-bell" viewBox="0 0 24 24"><path d="M12 4a5.5 5.5 0 0 0-5.5 5.5V13L5 16.5h14L17.5 13V9.5A5.5 5.5 0 0 0 12 4z"/><path d="M9.8 19.5a2.3 2.3 0 0 0 4.4 0"/></symbol><symbol id="i-db" viewBox="0 0 24 24"><ellipse cx="12" cy="5.5" rx="7.5" ry="2.5"/><path d="M4.5 5.5v13c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5v-13"/><path d="M4.5 12c0 1.4 3.4 2.5 7.5 2.5s7.5-1.1 7.5-2.5"/></symbol><symbol id="i-bot" viewBox="0 0 24 24"><rect x="4.5" y="8" width="15" height="10" rx="2.5"/><path d="M12 8V4.5"/><circle cx="12" cy="3.5" r="1"/><circle cx="9" cy="12.5" r="1"/><circle cx="15" cy="12.5" r="1"/><path d="M9.5 15.5h5"/></symbol><symbol id="i-up" viewBox="0 0 24 24"><path d="M12 19V5M6 11l6-6 6 6"/></symbol><symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3l7 3v5.5C19 16 16 19.5 12 21c-4-1.5-7-5-7-9.5V6z"/></symbol><symbol id="i-wrench" viewBox="0 0 24 24"><path d="M14.7 6.3a4.6 4.6 0 0 0-6.2 5.7L4 16.5a2.1 2.1 0 0 0 3 3l4.5-4.5a4.6 4.6 0 0 0 5.7-6.2l-3.1 3.1-2.5-2.5z"/></symbol><symbol id="i-moon" viewBox="0 0 24 24"><path d="M20 14.5A8 8 0 0 1 9.5 4a8 8 0 1 0 10.5 10.5z"/></symbol><symbol id="i-sun" viewBox="0 0 24 24"><circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M2.5 12h2M19.5 12h2M5 5l1.4 1.4M17.6 17.6L19 19M19 5l-1.4 1.4M6.4 17.6L5 19"/></symbol><symbol id="i-auto" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4v16"/></symbol><symbol id="i-sync" viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.34-5.66"/><path d="M20 4v4h-4"/></symbol>
   </defs></svg>
 
 <div class="app" id="app">
@@ -1690,7 +1684,7 @@
     <!-- 1:1 preview：页内大标题与搜索撤（标题在顶栏 viewHeading），顶部 seg 四段切换，组内 inset-group 平铺 -->
     <div id="rvSetNavHost"></div><div class="rv-state" id="rvSetEmpty" hidden><div class="rv-state__title">没有匹配的设置项</div><div class="rv-state__desc">换个关键词，或清空搜索查看全部设置。</div></div>
     <div class="card">
-      <h3>🎨 外观 <span class="rec">主题 · 强调色</span></h3>
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-palette"></use></svg> 外观 <span class="rec">主题 · 强调色</span></h3>
       <div class="row">
         <label>主题</label>
         <select id="uiThemeSel" onchange="saveUiAppearance()" style="max-width:260px">
@@ -1721,7 +1715,7 @@
       <div style="font-size:12px;color:var(--txt2);line-height:1.7">主题与强调色可随时切换，设置保存在本机、重启后仍生效。</div>
     </div>
     <div class="card">
-      <h3>⚙ 下载设置</h3>
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-gear"></use></svg> 下载设置</h3>
       <div class="desc">媒体统一保存到以下目录，按「站点 / UP主」分文件夹</div>
       <div class="row">
         <label>下载保存目录</label>
@@ -1732,7 +1726,7 @@
     </div>
 
     <div class="card">
-      <h3>📥 订阅追更 <span class="rec">删帖清单</span></h3>
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-feed"></use></svg> 订阅追更 <span class="rec">删帖清单</span></h3>
       <div class="desc">添加订阅、检查频率、回溯上限、暂停/分组/关键词过滤都在订阅主页：点订阅卡右上角 ℹ 打开档案抽屉即可管理。</div>
       <div class="row">
         <label>删帖清单</label>
@@ -1749,7 +1743,7 @@
     </div>
 
     <div class="card">
-      <h3>🚦 并发与限速</h3>
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-gauge"></use></svg> 并发与限速</h3>
       <div class="desc">同时进行的下载任务越多总速度越快，但太激进容易触发站点限流（被冷却反而更慢）；限速适合「下载时还想玩游戏/开会」的场景。</div>
       <div class="row">
         <label>同时下载任务数</label>
@@ -1767,7 +1761,7 @@
           <input id="rateLimitInput" type="number" min="0" max="100" step="1" placeholder="0" style="flex:1;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
           <span class="note" style="white-space:nowrap">MB/s（0=不限）</span>
         </div>
-        <button class="btn-mini" style="color:var(--acc2)" onclick="saveQueue()">💾 保存</button>
+        <button class="btn-mini" style="color:var(--acc2)" onclick="saveQueue()">保存</button>
       </div>
       <div class="row" style="margin:12px 0 0">
         <label>B站 线路/CDN</label>
@@ -1791,21 +1785,21 @@
           <option value="6">6 个（最激进）</option>
         </select>
       </div>
-      <div class="note" style="margin:6px 0 0">同时回溯的订阅数（新订阅自动全量 / 手动 ⤓ 回溯时生效）；调大可加快大量订阅的清单拉取，但过重可能触发站点限流。单个订阅还可在「⚙ 订阅设置」里设<b>回溯条数上限</b>（只从最新往回数 N 条，添加订阅时也可选）。</div>
+      <div class="note" style="margin:6px 0 0">同时回溯的订阅数（新订阅自动全量 / 手动 ⤓ 回溯时生效）；调大可加快大量订阅的清单拉取，但过重可能触发站点限流。单个订阅还可在「订阅设置」里设<b>回溯条数上限</b>（只从最新往回数 N 条，添加订阅时也可选）。</div>
       <div class="note" style="margin:6px 0 0">B站 视频可手动指定 CDN 线路（部分网络环境下换线路能改善连接质量）；留「自动」即交给引擎默认。</div>
       <div class="note" style="margin:6px 0 0">调小并发立即生效；调大立即补位启动排队任务 · 限速对视频下载（yt-dlp / 直连引擎）生效；图文站（gallery-dl）走请求间隔保护，不限速</div>
     </div>
 
     <div class="card">
-      <h3>🌏 本土平台受控浏览 <span class="rec">小红书</span></h3>
-      <div class="desc">在本地受控浏览器窗口里正常浏览官方页面（登录态仅存本机，长期免重登）。刷到想保存的内容后，点窗口内 <b>📥 归档当前内容</b> 按钮即可加入下载队列——小红书图文/视频笔记均可。任务会按「站点 / 作者」归档到下载目录。</div>
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-window"></use></svg> 本土平台受控浏览 <span class="rec">小红书</span></h3>
+      <div class="desc">在本地受控浏览器窗口里正常浏览官方页面（登录态仅存本机，长期免重登）。刷到想保存的内容后，点窗口内 <b>归档当前内容</b> 按钮即可加入下载队列——小红书图文/视频笔记均可。任务会按「站点 / 作者」归档到下载目录。</div>
       <div class="row">
         <label>受控浏览器</label>
         <div style="flex:1;display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn-mini" onclick="openXhsWin()">📕 打开小红书</button>
-          <button class="btn-mini" onclick="openDouyinWin()">🎵 打开抖音</button>
-          <button class="btn-mini" onclick="openKuaishouWin()">⚡ 打开快手</button>
-          <button class="btn-mini" onclick="openZhihuWin()">💡 打开知乎</button>
+          <button class="btn-mini" onclick="openXhsWin()">打开小红书</button>
+          <button class="btn-mini" onclick="openDouyinWin()">打开抖音</button>
+          <button class="btn-mini" onclick="openKuaishouWin()">打开快手</button>
+          <button class="btn-mini" onclick="openZhihuWin()">打开知乎</button>
         </div>
       </div>
       <div class="note">抖音窗口内登录一次后，粘贴框添加的抖音视频/分享短链会自动用登录态在后台捕获全量清晰度（未登录时自动回落备用通道，成功率会下降）。</div>
@@ -1814,7 +1808,7 @@
       <label>分享链接归档</label>
       <div style="flex:1;display:flex;gap:8px">
         <input id="sphShareUrl" placeholder="粘贴视频号页面链接（须为窗口内可实际播放的页面）" style="flex:1;background:var(--bg2,#f5f5f5);border:1px solid var(--line,#ddd);border-radius:var(--r-xs);padding:5px 8px;font-size:12px;color:inherit">
-        <button class="btn-mini" onclick="openChannelsWin(document.getElementById('sphShareUrl').value.trim())">🔗 打开</button>
+        <button class="btn-mini" onclick="openChannelsWin(document.getElementById('sphShareUrl').value.trim())">打开</button>
       </div>
     </div>
     <div class="note">实测结论（2026-11-19）：视频号公开分享短链（weixin.qq.com/sph/…）打开后微信限制网页端播放，只显示「扫码前往微信观看」兜底页——平台有意为之，无法合规绕过。此入口对窗口内<b>可实际播放</b>的页面有效（后台自有作品预览、直播回放页等）；别人视频号内容只能在手机微信里观看，网页端没有公开入口。</div> -->
@@ -1829,10 +1823,10 @@
     </div>
 
     <div class="card">
-      <h3>🔑 Cookie 管理 <span class="rec">多站点通用</span></h3>
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-key"></use></svg> Cookie 管理 <span class="rec">多站点通用</span></h3>
       <div class="row">
-        <button class="btn-mini" onclick="importCookies()">📥 导入 cookies.txt</button>
-        <button class="btn-mini" onclick="openCookieDir()">📂 打开文件位置</button>
+        <button class="btn-mini" onclick="importCookies()">导入 cookies.txt</button>
+        <button class="btn-mini" onclick="openCookieDir()">打开文件位置</button>
         <div id="cookieDomains" style="flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-align:right"><span class="chip2">（暂无，B 站登录后自动出现 bilibili.com）</span></div>
       </div>
       <div class="row" style="margin:12px 0 0" id="cookieReadRow">
@@ -1844,7 +1838,7 @@
           <option value="firefox">自动读 Firefox</option>
           <option value="brave">自动读 Brave</option>
         </select>
-        <button class="btn-mini" id="cookieReadBtn" onclick="readBrowserCookies()">🔄 一键读取并保存登录态</button>
+        <button class="btn-mini" id="cookieReadBtn" onclick="readBrowserCookies()">一键读取并保存登录态</button>
         <span id="cookieReadState" class="note"></span>
       </div>
       <div class="desc" style="margin:12px 0 0">其他站点（YouTube / Pixiv / X / Instagram…）用浏览器扩展 <b>Get cookies.txt LOCALLY</b> 导出 cookies.txt 后在此导入；B 站登录后自动写入。Cookie 只存本机。</div>
@@ -1862,13 +1856,13 @@
       <div class="row" style="margin:12px 0 0">
         <label>自动字幕</label>
         <input type="checkbox" id="autoSubtitleChk" onchange="saveAutoSubtitle(this.checked)">
-        <span class="note">开启后，新下载的视频自动抓平台官方字幕；若没有字幕则本地转写出 .srt 兜底（whisper 串行、较吃 CPU，默认关闭）。媒体库点 📝 随时可单独转写</span>
+        <span class="note">开启后，新下载的视频自动抓平台官方字幕；若没有字幕则本地转写出 .srt 兜底（whisper 串行、较吃 CPU，默认关闭）。媒体库文件操作里点转写图标即可单独转写</span>
       </div>
       </div><div class="ck-col">
       <div class="row" style="margin:12px 0 0">
         <label>自动 AI 总结</label>
         <input type="checkbox" id="autoSummaryChk" onchange="saveAutoSummary(this.checked)">
-        <span class="note">开启后，新归档的内容若有文本源（转写稿/字幕/正文 .md）则自动生成 .ai.md 结构化摘要（AI 接口串行调用、默认关闭）；未配 AI 接口时静默跳过。媒体库点 🤖 随时可单独总结</span>
+        <span class="note">开启后，新归档的内容若有文本源（转写稿/字幕/正文 .md）则自动生成 .ai.md 结构化摘要（AI 接口串行调用、默认关闭）；未配 AI 接口时静默跳过。媒体库文件操作里点 AI 摘要图标即可单独总结</span>
       </div>
       <div class="row" style="margin:12px 0 0">
         <label>剪贴板监听</label>
@@ -1878,7 +1872,7 @@
       <div class="row" style="margin:12px 0 0">
         <label>Pixiv 授权</label>
         <div style="flex:1;display:flex;align-items:center;gap:8px">
-          <button class="btn-mini" onclick="pixivAuthorize()">🎨 Pixiv 授权（一次性）</button>
+          <button class="btn-mini" onclick="pixivAuthorize()">Pixiv 授权（一次性）</button>
           <span id="pixivState" class="note"></span>
         </div>
       </div>
@@ -1887,28 +1881,28 @@
     </div>
 
     <div class="card">
-      <h3>📝 本地转写（Whisper）<span class="rec">推荐 Turbo</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:var(--on-acc);margin-left:6px">本地 AI</span></h3>
-      <div class="desc">下载转写模型到本机，<b>音频不会上传任何服务器</b>，模型下载后完全离线可用 · 下载任务勾「📝 转写」或媒体库点 📝 即可生成带时间戳的字幕（SRT）和文字稿（TXT）</div>
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-text"></use></svg> 本地转写（Whisper）<span class="rec">推荐 Turbo</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:var(--on-acc);margin-left:6px">本地 AI</span></h3>
+      <div class="desc">下载转写模型到本机，<b>音频不会上传任何服务器</b>，模型下载后完全离线可用 · 下载任务勾「转写」或媒体库文件操作里点转写图标即可生成带时间戳的字幕（SRT）和文字稿（TXT）</div>
       <div id="asrModelList"><div class="empty">加载中…</div></div>
       <div class="row" style="margin:12px 0 0">
         <label>模型下载源</label>
         <select id="asrMirror" onchange="switchMirror()"></select>
       </div>
-      <div style="margin-top:12px;padding:8px 12px;border-radius:var(--r-sm,6px);background:var(--accbg,#F0F9FF);font-size:12px;color:var(--txt2,#525b66)">🔒 本地优先：转写模型在本机运行，音频<strong>不上传任何服务器</strong>，模型下载后完全离线可用。</div>
+      <div style="margin-top:12px;padding:8px 12px;border-radius:var(--r-sm,6px);background:var(--accbg,#F0F9FF);font-size:12px;color:var(--txt2,#525b66)">本地优先：转写模型在本机运行，音频<strong>不上传任何服务器</strong>，模型下载后完全离线可用。</div>
     </div>
 
     <div class="card">
-      <h3>🌐 网络代理</h3>
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-globe"></use></svg> 网络代理</h3>
       <div class="desc">下载 YouTube / X / Instagram 等需要科学上网的站点时，填入本机代理地址（Clash 默认 <b>http://127.0.0.1:7890</b>；v2RayN 默认 <b>socks5://127.0.0.1:10808</b>）。B 站等国内站点不需要。留空 = 不用代理。</div>
       <div class="row" style="margin-bottom:0">
         <label>代理地址</label>
         <input id="proxyInput" type="text" placeholder="http://127.0.0.1:7890" style="flex:1">
-        <button class="btn-mini" onclick="saveProxy()">💾 保存</button>
+        <button class="btn-mini" onclick="saveProxy()">保存</button>
       </div>
     </div>
 
     <div class="card">
-      <h3>🔔 通知与常驻</h3>
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-bell"></use></svg> 通知与常驻</h3>
       <div class="row">
         <label>下载完成通知</label>
         <input type="checkbox" id="notifyChk" onchange="saveNotify()">
@@ -1968,29 +1962,29 @@
     </div>
 
     <div class="card">
-      <h3>💾 数据安全 <span class="rec">换机搬家</span></h3>
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-db"></use></svg> 数据安全 <span class="rec">换机搬家</span></h3>
       <div class="row">
         <label>磁盘保护</label>
         <div style="display:flex;align-items:center;gap:8px;flex:1;max-width:320px">
           <input id="minFreeInput" type="number" min="0" step="100" style="flex:1;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
           <span class="note" style="white-space:nowrap">MB 剩余空间</span>
         </div>
-        <button class="btn-mini" style="color:var(--acc2)" onclick="saveMinFree()">💾 保存</button>
+        <button class="btn-mini" style="color:var(--acc2)" onclick="saveMinFree()">保存</button>
       </div>
       <div class="note" style="margin:6px 0 12px">下载目录所在盘剩余空间低于该值时任务自动暂停（清理空间后自动续跑）；设为 0 关闭检测</div>
       <div class="row" style="margin-bottom:0">
         <label>迁移包</label>
         <div style="display:flex;gap:8px;flex:1">
-          <button class="btn-mini" style="color:var(--acc2)" onclick="doExport()">📤 导出</button>
-          <button class="btn-mini" style="color:var(--acc2)" onclick="doImport()">📥 导入</button>
+          <button class="btn-mini" style="color:var(--acc2)" onclick="doExport()">导出</button>
+          <button class="btn-mini" style="color:var(--acc2)" onclick="doImport()">导入</button>
         </div>
       </div>
       <div class="note" style="margin:6px 0 0">导出 = 一份 JSON 文件（含全部设置 + 订阅清单及跟踪进度 + AI 配置）；导入 = 设置覆盖恢复、订阅按链接合并不重复。不含 Cookie（换机请重新登录）与媒体文件本体（拷下载目录即可）</div>
     </div>
 
     <div class="card">
-      <h3>✨ AI 文稿助理 <span class="rec">BYOK 自备 Key</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:var(--on-acc);margin-left:6px">本地 AI</span></h3>
-      <div class="desc">对已转写的文字稿跑 <b>AI 摘要 / 翻译</b>。填任意 <b>OpenAI 兼容接口</b>（OpenAI / DeepSeek / 硅基流动 / Ollama / LM Studio 均可）。Key 只存本机 settings.json，不经任何第三方。媒体库文件点 ✨ 即可使用，结果存为同名 <code>.ai.md</code>。</div>
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-spark"></use></svg> AI 文稿助理 <span class="rec">BYOK 自备 Key</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:var(--on-acc);margin-left:6px">本地 AI</span></h3>
+      <div class="desc">对已转写的文字稿跑 <b>AI 摘要 / 翻译</b>。填任意 <b>OpenAI 兼容接口</b>（OpenAI / DeepSeek / 硅基流动 / Ollama / LM Studio 均可）。Key 只存本机 settings.json，不经任何第三方。媒体库文件操作里点 AI 摘要图标即可使用，结果存为同名 <code>.ai.md</code>。</div>
       <div class="row">
         <label>接口地址</label>
         <input id="aiUrl" type="text" placeholder="https://api.deepseek.com/v1（Ollama: http://127.0.0.1:11434/v1）" style="flex:1">
@@ -2005,21 +1999,21 @@
           <select id="aiModelSel" style="width:100%;display:none"></select>
           <div style="display:flex;gap:8px">
             <input id="aiModel" type="text" placeholder="模型名，如 deepseek-chat" style="flex:1">
-            <button class="btn-mini" type="button" onclick="fetchAiModels()">🔄 拉取模型</button>
+            <button class="btn-mini" type="button" onclick="fetchAiModels()">拉取模型</button>
           </div>
-          <div class="note" id="aiModelHint" style="margin:0">填好接口地址 + API Key 后点「🔄 拉取模型」自动获取；拉取失败可手动填写。</div>
+          <div class="note" id="aiModelHint" style="margin:0">填好接口地址 + API Key 后点「拉取模型」自动获取；拉取失败可手动填写。</div>
         </div>
       </div>
       <div class="row" style="margin-bottom:0">
         <label></label>
-        <button class="btn-mini" type="button" onclick="saveAiConfig()">💾 保存</button>
+        <button class="btn-mini" type="button" onclick="saveAiConfig()">保存</button>
         <span id="aiCfgState" style="font-size:12px;color:var(--txt2)"></span>
       </div>
-      <div style="margin-top:12px;padding:8px 12px;border-radius:var(--r-sm,6px);background:var(--accbg,#F0F9FF);font-size:12px;color:var(--txt2,#525b66)">🔒 Key 只存本机 <code style="font-family:Consolas,monospace">settings.json</code>，摘要 / 翻译结果存为同名 <code style="font-family:Consolas,monospace">.ai.md</code>，不经任何第三方。</div>
+      <div style="margin-top:12px;padding:8px 12px;border-radius:var(--r-sm,6px);background:var(--accbg,#F0F9FF);font-size:12px;color:var(--txt2,#525b66)">Key 只存本机 <code style="font-family:Consolas,monospace">settings.json</code>，摘要 / 翻译结果存为同名 <code style="font-family:Consolas,monospace">.ai.md</code>，不经任何第三方。</div>
     </div>
 
     <div class="card">
-      <h3>🤖 AI 助手接入 (MCP) <span class="rec">实验功能</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:var(--on-acc);margin-left:6px">本地 AI</span></h3>
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-bot"></use></svg> AI 助手接入 (MCP) <span class="rec">实验功能</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:var(--on-acc);margin-left:6px">本地 AI</span></h3>
       <div class="desc">让 <b>Claude Desktop / Cursor</b> 等 AI 助手直接查询本地归档（关键词搜库、字幕全文检索、订阅状态、导出文件路径），并可请求触发订阅检查（走站点错峰闸，AI 无法绕过限流）。每次调用都记入本机审计日志；<b>AI 永远拿不到 Cookie 等凭据</b>。</div>
       <div class="row">
         <label>启用 MCP 服务器</label>
@@ -2031,7 +2025,7 @@
         <div style="flex:1">
           <div style="font-size:12px;color:var(--txt2);margin-bottom:6px">在 Claude Desktop → 设置 → 开发者 → 编辑配置的 <code style="font-family:Consolas,monospace">claude_desktop_config.json</code> 里加：</div>
           <textarea id="mcpConfBox" readonly rows="5" style="width:100%;font-family:Consolas,monospace;font-size:12px;background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:var(--r-md);padding:8px;box-sizing:border-box"></textarea>
-          <button class="btn-mini" onclick="copyMcpConf()" style="margin-top:6px">📋 复制配置</button>
+          <button class="btn-mini" onclick="copyMcpConf()" style="margin-top:6px">复制配置</button>
           <span id="mcpExePath" style="font-size:12px;color:var(--txt2);margin-left:8px"></span>
         </div>
       </div>
@@ -2040,7 +2034,7 @@
     </div>
 
     <div class="card">
-      <h3>🔗 浏览器插件 <span class="rec">实验功能</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:var(--on-acc);margin-left:6px">本地插件</span></h3>
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-link"></use></svg> 浏览器插件 <span class="rec">实验功能</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc,#0369A1);color:var(--on-acc);margin-left:6px">本地插件</span></h3>
       <div class="desc">在 Chrome / Edge 里刷到内容，右键「保存到 Keepsake」一键推进队列，不用切窗口复制粘贴。只监听本机回环地址，需配对码配对一次；每次调用都记入本机审计日志；<b>插件拿不到 Cookie 等凭据</b>，只是推链接。</div>
       <div class="row">
         <label>启用浏览器插件桥</label>
@@ -2052,51 +2046,51 @@
         <div style="flex:1">
           <div style="font-size:12px;color:var(--txt2);margin-bottom:6px">开启后点「生成配对码」，在浏览器插件的配对框里粘贴（10 分钟有效，只能用一次）：</div>
           <div style="display:flex;gap:8px;align-items:center">
-            <button class="btn-mini" onclick="newBridgePairToken()">🔑 生成配对码</button>
+            <button class="btn-mini" onclick="newBridgePairToken()">生成配对码</button>
             <code id="bridgeTokenBox" style="display:none;font-family:Consolas,monospace;font-size:13px;background:var(--panel2);border:1px solid var(--line);border-radius:var(--r-sm);padding:5px 10px;user-select:all"></code>
           </div>
           <div id="bridgeMeta" style="font-size:12px;color:var(--txt2);margin-top:8px"></div>
-          <button class="btn-mini" onclick="bridgeRevokeNow()" style="margin-top:8px">🚫 撤销已配对的浏览器</button>
+          <button class="btn-mini" onclick="bridgeRevokeNow()" style="margin-top:8px">撤销已配对的浏览器</button>
         </div>
       </div>
       <div class="note" style="margin:6px 0 0">插件包（zip，开发者模式加载）在发布页附件。「插件做了什么」看本机 <code style="font-family:Consolas,monospace">bridge-calls.jsonl</code>。</div>
     </div>
 
     <div class="card">
-      <h3>⬆️ 软件更新 <span class="cnt" id="appVer" style="font-size:12px"></span></h3>
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-up"></use></svg> 软件更新 <span class="cnt" id="appVer" style="font-size:12px"></span></h3>
       <div class="desc">手动点「检查更新」；新版发布后每天启动时也会自动提醒（任务队列空闲时才装，不会打断下载）。更新源是一个 JSON 地址，格式：<code>{"version":"0.2.0","url":"新版安装包下载地址"}</code></div>
       <div class="row">
         <label>更新源 URL</label>
         <input id="updateUrlInput" type="text" placeholder="https://example.com/keepsake/update.json" style="flex:1">
-        <button class="btn-mini" onclick="saveUpdateUrl()">💾 保存</button>
+        <button class="btn-mini" onclick="saveUpdateUrl()">保存</button>
       </div>
       <div class="row" style="margin-bottom:0">
         <label></label>
-        <button class="btn-mini" style="color:var(--acc2)" onclick="checkAppUpdate()">🔄 检查更新</button>
+        <button class="btn-mini" style="color:var(--acc2)" onclick="checkAppUpdate()">检查更新</button>
         <span id="appUpdateResult" style="font-size:12px;color:var(--txt2)"></span>
       </div>
     </div>
 
     <div class="card">
-      <h3>🛠 下载引擎 <span class="cnt" style="font-size:12px">yt-dlp · gallery-dl</span></h3>
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-wrench"></use></svg> 下载引擎 <span class="cnt" style="font-size:12px">yt-dlp · gallery-dl</span></h3>
       <div class="desc">上游社区每天都在更新站点适配规则，引擎保持最新 = 下载成功率最高。默认<b>每天自动更新</b>（仅在下载队列空闲时进行）。手动更新随时可点：<b>下载不占用任务队列名额</b>，只有下发替换时若引擎正被下载任务调用，会等当前任务跑完再换（几秒到几分钟）。</div>
       <div id="engineList"><div class="empty">检查中…</div></div>
       <div class="row" style="margin-bottom:0">
         <label>自动更新</label>
         <input type="checkbox" id="engineAutoChk" onchange="saveEngineAuto(this.checked)">
-        <button class="btn-mini" style="color:var(--acc2)" onclick="checkEngines()">🔄 立即检查</button>
-        <button class="btn-mini" onclick="pickLocalEngine()">📥 从本地文件安装</button>
+        <button class="btn-mini" style="color:var(--acc2)" onclick="checkEngines()">立即检查</button>
+        <button class="btn-mini" onclick="pickLocalEngine()">从本地文件安装</button>
       </div>
     </div>
 
     <!-- 公众号追更状态卡暂时下架（同订阅页追更区块，2026-11-19 拍板） -->
     <div class="card" id="setCardWeread" style="display:none">
-      <h3>📖 公众号追更 <span class="rec">登录状态</span></h3>
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-doc"></use></svg> 公众号追更 <span class="rec">登录状态</span></h3>
       <div class="desc">这个来源由第三方阅读服务提供，登录态会定期失效；失效后公众号订阅会暂停检查，其他订阅不受影响。重新扫码即可恢复。</div>
       <div class="row" style="margin-bottom:0">
         <label>当前状态</label>
         <span id="wrSetState" style="flex:1;font-size:12px;color:var(--txt2)">查询中…</span>
-        <button class="btn-mini" onclick="wereadLoginFlow()">🔑 扫码登录</button>
+        <button class="btn-mini" onclick="wereadLoginFlow()">扫码登录</button>
         <button class="btn-mini" onclick="wereadClearExpiredFlow()">⟳ 重试检查</button>
       </div>
       <div class="note" style="margin:10px 0 0">自动追更只能拿到该号<b>最新一篇</b>；历史文章批量补存入口已随订阅管理页下架（历史列表接口被服务端风控封死，暂无合规通道）。</div>
@@ -2104,7 +2098,7 @@
 
     <!-- 限流策略卡（六视图改版 2026-12-06：page-strategy 并入设置单页，内容原样迁入） -->
     <div class="card" id="set-strategy" style="display:none">
-      <h3>🛡 限流策略 <span class="rec">远程规则</span></h3>
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-shield"></use></svg> 限流策略 <span class="rec">远程规则</span></h3>
       <div class="desc">各站点的限流参数与自适应状态 · 优先级 <b>远程规则 &gt; 运行时学习 &gt; 内置默认</b> · 启动及每 6 小时自动拉取线上规则</div>
       <div class="sec-t">远程规则 <span class="cnt" id="st-version">…</span> <span class="act" style="cursor:pointer;font-size:12px;margin-left:auto" onclick="refreshRules();loadStrategySoon()">⟳ 立即更新</span></div>
       <div id="strategyList"><div class="empty">检查中…</div></div>
@@ -2178,7 +2172,7 @@
       <div class="ob-body">
         <h3>设置浏览器登录态 / cookies</h3>
         <p>想下载更高清、更稳定的内容？到设置里选一个已登录的浏览器（引擎自动读取），或导入 cookies.txt。登录态只存本机。</p>
-        <div class="ob-warn">⚠ 浏览器读取 Cookie 时请先<strong>完全退出</strong>该浏览器——Windows 会锁定 Cookie 文件，正在运行会导致读取失败（呼应之前的登录态锁检测）。</div>
+        <div class="ob-warn">浏览器读取 Cookie 时请先<strong>完全退出</strong>该浏览器——Windows 会锁定 Cookie 文件，正在运行会导致读取失败（呼应之前的登录态锁检测）。</div>
         <div class="ob-go"><button class="btn-mini" onclick="obGo('set-cookies')">去设置登录态</button></div>
       </div>
     </div>
@@ -2370,7 +2364,7 @@ function probeUrls() {
       const meta = await window.keepsake.identify(urls[0]);
       if (seq !== _probeSeq) return;   // 用户已继续输入，本轮结果作废
       if (meta.engine === 'invalid') {
-        strip.textContent = '❓ 无法识别：' + (meta.reason || '不支持的链接');
+        strip.textContent = '无法识别：' + (meta.reason || '不支持的链接');
       } else {
         strip.textContent = engName(meta.engine) + ' · ' + (meta.title || urls[0])   // P1：状态行走 textContent 防 XSS，不放 SVG/emoji，只留引擎名
           + (urls.length > 1 ? '（共 ' + urls.length + ' 条，已识别第 1 条）' : '');
@@ -2469,10 +2463,10 @@ function renderConfirmCard(card) {
   if (card.isPlaylist) metaBits.push('合集 · ' + (card.entryCount || '?') + ' 项');
   if (card.domain) metaBits.push(esc(card.domain));
   const note = card.mode === 'fail'
-    ? '<div style="font-size:12px;color:var(--red);margin-top:10px">⚠ ' + esc(card.reason || '无法解析此链接') + '——可以直接添加，入队后引擎会再次尝试</div>'
+    ? '<div style="font-size:12px;color:var(--red);margin-top:10px">' + esc(card.reason || '无法解析此链接') + '——可以直接添加，入队后引擎会再次尝试</div>'
     : (card.mode === 'gdl' ? '<div style="font-size:12px;color:var(--txt2);margin-top:10px">图站归档由 gallery-dl 引擎处理（无 yt-dlp 元数据可探测），已按域名识别</div>' : '');
   const btns = card.mode === 'fail'
-    ? '<button class="btn-mini" style="color:var(--acc2)" onclick="doConfirmAdd()">⚠ 仍要添加</button>'
+    ? '<button class="btn-mini" style="color:var(--acc2)" onclick="doConfirmAdd()">仍要添加</button>'
     : '<button class="btn-dl" style="padding:8px 18px" onclick="doConfirmAdd()">开始下载</button>';
   openModal('确认下载', `
     <div style="display:flex;gap:14px;align-items:flex-start">
@@ -2692,14 +2686,14 @@ function esc(s) { return String(s ?? '').replace(/[&<>"]/g, c => ({'&':'&amp;','
 async function openChannelsWin(url) {
   try {
     const r = await window.keepsake.openChannels(url);
-    if (r && r.ok) toast(url ? '已打开分享页：播放后点窗口内【📥 归档】即可保存' : (r.reused ? '视频号受控浏览器已唤起（登录态已保留）' : '视频号受控浏览器已打开：首次使用请在窗口里扫码登录，播放后点【📥 归档】'));
+    if (r && r.ok) toast(url ? '已打开分享页：播放后点窗口内「归档」即可保存' : (r.reused ? '视频号受控浏览器已唤起（登录态已保留）' : '视频号受控浏览器已打开：首次使用请在窗口里扫码登录，播放后点「归档」'));
     else toast((r && r.reason) || '打开失败');
   } catch (e) { toast('打开失败：' + (e && e.message || '未知错误') + '——文件可能已被移动，刷新试试'); }
 }
 async function openXhsWin() {
   try {
     const r = await window.keepsake.openXhs();
-    if (r && r.ok) { toast(r.reused ? '小红书受控浏览器已唤起（登录态已保留）' : '小红书受控浏览器已打开：打开笔记页后点【📥 归档】即可保存'); loadXhsState(); }
+    if (r && r.ok) { toast(r.reused ? '小红书受控浏览器已唤起（登录态已保留）' : '小红书受控浏览器已打开：打开笔记页后点「归档」即可保存'); loadXhsState(); }
     else toast((r && r.reason) || '打开失败');
   } catch (e) { toast('打开失败：' + translateError(e && e.message || '未知错误') + '——文件可能已被移动，刷新试试'); }
 }
@@ -2713,14 +2707,14 @@ if (window.keepsake && typeof window.keepsake.onXhsEvent === 'function') window.
 async function openDouyinWin() {
   try {
     const r = await window.keepsake.openDouyin();
-    if (r && r.ok) toast(r.reused ? '抖音受控浏览器已唤起（登录态已保留）' : '抖音受控浏览器已打开：建议先登录，播放后点【📥 归档】或直接回粘贴框加链接');
+    if (r && r.ok) toast(r.reused ? '抖音受控浏览器已唤起（登录态已保留）' : '抖音受控浏览器已打开：建议先登录，播放后点「归档」或直接回粘贴框加链接');
     else toast((r && r.reason) || '打开失败');
   } catch (e) { toast('打开失败：' + (e && e.message || '未知错误') + '——文件可能已被移动，刷新试试'); }
 }
 async function openKuaishouWin() {
   try {
     const r = await window.keepsake.openKuaishou();
-    if (r && r.ok) toast(r.reused ? '快手受控浏览器已唤起（登录态已保留）' : '快手受控浏览器已打开：建议先登录，播放后点【📥 归档】或直接回粘贴框加链接');
+    if (r && r.ok) toast(r.reused ? '快手受控浏览器已唤起（登录态已保留）' : '快手受控浏览器已打开：建议先登录，播放后点「归档」或直接回粘贴框加链接');
     else toast((r && r.reason) || '打开失败');
   } catch (e) { toast('打开失败：' + (e && e.message || '未知错误') + '——文件可能已被移动，刷新试试'); }
 }
@@ -3463,7 +3457,7 @@ async function checkAppUpdate() {
   // 更新内容（notes 在签名清单内，防篡改）+ 两条升级路径：GitHub 手动下载（推荐，私有仓库期软件内下载可能 404）/ 软件内直接安装
   const notesHtml = r.notes ? `<div class="hint" style="margin:6px 0 8px;line-height:1.7">${esc(r.notes).replace(/\n/g, '<br>')}</div>` : '';
   el.innerHTML = `发现新版本 <b>${r.version}</b>（当前 ${r.current}）${notesHtml}
-    <span class="btn-mini" style="color:var(--acc2)" onclick="openSrc('${escAttr(r.page || 'https://github.com/guanyafei00/Keepsake/releases')}')" title="打开 GitHub 发布页，手动下载安装包">🔗 去 GitHub 下载</span>
+    <span class="btn-mini" style="color:var(--acc2)" onclick="openSrc('${escAttr(r.page || 'https://github.com/guanyafei00/Keepsake/releases')}')" title="打开 GitHub 发布页，手动下载安装包">去 GitHub 下载</span>
     <button type="button" class="btn-mini" style="color:var(--txt2)" onclick="applyAppUpdate()" title="软件内下载并静默安装（私有仓库期可能因无登录态失败）">软件内安装</button>`;
 }
 async function applyAppUpdate() {
@@ -3567,7 +3561,7 @@ async function loadEngines() {
     const msg = escAttr(String((e && e.message) || e)).slice(0, 140);
     // stack 首帧带文件+行号：错误类异常（非网络）再崩时一眼定位（0.2.12 reading 'notes' 无行号瞎猜的教训）
     const frame = escAttr(String((e && e.stack) || '').split('\n').map(s => s.trim()).find(s => /index\.html:\d+/.test(s)) || '').slice(0, 90);
-    $('engineList').innerHTML = `<div class="empty">检查失败：${msg}${frame ? `<br><span style="opacity:.6;font-size:12px">${frame}</span>` : ''}<br><button class="btn-mini" style="color:var(--acc2);margin-top:8px" onclick="loadEngines()">🔄 重试</button></div>`;
+    $('engineList').innerHTML = `<div class="empty">检查失败：${msg}${frame ? `<br><span style="opacity:.6;font-size:12px">${frame}</span>` : ''}<br><button class="btn-mini" style="color:var(--acc2);margin-top:8px" onclick="loadEngines()">重试</button></div>`;
     // 瞬时网络抖动自愈：自动重试一次（只重试一次，防错误类异常无限循环）
     if (!_engRetryUsed) { _engRetryUsed = true; setTimeout(loadEngines, 3000); }
   }
@@ -3637,7 +3631,7 @@ window.keepsake.onClipboardUrl(({ url }) => {
   const box = $('tbUrl') && $('tbUrl').offsetParent !== null ? $('tbUrl') : $('urls');
   if (!box || box.value.includes(url)) return;   // 已在输入框里，不重复填
   box.value = (box.value.trim() ? box.value.trimEnd() + '\n' : '') + url;
-  toast('📋 检测到剪贴板链接，已填入——确认后点「归档」');
+  toast('检测到剪贴板链接，已填入——确认后点「归档」');
 });
 // ★★#6 输入框探测：停止输入 600ms 后识别首条链接亮预览
 function bindUrlsProbe() {
@@ -3686,7 +3680,7 @@ async function initMcpCard() {
           ).join('<div style="height:4px"></div>') +
           '</div>' +
           '<div style="margin-top:6px;display:flex;gap:8px;align-items:center">' +
-          '<button class="btn-mini" onclick="mcpExportLog()">📤 导出记录</button>' +
+          '<button class="btn-mini" onclick="mcpExportLog()">导出记录</button>' +
           '<button class="btn-mini" style="color:var(--sem-err)" onclick="mcpClearLog()">清空记录</button>' +
           '<span style="font-size:11px;color:var(--txt3)">原始日志在本机 mcp-calls.jsonl</span></div>';
       }
@@ -3819,7 +3813,7 @@ async function loadCookieInfo() {
   try {
     const r = await window.keepsake.cookieInfo();
     $('cookieDomains').innerHTML = r.domains.length
-      ? `<span class="chip2">已存 ${r.domains.length} 个站点</span>` + r.domains.map(d => `<span class="chip2">🌐 ${esc(d)}</span>`).join('')
+      ? `<span class="chip2">已存 ${r.domains.length} 个站点</span>` + r.domains.map(d => `<span class="chip2">${esc(d)}</span>`).join('')
       : '<span class="chip2">（暂无，B 站登录后自动出现 bilibili.com）</span>';
   } catch (e) {}
 }
@@ -4028,14 +4022,14 @@ function renderSubs() {
 // #70② 订阅设置模态：暂停 / 分组 / 检查频率 / 自动转写
 function editSubOpts(id) {
   const s = subsItems.find(x => x.id === id); if (!s) return;
-  openModal('⚙ 订阅设置 · ' + s.name, `
+  openModal('订阅设置 · ' + s.name, `
     <div style="display:flex;flex-direction:column;gap:12px;font-size:13px">
       <div>
         <div style="font-size:12px;color:var(--txt2);margin-bottom:5px">订阅名称（最多 40 字；改名后队列里的历史任务标题同步更新）</div>
         <input id="soName" value="${escAttr(s.name || '')}" placeholder="如：徐珺大哥" style="width:100%;box-sizing:border-box;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
       </div>
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soPaused" ${s.userPaused ? 'checked' : ''}> ⏸ 暂停此订阅（不自动检查、不自动下载，已下载文件保留）</label>
-      <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soTranscribe" ${s.autoTranscribe ? 'checked' : ''}> 📝 新下载自动转写（下载完成即后台转写出字幕和文稿）</label>
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soTranscribe" ${s.autoTranscribe ? 'checked' : ''}> 新下载自动转写（下载完成即后台转写出字幕和文稿）</label>
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soSubs" ${s.autoSubs ? 'checked' : ''}> 新下载抓官方字幕（B站/YouTube 等有字幕源才有效；拿不到不阻塞下载）</label>
       <div>
         <div style="font-size:12px;color:var(--txt2);margin-bottom:5px">分组（留空 = 未分组，最多 20 字）</div>
@@ -4073,7 +4067,7 @@ function editSubOpts(id) {
         </select>
       </div>
     </div>
-    <div style="text-align:right;margin-top:14px"><button class="btn-mini" style="color:var(--acc2)" onclick="saveSubOpts('${id}')">💾 保存</button></div>`);
+    <div style="text-align:right;margin-top:14px"><button class="btn-mini" style="color:var(--acc2)" onclick="saveSubOpts('${id}')">保存</button></div>`);
 }
 async function saveSubOpts(id) {
   const r = await window.keepsake.subsUpdate(id, {
@@ -4107,7 +4101,7 @@ function goneBadge(s) {
     let html = url ? `<a href="#" onclick="openSrc('${escAttr(url)}');return false">${esc(id)}</a>` : esc(id);
     const local = fmap[id] || [];
     if (local.length) {
-      html += ` — <a href="#" onclick="locateGoneFile('${s.id}','${escAttr(id)}');return false" style="color:var(--acc2)">📁 本地文件</a>`;
+      html += ` — <a href="#" onclick="locateGoneFile('${s.id}','${escAttr(id)}');return false" style="color:var(--acc2)">本地文件</a>`;
     }
     return `<li>${html}</li>`;
   }).join('');
@@ -4303,10 +4297,10 @@ function closeModal() { $('modal').style.display = 'none'; }
 // ===== 订阅关键词过滤 =====
 function editKw(id) {
   const s = subsItems.find(x => x.id === id); if (!s) return;
-  openModal('🏷 关键词过滤 · ' + s.name, `
+  openModal('关键词过滤 · ' + s.name, `
     <div style="font-size:12px;color:var(--txt2);margin-bottom:8px">多个关键词用逗号或空格分隔；<b>留空 = 全部下载</b>。新内容的标题/文件名含任一关键词才会自动下载（跟踪计数照常更新）。</div>
     <input id="kwInput" value="${esc((s.kw || []).join(', '))}" style="width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;font-size:13px;background:var(--panel2);color:var(--txt)">
-    <div style="text-align:right;margin-top:10px"><button class="btn-mini" style="color:var(--acc2)" onclick="saveKw('${id}')">💾 保存</button></div>`);
+    <div style="text-align:right;margin-top:10px"><button class="btn-mini" style="color:var(--acc2)" onclick="saveKw('${id}')">保存</button></div>`);
   setTimeout(() => { const i = $('kwInput'); if (i) i.focus(); }, 60);
 }
 async function saveKw(id) {
@@ -4323,7 +4317,7 @@ async function loadAiConfig() {
     // 复位「下拉 / 手动输入」切换态：默认隐藏下拉、显示手动输入，按已存模型回填
     $('aiModelSel').style.display = 'none';
     $('aiModel').style.display = 'block';
-    $('aiModelHint').textContent = '填好接口地址 + API Key 后点「🔄 拉取模型」自动获取；拉取失败可手动填写。';
+    $('aiModelHint').textContent = '填好接口地址 + API Key 后点「拉取模型」自动获取；拉取失败可手动填写。';
     $('aiCfgState').textContent = c.ready ? '✓ 已就绪' : '未配置';
   } catch (e) {}
 }
@@ -4332,14 +4326,14 @@ async function saveAiConfig() {
   $('aiCfgState').textContent = r.ready ? '✓ 已就绪' : '未配置完整';
   toast(r.ready ? 'AI 配置已保存 ✓' : '已保存（信息不完整，暂不可用）');
 }
-// 「🔄 拉取模型」：从 OpenAI 兼容端点的 /models 拉取模型列表填充下拉框；失败/空则回退手动输入
+// 「拉取模型」：从 OpenAI 兼容端点的 /models 拉取模型列表填充下拉框；失败/空则回退手动输入
 async function fetchAiModels() {
   const url = $('aiUrl').value.trim();
   const key = $('aiKey').value.trim();
   if (!url || !key) { alert('请先填写接口地址和 API Key'); return; }
   // 先把 aiUrl/aiKey 落盘，确保主进程 settings 最新（ai:fetchModels 只读 settings）
   await saveAiConfig();
-  $('aiCfgState').textContent = '🔄 拉取模型中…';
+  $('aiCfgState').textContent = '拉取模型中…';
   try {
     const ids = await window.keepsake.aiFetchModels();
     if (Array.isArray(ids) && ids.length) {
@@ -4376,8 +4370,8 @@ function aiPanel(p) {
   openModal('AI 内容助理 · ' + esc(fname), `
     <div style="font-size:12px;color:var(--txt2);margin-bottom:10px">对该内容的文本（视频转写稿 / 笔记正文 / 文章正文）运行 AI，结果保存为同名 <code>.ai.md</code> 并可复制。较长内容约需一两分钟。</div>
     <div style="display:flex;gap:8px;margin-bottom:10px">
-      <button class="btn-mini" style="color:var(--acc2)" onclick="aiRun('${escAttr(p)}','summary')">📋 摘要要点</button>
-      <button class="btn-mini" style="color:var(--acc2)" onclick="aiRun('${escAttr(p)}','translate')">🌐 翻译成中文</button>
+      <button class="btn-mini" style="color:var(--acc2)" onclick="aiRun('${escAttr(p)}','summary')">摘要要点</button>
+      <button class="btn-mini" style="color:var(--acc2)" onclick="aiRun('${escAttr(p)}','translate')">翻译成中文</button>
     </div>
     <div id="aiOut" style="display:none;white-space:pre-wrap;font-size:13px;line-height:1.7;background:rgba(127,127,127,.08);border-radius:var(--r-sm);padding:12px;max-height:44vh;overflow:auto"></div>`);
 }
@@ -4432,7 +4426,7 @@ async function loadWereadState() {
       card.textContent = '公众号追更状态查询失败，可点右侧「扫码登录」重试。';
     } else if (st.loggedIn && !st.expired) {
       card.className = 'hint wr-ok';
-      card.innerHTML = '当前状态：<b style="color:var(--green)">已登录</b>' + (st.nickname ? '（' + esc(st.nickname) + '）' : '') + ' · 每 ≥30 分钟自动检查；<b>该来源只提供最新一篇</b>，历史文章请用下方「📥 批量补文章」。';
+      card.innerHTML = '当前状态：<b style="color:var(--green)">已登录</b>' + (st.nickname ? '（' + esc(st.nickname) + '）' : '') + ' · 每 ≥30 分钟自动检查；<b>该来源只提供最新一篇</b>，历史文章请用下方「批量补文章」。';
       const loginBtn = $('wrLoginBtn'), outBtn = $('wrLogoutBtn');
       if (loginBtn) loginBtn.style.display = 'none';
       if (outBtn) outBtn.style.display = '';
@@ -4442,7 +4436,7 @@ async function loadWereadState() {
         ? '<b style="color:var(--red)">登录已过期 · 追更检查已暂停</b>（其他订阅不受影响）。<span class="act" style="cursor:pointer;text-decoration:underline" onclick="wereadLoginFlow()">重新扫码登录</span> 或 <span class="act" style="cursor:pointer;text-decoration:underline" onclick="wereadClearExpiredFlow()">我已重新登录，重试检查</span>'
         : '<b style="color:var(--sem-warn)">未登录</b> · 先扫码登录才能追更公众号（不影响其他订阅）。';
       const loginBtn = $('wrLoginBtn'), outBtn = $('wrLogoutBtn');
-      if (loginBtn) { loginBtn.style.display = ''; loginBtn.textContent = st.expired ? '🔑 重新扫码登录' : '🔑 扫码登录'; }
+      if (loginBtn) { loginBtn.style.display = ''; loginBtn.textContent = st.expired ? '重新扫码登录' : '扫码登录'; }
       if (outBtn) outBtn.style.display = 'none';
     }
   }
@@ -4591,7 +4585,7 @@ let libData = null;
 let expandedKey = null;
 let libDirty = false;
 
-const siteIcon = s => s === 'bilibili' ? '📺' : s === 'youtube' ? '▶️' : s === 'article' ? '📄' : s === '未分类' ? '📦' : '🌐';
+const siteIcon = s => s === 'bilibili' ? ico('video',14) : s === 'youtube' ? ico('play',14) : s === 'article' ? ico('doc',14) : s === '未分类' ? ico('box',14) : ico('globe',14);
 const timeAgo = ms => {
   const m = Math.round((Date.now() - ms) / 60000);
   if (m < 1) return '刚刚';
@@ -4599,7 +4593,7 @@ const timeAgo = ms => {
   if (m < 1440) return Math.round(m / 60) + ' 小时前';
   return Math.round(m / 1440) + ' 天前';
 };
-const kindIcon = k => k === 'video' ? '🎥' : k === 'image' ? '🖼️' : '📄';
+const kindIcon = k => k === 'video' ? ico('video',15) : k === 'image' ? ico('image',15) : ico('doc',15);
 // 抽屉用 SVG 版图标（P1 设计语言统一）；kindSvg 供文件行，siteSvg 供来源行
 const kindSvg = k => k === 'video' ? ico('video',15) : k === 'image' ? ico('image',15) : k === 'subtitle' ? ico('text',15) : k === 'article' ? ico('doc',15) : ico('doc',15);
 const siteSvg = s => s === 'bilibili' ? ico('video',14) : s === 'youtube' ? ico('play',14) : s === 'article' ? ico('doc',14) : s === '未分类' ? ico('box',14) : ico('globe',14);
@@ -4684,15 +4678,15 @@ const SUB_SUBBOX = '';   // UI v4 §6：添加订阅走顶栏粘贴识别，订�
 const EMPTY_SUB_TRY = `<div class="empty" style="text-align:left;max-width:560px">还没有订阅主页——在顶栏粘贴主页地址开始追更，或点下面任一示例一键试订：
   <div class="try-row">
     <div class="try-card" onclick="addSubFromUrl('https://sspai.com/feed',0)" title="少数派的公开 RSS feed，订阅后自动收新文章">
-      <div class="try-name">📰 少数派</div><div class="try-d">数字生活好物 · RSS 文章，无需登录</div>
+      <div class="try-name"><svg class="ico" style="width:13px;height:13px" aria-hidden="true"><use href="#i-feed"></use></svg> 少数派</div><div class="try-d">数字生活好物 · RSS 文章，无需登录</div>
       <span class="try-btn">一键试订</span>
     </div>
     <div class="try-card" onclick="addSubFromUrl('https://www.ruanyifeng.com/blog/atom.xml',0)" title="阮一峰的网络日志 Atom feed，每周五科技爱好者周刊">
-      <div class="try-name">🗞️ 阮一峰周刊</div><div class="try-d">科技爱好者周刊 · RSS 文章，无需登录</div>
+      <div class="try-name"><svg class="ico" style="width:13px;height:13px" aria-hidden="true"><use href="#i-feed"></use></svg> 阮一峰周刊</div><div class="try-d">科技爱好者周刊 · RSS 文章，无需登录</div>
       <span class="try-btn">一键试订</span>
     </div>
     <div class="try-card" onclick="addSubFromUrl('https://space.bilibili.com/94697492',0)" title="影视飓风的 B 站主页，游客可收 ≤1080P，登录后更清晰">
-      <div class="try-name">🎬 影视飓风</div><div class="try-d">B 站视频 · 游客可收，登录更清晰</div>
+      <div class="try-name"><svg class="ico" style="width:13px;height:13px" aria-hidden="true"><use href="#i-video"></use></svg> 影视飓风</div><div class="try-d">B 站视频 · 游客可收，登录更清晰</div>
       <span class="try-btn">一键试订</span>
     </div>
   </div></div>`;
@@ -4946,11 +4940,14 @@ function renderLibrary() {
     const tags = (f.hasText?'<span class="tag ok">文稿</span>':'') + (manual?'<span class="tag neutral">手动</span>':(!['video','image','article'].includes(f.kind)?'<span class="tag neutral">仅文件名</span>':''));
     return `<div class="ks-row file-row${libSelSet.has(f.path)?' sel':''}" role="button" tabindex="0" title="${escAttr(f.name)} · 点开详情抽屉" onclick="openFileDrawer('${escAttr(g.key)}','${escAttr(f.path)}')" onkeydown="if(event.key==='Enter'){this.click()}"><span class="slot-22"><label style="display:grid;place-items:center;margin:0" onclick="event.stopPropagation()"><input type="checkbox" ${libSelSet.has(f.path)?'checked':''} onchange="toggleLibSel('${escAttr(f.path)}',this,this)" onclick="event.stopPropagation()" title="多选"></label><span class="ico">${ico(f.kind==='video'?'video':f.kind==='image'?'image':'doc',14)}</span></span><span class="row-title" title="${escAttr(stem)}">${esc(stem)}</span><span class="row-meta">${esc(it.f.sizeText||'—')} · ${date(f)}</span><span class="row-gone"></span><span class="row-status">${tags}</span><span class="row-actions"><button type="button" class="ks-btn" onclick="event.stopPropagation();openMediaFile('${escAttr(f.path)}','${escAttr(f.kind)}')">打开</button><button type="button" class="ks-btn" onclick="event.stopPropagation();openPath('${escAttr(f.path)}')" title="打开所在文件夹">目录</button></span></div>`;
   };
-  // 网格卡（瀑布流）：图片 file:// 直链封面 16:10 cover 裁切；视频/文档给类型图标卡；标题两行省略
+  // 网格卡（瀑布流）：封面 16:10 cover 裁切——图片用自身；视频用归档快照封面（snap.cover 抽帧，P1-7）；
+  // 无快照的老数据降级为类型图标卡（§7 数据前提约定）；标题两行省略
   const card=it=>{
     const {g,f}=it, stem=f.name.replace(/\.[^.]+$/, '');
-    const thumb=f.kind==='image'
-      ?`<img loading="lazy" alt="" src="${localImgUrl(f.path)}" onerror="this.remove()">`
+    const snapCover=f.src&&f.src.snap&&f.src.snap.cover;
+    const cover=f.kind==='image'?f.path:(snapCover&&/\.(jpe?g|png|webp|gif|bmp)$/i.test(snapCover)?snapCover:null);
+    const thumb=cover
+      ?`<img loading="lazy" alt="" src="${localImgUrl(cover)}" onerror="this.remove()">`
       :`${ico(f.kind==='video'?'video':'doc',26)}`;
     return `<div class="lib-card" role="button" tabindex="0" title="${escAttr(f.name)} · 点开详情抽屉" onclick="openFileDrawer('${escAttr(g.key)}','${escAttr(f.path)}')" onkeydown="if(event.key==='Enter'){this.click()}"><div class="lib-card__thumb">${thumb}</div><div class="lib-card__body"><div class="lib-card__name">${esc(stem)}</div><div class="lib-card__meta">${esc(f.sizeText||'—')} · ${date(f)}</div></div></div>`;
   };
@@ -5025,7 +5022,7 @@ function renderLibraryLegacy() {
     const { g, f, only, manual } = it;
     const kindPill = f.kind === 'video'
       ? '<span class="lpill kind-video">▶ 视频</span>'
-      : '<span class="lpill">' + (f.kind === 'image' ? '🖼' : '📄') + ' 图文</span>';
+      : '<span class="lpill">' + (f.kind === 'image' ? ico('image',12) : ico('doc',12)) + ' 图文</span>';
     let cover;
     if (f.kind === 'image' && /\.(jpe?g|png|webp|gif|avif|bmp)$/i.test(f.name)) cover = '<img src="' + localImgUrl(f.path) + '" alt="" loading="lazy">';
     else if (f.kind === 'video') cover = '<div class="ccard-ph video"><span class="ph-play"></span></div>';
@@ -5127,9 +5124,9 @@ const jobStates = {};
 function jobStatus(f) {
   const s = jobStates[f.path];
   if (!s) return '';
-  if (s.state === 'running') return ' · 🌐 ' + esc(s.note || '处理中');   // note 统一过 esc，防文件名/错误信息注入
-  if (s.state === 'done') return ' · 🌐 完成（' + esc((s.note || '').replace(/^.*[\\/]/, '')) + '）';
-  if (s.state === 'error') return ' · 🌐 <span style="color:var(--red)">失败：' + esc((s.note || '').slice(0, 60)) + '</span>';
+  if (s.state === 'running') return ' · ' + esc(s.note || '处理中');   // note 统一过 esc，防文件名/错误信息注入
+  if (s.state === 'done') return ' · 完成（' + esc((s.note || '').replace(/^.*[\\/]/, '')) + '）';
+  if (s.state === 'error') return ' · <span style="color:var(--red)">失败：' + esc((s.note || '').slice(0, 60)) + '</span>';
   return '';
 }
 window.keepsake.onLibJob(d => {
@@ -5154,7 +5151,7 @@ function transcribeGroup(key) {
 async function makeCbz(p) {
   toast('正在打包漫画册…');
   const r = await window.keepsake.libraryMakeCbz(p);
-  if (r && r.ok) toast((r.skipped ? '漫画册已存在：' : '📦 已打包漫画册：') + r.cbz);
+  if (r && r.ok) toast((r.skipped ? '漫画册已存在：' : '已打包漫画册：') + r.cbz);
   else toast('成册失败：' + ((r && r.reason) || '未知错误'));
 }
 
@@ -5184,7 +5181,7 @@ function srcBadge(f) {
   const via = s.via === 'sub'
     ? '<span style="font-size:12px;color:var(--info);background:var(--infobg);border-radius:var(--r-xs);padding:1px 6px">订阅</span>'
     : '<span style="font-size:12px;color:var(--txt2);background:var(--panel2);border-radius:var(--r-xs);padding:1px 6px">单条</span>';
-  return ` · ${via} <a href="#" onclick="openSrc('${escAttr(s.url)}');return false" title="打开来源页面：${escAttr(s.url)}" style="text-decoration:none">🔗 来源</a>`;
+  return ` · ${via} <a href="#" onclick="openSrc('${escAttr(s.url)}');return false" title="打开来源页面：${escAttr(s.url)}" style="text-decoration:none">来源</a>`;
 }
 async function openSrc(u) {
   const r = await window.keepsake.openExternal(u);
@@ -5404,37 +5401,37 @@ loadLibrary(true).catch(() => {});
 // 卡片 DOM 全部写在 page-settings 里，initSettingsPages() 按 h3 匹配后 appendChild 迁入各自页。
 const SET_GROUPS = [   // 设置页（六视图改版 2026-12-06：单页制，高级页并入；策略卡随 page-strategy 内容迁入）
   { name: '主题与配色', hint: '主题、强调色', items: [
-    ['set-appearance', '🎨', '外观', '主题 / 配色'],
+    ['set-appearance', 'palette', '外观', '主题 / 配色'],
   ]},
   { name: '下载与传输', hint: '保存位置与速度', items: [
-    ['set-downloads', '⚙', '下载设置', '保存目录'],
-    ['set-subs', '📥', '订阅追更', '删帖清单'],
-    ['set-conc', '🚦', '并发与限速', '速度'],
+    ['set-downloads', 'gear', '下载设置', '保存目录'],
+    ['set-subs', 'feed', '订阅追更', '删帖清单'],
+    ['set-conc', 'gauge', '并发与限速', '速度'],
   ]},
   { name: '系统', hint: '通知与版本', items: [
-    ['set-notify', '🔔', '通知与常驻', '托盘 / 自启'],
-    ['set-update', '⬆️', '软件更新', '版本'],
+    ['set-notify', 'bell', '通知与常驻', '托盘 / 自启'],
+    ['set-update', 'up', '软件更新', '版本'],
   ]},
   { name: '引擎与网络', hint: '下载引擎、代理与限流规则', items: [
-    ['set-strategy', '🛡', '限流策略', '远程规则'],
-    ['set-engines', '🛠', '下载引擎', '引擎更新'],
-    ['set-proxy', '🌐', '网络代理', '代理地址'],
+    ['set-strategy', 'shield', '限流策略', '远程规则'],
+    ['set-engines', 'wrench', '下载引擎', '引擎更新'],
+    ['set-proxy', 'globe', '网络代理', '代理地址'],
   ]},
   { name: '账号与登录', hint: '各站点登录态与受控浏览', items: [
-    ['set-cookies', '🔑', 'Cookie 管理', '登录态'],
-    ['set-native', '🌏', '本土平台受控浏览', '受控窗口'],
-    ['set-weread', '📖', '公众号追更', '登录状态'],
+    ['set-cookies', 'key', 'Cookie 管理', '登录态'],
+    ['set-native', 'window', '本土平台受控浏览', '受控窗口'],
+    ['set-weread', 'doc', '公众号追更', '登录状态'],
   ]},
   { name: '本地 AI', hint: '离线转写与自备 Key 的文稿助理', items: [
-    ['set-asr', '📝', '本地转写', 'Whisper'],
-    ['set-ai', '✨', 'AI 文稿助理', 'BYOK'],
-    ['set-mcp', '🤖', 'AI 助手接入 (MCP)', 'Claude/Cursor'],
+    ['set-asr', 'text', '本地转写', 'Whisper'],
+    ['set-ai', 'spark', 'AI 文稿助理', 'BYOK'],
+    ['set-mcp', 'bot', 'AI 助手接入 (MCP)', 'Claude/Cursor'],
   ]},
   { name: '本地连接', hint: '浏览器与本地设备的联动入口', items: [
-    ['set-bridge', '🔗', '浏览器插件', '配对 / 一键保存'],
+    ['set-bridge', 'link', '浏览器插件', '配对 / 一键保存'],
   ]},
   { name: '维护', hint: '备份与迁移', items: [
-    ['set-data', '💾', '数据安全', '备份迁移'],
+    ['set-data', 'db', '数据安全', '备份迁移'],
   ]},
 ];
 // ADV_GROUPS 已并入 SET_GROUPS（六视图改版 2026-12-06 拍板：策略/高级不再独立成页）；保留空数组避免外部引用炸
@@ -5503,7 +5500,7 @@ function initSettingsPages() {
     const primary=!group.ext,{panel,content}=_setPanel(group,primary);
     if(group.name==='站点通行证'){
       const state=document.createElement('div');state.id='xhsStateCard';state.className='rv-set__state';state.innerHTML='<span>小红书会话</span><span class="rv-pill rv-pill--warn">状态未知</span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" onclick="loadXhsState()">刷新状态</button><button type="button" class="rv-btn rv-btn--sm rv-btn--primary" onclick="openXhsWin()">打开受控窗</button><button type="button" class="rv-btn rv-btn--sm" onclick="switchPage(\'tasks\')">查看任务队列</button>';content.appendChild(state);
-      const steps=document.createElement('div');steps.className='rv-meta';steps.style.margin='0 0 8px';steps.textContent='浏览笔记 → 点窗口内「📥 归档」→ 在任务队列查看。登录态仅存本机。';content.appendChild(steps);
+      const steps=document.createElement('div');steps.className='rv-meta';steps.style.margin='0 0 8px';steps.textContent='浏览笔记 → 点窗口内「归档」→ 在任务队列查看。登录态仅存本机。';content.appendChild(steps);
     }
     for(const id of group.items){
       const c=byId.get(id);if(!c)continue;c.id=id;c.classList.add('setCard');c.dataset.setId=id;
@@ -5550,13 +5547,13 @@ function initSettingsPagesLegacy() {
     const head = document.createElement('div'); head.className = 'setHead';
     const search = document.createElement('input');
     search.className = 'setSearch'; search.type = 'text';
-    search.placeholder = '🔍 搜索设置项，如「代理」「转写」';
+    search.placeholder = '搜索设置项，如「代理」「转写」';
     search.oninput = () => filterSetNav(search.value, cfg.page);
     search.onkeydown = e => { if (e.key === 'Enter') { const f = filterSetNav(search.value, cfg.page); if (f) switchSet(f, cfg.page); } };
     navInner.appendChild(search);
     const all = document.createElement('div');
     all.className = 'setNavItem'; all.dataset.set = '__all__';
-    all.innerHTML = '<span class="setIco">▦</span>全部设置';
+    all.innerHTML = '<span class="setIco">' + ico('box', 14) + '</span>全部设置';
     all.onclick = () => switchSet('__all__', cfg.page);
     navInner.appendChild(all);
     for (const g of cfg.groups) {
@@ -5571,7 +5568,7 @@ function initSettingsPagesLegacy() {
         const d = document.createElement('div');
         d.className = 'setNavItem'; d.dataset.set = id;
         d.dataset.kw = name + ' ' + key + ' ' + g.name + ' ' + c.textContent.slice(0, 160);
-        d.innerHTML = '<span class="setIco">' + icon + '</span>' + esc(name) + '<span class="setHint">' + esc(key) + '</span>';
+        d.innerHTML = '<span class="setIco">' + ico(icon, 14) + '</span>' + esc(name) + '<span class="setHint">' + esc(key) + '</span>';
         d.onclick = () => switchSet(id, cfg.page);
         sec.appendChild(d);
         c.id = id; c.classList.add('setCard'); main.appendChild(c);   // appendChild 把卡片从 page-settings 迁入本页
@@ -5679,8 +5676,8 @@ function cycleUiTheme() {
 }
 
 const CK_ICONS = {
-  tasks: '⏬', rss: '🔗', lib: '📁', strategy: '🛡', settings: '⚙',
-  paste: '🔗', sub: '📡', moon: '🌙', sun: '☀️', auto: '🌗', rescan: '🔄', rules: '🛡'
+  tasks: 'dl', rss: 'feed', lib: 'folder-open', strategy: 'shield', settings: 'gear',
+  paste: 'link', sub: 'feed', moon: 'moon', sun: 'sun', auto: 'auto', rescan: 'sync', rules: 'shield'
 };
 const CK_ACTIONS = [
   { ic: 'tasks',    label: '任务队列',     hint: '切换到任务页',              run: () => { closeCmdk(); switchPage('tasks'); } },
@@ -5707,7 +5704,7 @@ function ckHl(text, q) {
 }
 function ckActionRow(a, i, q) {
   return `<button class="ck-item${i === cmdkSel ? ' sel' : ''}" role="option" aria-selected="${i === cmdkSel}" data-i="${i}">
-    <span class="ck-ic">${CK_ICONS[a.ic] || '•'}</span>
+    <span class="ck-ic">${CK_ICONS[a.ic] ? ico(CK_ICONS[a.ic], 14) : '•'}</span>
     <span class="ck-main"><span class="ck-title">${ckHl(a.label, q)}</span><span class="ck-sub">${esc(a.hint)}</span></span>
     <span class="ck-enter">↵ 执行</span>
   </button>`;

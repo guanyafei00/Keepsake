@@ -162,7 +162,7 @@ const META_JS = {
 
 const IMG_RE = /\.(jpg|jpeg|png|webp|heic|gif|ico|svg|css|js|woff2?|ts|json)(\?|$)/i;
 
-// 浮条注入脚本：固定悬浮操作条 + 「📥 归档当前内容」按钮（点击置 window.__ksArchiveReq 标记，
+// 浮条注入脚本：固定悬浮操作条 + 「归档当前内容」按钮（点击置 window.__ksArchiveReq 标记，
 // 主进程 900ms 轮询消费——页面主世界与 preload 隔离，走标记轮询最稳，不受 CSP/contextBridge 限制）
 const TOOLBAR_JS = `(function(){
   try {
@@ -177,7 +177,7 @@ const TOOLBAR_JS = `(function(){
     btn.onclick = function() {
       window.__ksArchiveReq = true;
       btn.textContent = '📥 处理中…';
-      setTimeout(function() { var b = document.getElementById('keepsake-bar-btn'); if (b) b.textContent = '📥 归档当前内容'; }, 2500);
+      setTimeout(function() { var b = document.getElementById('keepsake-bar-btn'); if (b) b.textContent = '归档当前内容'; }, 2500);
     };
     bar.appendChild(btn);
     // 「🔗 复制链接」：点击置 window.__ksCopyUrl = 当前页地址，主进程轮询消费后写剪贴板。
