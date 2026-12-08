@@ -717,6 +717,7 @@
   #page-lib > .rv-vhead, #page-lib > .lib-head, #page-lib > #subKpi, #page-lib > #rvSubTools, #page-lib > #rvLibFilters, #page-lib > .lib-footnote { flex:none; }
   #libList { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
   #page-settings > .rv-vhead, #page-settings > .rv-chiprow, #page-settings > #rvSetNavHost { flex:none; }
+  #rvSetNavHost { margin-bottom:12px; }   /* 2026-12-08 主人反馈：seg 横条与下方内容贴死 → 补 12px 间距 */
   #rvSetScroll { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding-right:2px; }
   /* 档案库：按人名分文件夹（组头通栏 + 组内卡片）；左侧分面栏固定 */
   .rv-lib-layout { align-items:flex-start; }
@@ -1429,6 +1430,9 @@
   @keyframes skelPulse { 0%,100% { opacity:1; } 50% { opacity:.5; } }
   .page.on { animation:pageIn var(--dur-2) var(--ease-out); }
   @keyframes pageIn { from { opacity:0; transform:translateY(4px); } to { opacity:1; transform:none; } }
+  /* 2026-12-08 全局切换动画统一刻度：内容区重排（任务筛选/档案库换视图/抽屉 tab）复用 pageIn */
+  .anim-pagein { animation:pageIn var(--dur-2) var(--ease-out); }
+  #rvDrawerFile:not([hidden]), #rvDrawerText:not([hidden]) { animation:pageIn var(--dur-2) var(--ease-out); }
   /* —— 档案库网格视图（卡片瀑布流；图片 file:// 直链封面，16:10 cover 裁切，标题两行省略） —— */
   .lib-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:12px; }
   .lib-card { position:relative; background:var(--bg-surface); border:0.5px solid var(--border-hairline); border-radius:10px; overflow:hidden; cursor:pointer; transition:transform var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out), border-color var(--dur-1) ease; }
@@ -1466,7 +1470,7 @@
   .lcard.sel { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
   .lcard.sel .rv-media__kind, .lcard.sel .rv-media__date { display:none; }
   .bulk-bar { position:sticky; top:0; z-index:25; margin-bottom:10px; background:var(--bg-elevated); border:1px solid var(--accent); border-radius:10px; box-shadow:var(--shadow-pop); padding:8px 14px; display:none; align-items:center; justify-content:space-between; gap:8px; flex-wrap:wrap; }
-  .bulk-bar.open { display:flex; }
+  .bulk-bar.open { display:flex; animation:pageIn var(--dur-1) var(--ease-out); }
 
   /* 设置行（平铺 100% 不折叠） */
   .set-row { position:relative; min-height:46px; padding:9px 14px; display:flex; align-items:center; justify-content:space-between; gap:12px; flex-wrap:wrap; }
@@ -1481,7 +1485,7 @@
   /* Omnibar 确认卡 */
   .omni-wrap { position:relative; width:340px; max-width:100%; }
   .omni-card { position:absolute; right:0; top:36px; width:440px; max-width:calc(100vw - 24px); z-index:90; background:var(--bg-elevated); border-radius:10px; box-shadow:var(--shadow-pop); padding:12px 14px; display:none; flex-direction:column; gap:10px; }
-  .omni-card.open { display:flex; }
+  .omni-card.open { display:flex; animation:pageIn var(--dur-1) var(--ease-out); }
 
   @container app (max-width: 680px) {
     .metric-strip { grid-template-columns:repeat(2,minmax(0,1fr)); }
@@ -2212,6 +2216,8 @@ function toast(msg) {
   const t = $('toast'); t.textContent = msg; t.classList.add('on');
   clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 2600);
 }
+// 2026-12-08 全局切换动画：容器重排后复播 pageIn（remove→reflow→add 强制重启动画）
+function swapAnim(el) { if (!el) return; el.classList.remove('anim-pagein'); void el.offsetWidth; el.classList.add('anim-pagein'); }
 
 // UI 键盘可达性——给所有带 onclick 的非按钮元素补 tabindex/role，回车/空格触发
 function a11yEnhance() {
@@ -3333,6 +3339,7 @@ function p2TaskView(v, chipEl) {
   p2TaskViewMode = v;
   document.querySelectorAll('#p2TaskBar [data-v]').forEach(c => c.setAttribute('aria-pressed', c === chipEl ? 'true' : 'false'));
   render();
+  swapAnim($('rvQueueRows'));   // 主人反馈：筛选切换要有过渡
 }
 // 外观状态行：只显示主题 + 强调色（界面风格已锁死，下拉框已删）
 function updateUiPreview() {
@@ -6109,6 +6116,7 @@ function libViewGo(v) {
   if (typeof renderSideSubs === 'function') renderSideSubs();
   try { renderP2(); } catch (e) {}   // UI v4：视图切换同步顶栏粘贴框/搜索框
   try { renderLibrary(); } catch (err) {}
+  swapAnim($('libList'));   // 主人反馈：订阅↔档案视图切换要有过渡
 }
 // 侧栏订阅主页单入口后，这里只负责同步计数（详细名称在右侧订阅主页视图出）
 function renderSideSubs() {
