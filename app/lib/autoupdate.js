@@ -152,6 +152,10 @@ const ENGINE_ALLOW = {
     /^https:\/\/github\.com\/yt-dlp\/yt-dlp\/releases\/download\//,                 // 稳定版
     /^https:\/\/github\.com\/yt-dlp\/yt-dlp-master-builds\/releases\/download\//    // 官方 master 构建（每日）
   ],
+  'gallery-dl': [   // macOS：上游无官方二进制，用 Keepsake CI 自建资产（同 Release manifest 校验）
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/gallery-dl-macos$/,
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/gallery-dl-macos$/
+  ],
   'gallery-dl.exe': [
     /^https:\/\/codeberg\.org\/mikf\/gallery-dl\/releases\/download\//,             // 稳定版
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/gallery-dl-dev\.exe$/,  // 自建开发版（2026-11-19 起改为固定 tag 直链，正则必须带 tag 段——11-19 后 dev 通道一直被误拒）
@@ -192,6 +196,16 @@ async function latestGalleryDl() {
       notes: String(rel.body || '').slice(0, 800) };
   }
   throw new Error('codeberg 最近 10 个 release 均无 gallery-dl.exe');
+}
+// mac gallery-dl：Keepsake CI 自建版 manifest（资产 gallery-dl-macos 与清单同 Release，
+// sha256 由 updateEngine 的 expectSha 硬闸执行；清单拉不到时本函数抛错 → checkAll 降级无该条目）
+async function latestGalleryDlMac() {
+  const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
+  const m = await getJson(base + '/gallery-dl-mac.json');
+  if (!m || !m.version || !m.sha256) throw new Error('gallery-dl-mac.json 清单不完整');
+  return { version: m.version, url: base + '/gallery-dl-macos', sha256: m.sha256,
+    page: 'https://github.com/guanyafei00/Keepsake/releases/latest',
+    notes: 'Keepsake CI 自建（上游无 mac 官方二进制；PyInstaller 从上游 tag 构建）' };
 }
 
 // ===== 自建开发版元数据（engine-dev.json 放 Pages 更新源同仓库）=====
@@ -269,8 +283,9 @@ function localVersion(engine) {
 // 上游 API 全断 → 稳定版信息回落 Pages 固化元数据（engine-stable.json，jsdelivr 镜像兜底）
 async function checkAll() {
   const [yLocal, gLocal, yRemote, gRemote, yNightly, devMeta, stableMeta] = await Promise.all([
-    localVersion('yt-dlp'), IS_MAC ? Promise.resolve(null) : localVersion('gallery-dl'),
-    latestYtDlp().catch(() => null), latestGalleryDl().catch(() => null),
+    localVersion('yt-dlp'), localVersion('gallery-dl'),   // binName 平台化：win=gallery-dl.exe / mac=gallery-dl
+    latestYtDlp().catch(() => null),
+    IS_MAC ? latestGalleryDlMac().catch(() => null) : latestGalleryDl().catch(() => null),
     latestYtDlpNightly().catch(() => null), getDevMeta(), getStableMeta()
   ]);
   const yUse = yRemote || (stableMeta['yt-dlp.exe'] ? stableMeta['yt-dlp.exe'] : null);
@@ -299,6 +314,13 @@ async function checkAll() {
     // 置空走 updateEngine 的官方 SUMS 实时校验（yt-dlp_macos 行），拉不到 SUMS 时 fail-closed 拒装
     stable: { version: yUse.version, url: yUse.url, sha256: IS_MAC ? '' : (yUse.sha256 || ''), notes: yUse.notes || '', page: yUse.page || (yRemote ? yRemote.page : '') || '' },
     dev: yNightly ? { version: yNightly.version, url: yNightly.url, sha256: '', notes: yNightly.notes || '', page: yNightly.page || '', built: '' } : null
+  });
+  if (gUse && IS_MAC) out.push({
+    engine: 'gallery-dl', local: gLocal,
+    remote: gUse.version, url: gUse.url,
+    needUpdate: gLocal !== String(gUse.version).replace(/^v/, ''),
+    stable: { version: gUse.version, url: gUse.url, sha256: gUse.sha256 || '', notes: gUse.notes || '', page: gUse.page || '' },
+    dev: null
   });
   if (gUse && !IS_MAC) out.push({
     engine: 'gallery-dl.exe', local: gLocal,
@@ -431,4 +453,4 @@ async function updateEngine(engine, url, onProgress, expectSha) {
   return { engine, newVersion: v, backup: bak, hashChecked, installDir: BIN };
 }
 
-module.exports = { configure, checkAll, updateEngine, localVersion, cmpVer, isDevVer, getJsonPublic: getJson, downloadPublic: download, sha256File, parseEngineSha, sumsUrlFor, _binName: binName, _allow: ENGINE_ALLOW, _isMac: () => IS_MAC };
+module.exports = { configure, checkAll, updateEngine, localVersion, cmpVer, isDevVer, getJsonPublic: getJson, downloadPublic: download, sha256File, parseEngineSha, sumsUrlFor, _binName: binName, _allow: ENGINE_ALLOW, _isMac: () => IS_MAC, _latestGalleryDlMac: latestGalleryDlMac };

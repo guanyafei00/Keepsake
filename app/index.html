@@ -3559,7 +3559,7 @@ async function loadEngines() {
         <div>${state}</div>
       </div>`;
     }).join('') + (navigator.userAgent.includes('Mac')
-      ? `<div class="d" style="opacity:.65;margin-top:4px">macOS：yt-dlp 可在此自动更新（官方 mac 版资产 + 官方校验和）；gallery-dl 上游不发布 mac 二进制，随首次安装版本使用，需要更新可在终端执行 <b>python3 -m pip install -U gallery-dl</b> 后重启软件。</div>`
+      ? `<div class="d" style="opacity:.65;margin-top:4px">macOS：两个引擎均可在此自动更新——yt-dlp 用官方 mac 版资产（官方校验和）；gallery-dl 上游不发布 mac 二进制，由 Keepsake CI 从上游源码构建（版本清单校验，来源与校验明细见 Release 页）。</div>`
       : `<div class="d" style="opacity:.65;margin-top:4px">开发版 = 上游最新代码（修复快但未充分测试）；稳定版 = 正式发布（更稳）。选哪个看你要新修复还是要安稳。</div>`);
     // 渲染完给每个下拉挂上初始悬停提示
     list.forEach(u => { if ($('engSel-' + u.engine)) engSelChange(u.engine); });

@@ -171,19 +171,22 @@ async function ensureEngines(binDir) {
           if (!used) throw new Error(String(lastErr && lastErr.message || lastErr).slice(0, 160));
           installedAs = 'gallery-dl(' + used + ')';
         } else {
-          // mac 无官方二进制：GitHub 资产探测（可能 403/404），失败给出 pip 指引
-          let url = null;
-          for (const re of [/gallery-dl_macos$/i, /gallery-dl-macos$/i]) {
-            try {
-              const r = await fetch('https://github.com/mikf/gallery-dl/releases/latest', { redirect: 'follow', headers: HDRS });
-              const tag = (r.url || '').split('/tag/')[1];
-              if (!tag) break;
-              url = 'https://github.com/mikf/gallery-dl/releases/download/' + tag + (re.source.includes('_macos') ? '/gallery-dl_macos' : '/gallery-dl-macos');
-              break;
-            } catch (e) {}
-          }
-          if (!url) throw new Error('无 macOS 二进制，请手动执行: python3 -m pip install -U gallery-dl');
-          await dl(url, path.join(binDir, 'gallery-dl'));
+          // mac 无上游官方二进制（GitHub/Codeberg 只有 .exe+源码包）：用 Keepsake CI 自建版
+          // （gallery-dl-mac.yml：macos runner PyInstaller 从上游 tag 构建）+ 同 Release manifest
+          // 交叉校验；manifest 拉不到或哈希不符一律 fail-closed 拒装（同 win 供应链口径）
+          const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
+          let expect = null;
+          try {
+            const m = await (await fetch(base + '/gallery-dl-mac.json', { headers: HDRS })).json();
+            if (m && m.sha256 && m.version) expect = { sha: m.sha256, ver: m.version };
+          } catch (e) {}
+          if (!expect) throw new Error('自建版清单（gallery-dl-mac.json）拉取失败，拒绝安装以防供应链投毒；稍后重启重试，或 python3 -m pip install -U gallery-dl 后在引擎页「从本地文件安装」导入');
+          const dest = path.join(binDir, 'gallery-dl');
+          await dl([base + '/gallery-dl-macos'], dest);
+          const got = sha256File(dest);
+          if (got !== expect.sha) throw new Error('sha256 与 manifest 不符(' + got.slice(0, 12) + ')，已丢弃');
+          fs.chmodSync(dest, 0o755);
+          installedAs = 'gallery-dl-macos(' + expect.ver + ')';
         }
       } else if (n === 'ffmpeg') {
         if (isWin) {

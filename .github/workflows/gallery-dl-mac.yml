@@ -1,0 +1,87 @@
+# gallery-dl mac 二进制自建（2026-12-08）：
+# 上游 mikf/gallery-dl 从不发布 macOS 二进制（GitHub/Codeberg 只有 gallery-dl.exe + 源码包），
+# Mac 端图文站下载无引擎可用。本 workflow 在 macos runner 上用 PyInstaller 构建单文件，
+# 与版本 manifest（version|sha256|built）一起上传到 Keepsake 最新 Release：
+#   - 资产 gallery-dl-macos          → engines_boot / autoupdate 的 mac 下载源
+#   - 资产 gallery-dl-mac.json       → sha256 校验清单（与资产同 Release 双资产交叉校验，
+#                                      拉不到 manifest 一律 fail-closed 拒装）
+# GPL 合规：gallery-dl 为 GPL-3.0，构建自公开源码 tag，源码获取方式随 manifest 的 source 字段明示。
+# 触发：手动 dispatch / 每月 1 日定时（跟进上游新版本）
+name: gallery-dl mac build
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '0 3 1 * *'   # 每月 1 日 03:00 UTC
+
+permissions:
+  contents: write
+
+jobs:
+  build-mac:
+    runs-on: macos-latest
+    steps:
+      - name: Resolve latest gallery-dl tag (with gallery-dl.exe published, same criteria as win)
+        id: tag
+        run: |
+          TAG=$(curl -s "https://codeberg.org/api/v1/repos/mikf/gallery-dl/releases?limit=10" | \
+            python3 -c "
+import json,sys
+for r in json.load(sys.stdin):
+    if any(a['name']=='gallery-dl.exe' for a in (r.get('assets') or [])):
+        print(r['tag_name']); break
+")
+          if [ -z "$TAG" ]; then echo "no tag with exe found"; exit 1; fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "Using gallery-dl $TAG"
+
+      - name: Checkout gallery-dl source
+        run: |
+          git clone --depth 1 --branch "${{ steps.tag.outputs.tag }}" \
+            https://codeberg.org/mikf/gallery-dl.git src
+          git -C src rev-parse HEAD > src-commit.txt
+
+      - name: Build single-file binary
+        run: |
+          python3 -m pip install --upgrade pip pyinstaller
+          PYTHONPATH=src python3 -m PyInstaller \
+            --onefile --clean --noconfirm \
+            --collect-all gallery_dl \
+            --name gallery-dl-macos \
+            src/gallery_dl/__main__.py
+          chmod +x dist/gallery-dl-macos
+          ./dist/gallery-dl-macos --version
+
+      - name: Write manifest
+        run: |
+          SHA=$(shasum -a 256 dist/gallery-dl-macos | awk '{print $1}')
+          VER="${{ steps.tag.outputs.tag }}"
+          COMMIT=$(cat src-commit.txt)
+          python3 - "$VER" "$SHA" "$COMMIT" <<'PYEOF'
+          import json, sys, datetime
+          ver, sha, commit = sys.argv[1], sys.argv[2], sys.argv[3]
+          m = {
+              "version": ver,
+              "sha256": sha,
+              "built": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
+              "source": "https://codeberg.org/mikf/gallery-dl/archive/" + ver + ".tar.gz",
+              "commit": commit,
+              "note": "PyInstaller onefile built by Keepsake CI from upstream tag; asset+manifest same-release cross check",
+          }
+          with open("dist/gallery-dl-mac.json", "w") as f:
+              json.dump(m, f, indent=2)
+          print(json.dumps(m, indent=2))
+          PYEOF
+
+      - name: Upload to latest Keepsake release (replace stale assets)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+          # 旧资产存在则先删（gh api 404 静默跳过）
+          for A in gallery-dl-macos gallery-dl-mac.json; do
+            ID=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq ".assets[] | select(.name==\"$A\") | .id" 2>/dev/null || true)
+            if [ -n "$ID" ]; then gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$ID"; fi
+          done
+          gh release upload "$TAG" dist/gallery-dl-macos dist/gallery-dl-mac.json --repo "$GITHUB_REPOSITORY" --clobber
+          echo "uploaded to release $TAG"
