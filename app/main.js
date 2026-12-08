@@ -259,23 +259,31 @@ function createWindow() {
         p,
         new Promise((_res, rej) => setTimeout(() => rej(new Error(tag + ' 超时' + ms + 'ms')), ms))
       ]);
-      // 2026-11-27：rss 页已撤（page-rss 删除），订阅内容在 lib 页订阅视图——shots 改存完整 JS 表达式
-      // library 图下钻文件数最多的归档组（展示内容卡墙，避免手动添加视图空态）
+      // 2026-12-08：v0.3.10 五工作区改版后 README 截图跟版——巡检 / 订阅 / 任务 / 档案 各一张
+      // 每条表达式末尾等「侧栏高亮 + 目标页 on」就绪再双 rAF（确保合成器真的重绘了新视图，防 capturePage 拿到旧帧）
+      // 档案图：手动添加视图开网格，下钻文件数最多的归档组（图片组有真实封面；视频组老数据无抽帧快照降级图标卡）
       const shots = [
+        ['keepsake-guard.png', `go('guard');new Promise(r=>{let n=0;const t=setInterval(()=>{n++;const ok=document.querySelector('.side-item[data-view="guard"]')?.classList.contains('on')&&document.getElementById('page-dash')?.classList.contains('on');if(ok||n>30){clearInterval(t);setTimeout(r,150)}},100)})`],
+        ['keepsake-subs.png', `go('subs');new Promise(r=>{let n=0;const t=setInterval(()=>{n++;const ok=document.querySelector('.side-item[data-view="subs"]')?.classList.contains('on')&&document.getElementById('page-lib')?.classList.contains('on');if(ok||n>30){clearInterval(t);setTimeout(r,150)}},100)})`],
+        ['keepsake-tasks.png', `switchPage('tasks');new Promise(r=>{let n=0;const t=setInterval(()=>{n++;const ok=document.getElementById('page-tasks')?.classList.contains('on');if(ok||n>30){clearInterval(t);setTimeout(r,150)}},100)})`],
         // libData 是顶层 let（不挂 window）：用 typeof 探测；轮询等待归档组就绪再下钻
-        ['keepsake-library.png', `switchPage('lib');libViewGo('subs');new Promise(r=>{let n=0;const t=setInterval(()=>{n++;let gs=[];try{gs=(typeof libData!=='undefined'&&libData.groups)||[]}catch(e){}if(gs.length||n>20){clearInterval(t);const g=gs.slice().sort((a,b)=>(b.fileCount||0)-(a.fileCount||0))[0];if(g){try{enterLibGroup(g.key)}catch(e){}}r()}},200)})`],
-        ['keepsake-subs.png', `switchPage('lib');libViewGo('subs')`],
-        ['keepsake-home.png', `switchPage('tasks')`],
+        ['keepsake-library.png', `switchPage('lib');libViewGo('manual');try{if(!libGrid)toggleLibGrid()}catch(e){};new Promise(r=>{let n=0;const t=setInterval(()=>{n++;let gs=[];try{gs=(typeof libData!=='undefined'&&libData.groups)||[]}catch(e){}if(gs.length||n>20){clearInterval(t);const g=gs.slice().sort((a,b)=>(b.fileCount||0)-(a.fileCount||0))[0];if(g){try{enterLibGroup(g.key)}catch(e){}}setTimeout(r,150)}},200)})`],
       ];
       (async () => {
         try {
           await new Promise(r2 => setTimeout(r2, 2500));   // 等首屏数据渲染
           for (const [file, jsExpr] of shots) {
+            win.show(); win.focus();   // 后台/被遮挡窗口 rAF 与合成会节流，拍摄前拉到前台防旧帧
             console.log('[capture] 切页 →', jsExpr);
             await withTimeout(win.webContents.executeJavaScript(jsExpr), 10000, 'capture 切页');
             await new Promise(r2 => setTimeout(r2, 1800));   // 等该页数据加载
+            try {
+              const st = await win.webContents.executeJavaScript("(document.querySelector('.page.on')||{}).id+' / '+(document.querySelector('.side-item.on span')||{}).textContent");
+              console.log('[capture] 页面状态 →', st);
+            } catch (e2) {}
             let img = null;
             try {
+              try { win.webContents.invalidate(); } catch (e3) {}
               img = await withTimeout(win.webContents.capturePage(), 6000, 'capturePage');
             } catch (ce) {
               console.warn('[capture] capturePage 失败（预期内），改走屏幕捕获:', ce.message);

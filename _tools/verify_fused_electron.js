@@ -1,9 +1,10 @@
 // 真实 app 冒烟 E2E（KEEPSAKE_CAPTURE=1 绕单实例锁 + KEEPSAKE_E2E_DIR 隔离用户目录）
-// 约束：capture 模式在 did-finish-load 后 ~9.5s 会自动切页截图并 app.quit()，且本机常驻着
+// 约束：capture 模式（无 E2E_DIR）在 did-finish-load 后自动切页截图并 app.quit()；带 E2E_DIR 时不跑截图流程，
+// 退出由本脚本末尾 app.close() 主动触发。本机常驻着
 // 用户真实 Keepsake 实例（占 ProcessSingleton 锁），无法去掉 CAPTURE——所以本脚本只做
 // 限时核心交互冒烟（骨架 + IPC + Ctrl+K + > 指令 + 粘贴框 + Esc + pageerror），
 // 退出前必须全部跑完；五页/KPI/主题/响应式等全量断言由 _tools/verify_fused.js（mock 无头）覆盖。
-// capture 产出的 3 张真机截图（screenshots/keepsake-*.png）同时作为真实数据链路渲染正常的证据。
+// capture 产出的 4 张真机截图（screenshots/keepsake-*.png）同时作为真实数据链路渲染正常的证据。
 // 用法：NODE_PATH=<playwright node_modules> node _tools/verify_fused_electron.js
 const path = require('path');
 const fs = require('fs');
@@ -38,13 +39,13 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     document.getElementById('onboardMask')?.remove();
   });
 
-  // —— 限时段：capture 流程 ~9.5s 后退出，以下交互必须在此前完成 ——
+  // —— 核心交互冒烟（带 E2E_DIR 无自动退出时限，跑完末尾统一 close）——
   console.log('\n=== A. 真实 app 骨架 + 真实 preload IPC 桥 ===');
   let st = await win.evaluate(() => ({
     app: !!document.getElementById('app'),
     toolbar: !!document.querySelector('.toolbar'),
-    sidebar: !!document.querySelector('.workspace > aside.sidebar'),
-    navs: [...document.querySelectorAll('.sidebar .nav')].map(n => n.dataset.page).filter(Boolean).length,
+    sidebar: !!document.querySelector('aside#sidebar'),   // UI v4 后侧栏移出 .workspace 直子级，断言改锚 aside#sidebar
+    navs: [...document.querySelectorAll('#sidebar .side-item[data-view]')].map(n => n.dataset.view).filter(Boolean).length,
     cmdk: !!document.getElementById('cmdkOverlay'),
     drawer: !!document.getElementById('libDrawer'),
     ipc: typeof window.keepsake === 'object' && typeof window.keepsake.snapshot === 'function' && typeof window.keepsake.subsList === 'function'
@@ -78,18 +79,22 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   st = await win.evaluate(() => ({ on: document.getElementById('page-lib').classList.contains('on'), rendered: !!document.getElementById('libList') }));
   ok('媒体库页进入并渲染容器', () => assert(st.on && st.rendered, JSON.stringify(st)));
 
-  // —— 等 capture 流程自动退出（自身即真实数据链路冒烟）——
+  // —— 优雅退出（真实关闭链路：before-quit 置位 quitting + 写 cleanExit.flag + 队列收尾）——
+  // 注：V4 评审起 capture 自动截图流程只在「无 E2E_DIR」时运行（评审截图不跑 README 流程），
+  //     README 四张图由独立的 KEEPSAKE_CAPTURE=1 运行产出；这里只验真实退出与截图文件新鲜度。
   const shotsDir = path.resolve(__dirname, '../screenshots');
-  let exited = 0, code = null;
-  app.process().on('exit', (c) => { exited = 1; code = c; });
-  for (let i = 0; i < 30 && !exited; i++) await new Promise(r => setTimeout(r, 500));
-  console.log('\n=== D. capture 真实数据链路自动退出 ===');
-  ok('capture 模式正常退出（exitCode 0）', () => assert(exited === 1 && code === 0, 'exited=' + exited + ' code=' + code));
-  for (const f of ['keepsake-library.png', 'keepsake-subs.png', 'keepsake-home.png']) {
+  let closed = false, closeErr = '';
+  try { await app.close(); closed = true; } catch (e) { closeErr = e.message; }
+  console.log('\n=== D. 真实 app 优雅退出 ===');
+  ok('真实 app 优雅退出（close 不挂死）', () => assert(closed, closeErr || 'close 失败'));
+  const WEEK = 7 * 24 * 3600 * 1000;
+  for (const f of ['keepsake-guard.png', 'keepsake-subs.png', 'keepsake-tasks.png', 'keepsake-library.png']) {
     const p = path.join(shotsDir, f);
-    ok(`真机截图 ${f} 产出且非空`, () => {
+    ok(`真机截图 ${f} 存在且 7 天内重拍过`, () => {
       assert(fs.existsSync(p), 'missing');
-      assert(fs.statSync(p).size > 10000, 'too small: ' + fs.statSync(p).size);
+      const st = fs.statSync(p);
+      assert(st.size > 10000, 'too small: ' + st.size);
+      assert(Date.now() - st.mtimeMs < WEEK, 'stale: ' + new Date(st.mtimeMs).toISOString());
     });
   }
 

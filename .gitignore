@@ -56,11 +56,13 @@ icons/
 # 本地运行时文件
 *.pid
 nul
-# 截图目录：README 三张必须入库，其余忽略
+# 截图目录：README 四张 + 演示媒体必须入库，其余忽略
 screenshots/*
 !screenshots/keepsake-library.png
 !screenshots/keepsake-subs.png
-!screenshots/keepsake-home.png
+!screenshots/demo-media
+!screenshots/keepsake-guard.png
+!screenshots/keepsake-tasks.png
 
 # 测试与下载产物（不入库）。test/ 只指仓库根的运行时产物目录；
 # 裸写 test/ 会把 app/test/（R1.3 单测源码，必须入库）也误伤——commit 会静默跳过，CI 找不到文件

@@ -1629,7 +1629,7 @@
     </div>
     <div id="rvSubTools">
       <div class="rv-addbar">
-        <span>${ico('link',15)}</span><input id="rvSubUrl" aria-label="订阅或内容链接" aria-describedby="rvSubError" autocomplete="off" spellcheck="false" placeholder="粘贴订阅主页或单帖链接，新内容自动归档到本地" onkeydown="if(event.key==='Enter')addUrls('subPage')">
+        <span><svg class="ico" style="width:15px;height:15px" aria-hidden="true"><use href="#i-link"></use></svg></span><input id="rvSubUrl" aria-label="订阅或内容链接" aria-describedby="rvSubError" autocomplete="off" spellcheck="false" placeholder="粘贴订阅主页或单帖链接，新内容自动归档到本地" onkeydown="if(event.key==='Enter')addUrls('subPage')">
         <button class="rv-btn rv-btn--primary" id="rvSubAddBtn" type="button" onclick="addUrls('subPage')">识别并添加</button>
       </div>
       <div id="rvSubError" class="rv-inline-error" role="alert" hidden></div>
