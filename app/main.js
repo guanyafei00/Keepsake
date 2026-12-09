@@ -947,7 +947,9 @@ app.whenReady().then(() => {
       if (i > 0) await new Promise(r => setTimeout(r, (i === 1 ? 60 : 120) * 1000));
       try { last = await enginesBoot.ensureEngines(binDir()); }
       catch (e) { last = { ok: false, boot: String(e.message || e).slice(0, 120) }; continue; }
-      if (last && last.ok) {
+      // Linux 等不支持的平台 ensureEngines 返回 {skip:true}（无 ok 字段）——直接当成功收场，
+      // 别空转重试 3 分钟再弹「下载失败（空原因）」的误导 toast
+      if (last && (last.ok || last.skip)) {
         if (last.installed && last.installed.length) {
           log.info('boot', 'engines installed: ' + last.installed.join(', '));
           console.log(`[boot] ${process.platform} engines installed:`, last.installed.join(', '));

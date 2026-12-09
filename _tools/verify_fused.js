@@ -184,13 +184,15 @@ document.addEventListener('DOMContentLoaded', () => {
 
   await page.evaluate(() => { const b = document.querySelector('#libList .ks-row .sgc-more'); if (b) b.click(); }); await page.waitForTimeout(130);
   const moreMenu = await page.evaluate(() => {
-    const menu = document.querySelector('#libList .sg-menu');
+    // 2026-12-09 起菜单 portal 到 body（fixed 定位，z=300）——.inset-group overflow:clip 裁剪修复。
+    // 菜单选择器必须查 body 直挂，不能再查 #libList 内部
+    const menu = document.querySelector('body > .sg-menu');
     if (!menu) return { open: false };
     const r = menu.getBoundingClientRect();
     const hit = document.elementFromPoint(r.left + r.width / 2, Math.min(r.top + r.height / 2, window.innerHeight - 4));
-    return { open: true, z: getComputedStyle(menu).zIndex, hit: menu.contains(hit), hitEl: hit ? hit.tagName + '.' + String(hit.className).slice(0, 50) : 'null', items: [...menu.querySelectorAll('button')].map(b => (b.textContent || '').trim()) };
+    return { open: true, z: getComputedStyle(menu).zIndex, portal: menu.parentElement === document.body, hit: menu.contains(hit), hitEl: hit ? hit.tagName + '.' + String(hit.className).slice(0, 50) : 'null', items: [...menu.querySelectorAll('button')].map(b => (b.textContent || '').trim()) };
   });
-  ok('···菜单：置顶 z=70 + 菜单动作（查看归档/暂停订阅/取消订阅）可命中', () => assert(moreMenu.open && moreMenu.z === '70' && ['查看归档','暂停订阅','取消订阅'].every(t => moreMenu.items.some(x => x.includes(t))), JSON.stringify(moreMenu)));
+  ok('···菜单：portal 到 body 置顶 z=300 + 菜单动作（查看归档/暂停订阅/取消订阅）可命中', () => assert(moreMenu.open && moreMenu.portal && moreMenu.z === '300' && ['查看归档','暂停订阅','取消订阅'].every(t => moreMenu.items.some(x => x.includes(t))), JSON.stringify(moreMenu)));
   await page.evaluate(() => closeSubMenus());
 
   await page.evaluate(() => { window.__checkCalls = []; const b = document.querySelector('#libList .ks-row .ks-btn.pri'); if (b) b.click(); }); await page.waitForTimeout(400);

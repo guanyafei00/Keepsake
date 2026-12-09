@@ -172,7 +172,7 @@ async function ensureEngines(binDir) {
     }
     if (!missing && !isWin) {
       try { fs.accessSync(p, fs.constants.X_OK); } catch (e) { missing = true; }
-      if (!missing) missing = !(await quickProbe(p, probeArgs[n] || ['--version']));
+      if (!missing) missing = !(await quickProbe(p, probeArgs[n] || ['--version'], isMac ? 30000 : 15000));
     }
     if (missing) need.push(n);
   }
@@ -314,7 +314,7 @@ async function ensureEngines(binDir) {
       // macOS 配置下 exec 被拒）② 装后探测——文件就位 ≠ 能跑，跑不动要当场报错而非等下次启动
       if (isMac) {
         await macHarden(path.join(binDir, exeName(n)));
-        const okRun = await quickProbe(path.join(binDir, exeName(n)), probeArgs[n] || ['--version']);
+        const okRun = await quickProbe(path.join(binDir, exeName(n)), probeArgs[n] || ['--version'], 30000);
         if (!okRun) throw new Error('已下载并校验，但安装后探测失败（本机无法执行该二进制）——请截图报错反馈');
       }
       out.installed.push(installedAs);

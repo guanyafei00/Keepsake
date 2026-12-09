@@ -145,10 +145,11 @@ jobs:
           SHABPA=$(shasum -a 256 dist/bili-probe-macos-arm64 | awk '{print $1}')
           VER="${{ steps.tag.outputs.tag }}"
           COMMIT=$(cat src-commit.txt)
+          KSCOMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo "${GITHUB_SHA::8}")   # bili-probe 溯源用 Keepsake 自身 commit（src-commit.txt 是 gallery-dl 的，别混）
           DAY=$(date -u +%F)
-          python3 - "$VER" "$SHA64" "$SHAARM" "$SHAFFX" "$SHAFFA" "$SHABPX" "$SHABPA" "$COMMIT" "$DAY" <<'PYEOF'
+          python3 - "$VER" "$SHA64" "$SHAARM" "$SHAFFX" "$SHAFFA" "$SHABPX" "$SHABPA" "$COMMIT" "$DAY" "$KSCOMMIT" <<'PYEOF'
           import json, sys
-          ver, sha64, shaarm, shaffx, shaffa, shabpx, shabpa, commit, day = sys.argv[1:10]
+          ver, sha64, shaarm, shaffx, shaffa, shabpx, shabpa, commit, day, kscommit = sys.argv[1:11]
           gdl = {
               "version": ver,
               "x64":   {"asset": "gallery-dl-macos-x64",   "sha256": sha64},
@@ -172,7 +173,7 @@ jobs:
               "x64":   {"asset": "bili-probe-macos-x64",   "sha256": shabpx},
               "arm64": {"asset": "bili-probe-macos-arm64", "sha256": shabpa},
               "built": day,
-              "source": "Keepsake repo app/tools/bili_probe.py (commit " + commit + ")",
+              "source": "Keepsake repo app/tools/bili_probe.py (commit " + kscommit + ")",
               "note": "mac B站检查探针 per-arch builds (PyInstaller, pure stdlib); version = build date",
           }
           with open("dist/gallery-dl-mac.json", "w") as f: json.dump(gdl, f, indent=2)
