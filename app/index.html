@@ -39,8 +39,15 @@
   }
   html[data-accent="purple"] { --acc:#7C5BB8; --acc2:#634A96; --accbg:rgba(124,91,184,.12); --acc-bright:#9B7ED6; --acc-soft:#B49BE0; --acc-border:rgba(124,91,184,.32); }
   html[data-accent="green"]  { --acc:#2F7A55; --acc2:#245F42; --accbg:rgba(47,122,85,.12); --acc-bright:#469A72; --acc-soft:#6FB791; --acc-border:rgba(47,122,85,.32); }
+  /* A4 实底按钮对（2026-12-10）：白字 on --acc 蓝=4.02:1 不达 4.5——实底钮统一走这组令牌
+     （亮色=深一档同色相底+白字 / 暗色=亮底+深字），每组均 ≥5:1，audit_design_v2 可机检 */
+  :root, html[data-accent="brand"] { --acc-solid:#0066d6; --acc-solid-hover:#0059bd; --acc-solid-text:#ffffff; }   /* 白/0066d6=5.42 */
+  html[data-accent="purple"] { --acc-solid:#7C5BB8; --acc-solid-hover:#634A96; }   /* 白/7C5BB8=5.19 */
+  html[data-accent="green"] { --acc-solid:#2F7A55; --acc-solid-hover:#275F42; }   /* 白/2F7A55=5.20 */
   html[data-theme="dark"] {
     --acc:#0a84ff; --acc2:#66aaff; --accbg:rgba(10,132,255,.15); --acc-bright:#66aaff; --acc-soft:rgba(10,132,255,.28); --acc-border:rgba(10,132,255,.35);
+    /* A4：暗色实底钮=亮底+深字（白/0a84ff 仅 3.65:1 不达标；#111418/0a84ff=5.06） */
+    --acc-solid:#0a84ff; --acc-solid-hover:#2e94ff; --acc-solid-text:#111418;
     --bg:#11151a; --panel:#191f26; --panel2:#242b33;   /* 主理人反馈：纯黑 #000 太扎眼，上调为柔和暗灰 */
     --line:#2c343d; --line-strong:#3a444f;
     --txt:#e2e8ef; --txt2:#94a0ad; --txt3:#8792a0;   /* txt3 2026-12-09 对比度硬闸：6c7885=2.93:1 不达标，8792a0 过 4.5:1 */
@@ -55,8 +62,8 @@
     --shadow-lg:0 0 0 .5px rgba(255,255,255,.07), 0 16px 50px rgba(0,0,0,.7), 0 3px 12px rgba(0,0,0,.5);
     --scrim: rgba(0,0,0,.5);                          /* dark 遮罩仍压黑（浅色主题才用中灰洗白） */
   }
-  html[data-theme="dark"][data-accent="purple"] { --acc:#A78BDA; --acc2:#8B6BC4; --accbg:rgba(167,139,218,.15); --acc-border:rgba(167,139,218,.4); }
-  html[data-theme="dark"][data-accent="green"]  { --acc:#5BBE8E; --acc2:#3E9C70; --accbg:rgba(91,190,142,.14); --acc-border:rgba(91,190,142,.4); }
+  html[data-theme="dark"][data-accent="purple"] { --acc:#A78BDA; --acc2:#8B6BC4; --accbg:rgba(167,139,218,.15); --acc-border:rgba(167,139,218,.4); --acc-solid:#A78BDA; --acc-solid-hover:#B49BE0; }
+  html[data-theme="dark"][data-accent="green"]  { --acc:#5BBE8E; --acc2:#3E9C70; --accbg:rgba(91,190,142,.14); --acc-border:rgba(91,190,142,.4); --acc-solid:#5BBE8E; --acc-solid-hover:#6FCB9E; }
 
   /* ===== UI v4 令牌（2026-11-27 交接包定稿）：① 平台覆盖 ② 尺寸/字号阶梯 ③ 组件变量 ===== */
   body.platform-win {
@@ -304,7 +311,7 @@
   .topbar .tb-act { display:inline-flex; align-items:center; gap:8px; min-height:40px; background:var(--panel); border:1px solid var(--line-strong);
     color:var(--txt); font-size:12px; font-weight:550; padding:5px 10px; border-radius:var(--r); cursor:pointer; white-space:nowrap; transition:border-color .18s ease; }
   .topbar .tb-act:hover { border-color:var(--acc-border); }
-  .topbar .tb-act.pri { background:var(--acc); border-color:var(--acc); color:#fff; }   /* 原型 .btn.primary */
+  .topbar .tb-act.pri { background:var(--acc-solid); border-color:var(--acc-solid); color:var(--acc-solid-text); }   /* A4：实底对令牌 */
   .topbar .tb-act.pri:hover { color:#fff; filter:brightness(1.06); }
   .topbar .tb-act svg { width:16px; height:16px; flex:none; }
   #kpiHost { padding:14px 26px 0; flex:0 0 auto; width:100%; max-width:1332px; margin:0 auto; }
@@ -334,7 +341,7 @@
 
   /* --- 任务页：投递台 + 任务卡 --- */
   textarea { border:none; outline:none; resize:none; font:inherit; color:var(--txt); background:transparent; }
-  .btn-dl { background:var(--acc); border:1px solid var(--acc); color:#fff; font-weight:550; font-size:12px; padding:8px 14px; border-radius:var(--r); cursor:pointer; white-space:nowrap; transition:background .18s ease,border-color .18s ease; }   /* 原型 .btn.primary */
+  .btn-dl { background:var(--acc-solid); border:1px solid var(--acc-solid); color:var(--acc-solid-text); font-weight:550; font-size:12px; padding:8px 14px; border-radius:var(--r); cursor:pointer; white-space:nowrap; transition:background .18s ease,border-color .18s ease; }   /* A4：实底对令牌 */
   .btn-dl:hover { background:#2b2b2b; }
   html[data-theme="dark"] .btn-dl:hover { background:#4d7ba6; border-color:#4d7ba6; }   /* dark 主按钮 hover 提亮一档（原型 hover #24527a 的暗色对应） */
   .btn-dl:disabled { opacity:.55; cursor:not-allowed; filter:none; }
@@ -1370,8 +1377,8 @@
   .ks-btn { height:26px; padding:0 10px; border-radius:var(--r-sm); font-size:12px; font-weight:500; background:var(--bg-elevated); border:0.5px solid var(--border-subtle); color:var(--text-primary); display:inline-flex; align-items:center; justify-content:center; gap:5px; white-space:nowrap; transition:background 120ms var(--ease), transform 80ms var(--ease); }
   .ks-btn:hover { background:var(--bg-active); }
   .ks-btn:active { transform:scale(0.98); }
-  .ks-btn.pri { background:var(--accent); border-color:transparent; color:#fff; }
-  .ks-btn.pri:hover { filter:brightness(1.08); }
+  .ks-btn.pri { background:var(--acc-solid, var(--accent)); border-color:transparent; color:var(--acc-solid-text, #fff); }   /* A4：实底对令牌（白 on 蓝 4.02 不达标收口） */
+  .ks-btn.pri:hover { background:var(--acc-solid-hover, var(--accent)); }
   .ks-btn.danger { color:var(--sem-err); }
   .btn-more { width:24px; height:24px; border-radius:var(--r-xs); display:grid; place-items:center; color:var(--text-tertiary); }
   .btn-more:hover { background:var(--bg-active); color:var(--text-primary); }
@@ -2248,6 +2255,18 @@ document.addEventListener('keydown', e => {
   // role=button 元素回车仍可打开；原生 <button> 的空格行为不受影响
   if (e.key === 'Enter' && e.target.getAttribute && e.target.getAttribute('role') === 'button' && e.target.tagName !== 'BUTTON') {
     e.preventDefault(); e.target.click();
+  }
+  // A4 无障碍（审计 P0-5）：通用弹窗 Tab 焦点陷阱（不困陷也不逃逸）。
+  // Esc 分层关闭不在这里做——既有规范层（quickPreview→⌘K→模态→抽屉）在下方独立 listener，勿重复
+  const modal = document.getElementById('modal');
+  if (!modal || modal.style.display !== 'flex' || e.key !== 'Tab') return;
+  {
+    const focusables = modal.querySelectorAll('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])');
+    if (!focusables.length) return;
+    const first = focusables[0], last = focusables[focusables.length - 1];
+    if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+    else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    else if (!modal.contains(document.activeElement)) { e.preventDefault(); first.focus(); }
   }
 });
 // 设置微交互（借鉴 PixivBatchDownloader 设置卡片化，clean-room）：点击含开关的设置行空白处=切换开关。
@@ -4413,12 +4432,22 @@ setInterval(() => {
 }, 1000);
 
 // ===== 通用弹窗 =====
+let _modalReturnFocus = null;
 function openModal(title, bodyHtml) {
+  const m = $('modal');
+  // A4 无障碍（审计 P0-5）：role/aria-modal/焦点进入/关闭回焦——键盘与读屏用户不再丢焦点
+  _modalReturnFocus = document.activeElement;
+  m.setAttribute('role', 'dialog'); m.setAttribute('aria-modal', 'true'); m.setAttribute('aria-label', title);
   $('modalTitle').textContent = title;
   $('modalBody').innerHTML = bodyHtml;
-  $('modal').style.display = 'flex';
+  m.style.display = 'flex';
+  setTimeout(() => { const f = m.querySelector('button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'); if (f) { try { f.focus(); } catch (e) {} } }, 30);
 }
-function closeModal() { $('modal').style.display = 'none'; }
+function closeModal() {
+  $('modal').style.display = 'none';
+  if (_modalReturnFocus && document.contains(_modalReturnFocus)) { try { _modalReturnFocus.focus(); } catch (e) {} }
+  _modalReturnFocus = null;
+}
 
 // ===== 订阅关键词过滤 =====
 function editKw(id) {
