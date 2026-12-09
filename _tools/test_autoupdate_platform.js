@@ -56,16 +56,41 @@ async function main() {
     assert.ok(y && /yt-dlp_macos$/.test(y.url), 'yt-dlp url=' + (y && y.url));
     assert.strictEqual(y.stable.sha256, '', 'mac 不得继承 .exe 的清单哈希');
     assert.ok(g, 'mac gallery-dl 条目缺失（latest manifest 现已可用）');
-    assert.ok(/gallery-dl-macos$/.test(g.url), 'gallery-dl url=' + (g && g.url));
+    assert.ok(/gallery-dl-macos(-x64|-arm64)?$/.test(g.url), 'gallery-dl url=' + (g && g.url));
     assert.ok(/^[0-9a-f]{64}$/.test(g.stable.sha256 || ''), 'gallery-dl mac 需带 manifest sha256');
+  });
+  await ok('probeEngine：无引擎目录时返回带 error 的负例（探测错误透出）', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'au-probe-'));
+    au.configure({ binDir: tmp });
+    const p = await au.probeEngine('yt-dlp');
+    assert.strictEqual(p.version, null);
+    assert.ok(p.error && /不存在/.test(p.error), 'error=' + p.error);
+    fs.rmSync(tmp, { recursive: true, force: true });
+    au.configure({ binDir: os.tmpdir() });
+  });
+  await ok('latestGalleryDlMac：双架构 manifest 按 x64 取条目（本宿主 arch=x64）', async () => {
+    const r = await au._latestGalleryDlMac({
+      getJson: async () => ({ version: 'v1.32.22', x64: { asset: 'gallery-dl-macos-x64', sha256: 'a'.repeat(64) }, arm64: { asset: 'gallery-dl-macos-arm64', sha256: 'b'.repeat(64) } }),
+      stable: async () => ({}),
+    });
+    assert.strictEqual(r.url, 'https://github.com/guanyafei00/Keepsake/releases/latest/download/gallery-dl-macos-x64');
+    assert.strictEqual(r.sha256, 'a'.repeat(64));
+  });
+  await ok('latestGalleryDlMac：旧单资产格式兼容（顶层 sha256 + gallery-dl-macos）', async () => {
+    const r = await au._latestGalleryDlMac({
+      getJson: async () => ({ version: 'v1.32.22', sha256: 'c'.repeat(64) }),
+      stable: async () => ({}),
+    });
+    assert.strictEqual(r.url, 'https://github.com/guanyafei00/Keepsake/releases/latest/download/gallery-dl-macos');
+    assert.strictEqual(r.sha256, 'c'.repeat(64));
   });
   await ok('latestGalleryDlMac：latest manifest 404 → 降级 engine-stable 固定 tag 条目（v0.3.11 断链场景）', async () => {
     const r = await au._latestGalleryDlMac({
       getJson: async () => { throw new Error('HTTP 404'); },
-      stable: async () => ({ 'gallery-dl-macos': { version: 'v1.32.22', url: 'https://github.com/guanyafei00/Keepsake/releases/download/v0.3.11/gallery-dl-macos', sha256: 'e'.repeat(64) } }),
+      stable: async () => ({ 'gallery-dl-macos-x64': { version: 'v1.32.22', url: 'https://github.com/guanyafei00/Keepsake/releases/download/v0.3.12/gallery-dl-macos-x64', sha256: 'e'.repeat(64) } }),
     });
     assert.strictEqual(r.version, 'v1.32.22');
-    assert.strictEqual(r.url, 'https://github.com/guanyafei00/Keepsake/releases/download/v0.3.11/gallery-dl-macos');
+    assert.strictEqual(r.url, 'https://github.com/guanyafei00/Keepsake/releases/download/v0.3.12/gallery-dl-macos-x64');
     assert.strictEqual(r.sha256, 'e'.repeat(64));
   });
   await ok('latestGalleryDlMac：两路全断 → 抛错（checkAll 降级无条目，绝不落 win 清单）', async () => {
@@ -75,15 +100,43 @@ async function main() {
     // 直改不了 checkAll 内部 stableMeta 缓存，用行为等价断言：allowlist 对 codeberg .exe 必拒
     const re = au._allow['gallery-dl'];
     assert.ok(!re.some(r => r.test('https://codeberg.org/mikf/gallery-dl/releases/download/v1.32.20/gallery-dl.exe')), 'mac 白名单不得放行 codeberg .exe');
-    assert.ok(re.some(r => r.test('https://github.com/guanyafei00/Keepsake/releases/download/v0.3.11/gallery-dl-macos')), 'mac 白名单放行固定 tag macos 资产');
+    assert.ok(re.some(r => r.test('https://github.com/guanyafei00/Keepsake/releases/download/v0.3.12/gallery-dl-macos-x64')), 'mac 白名单放行固定 tag x64 资产');
+    assert.ok(re.some(r => r.test('https://github.com/guanyafei00/Keepsake/releases/download/v0.3.12/gallery-dl-macos-arm64')), 'mac 白名单放行固定 tag arm64 资产');
   });
   await ok('updateEngine 源含换装后 chmod 0755（mac 执行位修复，静态断言）', () => {
     const src = fs.readFileSync(path.join(__dirname, '../app/lib/autoupdate.js'), 'utf-8');
     assert.ok(/chmodSync\(exe, 0o755\)/.test(src), 'updateEngine 换装后必须 chmod');
+    assert.ok(/probeEngine\(engine\)/.test(src), 'updateEngine 尾部必须探测并透出错误');
+    assert.ok(/com\.apple\.quarantine/.test(src) && /codesign/.test(src), 'mac 换装后必须剥隔离属性 + ad-hoc 签名');
   });
   await ok('updateEngine(mac)：陌生 URL 被 allowlist 拒绝', async () => {
     await assert.rejects(() => au.updateEngine('yt-dlp', 'https://evil.example/yt-dlp_macos'), /not allowed/);
   });
+
+  // ===== A2. darwin + arm64 分支（mock 双改）=====
+  const origArch = process.arch;
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  Object.defineProperty(process, 'arch', { value: 'arm64' });
+  delete require.cache[require.resolve('../app/lib/autoupdate.js')];
+  const auArm = require('../app/lib/autoupdate.js');
+  await ok('arch=arm64：manifest 按 arm64 条目取 URL/哈希（Apple Silicon 原生）', async () => {
+    const r = await auArm._latestGalleryDlMac({
+      getJson: async () => ({ version: 'v1.32.22', x64: { asset: 'gallery-dl-macos-x64', sha256: 'a'.repeat(64) }, arm64: { asset: 'gallery-dl-macos-arm64', sha256: 'b'.repeat(64) } }),
+      stable: async () => ({}),
+    });
+    assert.strictEqual(r.url, 'https://github.com/guanyafei00/Keepsake/releases/latest/download/gallery-dl-macos-arm64');
+    assert.strictEqual(r.sha256, 'b'.repeat(64));
+  });
+  await ok('arch=arm64：单资产 legacy 条目不落（arm64 机器绝不能拿 x86_64-only 资产）', async () => {
+    await assert.rejects(() => auArm._latestGalleryDlMac({
+      getJson: async () => ({ version: 'v1.32.22', sha256: 'c'.repeat(64) }),
+      stable: async () => ({ 'gallery-dl-macos': { version: 'v1.32.22', url: 'https://github.com/guanyafei00/Keepsake/releases/download/v0.3.12/gallery-dl-macos', sha256: 'd'.repeat(64) } }),
+    }));
+  });
+  Object.defineProperty(process, 'arch', { value: origArch });
+  Object.defineProperty(process, 'platform', { value: 'darwin' });
+  delete require.cache[require.resolve('../app/lib/autoupdate.js')];
+  const au2 = require('../app/lib/autoupdate.js');   // 恢复 x64 darwin 视角（后续测试继续用 au）
 
   // ===== B. win32 分支（真平台）=====
   Object.defineProperty(process, 'platform', { value: orig });

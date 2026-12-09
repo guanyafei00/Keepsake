@@ -3623,7 +3623,8 @@ async function applyEngineUpdate(engine, channel) {
       if (btns) btns.style.display = '';
       return toast('引擎更新失败：' + ((r && r.reason) || '未知原因'));
     }
-    toast(`引擎已更新到 ${r.newVersion || '新版'} ✓ 之后的下载立即用上新引擎`);
+    if (r.probeError) toast('引擎已换装，但启动探测失败：' + r.probeError + (r.rolledBack ? '（已回滚旧版）' : '') + '——请截图反馈给开发者');   // 2026-12-09：探测失败不再谎报成功
+    else toast(`引擎已更新到 ${r.newVersion || '新版'} ✓ 之后的下载立即用上新引擎`);
     loadEngines();
   } catch (e) {
     if (prog) prog.style.display = 'none';

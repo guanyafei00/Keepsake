@@ -118,6 +118,20 @@ function winExpand(zipPath, destDir) {
   });
 }
 
+// 引擎可执行性快速探测（2026-12-09 自愈闸：文件在 + 有执行位 ≠ 能跑——arm64 包在 Intel 上
+// exec format error 实锤，X_OK 照样通过。boot 时对已存在的二进制 spawn --version，跑不动就重装）
+function quickProbe(p, args, timeoutMs = 15000) {
+  return new Promise(resolve => {
+    let child;
+    try { child = spawn(p, args, { windowsHide: true }); }
+    catch (e) { return resolve(false); }
+    let done = false;
+    const timer = setTimeout(() => { if (!done) { done = true; try { child.kill('SIGKILL'); } catch (e) {} resolve(false); } }, timeoutMs);
+    child.on('error', () => { if (!done) { done = true; clearTimeout(timer); resolve(false); } });
+    child.on('close', code => { if (!done) { done = true; clearTimeout(timer); resolve(code === 0); } });
+  });
+}
+
 async function ensureEngines(binDir) {
   fs.mkdirSync(binDir, { recursive: true });
   const out = { ok: true, installed: [] };
@@ -125,19 +139,25 @@ async function ensureEngines(binDir) {
   const isMac = process.platform === 'darwin';
   if (!isWin && !isMac) return { skip: true };
   const exeName = n => isWin ? n + '.exe' : n;
-
-  // 需要的引擎清单（存在的跳过）：mac 三件套；win 只补 gallery-dl + ffmpeg（yt-dlp 随包）
   const all = isMac ? ['yt-dlp', 'ffmpeg', 'gallery-dl'] : ['gallery-dl', 'ffmpeg'];
-  const need = all.filter(n => {
+
+  // 需要的引擎清单：mac 三件套；win 只补 gallery-dl + ffmpeg（yt-dlp 随包）
+  // 判缺失四连：①文件不存在 ②空文件（中断残骸）③无执行位（mac，v0.3.11 落盘 0644 实锤）
+  // ④跑不动（arm64 包落在 Intel 上 X_OK 照样过但 exec format error 实锤 → spawn --version 探测，15s 超时兜底）
+  const probeArgs = { 'yt-dlp': ['--version'], 'gallery-dl': ['--version'], 'ffmpeg': ['-version'] };
+  const need = [];
+  for (const n of all) {
     const p = path.join(binDir, exeName(n));
-    if (!fs.existsSync(p)) return true;
-    // 空文件（上次下载中断的残骸）视为缺失
-    try { if (fs.statSync(p).size < 1024 * 512) return true; } catch (e) { return true; }
-    // 2026-12-09 Mac 自愈：v0.3.11 手动更新落盘 0644（无执行位）→ spawn EACCES 恒「未安装」。
-    // 不可执行视为缺失，重下即自动修复（boot 带 chmod 0755）
-    if (!isWin) { try { fs.accessSync(p, fs.constants.X_OK); } catch (e) { return true; } }
-    return false;
-  });
+    let missing = !fs.existsSync(p);
+    if (!missing) {
+      try { if (fs.statSync(p).size < 1024 * 512) missing = true; } catch (e) { missing = true; }
+    }
+    if (!missing && !isWin) {
+      try { fs.accessSync(p, fs.constants.X_OK); } catch (e) { missing = true; }
+      if (!missing) missing = !(await quickProbe(p, probeArgs[n] || ['--version']));
+    }
+    if (missing) need.push(n);
+  }
   if (!need.length) return { ok: true, fresh: false };
 
   for (const n of need) {
@@ -175,21 +195,24 @@ async function ensureEngines(binDir) {
           if (!used) throw new Error(String(lastErr && lastErr.message || lastErr).slice(0, 160));
           installedAs = 'gallery-dl(' + used + ')';
         } else {
-          // mac 无上游官方二进制（GitHub/Codeberg 只有 .exe+源码包）：用 Keepsake CI 自建版
-          // （gallery-dl-mac.yml：macos runner PyInstaller 从上游 tag 构建）+ 同 Release manifest
-          // 交叉校验；manifest 拉不到或哈希不符一律 fail-closed 拒装（同 win 供应链口径）
-          // 2026-12-09 韧性：latest/download 仅当最新 Release 恰好带 mac 资产才成立（v0.3.11 断链实锤），
-          // 降级链：latest manifest → engine-stable.json 固定 tag 直链（Pages，含 sha256）
+          // mac 无上游官方二进制（GitHub/Codeberg 只有 .exe+源码包）：用 Keepsake CI 自建版。
+          // 2026-12-09 双架构：manifest {version, x64:{asset,sha256}, arm64:{asset,sha256}}，
+          // 按 process.arch 取条目（黑苹果/Intel=x64，Apple Silicon=arm64；旧单资产格式兼容）。
+          // 降级链：latest manifest → engine-stable.json 的 gallery-dl-macos-x64/-arm64（固定 tag 直链，含 sha256）
+          // manifest 拉不到或哈希不符一律 fail-closed 拒装（同 win 供应链口径）
+          const ARCH_KEY = process.arch === 'arm64' ? 'arm64' : 'x64';
           const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
-          let expect = null, srcUrl = base + '/gallery-dl-macos';
+          let expect = null, srcUrl = null;
           try {
             const m = await (await fetch(base + '/gallery-dl-mac.json', { headers: HDRS })).json();
-            if (m && m.sha256 && m.version) expect = { sha: m.sha256, ver: m.version };
+            const ent = m && m[ARCH_KEY];
+            if (ent && ent.asset && ent.sha256 && m.version) { expect = { sha: ent.sha256, ver: m.version }; srcUrl = base + '/' + ent.asset; }
+            else if (m && m.sha256 && m.version) { expect = { sha: m.sha256, ver: m.version }; srcUrl = base + '/gallery-dl-macos'; }   // 旧单资产格式
           } catch (e) {}
           if (!expect) {
             try {
               const j = await (await fetch('https://guanyafei00.github.io/fetchie-rules/engine-stable.json', { headers: HDRS })).json();
-              const c = j && j['gallery-dl-macos'];
+              const c = j && j['gallery-dl-macos-' + ARCH_KEY];
               if (c && c.sha256 && c.url && c.version) { expect = { sha: c.sha256, ver: c.version }; srcUrl = c.url; }
             } catch (e) {}
           }
@@ -199,7 +222,7 @@ async function ensureEngines(binDir) {
           const got = sha256File(dest);
           if (got !== expect.sha) throw new Error('sha256 与 manifest 不符(' + got.slice(0, 12) + ')，已丢弃');
           fs.chmodSync(dest, 0o755);
-          installedAs = 'gallery-dl-macos(' + expect.ver + ')';
+          installedAs = ARCH_KEY + '/' + expect.ver;
         }
       } else if (n === 'ffmpeg') {
         if (isWin) {
@@ -215,11 +238,42 @@ async function ensureEngines(binDir) {
           } finally { try { fs.unlinkSync(zip); } catch (e) {} }
           if (!fs.existsSync(path.join(binDir, 'ffmpeg.exe'))) throw new Error('zip 内未找到 ffmpeg.exe');
         } else {
-          const zip = path.join(binDir, 'ffmpeg.zip');
-          await dl('https://evermeet.cx/ffmpeg/get/zip', zip);   // 302 到最新版单文件 zip
-          await new Promise((res, rej) => execFile('unzip', ['-o', zip, '-d', binDir], e => e ? rej(e) : res()));
-          fs.chmodSync(path.join(binDir, 'ffmpeg'), 0o755);
-          try { fs.unlinkSync(zip); } catch (e) {}
+          // mac ffmpeg 降级链（2026-12-09 实锤：evermeet.cx 在主人网络连不通 → 徽章恒「缺失」）：
+          // ① evermeet.cx latest（原主源）② Keepsake Release ffmpeg-mac.json manifest（asset ffmpeg-macos，
+          //    github.com URL 自动吃镜像链）③ engine-stable.json 固定 tag 直链兜底。都带 sha256 硬闸。
+          const dest = path.join(binDir, 'ffmpeg');
+          let done = false, lastErr = null;
+          try {
+            const zip = path.join(binDir, 'ffmpeg.zip');
+            await dl('https://evermeet.cx/ffmpeg/get/zip', zip);   // 302 到最新版单文件 zip
+            await new Promise((res, rej) => execFile('unzip', ['-o', zip, '-d', binDir], e => e ? rej(e) : res()));
+            fs.chmodSync(dest, 0o755);
+            try { fs.unlinkSync(zip); } catch (e) {}
+            if (fs.existsSync(dest) && fs.statSync(dest).size > 1024 * 512) done = true;
+          } catch (e) { lastErr = e; }
+          if (!done) {
+            // ② Release manifest：{version, asset:'ffmpeg-macos', sha256} → raw 二进制直链
+            const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
+            let expect = null, srcUrl = null;
+            try {
+              const m = await (await fetch(base + '/ffmpeg-mac.json', { headers: HDRS })).json();
+              if (m && m.asset && m.sha256 && m.version) { expect = { sha: m.sha256, ver: m.version }; srcUrl = base + '/' + m.asset; }
+            } catch (e) {}
+            // ③ engine-stable 固定 tag 直链兜底
+            if (!expect) {
+              try {
+                const j = await (await fetch('https://guanyafei00.github.io/fetchie-rules/engine-stable.json', { headers: HDRS })).json();
+                const c = j && j['ffmpeg-macos'];
+                if (c && c.sha256 && c.url && c.version) { expect = { sha: c.sha256, ver: c.version }; srcUrl = c.url; }
+              } catch (e) {}
+            }
+            if (!expect) throw new Error('ffmpeg 主源与兜底清单均不可得' + (lastErr ? '（主源：' + String(lastErr.message || lastErr).slice(0, 80) + '）' : ''));
+            await dl([srcUrl], dest);
+            const got = sha256File(dest);
+            if (got !== expect.sha) throw new Error('ffmpeg sha256 与 manifest 不符(' + got.slice(0, 12) + ')，已丢弃');
+            fs.chmodSync(dest, 0o755);
+            installedAs = 'ffmpeg-macos(' + expect.ver + ')';
+          }
         }
       }
       out.installed.push(installedAs);

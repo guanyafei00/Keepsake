@@ -18,6 +18,9 @@ function configure({ binDir, fallbackBinDir }) { BIN = binDir; FALLBACK_BIN = fa
 // （官方 yt-dlp_macos 资产 + 官方 SHA2-256SUMS 的 yt-dlp_macos 行校验）；gallery-dl 上游不发 mac
 // 二进制（Codeberg/GitHub 只有 .exe 与源码包），mac 更新通道如实不提供，随首启版本使用。
 const IS_MAC = process.platform === 'darwin';
+// CPU 架构键（2026-12-09 双架构化：CI 出 x64/arm64 两个 mac 资产，按 process.arch 取用）
+// process.arch: 'arm64' | 'x64'（Intel Mac 与黑苹果都是 x64）
+const ARCH_KEY = process.arch === 'arm64' ? 'arm64' : 'x64';
 // 逻辑名 → 本机二进制文件名：入参两种历史形态都收（'yt-dlp' / 'yt-dlp.exe'）
 function binName(engine) {
   const k = String(engine || '').replace(/\.exe$/, '');
@@ -152,9 +155,10 @@ const ENGINE_ALLOW = {
     /^https:\/\/github\.com\/yt-dlp\/yt-dlp\/releases\/download\//,                 // 稳定版
     /^https:\/\/github\.com\/yt-dlp\/yt-dlp-master-builds\/releases\/download\//    // 官方 master 构建（每日）
   ],
-  'gallery-dl': [   // macOS：上游无官方二进制，用 Keepsake CI 自建资产（同 Release manifest 校验）
-    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/gallery-dl-macos$/,
-    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/gallery-dl-macos$/
+  'gallery-dl': [   // macOS：上游无官方二进制，用 Keepsake CI 自建资产（同 Release manifest 校验）。
+    // 2026-12-09 双架构：-x64（Intel 原生）/-arm64（Apple Silicon 原生），旧 gallery-dl-macos 兼容保留
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/gallery-dl-macos(-x64|-arm64)?$/,
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/gallery-dl-macos(-x64|-arm64)?$/
   ],
   'gallery-dl.exe': [
     /^https:\/\/codeberg\.org\/mikf\/gallery-dl\/releases\/download\//,             // 稳定版
@@ -197,11 +201,12 @@ async function latestGalleryDl() {
   }
   throw new Error('codeberg 最近 10 个 release 均无 gallery-dl.exe');
 }
-// mac gallery-dl：Keepsake CI 自建版 manifest（资产 gallery-dl-macos 与清单同 Release，
-// sha256 由 updateEngine 的 expectSha 硬闸执行；清单拉不到时本函数抛错 → checkAll 降级无该条目）
-// 2026-12-09 韧性修复：latest/download 链路只在「最新 Release 恰好带 mac 资产」时成立——
-// v0.3.11 发版未带 mac 资产即 404，全量 mac 用户 gallery-dl 检查/首启全断（实锤）。
-// 降级链：latest manifest → engine-stable.json 的 gallery-dl-macos 条目（固定 tag 直链 + sha256，
+// mac gallery-dl：Keepsake CI 自建版 manifest（资产与清单同 Release，sha256 由 updateEngine 的
+// expectSha 硬闸执行；清单拉不到时本函数抛错 → checkAll 降级无该条目）。
+// 2026-12-09 双架构：manifest 形如 {version, x64:{asset,sha256}, arm64:{asset,sha256}, ...}，
+// 按 process.arch 取对应条目（黑苹果/Intel=x64，Apple Silicon=arm64）；
+// 旧格式 {version, sha256}（单资产 gallery-dl-macos，arm64-only 实锤已废）兼容读取。
+// 降级链：latest manifest → engine-stable.json 的 gallery-dl-macos-x64/-arm64 条目（固定 tag 直链 + sha256，
 // 教训同 11-19 engine-dev.json：固定 tag 直链，禁 latest/download）
 async function latestGalleryDlMac(deps = {}) {
   const gj = deps.getJson || getJson;
@@ -210,20 +215,37 @@ async function latestGalleryDlMac(deps = {}) {
   let firstErr = null;
   try {
     const m = await gj(base + '/gallery-dl-mac.json');
-    if (m && m.version && m.sha256) {
+    const ent = m && m[ARCH_KEY];
+    if (m && m.version && ent && ent.asset && ent.sha256) {
+      return { version: m.version, url: base + '/' + ent.asset, sha256: ent.sha256,
+        page: 'https://github.com/guanyafei00/Keepsake/releases/latest',
+        notes: 'Keepsake CI 自建 ' + ARCH_KEY + '（上游无 mac 官方二进制；PyInstaller 从上游 tag 构建）' };
+    }
+    // 旧单资产格式兼容（manifest 只有顶层 sha256，资产 gallery-dl-macos = x86_64-only 内容）——
+    // 仅 x64 机器可落；arm64 机器拿它必 exec format error（12-09 实锤），fail-closed 拒绝
+    if (ARCH_KEY === 'x64' && m && m.version && m.sha256) {
       return { version: m.version, url: base + '/gallery-dl-macos', sha256: m.sha256,
         page: 'https://github.com/guanyafei00/Keepsake/releases/latest',
-        notes: 'Keepsake CI 自建（上游无 mac 官方二进制；PyInstaller 从上游 tag 构建）' };
+        notes: 'Keepsake CI 自建（旧单资产格式）' };
     }
     firstErr = new Error('gallery-dl-mac.json 清单不完整');
   } catch (e) { firstErr = e; }
   try {
     const s = await stable();
-    const cand = s && s['gallery-dl-macos'];
+    const cand = s && s['gallery-dl-macos-' + ARCH_KEY];
     if (cand && cand.version && cand.url && cand.sha256) {
       return { version: cand.version, url: cand.url, sha256: cand.sha256,
         page: cand.page || 'https://github.com/guanyafei00/Keepsake/releases',
         notes: cand.notes || 'Keepsake CI 自建（固定 tag 直链兜底）' };
+    }
+    // 兜底再降级：单资产条目（x64 机器可用；arm64 机器上该条目无意义，不落）
+    if (ARCH_KEY === 'x64') {
+      const legacy = s && s['gallery-dl-macos'];
+      if (legacy && legacy.version && legacy.url && legacy.sha256) {
+        return { version: legacy.version, url: legacy.url, sha256: legacy.sha256,
+          page: legacy.page || 'https://github.com/guanyafei00/Keepsake/releases',
+          notes: legacy.notes || 'Keepsake CI 自建（固定 tag 直链兜底）' };
+      }
     }
   } catch (e) {}
   throw firstErr || new Error('gallery-dl-mac 无可用更新源');
@@ -281,22 +303,34 @@ function cmpVer(a, b) {
 }
 // dev 构建识别：-dev / -nightly / master 字样的版本号（自动更新绝不碰这类本地版本）
 function isDevVer(v) { return /-dev|-nightly|master/i.test(String(v || '')); }
-function localVersion(engine) {
+// 探测带错误细节（2026-12-09：主人黑苹果 x86 包更新后仍失败——引擎「装上了」但探测失败的
+// 真实原因（EACCES/ENOEXEC/crash exit code）必须透出给 UI，否则每次都只能显示「未安装」无从定位）
+function probeEngine(engine, timeoutMs = 20000) {
   return new Promise(resolve => {
-    if (!BIN) return resolve(null);   // 未 configure 直接 null（防 path.join(null) TypeError 击穿 checkAll）
-    // 主目录优先（自更新新版），回退随包目录（首装未更新时 bundled 版也算本地版本）
+    if (!BIN) return resolve({ version: null, error: '未 configure' });
     const bin = binName(engine);
     const exe = fs.existsSync(path.join(BIN, bin)) ? path.join(BIN, bin)
       : (FALLBACK_BIN && fs.existsSync(path.join(FALLBACK_BIN, bin)) ? path.join(FALLBACK_BIN, bin) : path.join(BIN, bin));
-    if (!fs.existsSync(exe)) return resolve(null);
+    if (!fs.existsSync(exe)) return resolve({ version: null, error: '文件不存在' });
     let child;
     try { child = spawn(exe, ['--version'], { windowsHide: true }); }
-    catch (e) { return resolve(null); }   // 文件损坏/非 PE：spawn 会同步抛错（实测 errno -4094），不能让它击穿 updateEngine
-    let out = '';
+    catch (e) { return resolve({ version: null, error: 'spawn 异常 ' + (e.code || e.message || e) }); }
+    let out = '', errOut = '', done = false;
+    const timer = setTimeout(() => { if (!done) { done = true; try { child.kill('SIGKILL'); } catch (e) {} resolve({ version: null, error: '探测超时' }); } }, timeoutMs);
     child.stdout.on('data', d => out += d);
-    child.on('error', () => resolve(null));
-    child.on('close', () => resolve((out.trim().split('\n')[0] || '').replace(/^v/, '')));
+    child.stderr.on('data', d => errOut += d);
+    child.on('error', e => { if (!done) { done = true; clearTimeout(timer); resolve({ version: null, error: (e.code || '') + ' ' + (e.message || e).slice(0, 80) }); } });
+    child.on('close', code => {
+      if (done) return;
+      done = true; clearTimeout(timer);
+      const v = (out.trim().split('\n')[0] || '').replace(/^v/, '');
+      if (code === 0 && v) resolve({ version: v, error: null });
+      else resolve({ version: null, error: 'exit ' + code + (errOut ? '：' + errOut.trim().slice(0, 100) : '') });
+    });
   });
+}
+function localVersion(engine) {
+  return probeEngine(engine).then(p => p.version);
 }
 
 // 检查全部引擎：每引擎给 稳定 stable + 开发 dev 两个可选通道
@@ -485,9 +519,22 @@ async function updateEngine(engine, url, onProgress, expectSha) {
   if (!swapped) throw new Error('新版已下载，但引擎文件正被下载任务占用——当前任务完成后重试即可直接替换（无需重新下载）' + (lastErr ? '：' + String(lastErr.message || lastErr).slice(0, 60) : ''));
   // 2026-12-09 Mac 实锤修复：下载落盘默认 0644 不可执行——win 无执行位概念感知不到，
   // mac 上 spawn EACCES → 更新「完成」但本地探测恒 null（显示未安装）
-  if (process.platform !== 'win32') { try { fs.chmodSync(exe, 0o755); } catch (e) {} }
-  const v = await localVersion(engine);
-  return { engine, newVersion: v, backup: bak, hashChecked, installDir: BIN };
+  if (process.platform !== 'win32') {
+    try { fs.chmodSync(exe, 0o755); } catch (e) {}
+    // Gatekeeper 加固：剥离下载隔离属性 + ad-hoc 重签（PyInstaller 产物无签名，
+    // 某些 macOS 配置下隔离属性/无签名会导致 exec 被拒——两项都失败也不阻断，失败原因进探测错误）
+    if (IS_MAC) {
+      await new Promise(r => { const c = spawn('xattr', ['-d', 'com.apple.quarantine', exe], { windowsHide: true }); c.on('close', () => r()); c.on('error', () => r()); });
+      await new Promise(r => { const c = spawn('codesign', ['--force', '-s', '-', exe], { windowsHide: true }); c.on('close', () => r()); c.on('error', () => r()); });
+    }
+  }
+  const probe = await probeEngine(engine);
+  if (!probe.version && IS_MAC && fs.existsSync(bak)) {
+    // 探测失败但旧版还在：回滚到旧版，别让用户机器上躺一个坏引擎（旧版至少占住文件位）
+    try { fs.copyFileSync(bak, exe); fs.chmodSync(exe, 0o755); } catch (e) {}
+    return { engine, newVersion: null, probeError: probe.error, rolledBack: true, hashChecked, installDir: BIN };
+  }
+  return { engine, newVersion: probe.version, probeError: probe.version ? null : probe.error, hashChecked, installDir: BIN };
 }
 
-module.exports = { configure, checkAll, updateEngine, localVersion, cmpVer, isDevVer, getJsonPublic: getJson, downloadPublic: download, sha256File, parseEngineSha, sumsUrlFor, _binName: binName, _allow: ENGINE_ALLOW, _isMac: () => IS_MAC, _latestGalleryDlMac: latestGalleryDlMac };
+module.exports = { configure, checkAll, updateEngine, localVersion, probeEngine, cmpVer, isDevVer, getJsonPublic: getJson, downloadPublic: download, sha256File, parseEngineSha, sumsUrlFor, _binName: binName, _allow: ENGINE_ALLOW, _isMac: () => IS_MAC, _archKey: () => ARCH_KEY, _latestGalleryDlMac: latestGalleryDlMac };

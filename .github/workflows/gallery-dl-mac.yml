@@ -1,17 +1,16 @@
-# gallery-dl mac 二进制自建（2026-12-08）：
+# gallery-dl mac 二进制自建（2026-12-08，2026-12-09 双架构化）：
 # 上游 mikf/gallery-dl 从不发布 macOS 二进制（GitHub/Codeberg 只有 gallery-dl.exe + 源码包），
 # Mac 端图文站下载无引擎可用。本 workflow 在 macos runner 上用 PyInstaller 构建单文件，
-# 与版本 manifest（version|sha256|built）一起上传到 Keepsake 最新 Release：
-#   - 资产 gallery-dl-macos          → engines_boot / autoupdate 的 mac 下载源
-#   - 资产 gallery-dl-mac.json       → sha256 校验清单（与资产同 Release 双资产交叉校验，
-#                                      拉不到 manifest 一律 fail-closed 拒装）
+# 与版本 manifest 一起上传到 Keepsake 最新 Release。
+#   - 资产 gallery-dl-macos-x64 / gallery-dl-macos-arm64 → engines_boot / autoupdate 的 mac 下载源（按 CPU 架构取用）
+#   - 资产 gallery-dl-mac.json → 双架构 sha256 校验清单（fail-closed：拉不到/哈希不符一律拒装）
+#   - 资产 ffmpeg-macos + ffmpeg-mac.json → mac ffmpeg 兜底源（evermeet 主源连不上时走 Release 镜像链）
 # GPL 合规：gallery-dl 为 GPL-3.0，构建自公开源码 tag，源码获取方式随 manifest 的 source 字段明示。
-# 触发：手动 dispatch（主人拍板 2026-12-08）/ 每月 1 日定时（跟进上游新版本）
-# 架构（2026-12-09 实锤修正）：必须 x86_64 —— macos-latest 是 ARM runner，产出的 arm64-only
-# 二进制在 Intel 黑苹果上 exec format error →「更新完成却显示未安装」。
-# GitHub macos-13(Intel) runner 已退役（实测 macos-13 永久 queued）→ 在 ARM runner 上用
-# conda osx-64 交叉环境构建 x86_64：Miniforge(arm64) + CONDA_SUBDIR=osx-64 造 x86_64 Python，
-# Rosetta 2 执行，PyInstaller 产出 x86_64 单文件（Intel 原生可执行；Apple Silicon 走 Rosetta）。
+# 触发：手动 dispatch / 每月 1 日定时（跟进上游新版本）。
+# 注意：每次新 Release 发布后要重跑一次本 workflow（资产挂在 latest Release 上，新 Release 不自动继承）。
+# 架构（2026-12-09 实锤）：macos-latest 是 ARM runner。macos-13(Intel) 已退役（实测永久 queued）。
+# 方案：双构建——① x86_64：Miniforge(arm64) + CONDA_SUBDIR=osx-64 交叉环境（Rosetta 执行）
+#                ② arm64：runner 原生 python。两产物各有 cputype 硬闸，防漂移。
 name: gallery-dl mac build
 
 on:
@@ -54,41 +53,79 @@ jobs:
             https://codeberg.org/mikf/gallery-dl.git src
           git -C src rev-parse HEAD > src-commit.txt
 
-      - name: Build single-file binary
+      - name: Build x86_64 binary
         run: |
           ./py-x64/bin/python -m pip install --upgrade pip pyinstaller
           PYTHONPATH=src ./py-x64/bin/python -m PyInstaller \
             --onefile --clean --noconfirm \
             --collect-all gallery_dl \
-            --name gallery-dl-macos \
+            --name gallery-dl-macos-x64 \
             src/gallery_dl/__main__.py
-          chmod +x dist/gallery-dl-macos
-          # 架构硬闸：必须 x86_64（cputype 7），防 runner 产出再漂回 ARM
-          ARCH=$(python3 -c "import struct;d=open('dist/gallery-dl-macos','rb').read(8);print(struct.unpack('<I',d[4:8])[0]&0x00ffffff)")
-          echo "cputype=$ARCH"
-          [ "$ARCH" = "7" ] || { echo "FAIL: built binary is not x86_64 (cputype=$ARCH)"; exit 1; }
-          ./dist/gallery-dl-macos --version
+          chmod +x dist/gallery-dl-macos-x64
+          ARCH=$(python3 -c "import struct;d=open('dist/gallery-dl-macos-x64','rb').read(8);print(struct.unpack('<I',d[4:8])[0]&0x00ffffff)")
+          echo "x64 cputype=$ARCH"
+          [ "$ARCH" = "7" ] || { echo "FAIL: x64 binary wrong arch (cputype=$ARCH)"; exit 1; }
+          ./dist/gallery-dl-macos-x64 --version
 
-      - name: Write manifest
+      - name: Build arm64 binary
         run: |
-          SHA=$(shasum -a 256 dist/gallery-dl-macos | awk '{print $1}')
+          python3 -m venv .venv-arm
+          .venv-arm/bin/pip install --upgrade pip pyinstaller
+          PYTHONPATH=src .venv-arm/bin/python -m PyInstaller \
+            --onefile --clean --noconfirm \
+            --collect-all gallery_dl \
+            --name gallery-dl-macos-arm64 \
+            src/gallery_dl/__main__.py
+          chmod +x dist/gallery-dl-macos-arm64
+          ARCH=$(python3 -c "import struct;d=open('dist/gallery-dl-macos-arm64','rb').read(8);print(struct.unpack('<I',d[4:8])[0]&0x00ffffff)")
+          echo "arm64 cputype=$ARCH"
+          [ "$ARCH" = "12" ] || { echo "FAIL: arm64 binary wrong arch (cputype=$ARCH)"; exit 1; }
+          ./dist/gallery-dl-macos-arm64 --version
+
+      - name: Fetch ffmpeg (evermeet.cx, pinned at build time)
+        run: |
+          curl -fsSL -o ffmpeg.zip "https://evermeet.cx/ffmpeg/get/zip"
+          unzip -o ffmpeg.zip -d dist
+          chmod +x dist/ffmpeg-macos
+          ARCH=$(python3 -c "import struct;d=open('dist/ffmpeg-macos','rb').read(8);print(struct.unpack('<I',d[4:8])[0]&0x00ffffff)")
+          echo "ffmpeg cputype=$ARCH (7=x86_64 预期，evermeet 仅出 x86_64)"
+          [ "$ARCH" = "7" ] || { echo "FAIL: unexpected ffmpeg arch"; exit 1; }
+          FFVER=$(./dist/ffmpeg-macos -version | head -1 | awk '{print $3}')
+          echo "ffmpeg version=$FFVER"
+          echo "ffmpeg_ver=$FFVER" >> "$GITHUB_ENV"
+          rm -f ffmpeg.zip
+
+      - name: Write manifests
+        run: |
+          SHA64=$(shasum -a 256 dist/gallery-dl-macos-x64 | awk '{print $1}')
+          SHAARM=$(shasum -a 256 dist/gallery-dl-macos-arm64 | awk '{print $1}')
+          SHAFF=$(shasum -a 256 dist/ffmpeg-macos | awk '{print $1}')
           VER="${{ steps.tag.outputs.tag }}"
           COMMIT=$(cat src-commit.txt)
-          python3 - "$VER" "$SHA" "$COMMIT" <<'PYEOF'
+          python3 - "$VER" "$SHA64" "$SHAARM" "$SHAFF" "$COMMIT" "${{ env.ffmpeg_ver }}" <<'PYEOF'
           import json, sys, datetime
-          ver, sha, commit = sys.argv[1], sys.argv[2], sys.argv[3]
-          m = {
+          ver, sha64, shaarm, shaff, commit, ffver = sys.argv[1:7]
+          day = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+          gdl = {
               "version": ver,
-              "sha256": sha,
-              "built": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
+              "x64":   {"asset": "gallery-dl-macos-x64",   "sha256": sha64},
+              "arm64": {"asset": "gallery-dl-macos-arm64", "sha256": shaarm},
+              "built": day,
               "source": "https://codeberg.org/mikf/gallery-dl/archive/" + ver + ".tar.gz",
               "commit": commit,
-              "arch": "x86_64 (Intel native; Apple Silicon via Rosetta 2)",
-              "note": "PyInstaller onefile built by Keepsake CI from upstream tag; asset+manifest same-release cross check",
+              "note": "PyInstaller onefile built by Keepsake CI from upstream tag; per-arch sha256 cross check (x64=Intel native, arm64=Apple Silicon native)",
           }
-          with open("dist/gallery-dl-mac.json", "w") as f:
-              json.dump(m, f, indent=2)
-          print(json.dumps(m, indent=2))
+          ff = {
+              "version": ffver,
+              "asset": "ffmpeg-macos",
+              "sha256": shaff,
+              "built": day,
+              "source": "https://evermeet.cx/ffmpeg/ (x86_64; Apple Silicon via Rosetta 2)",
+              "note": "mac ffmpeg fallback asset for engines_boot (primary: evermeet.cx latest)",
+          }
+          with open("dist/gallery-dl-mac.json", "w") as f: json.dump(gdl, f, indent=2)
+          with open("dist/ffmpeg-mac.json", "w") as f: json.dump(ff, f, indent=2)
+          print(json.dumps(gdl, indent=2)); print(json.dumps(ff, indent=2))
           PYEOF
 
       - name: Upload to latest Keepsake release (replace stale assets)
@@ -96,10 +133,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
-          # 旧资产存在则先删（gh api 404 静默跳过）
-          for A in gallery-dl-macos gallery-dl-mac.json; do
+          for A in gallery-dl-macos gallery-dl-macos-x64 gallery-dl-macos-arm64 ffmpeg-macos gallery-dl-mac.json ffmpeg-mac.json; do
             ID=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq ".assets[] | select(.name==\"$A\") | .id" 2>/dev/null || true)
             if [ -n "$ID" ]; then gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$ID"; fi
           done
-          gh release upload "$TAG" dist/gallery-dl-macos dist/gallery-dl-mac.json --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" dist/gallery-dl-macos-x64 dist/gallery-dl-macos-arm64 dist/gallery-dl-mac.json dist/ffmpeg-macos dist/ffmpeg-mac.json --repo "$GITHUB_REPOSITORY" --clobber
           echo "uploaded to release $TAG"
