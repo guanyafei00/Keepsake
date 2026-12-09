@@ -66,4 +66,20 @@ function updateSnap(files, snap) {
   if (dirty) save();
 }
 
-module.exports = { configure, record, get, size, updateSnap };
+// A3 迁移连续性：迁移包整包恢复来源索引（键=绝对路径）。
+// 合并语义：本机已有的键保留本机记录（本机为真，不覆盖），只补缺失键——绝不静默覆盖现有数据
+function restoreAll(obj) {
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return 0;
+  let n = 0;
+  for (const k of Object.keys(obj)) {
+    if (typeof k !== 'string' || !k) continue;
+    const r = obj[k];
+    if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+    if (map[k]) continue;
+    map[k] = r; n++;
+  }
+  if (n) save();
+  return n;
+}
+
+module.exports = { configure, record, get, size, updateSnap, restoreAll };

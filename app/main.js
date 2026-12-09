@@ -1313,7 +1313,7 @@ app.whenReady().then(() => {
         filters: [{ name: 'Keepsake 迁移包', extensions: ['json'] }],
       });
       if (r.canceled || !r.filePath) return { ok: false, reason: '已取消' };
-      const bundle = backup.collect({ settingsFile: path.join(app.getPath('userData'), 'settings.json'), subsFile: path.join(app.getPath('userData'), 'subs.json') });
+      const bundle = backup.collect({ settingsFile: path.join(app.getPath('userData'), 'settings.json'), subsFile: path.join(app.getPath('userData'), 'subs.json'), sourceIndexFile: path.join(app.getPath('userData'), 'source-index.json') });
       if (!bundle.ok) return bundle;
       atomicWrite(r.filePath, JSON.stringify(bundle.bundle, null, 2));   // tmp+rename，磁盘满不再留半截 JSON
       log.info('backup', `导出迁移包 → ${r.filePath}（${bundle.counts.subs} 个订阅）`);
@@ -1336,7 +1336,7 @@ app.whenReady().then(() => {
         type: 'warning',
         title: '确认导入迁移包',
         message: `将覆盖 ${pendingKeys.length} 项设置${pendingKeys.includes('aiUrl') || pendingKeys.includes('aiKey') ? '（含 AI 接口地址/密钥）' : ''}，并合并 ${pendingSubs} 个订阅。`,
-        detail: '覆盖项包括 AI Key 明文等接口配置；已有订阅按 URL 去重跳过，现有数据不会被删除。',
+        detail: '订阅增量状态与删帖记录随包恢复（换机不重复下载、不误报删帖）；AI Key 不随包迁移（安全迁移定稿，请在新机器重填）；已有订阅按 URL 去重跳过，现有数据不会被删除。',
         buttons: ['取消', '导入'],
         defaultId: 0, cancelId: 0, noLink: true,
       });
@@ -1367,13 +1367,15 @@ app.whenReady().then(() => {
             library.configure({ outDir: p.outDir, sourceGet: pp => source.get(pp) });
           }
         },
-        subsAdd: (url, name, extra) => {
+        subsAdd: (url, name, extra, increment) => {
           const a = subs.add(url, name);
           // 迁移包内订阅属性（分组/频率/暂停/自动转写）随添加恢复；subs.update 白名单钳制类型
           if (a.ok && extra && typeof extra === 'object') {
             const u = subs.update(a.sub.id, extra);
             if (u && u.ok && u.sub) a.sub = { ...a.sub, group: u.sub.group, intervalMin: u.sub.intervalMin, userPaused: u.sub.userPaused, autoTranscribe: u.sub.autoTranscribe };
           }
+          // A3：增量状态（known/lastSeen/goneSeen/删帖账本）恢复——backup.extractIncrement 已钳制类型
+          if (a.ok && increment) subs.restoreIncrement(a.sub.id, increment);
           if (a.ok) checkAllSubs(a.sub.id).catch(() => {});
           return a;
         },
@@ -1382,6 +1384,10 @@ app.whenReady().then(() => {
       if (out.ok) {
         if (droppedOutDir) out.settingsApplied = Math.max(0, out.settingsApplied - 1);   // 被剔除的键不计入成功数
         if (setterErrors.length) out.errors.push(...setterErrors);
+        // A3：来源索引随包恢复（本机已有键保留，只补缺失）——换机后来源对照不断
+        if (out.sourceIndex) {
+          try { const n = source.restoreAll(out.sourceIndex); if (n) log.info('backup', `来源索引恢复 ${n} 条`); } catch (e) { out.errors.push('来源索引恢复失败: ' + e.message); }
+        }
         log.info('backup', `导入迁移包：设置 ${out.settingsApplied} 项，订阅 +${out.subsAdded}（跳过 ${out.subsSkipped}）`);
       }
       return out;

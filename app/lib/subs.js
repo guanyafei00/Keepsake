@@ -162,6 +162,18 @@ function pixivAuthorized() {
 function setProxy(p) { PROXY = p || null; }
 function save() { try { atomicWrite(FILE, JSON.stringify(subs, null, 2)); } catch (e) { console.warn('[subs] save fail:', e.message); } }
 function list() { return subs.map(s => ({ ...s, known: undefined, knownCount: (s.known || []).length, goneSeen: undefined })); }
+// A3 迁移连续性：导入包恢复增量比对状态（known/lastSeen/goneSeen/删帖账本/计数）。
+// update 白名单不管这些内部字段；类型钳制在 backup.extractIncrement 已做，这里仅按键赋值。
+// 恢复 checked/known>0 → 导入后首检走增量路径：不重复下载、不误报删帖（审计 P0-4 验收项）
+function restoreIncrement(id, patch) {
+  const s = get(id);
+  if (!s || !patch || typeof patch !== 'object' || Array.isArray(patch)) return { ok: false };
+  for (const k of ['known', 'lastSeen', 'goneSeen', 'goneEvents', 'goneAt', 'goneSuspected', 'sourceDeleted', 'checked', 'lastCheck']) {
+    if (patch[k] !== undefined) s[k] = patch[k];
+  }
+  save();
+  return { ok: true };
+}
 function get(id) { return subs.find(s => s.id === id); }
 
 // （cookieHeader 已移除：全项目无调用的死代码，
@@ -965,4 +977,4 @@ function itemUrl(sub, it) {
   return null;
 }
 
-module.exports = { configure, list, get, add, addWeread, remove, update, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS };
+module.exports = { configure, list, get, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS };
