@@ -514,7 +514,12 @@ document.addEventListener('DOMContentLoaded', () => {
   ok('v4 §7 快照管道：onDone 补存 buildSnap + source.updateSnap + subs.js goneAt 删除检测时间', () => {
     assert(/buildSnap\(it, files\)\.catch/.test(mainSrc), 'onDone 未挂快照补存');
     assert(/function updateSnap/.test(srcSrc2), 'source.js 缺 updateSnap');
-    assert(/sub\.goneAt = goneAtNew/.test(require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'subs.js'), 'utf8')), 'subs.js 缺 goneAt');
+    // A1（2026-12-10）：goneAt 改由 append-only 账本 goneEvents 派生；疑似消失/确认阈值同块断言
+    const subsSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'subs.js'), 'utf8');
+    assert(/sub\.goneEvents = ev\.slice\(-200\)/.test(subsSrc), 'subs.js 缺 append-only 删帖账本');
+    assert(/for \(const e of sub\.goneEvents \|\| \[\]\) sub\.goneAt\[e\.id\] = e\.at/.test(subsSrc), 'subs.js 缺 goneAt 账本派生');
+    assert(/GONE_CONFIRM_ROUNDS = 3/.test(subsSrc), '确认阈值应为 3 轮');
+    assert(/sub\.goneSuspected = judgment\.suspected/.test(subsSrc), '疑似消失态未透出');
   });
   // 站点检查错峰闸（2026-11-27 X 封号实证，A+C 方案）：敏感站 60s/默认 15s，手动单查也吃闸
   const subsSrcGap = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'subs.js'), 'utf8');

@@ -4230,7 +4230,22 @@ function openGoneCompare(subId) {
       `<span class="g-date">${local.length ? local.length + ' 个本地文件' : '本地文件未匹配'}${gAt ? ' · ' + gAt + ' 检测到删除' : ''}</span>` +
       `<span class="g-ok">${local.length ? '本地完好 ✓' : ''}</span></button>`;
   }).join('');
-  openModal('源头已删清单 · ' + s.name, `<div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:8px">这些源帖在连续两轮检查中都消失，判定为源头删除；本地文件不受影响。点任意一行看源头与本地对照。</div><div class="gone-list">${rows || '明细将在下轮检查后同步'}</div>`);
+  openModal('源头已删清单 · ' + s.name, `<div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:8px">这些源帖连续 3 轮检查未再出现（含窗口滑动宽容与部分返回冻结），判定为源头删除；本地文件不受影响。点任意一行看源头与本地对照。</div><div class="gone-list">${rows || '明细将在下轮检查后同步'}</div>`);
+}
+// A1 证据分级：疑似消失抽屉（橙）——未达确认阈值，只陈述观察事实不判定删帖
+function openGoneSuspected(subId) {
+  const s = (typeof subsItems !== 'undefined' ? subsItems : []).find(x => x.id === subId);
+  if (!s) return;
+  const sus = s.goneSuspected || {};
+  const rows = Object.keys(sus).map(id => {
+    const e = sus[id];
+    const t = e.t ? new Date(e.t).toLocaleString('zh-CN', { hour12: false }) : '';
+    return `<div class="gone-row" style="cursor:default">` +
+      `<span class="g-tag" style="color:var(--sem-warn)">疑似消失</span><span class="g-title">${esc(id)}</span>` +
+      `<span class="g-date">连续 ${e.n || 1} 轮未观察到${t ? ' · 最近判定 ' + t : ''}</span>` +
+      `<span class="g-ok">等待复核</span></div>`;
+  }).join('');
+  openModal('疑似消失 · ' + s.name, `<div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:8px">这些源帖连续多轮未在检查列表中观察到，但未达确认阈值（${3} 轮）——可能是删帖，也可能是窗口滑动或接口瞬断。系统继续复核，达到阈值后转入「源头已删」；本地文件不受影响。</div><div class="gone-list">${rows || '下轮检查后同步'}</div>`);
 }
 // 删帖三层 · 证据层（§5.3）：左「源头（已删除）」vs 右「本地存档（完好）」
 // 老数据降级（规格 §7 允许）：源封面/原文案快照旧版本未落库，左栏用帖子 ID + 源链接 + 检测说明交代，不留空
@@ -4863,6 +4878,10 @@ function subUiState(s, now = Date.now()) {
     health.bucket = 'attention';
     health.tone = 'err';
     if (health.label !== '检查失败') health.label = health.label === '正常' || health.label === '待首检' ? '源头已删' : `源头已删·${health.label}`;
+  } else if (s.goneSuspected && Object.keys(s.goneSuspected).length) {   // A1：疑似消失次级警报（低于确认删除）
+    health.bucket = 'attention';
+    if (health.tone !== 'err') health.tone = 'warn';
+    if (health.label === '正常' || health.label === '待首检') health.label = '疑似消失';
   }
   return { ...health, coolLeft, gone: goneN > 0, recentFail };
 }
@@ -4903,6 +4922,10 @@ function renderSubsGallery() {
     if (bf) pri = `<button type="button" class="ks-btn pri" onclick="pauseBackfill('${escAttr(s.id)}',event)">暂停回溯</button>`;
     else if (ui.coolLeft > 0) pri = `<button type="button" class="ks-btn" disabled data-cool-until="${s._observability.cooldownUntil}" title="站点冷却中：防止连点触发连续失败自动暂停，${coolFmt(ui.coolLeft)}后自动恢复"><b>${coolFmt(ui.coolLeft)}</b></button>`;
     else pri = `<button type="button" class="ks-btn pri" onclick="subSmartAct('${escAttr(s.id)}',event)">${paused ? '恢复追更' : '同步'}</button>`;
+    // A1 证据分级：疑似消失（橙，未达确认阈值）与确认删除（红）分列；徽章 title 展示证据依据（轮数/时间）
+    const susIds = s.goneSuspected ? Object.keys(s.goneSuspected) : [];
+    const susMaxN = susIds.reduce((m, id) => Math.max(m, (s.goneSuspected[id].n || 0)), 0);
+    const sus = susIds.length ? `<span class="tag warn" role="button" tabindex="0" onclick="event.stopPropagation();openGoneSuspected('${escAttr(s.id)}')" style="cursor:pointer" title="连续 ${susMaxN} 轮检查未在列表中观察到（不足 ${3} 轮确认阈值）——可能删帖、可能窗口滑动/接口瞬断，等待复核">疑似消失 ${susIds.length}</span>` : '';
     const gone = delN ? `<span class="tag gone" role="button" tabindex="0" onclick="event.stopPropagation();openGoneCompare('${escAttr(s.id)}')" style="cursor:pointer">已删 ${delN}</span>` : '';
     // 订阅健康度=数字对（借鉴 Sonarr have/total，clean-room）：已归档总数 + 近 7 天新增（真实 mtime 统计）
     const sGrp = findGroupForSub(s);
@@ -4910,7 +4933,7 @@ function renderSubsGallery() {
     const sWeek = sGrp && Array.isArray(sGrp.files) ? sGrp.files.filter(f => (f.mtime || 0) > week7).length : 0;
     const meta = `${esc(subKindLabel(s.kind))} · 已归档 ${s.knownCount == null ? '<span style="color:var(--text-tertiary)">–</span>' : s.knownCount}${sWeek ? ' · 近 7 天 +' + sWeek : ''}${bf ? ' · 回溯 ' + bf.pct + '%' : ''} · ${s.lastCheck ? esc(timeAgo(s.lastCheck)) + '检查' : (ui.recentFail ? '首检失败' : '尚未检查')}`;
     const bar = bf ? `<div class="row-progress"><i style="transform:scaleX(${Math.max(0.02, bf.pct / 100)});background:var(--sem-warn)"></i></div>` : '';
-    return `<div class="ks-row" role="button" tabindex="0" style="cursor:pointer" onclick="enterSubGroup('${escAttr(s.id)}')" title="进入「${escAttr(s.name)}」的归档" onkeydown="if(event.key==='Enter'){this.click()}">${dashBadge(subKindPlat(s.kind))}<span class="row-title">${esc(s.name || '—')} <span class="row-meta" style="display:inline">${esc(subKindLabel(s.kind))}</span> ${srcIc(s.url)}</span><span class="row-meta">${meta}</span><span class="row-gone">${gone}</span><span class="row-status"><span class="tag ${toneCls(ui.tone)}">${esc(ui.label)}</span></span><span class="row-actions">${pri}<button type="button" class="ks-btn sgc-more" onclick="subMoreMenu('${escAttr(s.id)}',event)" aria-label="更多操作" title="查看归档 / 复制源地址 / 暂停 · 取消订阅" style="min-width:28px;width:28px;padding:0">···</button></span>${bar}</div>`;
+    return `<div class="ks-row" role="button" tabindex="0" style="cursor:pointer" onclick="enterSubGroup('${escAttr(s.id)}')" title="进入「${escAttr(s.name)}」的归档" onkeydown="if(event.key==='Enter'){this.click()}">${dashBadge(subKindPlat(s.kind))}<span class="row-title">${esc(s.name || '—')} <span class="row-meta" style="display:inline">${esc(subKindLabel(s.kind))}</span> ${srcIc(s.url)}</span><span class="row-meta">${meta}</span><span class="row-gone">${sus}${gone}</span><span class="row-status"><span class="tag ${toneCls(ui.tone)}">${esc(ui.label)}</span></span><span class="row-actions">${pri}<button type="button" class="ks-btn sgc-more" onclick="subMoreMenu('${escAttr(s.id)}',event)" aria-label="更多操作" title="查看归档 / 复制源地址 / 暂停 · 取消订阅" style="min-width:28px;width:28px;padding:0">···</button></span>${bar}</div>`;
   }).join('');
   const claimed = new Set(list.map(s => { const g = findGroupForSub(s); return g ? g.key : null; }).filter(Boolean));
   const others = (libData?.groups || []).filter(g => !claimed.has(g.key));

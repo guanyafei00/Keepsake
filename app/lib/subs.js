@@ -16,6 +16,66 @@ const CHECK_GAP_SENSITIVE = 60 * 1000;
 const CHECK_GAP_DEFAULT = 15 * 1000;
 // 敏感名单：登录态强风控站点（新增按需追加，host 后缀精确匹配）
 const SENSITIVE_HOSTS = /(^|\.)(x\.com|twitter\.com|pixiv\.net|instagram\.com|weibo\.com|weibo\.cn)$/i;
+// ===== A1 删帖证据状态机（2026-12-10，外部审计 P0-1 收编）=====
+// 证据分级：连续缺席 <3 轮 = 疑似消失（橙，带轮数/时间）；≥3 轮且观察期内仍缺席 = 确认删除（红）。
+// 观察期 30 分钟（约 3 轮检查）：id 滑出 lastSeen 窗口后观察不中断，过期清除防「自然滑出」误判。
+// 部分返回轮（拉回 < 上轮 60%）证据冻结：不计数也不累加——「宁可漏报也不误报」。
+function judgeGone(sub, items, nowMs) {
+  const known = new Set(sub.known || []);
+  const fresh = items.filter(it => !known.has(it.id));
+  const visible = new Set(items.map(it => it.id));
+  const gone = [];
+  const goneAtNew = {};
+  const rounds = {};
+  // rss/weread 一期明确只追新：列表通常只保留最近 N 条，旧文滑出 = 正常翻页，不做源头删除感知
+  if (sub.kind === 'rss' || sub.kind === 'weread') {
+    return { fresh, gone, goneAtNew, rounds, suspected: {}, gs: {}, blocked: false };
+  }
+  const gs = sub.goneSeen || {};
+  const partial = items.length < (sub.lastSeen || []).length * 0.6;
+  if (partial) {
+    // 部分返回轮证据冻结：候选不计数、观察期既有 id 也不累加（suspected 仍从 gs 派生，只如实呈现既有进度）。
+    // 原实现此处 candidates=[] 但下方观察循环仍会累加，与「本轮整体跳过判定」注释不符（2026-12-10 修正）
+    const suspected = {};
+    for (const id of Object.keys(gs)) if (gs[id].n >= 1) suspected[id] = { n: gs[id].n, t: gs[id].t };
+    return { fresh, gone, goneAtNew, rounds, suspected, gs, blocked: true };
+  }
+  let candidates;
+  if (sub.kind === 'bili-collection') {
+    // 合集=全量拉取（flat-playlist 秒回）：known 与 visible 均为全量，直接比对
+    candidates = [...known].filter(id => !visible.has(id));
+  } else {
+    // 部分窗口类型（bilibili 翻 2 页 / gdl、x 取 20 条）：只与上一轮实际窗口比对 + 新帖挤出宽容。
+    // 新帖在最前（倒序），把 lastSeen 最老的（尾部）挤出列表属正常滑动，不判删除
+    const missing = (sub.lastSeen || []).filter(id => !visible.has(id));
+    candidates = missing.slice(0, Math.max(0, missing.length - fresh.length));
+  }
+  for (const id of candidates) gs[id] = { n: (gs[id] ? gs[id].n : 0) + 1, t: nowMs };
+  for (const id of Object.keys(gs)) {
+    if (visible.has(id)) { delete gs[id]; continue; }   // 复活即清除
+    if (candidates.includes(id)) continue;   // 本轮已计数，勿重复累加
+    if (nowMs - (gs[id].t || 0) < GONE_OBSERVE_MS) {   // 仍在观察期内
+      gs[id].n++; gs[id].t = nowMs;
+    } else delete gs[id];   // 观察过期
+  }
+  // 统一判定：n >= 确认阈值才删除。必须放在计数之后独立成环——
+  // 旧写法把判定塞进上面的循环里，而本轮候选会被 continue 跳过，导致合集型
+  // （候选每轮都出现）永远涨到 n 却永不判定，真删帖全部漏报（测试实锤）
+  for (const id of Object.keys(gs)) {
+    if (gs[id].n >= GONE_CONFIRM_ROUNDS) {
+      gone.push(id);
+      goneAtNew[id] = gs[id].t || nowMs;   // UI v4 §5.3：删除检测时间（对比弹层「归档早于删除 N 天」依赖）
+      rounds[id] = gs[id].n;
+      delete gs[id];
+    }
+  }
+  const suspected = {};
+  for (const id of Object.keys(gs)) if (gs[id].n >= 1) suspected[id] = { n: gs[id].n, t: gs[id].t };
+  return { fresh, gone, goneAtNew, rounds, suspected, gs, blocked: false };
+}
+const GONE_CONFIRM_ROUNDS = 3;
+const GONE_OBSERVE_MS = 30 * 60 * 1000;
+
 function checkGapHost(url) { try { return new URL(url).hostname.toLowerCase(); } catch (e) { return ''; } }
 function checkGapMs(url, lastAt, now) {
   const host = checkGapHost(url);
@@ -777,61 +837,23 @@ async function checkSub(sub, onNew) {
   const cbWarn = COOKIE_BROWSER ? cookieBrowserWarning(COOKIE_BROWSER) : null;
 
   const known = new Set(sub.known || []);
-  const fresh = items.filter(it => !known.has(it.id));
-  // gone（源头删除）判定 v2（用户实证旧版误报）：只和「上一轮实际看到的窗口」比对——
-  // 旧版拿全量 known（500条）对最新一页（12/20条），老帖滑出列表就被误判删除。
-  // 窗口滑动宽容：本轮新增 freshCount 条新帖，会把 lastSeen 最老的 freshCount 条挤出列表（items 最新在前，被挤的在尾部），
-  // 剩下的 missing 才算真删除。
-  // gone（源头删除）判定 v3（连续 2 轮检查都消失才判定为删除。
-  // 背景：B 站动态接口偶发瞬断/只返回部分列表，单轮「不见了」直接报删帖会误报。
-  // 保留 v2 的窗口滑动宽容：本轮新增 freshCount 条新帖会把 lastSeen 最老的 freshCount 条挤出列表（正常滑动，非删除）。
-  // goneSeen 记 { n: 连续消失轮数, t: 最近一次判消失的时间 }——id 滑出 lastSeen 窗口后观察不中断，
-  // 30 分钟没有再次观察到即过期清除（防旧帖残留计数把「自然滑出」误判成删帖）
-  const visible = new Set(items.map(it => it.id));
-  const gs = sub.goneSeen || {};
-  const nowMs = Date.now();
-  const gone = [];
-  const goneAtNew = {};   // UI v4 §5.3：本轮判删除的 id → 检测时间
-  let candidates;
-  if (sub.kind === 'rss' || sub.kind === 'weread') {
-    // RSS/weread 不做源头删除感知（一期明确只追新）：feed/公众号列表通常只保留最近 N 条，旧文滑出列表 =
-    // 正常翻页而非删帖，照搬现有 gone 判定误报率极高；卡上常驻「只追新」文案向用户交代边界
-    candidates = [];
-  } else if (sub.kind === 'bili-collection') {
-    // 合集=全量拉取（flat-playlist 秒回）：known 与 visible 均为全量，直接比对。
-    // 旧代码拿 lastSeen(tail 100) 对全量窗口，头部老条目每轮都「不在窗口」→ 连续 2 轮后
-    // 被误判源头删除（>100 项的合集每轮检查必误报，确定性 bug，实测确认）
-    candidates = [...known].filter(id => !visible.has(id));
-  } else {
-    // 部分窗口类型（bilibili 翻 2 页 / gdl、x 取 20 条）：只与上一轮实际窗口比对 + 新帖挤出宽容。
-    // 新帖在最前（倒序），把 lastSeen 最老的（尾部）挤出列表属正常滑动，不判删除。
-    const missing = (sub.lastSeen || []).filter(id => !visible.has(id));
-    // 部分返回防护：本轮条数不足上轮 60%（翻页瞬断只拿回部分列表）→ 本轮整体跳过判定，
-    // 宁可漏报也不误报；下轮拉完整了再判（漏报可下轮补救，误报已骚扰用户）
-    candidates = items.length < (sub.lastSeen || []).length * 0.6
-      ? []
-      : missing.slice(0, Math.max(0, missing.length - fresh.length));
-  }
-  for (const id of candidates) gs[id] = { n: (gs[id] ? gs[id].n : 0) + 1, t: nowMs };
-  for (const id of Object.keys(gs)) {
-    if (visible.has(id)) { delete gs[id]; continue; }   // 复活即清除
-    if (candidates.includes(id)) continue;   // 本轮已计数，勿重复累加
-    if (nowMs - (gs[id].t || 0) < 30 * 60 * 1000) {   // 仍在观察期内（约 3 轮检查）
-      gs[id].n++; gs[id].t = nowMs;
-    } else delete gs[id];   // 观察过期
-  }
-  // 统一判定：n >= 2 即删除。必须放在计数之后独立成环——
-  // 旧写法把判定塞进上面的循环里，而本轮候选会被 continue 跳过，导致合集型
-  // （候选每轮都出现）永远涨到 n 却永不判定，真删帖全部漏报（测试实锤）
-  for (const id of Object.keys(gs)) {
-    if (gs[id].n >= 2) {
-      gone.push(id);
-      goneAtNew[id] = gs[id].t || Date.now();   // UI v4 §5.3：删除检测时间（对比弹层「归档早于删除 N 天」依赖）
-      delete gs[id];
+  // A1 删帖证据状态机（2026-12-10）：判定逻辑抽为纯函数 judgeGone（文件头部，单测覆盖）。
+  // 三项结构修正：① 确认阈值 2 轮→3 轮（2 轮=疑似消失，橙）；② 部分返回轮证据冻结（原实现注释说
+  //   跳过判定但观察循环仍累加）；③ 删除事件改 append-only 账本 goneEvents，sourceDeleted/gone/goneAt
+  //   由账本派生，不再随轮整体替换（外部审计 P0-1：连续 2 轮只是降误报，不是证据分级）
+  const judgment = judgeGone(sub, items, Date.now());
+  const fresh = judgment.fresh;
+  const gone = judgment.gone;
+  sub.goneSeen = judgment.gs;
+  sub.goneSuspected = judgment.suspected;   // UI：「疑似消失 N（M 轮未观察）」橙色徽章
+  sub.evidenceBlocked = judgment.blocked || undefined;   // 本轮证据不可用（部分返回），UI 可显形「暂时无法判断」
+  if (judgment.gone.length) {
+    const ev = sub.goneEvents || [];
+    for (const id of judgment.gone) {
+      if (!ev.some(e => e.id === id)) ev.push({ id, at: judgment.goneAtNew[id] || Date.now(), rounds: judgment.rounds[id] || GONE_CONFIRM_ROUNDS });
     }
+    sub.goneEvents = ev.slice(-200);   // append-only 账本（上限防膨胀）；不随下轮 gone=[] 被清空
   }
-  sub.goneSeen = gs;
-  sub.goneAt = goneAtNew;   // 整体替换（只留当前判定为删除的条目，防膨胀）
   // lastSeen = 最近观察窗口（gone 判定基准）：普通订阅列表最新在前取头部；
   // 合集按时间正序追加，新内容在尾部 → 取尾部 100，否则合集变长会误报「源头删帖」；
   // RSS 无 gone 判定，不维护 lastSeen（省内存，也避免误用）
@@ -871,8 +893,12 @@ async function checkSub(sub, onNew) {
   }
   sub.lastCheck = Date.now();
   sub.checked++;
-  sub.sourceDeleted = gone.length ? gone.length : 0;   // 仅提示用
-  sub.gone = gone.slice(0, 20);   // 具体哪几条：供 UI 展示明细（只存 id，链回源用 itemUrl 规则）
+  // A1：派生量从 append-only 账本得出——确认过的删除不随后续轮次消失
+  const _goneIds = [...new Set((sub.goneEvents || []).map(e => e.id))];
+  sub.goneAt = {};
+  for (const e of sub.goneEvents || []) sub.goneAt[e.id] = e.at;   // UI v4 §5.3「归档早于删除 N 天」依赖
+  sub.sourceDeleted = _goneIds.length;   // 累计确认删除数（不再被下轮 gone=[] 重置）
+  sub.gone = _goneIds.slice(-20);   // 明细（只存 id，链回源用 itemUrl 规则）
   save();
   return { ok: true, fresh: fresh.length, total: items.length, gone: gone.length, skippedLatest: sub.lastSkippedLatest || 0, warning: cbWarn || undefined, items: items.map(i => ({ id: i.id, type: i.type })) };
 }
@@ -939,4 +965,4 @@ function itemUrl(sub, it) {
   return null;
 }
 
-module.exports = { configure, list, get, add, addWeread, remove, update, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles };
+module.exports = { configure, list, get, add, addWeread, remove, update, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS };
