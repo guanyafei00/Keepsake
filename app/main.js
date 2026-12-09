@@ -938,21 +938,28 @@ app.whenReady().then(() => {
       }
     } catch (e) {}
   }
-  enginesBoot.ensureEngines(binDir()).then(r => {
-    if (r && r.installed && r.installed.length) {
-      log.info('boot', 'engines installed: ' + r.installed.join(', '));
-      console.log(`[boot] ${process.platform} engines installed:`, r.installed.join(', '));
-      toastMsg('首次运行：已下载必需组件 ' + r.installed.join('、') + '，功能全部可用');
+  // 引擎引导重试（2026-12-09 实锤）：boot 只跑一次，早高峰网络抖动/清单瞬断后用户当天再无
+  // 自愈机会（只能重启）——改为失败后 60s/120s 自动重试两轮（ensureEngines 自带缺失检测，
+  // 重试只补缺的件，已装好的一律跳过）；最终仍失败才提示，提示里带具体引擎与错因
+  (async () => {
+    let last = null;
+    for (let i = 0; i < 3; i++) {
+      if (i > 0) await new Promise(r => setTimeout(r, (i === 1 ? 60 : 120) * 1000));
+      try { last = await enginesBoot.ensureEngines(binDir()); }
+      catch (e) { last = { ok: false, boot: String(e.message || e).slice(0, 120) }; continue; }
+      if (last && last.ok) {
+        if (last.installed && last.installed.length) {
+          log.info('boot', 'engines installed: ' + last.installed.join(', '));
+          console.log(`[boot] ${process.platform} engines installed:`, last.installed.join(', '));
+          toastMsg('首次运行：已下载必需组件 ' + last.installed.join('、') + '，功能全部可用');
+        }
+        return;
+      }
     }
-    if (r && !r.ok) {
-      const bad = Object.keys(r).filter(k => !['ok', 'installed'].includes(k)).map(k => k + ': ' + r[k]).join('; ');
-      console.warn('[boot] engines partial fail:', bad);
-      toastMsg('部分组件联网下载失败（' + bad.slice(0, 80) + '）。会自动换源重试；也可重启软件再试，或在设置页「从本地文件安装引擎」');
-    }
-  }).catch(e => {
-    console.warn('[boot] engines:', e.message);
-    toastMsg('联网下载组件失败：' + (e.message || e).slice(0, 80) + '。重启软件可重试');
-  });
+    const bad = last ? Object.keys(last).filter(k => !['ok', 'installed', 'fresh', 'skip'].includes(k)).map(k => k + ': ' + last[k]).join('; ') : '未知原因';
+    console.warn('[boot] engines fail after retries:', bad);
+    toastMsg('组件联网下载失败（' + bad.slice(0, 80) + '）。重启软件可重试；也可到 设置 → 下载引擎 手动更新对应引擎，或「从本地文件安装」');
+  })();
 
   // 引擎自检
   ipcMain.handle('engine:probe', async () => runEngine(binDir()));

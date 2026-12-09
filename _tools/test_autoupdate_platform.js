@@ -113,6 +113,54 @@ async function main() {
     await assert.rejects(() => au.updateEngine('yt-dlp', 'https://evil.example/yt-dlp_macos'), /not allowed/);
   });
 
+  // ===== A1. mac ffmpeg 通道（2026-12-09 设置页补卡）=====
+  await ok('normFfVer：ffmpeg 版本行归一（6.1.1 / n6.1.1-static / 垃圾输入）', () => {
+    assert.strictEqual(au._normFfVer('ffmpeg version 6.1.1 Copyright (c) 2000-2023 the FFmpeg developers'), '6.1.1');
+    assert.strictEqual(au._normFfVer('ffmpeg version n6.1.1-static Copyright'), '6.1.1');
+    assert.strictEqual(au._normFfVer('ffmpeg version 7.1-essentials_build'), '7.1');
+    assert.strictEqual(au._normFfVer(''), null);
+    assert.strictEqual(au._normFfVer('Unrecognized option'), null);
+  });
+  await ok('allowlist ffmpeg：放行 Keepsake 双架构资产（latest/tag 直链），拒 eugeneware 上游与陌生域', () => {
+    const re = au._allow['ffmpeg'];
+    assert.ok(re.some(r => r.test('https://github.com/guanyafei00/Keepsake/releases/latest/download/ffmpeg-macos-x64')));
+    assert.ok(re.some(r => r.test('https://github.com/guanyafei00/Keepsake/releases/download/v0.3.14/ffmpeg-macos-arm64')));
+    assert.ok(!re.some(r => r.test('https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-x64')), 'eugeneware 上游直链不得放行');
+    assert.ok(!re.some(r => r.test('https://evil.example/ffmpeg-macos-x64')));
+  });
+  await ok('latestFfmpegMac：manifest 按 x64 取条目（本宿主 arch=x64）', async () => {
+    const r = await au._latestFfmpegMac({
+      getJson: async () => ({ version: '6.1.1', x64: { asset: 'ffmpeg-macos-x64', sha256: 'f'.repeat(64) }, arm64: { asset: 'ffmpeg-macos-arm64', sha256: '0'.repeat(64) } }),
+      stable: async () => ({}),
+    });
+    assert.strictEqual(r.url, 'https://github.com/guanyafei00/Keepsake/releases/latest/download/ffmpeg-macos-x64');
+    assert.strictEqual(r.sha256, 'f'.repeat(64));
+  });
+  await ok('latestFfmpegMac：manifest 404 → 降级 engine-stable 固定 tag 条目', async () => {
+    const r = await au._latestFfmpegMac({
+      getJson: async () => { throw new Error('HTTP 404'); },
+      stable: async () => ({ 'ffmpeg-macos-x64': { version: '6.1.1', url: 'https://github.com/guanyafei00/Keepsake/releases/download/v0.3.13/ffmpeg-macos-x64', sha256: 'ebdddc936f61e14049a2d4b549a412b8a40deeff6540e58a9f2a2da9e6b18894' } }),
+    });
+    assert.strictEqual(r.version, '6.1.1');
+    assert.strictEqual(r.sha256, 'ebdddc936f61e14049a2d4b549a412b8a40deeff6540e58a9f2a2da9e6b18894');
+  });
+  await ok('latestFfmpegMac：两路全断 → 抛错（checkAll 降级无条目，boot 兜底仍在）', async () => {
+    await assert.rejects(() => au._latestFfmpegMac({ getJson: async () => { throw new Error('404'); }, stable: async () => ({}) }));
+  });
+  await ok('checkAll(mac)：ffmpeg 条目在列，remote=6.1.1、带清单 sha256、本地未装时 needUpdate=true', async () => {
+    const list = await au.checkAll();
+    const f = list.find(u => u.engine === 'ffmpeg');
+    assert.ok(f, 'mac checkAll 必须含 ffmpeg 条目（设置页卡片数据源）');
+    assert.strictEqual(f.remote, '6.1.1', 'remote=' + f.remote);
+    assert.ok(/^[0-9a-f]{64}$/.test(f.stable.sha256 || ''), 'ffmpeg 需带清单 sha256（fail-closed 硬闸）');
+    assert.strictEqual(f.needUpdate, true, '临时空目录本地未装 → needUpdate');
+    assert.ok(/^https:\/\/github\.com\/guanyafei00\/Keepsake\//.test(f.url), 'url=' + f.url);
+  });
+  await ok('probeEngine ffmpeg 用 -version（--version 会 Unrecognized option）', async () => {
+    const src = fs.readFileSync(path.join(__dirname, '../app/lib/autoupdate.js'), 'utf-8');
+    assert.ok(/\/ffmpeg\/i\.test\(engine\)\s*\?\s*\['-version'\]/.test(src), 'probeEngine 必须按引擎选探测参数');
+  });
+
   // ===== A2. darwin + arm64 分支（mock 双改）=====
   const origArch = process.arch;
   Object.defineProperty(process, 'platform', { value: 'darwin' });
@@ -133,6 +181,14 @@ async function main() {
       stable: async () => ({ 'gallery-dl-macos': { version: 'v1.32.22', url: 'https://github.com/guanyafei00/Keepsake/releases/download/v0.3.12/gallery-dl-macos', sha256: 'd'.repeat(64) } }),
     }));
   });
+  await ok('arch=arm64：latestFfmpegMac 按 arm64 条目取 URL/哈希', async () => {
+    const r = await auArm._latestFfmpegMac({
+      getJson: async () => ({ version: '6.1.1', x64: { asset: 'ffmpeg-macos-x64', sha256: 'f'.repeat(64) }, arm64: { asset: 'ffmpeg-macos-arm64', sha256: '0'.repeat(64) } }),
+      stable: async () => ({}),
+    });
+    assert.strictEqual(r.url, 'https://github.com/guanyafei00/Keepsake/releases/latest/download/ffmpeg-macos-arm64');
+    assert.strictEqual(r.sha256, '0'.repeat(64));
+  });
   Object.defineProperty(process, 'arch', { value: origArch });
   Object.defineProperty(process, 'platform', { value: 'darwin' });
   delete require.cache[require.resolve('../app/lib/autoupdate.js')];
@@ -152,7 +208,64 @@ async function main() {
     assert.ok(list.every(u => /(\.exe)$/.test(u.url)), list.map(u => u.url).join(' | '));
     assert.ok(list.some(u => u.engine === 'gallery-dl.exe') && list.some(u => u.engine === 'yt-dlp.exe'));
   });
+  await ok('checkAll(win)：不得出现 ffmpeg 条目（ffmpeg 卡片仅 mac）', async () => {
+    const list = await auWin.checkAll();
+    assert.ok(!list.some(u => u.engine === 'ffmpeg'), 'win 设置页不出 ffmpeg 卡（win 走 boot zip 链）');
+  });
   fs.rmSync(tmpWin, { recursive: true, force: true });
+
+  // ===== C. 2026-12-09 四修静态断言（engines_boot / queue / main / index / CI / probe）=====
+  const ROOT = path.join(__dirname, '..');
+  await ok('engines_boot：mac 四件套 + bili-probe 探测参数 + 装后加固/探测闸', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'app/lib/engines_boot.js'), 'utf-8');
+    assert.ok(/\['yt-dlp', 'ffmpeg', 'gallery-dl', 'bili-probe'\]/.test(src), 'mac all 列表必须含 bili-probe');
+    assert.ok(/'bili-probe': \['--version'\]/.test(src), 'bili-probe 快探参数');
+    assert.ok(/bili-probe-mac\.json/.test(src) && /bili-probe-macos-'\s*\+\s*ARCH_KEY/.test(src), 'bili-probe 装机降级链（manifest→engine-stable）');
+    assert.ok(/function macHarden/.test(src) && /com\.apple\.quarantine/.test(src) && /codesign/.test(src), 'mac 装后 xattr/codesign 加固');
+    assert.ok(/安装后探测失败/.test(src), '装后 quickProbe 闸（跑不动当场报错）');
+    assert.ok(!/\{ headers: HDRS \}/.test(src), '嵌套 headers bug（{headers:HDRS}）必须清零');
+  });
+  await ok('bili_probe.py：--version 健康探测分支（engines_boot quickProbe 依赖）', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'app/tools/bili_probe.py'), 'utf-8');
+    assert.ok(/--version/.test(src) && /PROBE_VERSION/.test(src), '探针必须支持 --version 且不碰网络退 0');
+  });
+  await ok('queue.engineState：缺引擎名单含 bili-probe（芯片如实报真凶）', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'app/lib/queue.js'), 'utf-8');
+    assert.ok(/\['yt-dlp', 'gallery-dl', 'ffmpeg', 'bili-probe'\]/.test(src), 'engineState 过滤表');
+  });
+  await ok('main.js：boot 引擎引导失败自动重试（60s/120s 两轮）', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'app/main.js'), 'utf-8');
+    assert.ok(/for \(let i = 0; i < 3; i\+\+\)/.test(src), '重试循环');
+    assert.ok(/60 : 120\) \* 1000/.test(src), '重试间隔');
+  });
+  await ok('index.html：订阅菜单 portal 到 body（修 inset-group overflow:clip 裁剪）+ 滚动跟随锚点', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'app/index.html'), 'utf-8');
+    const seg = src.slice(src.indexOf('function subMoreMenu'), src.indexOf('window.addEventListener(\'scroll\''));
+    assert.ok(/document\.body\.appendChild\(menu\)/.test(seg), '菜单必须 append 到 body');
+    assert.ok(/position = 'fixed'/.test(seg), 'fixed 定位锚按钮');
+    assert.ok(/_portalMenu = menu; _portalAnchor = ev\.currentTarget/.test(seg), '滚动跟随锚点注册');
+    assert.ok(/addEventListener\('scroll'/.test(src) && /_portalAnchor\.isConnected/.test(src), '滚动重定位（非粗暴关闭）');
+    assert.ok(/取消订阅/.test(seg), '菜单含取消订阅项');
+  });
+  await ok('index.html：引擎缺失误报文案分流（不再把引擎缺失标成登录态失效）', () => {
+    const src = fs.readFileSync(path.join(ROOT, 'app/index.html'), 'utf-8');
+    assert.ok(/下载引擎缺失，检查无法进行/.test(src), 'dashTodo 行按错因分流标题');
+  });
+  await ok('CI workflow：bili-probe 双架构构建 + manifest + 资产上传', () => {
+    const src = fs.readFileSync(path.join(ROOT, '.github/workflows/gallery-dl-mac.yml'), 'utf-8');
+    assert.ok(/actions\/checkout@v4/.test(src), 'checkout 本仓库取探针源码');
+    assert.ok(/bili-probe-macos-x64/.test(src) && /bili-probe-macos-arm64/.test(src), '双架构资产');
+    assert.ok(/bili-probe-mac\.json/.test(src), 'manifest 上传');
+    assert.ok(/"\$ARCH" = "7"/.test(src) && /"\$ARCH" = "12"/.test(src), 'cputype 硬闸');
+    assert.ok(/--version\n/.test(src) || /--version\$/.test(src) || /OUT=\$\(\.\/dist\/bili-probe-macos-x64 --version\)/.test(src), '--version 冒烟');
+  });
+  await ok('engine-stable.json：bili-probe 兜底条目占位（sha 空=应用自动跳过）', () => {
+    const j = JSON.parse(fs.readFileSync(path.join(ROOT, '../_rules-work/fetchie-rules/engine-stable.json'), 'utf-8'));
+    assert.ok('bili-probe-macos-x64' in j && 'bili-probe-macos-arm64' in j, '两个兜底键在位');
+    for (const k of ['bili-probe-macos-x64', 'bili-probe-macos-arm64']) {
+      assert.strictEqual(j[k].sha256, '', '占位 sha 必须为空（有值会被应用当可信源用）');
+    }
+  });
 
   console.log(`\n=== 结果：${pass} PASS / ${fail} FAIL ===`);
   process.exit(fail ? 1 : 0);

@@ -6,6 +6,9 @@
 #   - 资产 gallery-dl-mac.json → 双架构 sha256 校验清单（fail-closed：拉不到/哈希不符一律拒装）
 #   - 资产 ffmpeg-macos-x64 / ffmpeg-macos-arm64 + ffmpeg-mac.json → mac ffmpeg（eugeneware/ffmpeg-static
 #     双架构静态构建，GPL-3.0；2026-12-09 起 evermeet.cx 410 下线后为唯一来源，github.com 直链吃应用镜像链）
+#   - 资产 bili-probe-macos-x64 / bili-probe-macos-arm64 + bili-probe-mac.json → mac B 站检查探针
+#     （2026-12-09 实锤：mac 安装包不带任何二进制且 boot 不装探针，B 站订阅在 Mac 上检查恒 ENOENT
+#     失败→「需关注」误报。PyInstaller 构建 app/tools/bili_probe.py，纯标准库）
 # GPL 合规：gallery-dl 为 GPL-3.0，构建自公开源码 tag，源码获取方式随 manifest 的 source 字段明示。
 # 触发：手动 dispatch / 每月 1 日定时（跟进上游新版本）。
 # 注意：每次新 Release 发布后要重跑一次本 workflow（资产挂在 latest Release 上，新 Release 不自动继承）。
@@ -26,6 +29,9 @@ jobs:
   build-mac:
     runs-on: macos-latest
     steps:
+      - name: Checkout Keepsake (bili-probe source)
+        uses: actions/checkout@v4
+
       - name: Resolve latest gallery-dl tag
         id: tag
         run: |
@@ -83,6 +89,35 @@ jobs:
           [ "$ARCH" = "12" ] || { echo "FAIL: arm64 binary wrong arch (cputype=$ARCH)"; exit 1; }
           ./dist/gallery-dl-macos-arm64 --version
 
+      - name: Build bili-probe binaries (per-arch)
+        run: |
+          # B 站检查探针（纯标准库 PyInstaller）：B 站订阅在 Mac 上恒失败的真因——此前 mac 从未提供
+          ./py-x64/bin/python -m pip install pyinstaller
+          ./py-x64/bin/python -m PyInstaller \
+            --onefile --clean --noconfirm \
+            --name bili-probe-macos-x64 \
+            app/tools/bili_probe.py
+          chmod +x dist/bili-probe-macos-x64
+          ARCH=$(python3 -c "import struct;d=open('dist/bili-probe-macos-x64','rb').read(8);print(struct.unpack('<I',d[4:8])[0]&0x00ffffff)")
+          echo "bili-probe x64 cputype=$ARCH"
+          [ "$ARCH" = "7" ] || { echo "FAIL: bili-probe x64 wrong arch (cputype=$ARCH)"; exit 1; }
+          OUT=$(./dist/bili-probe-macos-x64 --version)
+          echo "bili-probe x64 --version: $OUT"
+          echo "$OUT" | grep -q '"code": *0' || { echo "FAIL: --version smoke"; exit 1; }
+
+          .venv-arm/bin/pip install pyinstaller
+          .venv-arm/bin/python -m PyInstaller \
+            --onefile --clean --noconfirm \
+            --name bili-probe-macos-arm64 \
+            app/tools/bili_probe.py
+          chmod +x dist/bili-probe-macos-arm64
+          ARCH=$(python3 -c "import struct;d=open('dist/bili-probe-macos-arm64','rb').read(8);print(struct.unpack('<I',d[4:8])[0]&0x00ffffff)")
+          echo "bili-probe arm64 cputype=$ARCH"
+          [ "$ARCH" = "12" ] || { echo "FAIL: bili-probe arm64 wrong arch (cputype=$ARCH)"; exit 1; }
+          OUT=$(./dist/bili-probe-macos-arm64 --version)
+          echo "bili-probe arm64 --version: $OUT"
+          echo "$OUT" | grep -q '"code": *0' || { echo "FAIL: --version smoke"; exit 1; }
+
       - name: Fetch ffmpeg per-arch (eugeneware/ffmpeg-static)
         run: |
           # 2026-12-09：evermeet.cx 全线 410（服务下线，主人 Mac ffmpeg 恒缺失的真因不是网络）。
@@ -106,12 +141,14 @@ jobs:
           SHAARM=$(shasum -a 256 dist/gallery-dl-macos-arm64 | awk '{print $1}')
           SHAFFX=$(shasum -a 256 dist/ffmpeg-macos-x64 | awk '{print $1}')
           SHAFFA=$(shasum -a 256 dist/ffmpeg-macos-arm64 | awk '{print $1}')
+          SHABPX=$(shasum -a 256 dist/bili-probe-macos-x64 | awk '{print $1}')
+          SHABPA=$(shasum -a 256 dist/bili-probe-macos-arm64 | awk '{print $1}')
           VER="${{ steps.tag.outputs.tag }}"
           COMMIT=$(cat src-commit.txt)
-          python3 - "$VER" "$SHA64" "$SHAARM" "$SHAFFX" "$SHAFFA" "$COMMIT" <<'PYEOF'
-          import json, sys, datetime
-          ver, sha64, shaarm, shaffx, shaffa, commit = sys.argv[1:7]
-          day = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
+          DAY=$(date -u +%F)
+          python3 - "$VER" "$SHA64" "$SHAARM" "$SHAFFX" "$SHAFFA" "$SHABPX" "$SHABPA" "$COMMIT" "$DAY" <<'PYEOF'
+          import json, sys
+          ver, sha64, shaarm, shaffx, shaffa, shabpx, shabpa, commit, day = sys.argv[1:10]
           gdl = {
               "version": ver,
               "x64":   {"asset": "gallery-dl-macos-x64",   "sha256": sha64},
@@ -130,9 +167,18 @@ jobs:
               "source": "https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1 (GPL-3.0, LICENSE/README 资产同页)",
               "note": "mac ffmpeg per-arch static builds for engines_boot fallback",
           }
+          bp = {
+              "version": day.replace("-", "."),
+              "x64":   {"asset": "bili-probe-macos-x64",   "sha256": shabpx},
+              "arm64": {"asset": "bili-probe-macos-arm64", "sha256": shabpa},
+              "built": day,
+              "source": "Keepsake repo app/tools/bili_probe.py (commit " + commit + ")",
+              "note": "mac B站检查探针 per-arch builds (PyInstaller, pure stdlib); version = build date",
+          }
           with open("dist/gallery-dl-mac.json", "w") as f: json.dump(gdl, f, indent=2)
           with open("dist/ffmpeg-mac.json", "w") as f: json.dump(ff, f, indent=2)
-          print(json.dumps(gdl, indent=2)); print(json.dumps(ff, indent=2))
+          with open("dist/bili-probe-mac.json", "w") as f: json.dump(bp, f, indent=2)
+          print(json.dumps(gdl, indent=2)); print(json.dumps(ff, indent=2)); print(json.dumps(bp, indent=2))
           PYEOF
 
       - name: Upload to latest Keepsake release (replace stale assets)
@@ -140,9 +186,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
-          for A in gallery-dl-macos gallery-dl-macos-x64 gallery-dl-macos-arm64 ffmpeg-macos ffmpeg-macos-x64 ffmpeg-macos-arm64 gallery-dl-mac.json ffmpeg-mac.json; do
+          for A in gallery-dl-macos gallery-dl-macos-x64 gallery-dl-macos-arm64 ffmpeg-macos ffmpeg-macos-x64 ffmpeg-macos-arm64 gallery-dl-mac.json ffmpeg-mac.json bili-probe-macos-x64 bili-probe-macos-arm64 bili-probe-mac.json; do
             ID=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq ".assets[] | select(.name==\"$A\") | .id" 2>/dev/null || true)
             if [ -n "$ID" ]; then gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$ID"; fi
           done
-          gh release upload "$TAG" dist/gallery-dl-macos-x64 dist/gallery-dl-macos-arm64 dist/gallery-dl-mac.json dist/ffmpeg-macos-x64 dist/ffmpeg-macos-arm64 dist/ffmpeg-mac.json --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" dist/gallery-dl-macos-x64 dist/gallery-dl-macos-arm64 dist/gallery-dl-mac.json dist/ffmpeg-macos-x64 dist/ffmpeg-macos-arm64 dist/ffmpeg-mac.json dist/bili-probe-macos-x64 dist/bili-probe-macos-arm64 dist/bili-probe-mac.json --repo "$GITHUB_REPOSITORY" --clobber
           echo "uploaded to release $TAG"

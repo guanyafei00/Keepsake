@@ -1155,10 +1155,12 @@ class DownloadQueue {
   }
 }
 
-// 引擎就绪态（真实磁盘探测，不给前端编造数据）：三个引擎可执行文件齐 = ready，
-// 缺哪个如实报 missing——首次启动在线引导下载中/杀软误删都能看见
+// 引擎就绪态（真实磁盘探测，不给前端编造数据）：四个引擎可执行文件齐 = ready，
+// 缺哪个如实报 missing——首次启动在线引导下载中/杀软误删都能看见。
+// bili-probe：win 随安装包、mac 由 engines_boot 装（2026-12-09 补齐，此前 mac 恒缺 → B 站订阅
+// 检查恒失败，芯片只报三件套看不出真凶）
 function engineState() {
-  const missing = ['yt-dlp', 'gallery-dl', 'ffmpeg'].filter(n => !fs.existsSync(pick(exe(n))));
+  const missing = ['yt-dlp', 'gallery-dl', 'ffmpeg', 'bili-probe'].filter(n => !fs.existsSync(pick(exe(n))));
   return { ready: missing.length === 0, missing };
 }
 

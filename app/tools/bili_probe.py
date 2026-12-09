@@ -98,7 +98,15 @@ def parse_items(data):
     return items
 
 
+PROBE_VERSION = '2026.12.09'   # mac 引擎自愈闸用：engines_boot 装后 spawn --version 验证能跑
+
+
 def main():
+    # --version / -h：健康探测专用（engines_boot quickProbe 走这条，不碰网络，退出码 0）
+    if len(sys.argv) >= 2 and sys.argv[1] in ('-v', '--version', '-h', '--help'):
+        print(json.dumps({"code": 0, "version": PROBE_VERSION,
+                          "msg": "usage: bili-probe <UID> [cookies.txt] [pages]"}))
+        return 0
     if len(sys.argv) < 2:
         print(json.dumps({"code": -1, "msg": "usage: bili-probe <UID> [cookies.txt] [pages]"}))
         return 2

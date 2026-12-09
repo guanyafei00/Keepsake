@@ -164,6 +164,12 @@ const ENGINE_ALLOW = {
     /^https:\/\/codeberg\.org\/mikf\/gallery-dl\/releases\/download\//,             // 稳定版
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/gallery-dl-dev\.exe$/,  // 自建开发版（2026-11-19 起改为固定 tag 直链，正则必须带 tag 段——11-19 后 dev 通道一直被误拒）
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/gallery-dl-dev\.exe$/   // latest 跳转
+  ],
+  // mac ffmpeg（2026-12-09 设置页补卡）：上游无官方 mac 发行源（evermeet.cx 已 410 下线），
+  // 用 Keepsake CI 分发的 ffmpeg-static per-arch 静态构建（GPL-3.0），哈希走受信清单（fail-closed）
+  'ffmpeg': [
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/ffmpeg-macos(-x64|-arm64)?$/,          // latest 跳转（无 tag 段）
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/ffmpeg-macos(-x64|-arm64)?$/            // 固定 tag 直链
   ]
 };
 
@@ -251,6 +257,42 @@ async function latestGalleryDlMac(deps = {}) {
   throw firstErr || new Error('gallery-dl-mac 无可用更新源');
 }
 
+// mac ffmpeg：Keepsake CI 分发的 ffmpeg-static 静态构建（GPL-3.0）。
+// 降级链同 mac gallery-dl：① ffmpeg-mac.json manifest（per-arch asset+sha256）② engine-stable.json
+// 固定 tag 直链兜底。ffmpeg 输出首行形如 "ffmpeg version 6.1.1 Copyright ..."，本地版本按
+// normFfVer 归一后再与清单比较。
+function normFfVer(firstLine) {
+  const m = /ffmpeg version\s+(\S+)/i.exec(String(firstLine || ''));
+  // '6.1.1' / 'n6.1.1-static' / '7.1-essentials_build' → 归一到上游版本号（首段数字点分）
+  return m ? m[1].replace(/^n/, '').replace(/^v/, '').replace(/-[a-z].*$/i, '') : null;
+}
+async function latestFfmpegMac(deps = {}) {
+  const gj = deps.getJson || getJson;
+  const stable = deps.stable || getStableMeta;
+  const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
+  let firstErr = null;
+  try {
+    const m = await gj(base + '/ffmpeg-mac.json');
+    const ent = m && m[ARCH_KEY];
+    if (m && m.version && ent && ent.asset && ent.sha256) {
+      return { version: m.version, url: base + '/' + ent.asset, sha256: ent.sha256,
+        page: 'https://github.com/guanyafei00/Keepsake/releases/latest',
+        notes: 'Keepsake CI 分发 ffmpeg-static ' + ARCH_KEY + ' 静态构建（GPL-3.0，上游无 mac 官方发行源）' };
+    }
+    firstErr = new Error('ffmpeg-mac.json 清单不完整');
+  } catch (e) { firstErr = e; }
+  try {
+    const s = await stable();
+    const c = s && s['ffmpeg-macos-' + ARCH_KEY];
+    if (c && c.version && c.url && c.sha256) {
+      return { version: c.version, url: c.url, sha256: c.sha256,
+        page: c.page || 'https://github.com/guanyafei00/Keepsake/releases',
+        notes: c.notes || 'ffmpeg 固定 tag 直链兜底' };
+    }
+  } catch (e) {}
+  throw firstErr || new Error('ffmpeg mac 无可用更新源');
+}
+
 // ===== 自建开发版元数据（engine-dev.json 放 Pages 更新源同仓库）=====
 // 结构：{ "gallery-dl.exe": { version, url, sha256, notes, built } }
 // 为什么 gallery-dl 的 dev 要自建：上游只在正式 release 发 exe，master 分支没有现成二进制，
@@ -312,8 +354,9 @@ function probeEngine(engine, timeoutMs = 20000) {
     const exe = fs.existsSync(path.join(BIN, bin)) ? path.join(BIN, bin)
       : (FALLBACK_BIN && fs.existsSync(path.join(FALLBACK_BIN, bin)) ? path.join(FALLBACK_BIN, bin) : path.join(BIN, bin));
     if (!fs.existsSync(exe)) return resolve({ version: null, error: '文件不存在' });
+    // ffmpeg 只认单横线选项（--version 会 Unrecognized option 报错退出 1）
     let child;
-    try { child = spawn(exe, ['--version'], { windowsHide: true }); }
+    try { child = spawn(exe, /ffmpeg/i.test(engine) ? ['-version'] : ['--version'], { windowsHide: true }); }
     catch (e) { return resolve({ version: null, error: 'spawn 异常 ' + (e.code || e.message || e) }); }
     let out = '', errOut = '', done = false;
     const timer = setTimeout(() => { if (!done) { done = true; try { child.kill('SIGKILL'); } catch (e) {} resolve({ version: null, error: '探测超时' }); } }, timeoutMs);
@@ -397,6 +440,23 @@ async function checkAll() {
     stable: { version: gUse.version, url: gUse.url, sha256: gUse.sha256 || '', notes: gUse.notes || '', page: gUse.page || (gRemote ? gRemote.page : '') || '' },
     dev: (devMeta && devMeta['gallery-dl.exe']) ? { ...devMeta['gallery-dl.exe'], page: 'https://codeberg.org/mikf/gallery-dl/commits/branch/master' } : null
   });
+  // mac ffmpeg（2026-12-09 设置页补卡）：此前 ffmpeg 只能 boot 首启自动装，装失败/装坏了
+  // 设置页没有入口——用户只能干看「引擎缺失：ffmpeg」。现在给出真实本地版本（探测失败如实
+  // 显示未安装）与受信清单更新通道，与 yt-dlp/gallery-dl 同权。
+  if (IS_MAC) {
+    const fp = await probeEngine('ffmpeg');
+    const fLocal = fp.version ? normFfVer(fp.version) : null;
+    try {
+      const fRemote = await latestFfmpegMac();
+      out.push({
+        engine: 'ffmpeg', local: fLocal,
+        remote: fRemote.version, url: fRemote.url,
+        needUpdate: fLocal !== String(fRemote.version),
+        stable: { version: fRemote.version, url: fRemote.url, sha256: fRemote.sha256 || '', notes: fRemote.notes || '', page: fRemote.page || '' },
+        dev: null
+      });
+    } catch (e) { /* ffmpeg 清单不可得时不给条目（与 gUse 降级语义一致），boot 兜底仍在 */ }
+  }
   return out;
 }
 
@@ -537,4 +597,4 @@ async function updateEngine(engine, url, onProgress, expectSha) {
   return { engine, newVersion: probe.version, probeError: probe.version ? null : probe.error, hashChecked, installDir: BIN };
 }
 
-module.exports = { configure, checkAll, updateEngine, localVersion, probeEngine, cmpVer, isDevVer, getJsonPublic: getJson, downloadPublic: download, sha256File, parseEngineSha, sumsUrlFor, _binName: binName, _allow: ENGINE_ALLOW, _isMac: () => IS_MAC, _archKey: () => ARCH_KEY, _latestGalleryDlMac: latestGalleryDlMac };
+module.exports = { configure, checkAll, updateEngine, localVersion, probeEngine, cmpVer, isDevVer, getJsonPublic: getJson, downloadPublic: download, sha256File, parseEngineSha, sumsUrlFor, _binName: binName, _allow: ENGINE_ALLOW, _isMac: () => IS_MAC, _archKey: () => ARCH_KEY, _latestGalleryDlMac: latestGalleryDlMac, _latestFfmpegMac: latestFfmpegMac, _normFfVer: normFfVer };

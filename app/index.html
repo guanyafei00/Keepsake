@@ -3044,9 +3044,13 @@ function renderDash() {
   for (const s of subs) {
     if (s.paused || s.userPaused) continue;
     if (!(s.lastError && (!s.lastCheck || (s.lastFailAt || 0) > (s.lastCheck || 0)))) continue;
+    // 错因分类（2026-12-09 实锤）：引擎缺失（ENOENT/spawn）≠ 登录态失效——旧文案一律
+    // 「登录态可能失效」误导用户去折腾 Cookie，真凶却是 mac 引擎没装上
+    const _failFriendly = friendlySubFail(s.lastError);
+    const _engMiss = /引擎缺失/.test(_failFriendly);
     todoRows.push({
-      site: s.url, title: '「' + esc(s.name || s.url || '订阅') + '」检查失败，登录态可能失效',
-      meta: esc(String(friendlySubFail(s.lastError) || '').replace(/\s+/g, ' ').slice(0, 48)), gone: '', status: '<span class="tag err">需关注</span>',
+      site: s.url, title: '「' + esc(s.name || s.url || '订阅') + '」' + (_engMiss ? '下载引擎缺失，检查无法进行' : '检查失败，登录态可能失效'),
+      meta: esc(String(_failFriendly || '').replace(/\s+/g, ' ').slice(0, 48)), gone: '', status: '<span class="tag err">需关注</span>',
       act: '<button type="button" class="ks-btn pri" onclick="checkSub(\'' + escAttr(s.id) + '\')">重试</button>'
     });
   }
@@ -3571,7 +3575,7 @@ async function loadEngines() {
         <div>${state}</div>
       </div>`;
     }).join('') + (navigator.userAgent.includes('Mac')
-      ? `<div class="d" style="opacity:.65;margin-top:4px">macOS：两个引擎均可在此自动更新——yt-dlp 用官方 mac 版资产（官方校验和）；gallery-dl 上游不发布 mac 二进制，由 Keepsake CI 从上游源码构建（版本清单校验，来源与校验明细见 Release 页）。</div>`
+      ? `<div class="d" style="opacity:.65;margin-top:4px">macOS：三个引擎均可在此自动更新——yt-dlp 用官方 mac 版资产（官方校验和）；gallery-dl 与 ffmpeg 上游不提供 mac 官方二进制（ffmpeg 旧发行源已停止服务），由 Keepsake CI 从上游源码/官方静态构建分发（版本清单校验，来源与校验明细见 Release 页）。首次启动也会自动安装缺失的引擎（含 B 站检查探针 bili-probe）。</div>`
       : `<div class="d" style="opacity:.65;margin-top:4px">开发版 = 上游最新代码（修复快但未充分测试）；稳定版 = 正式发布（更稳）。选哪个看你要新修复还是要安稳。</div>`);
     // 渲染完给每个下拉挂上初始悬停提示
     list.forEach(u => { if ($('engSel-' + u.engine)) engSelChange(u.engine); });
@@ -3595,7 +3599,8 @@ async function applyEngineUpdateSel(engine) {
 }
 async function checkEngines() { toast('检查引擎版本中…'); loadEngines(); }
 async function pickLocalEngine() {
-  const n = prompt('输入要安装的引擎文件名（如 gallery-dl.exe / ffmpeg.exe）：', 'gallery-dl.exe');
+  const def = navigator.userAgent.includes('Mac') ? 'gallery-dl' : 'gallery-dl.exe';
+  const n = prompt('输入要安装的引擎文件名（如 ' + def + '；ffmpeg 可选官方 zip 包）：', def);
   if (!n) return;
   toast('选择文件后自动安装…');
   const r = await window.keepsake.pickLocalEngine(n.trim());
@@ -4283,10 +4288,32 @@ function subMoreMenu(id, ev) {
   items.push(`<button onclick="closeSubMenus();event.stopPropagation();${paused ? `resumeSub('${escAttr(id)}')` : `pauseSub('${escAttr(id)}')`}">${paused ? ico('play', 14) + ' 恢复订阅' : ico('pause', 14) + ' 暂停订阅'}</button>`);
   items.push(`<button class="danger" onclick="closeSubMenus();event.stopPropagation();removeSub('${escAttr(id)}')">${ico('trash',14)} 取消订阅</button>`);
   menu.innerHTML = items.join('');
-  wrap.appendChild(menu);
+  // 2026-12-09 实锤修复：菜单原来 append 进 .row-actions，被 .inset-group 的 overflow:clip
+  // 裁得只剩一项（订阅行高 42px）——「取消订阅」看起来凭空消失。改为 portal 到 body，
+  // fixed 定位锚在按钮下方；底部放不下就翻转到按钮上方。任何容器裁剪都影响不到它
+  const btnRect = ev.currentTarget.getBoundingClientRect();
+  menu.style.position = 'fixed';
+  menu.style.right = Math.max(8, window.innerWidth - btnRect.right) + 'px';
+  menu.style.zIndex = 300;
+  document.body.appendChild(menu);
+  const mh = menu.offsetHeight || 200;
+  menu.style.top = (btnRect.bottom + mh + 12 < window.innerHeight ? btnRect.bottom + 6 : Math.max(8, btnRect.top - mh - 6)) + 'px';
+  _portalMenu = menu; _portalAnchor = ev.currentTarget;   // 滚动时跟随锚点重新定位
   if (ev.currentTarget && ev.currentTarget.blur) ev.currentTarget.blur();   // 防鼠标点击后焦点环残留盖在菜单上
 }
-function closeSubMenus() { document.querySelectorAll('.sg-menu').forEach(m => m.remove()); }
+function closeSubMenus() { document.querySelectorAll('.sg-menu').forEach(m => m.remove()); _portalMenu = null; _portalAnchor = null; }
+// 菜单 portal 到 body 后是 fixed 定位——滚动时不粗暴关闭（后台重扫/程序滚动会把菜单误关），
+// 而是跟随锚点按钮重新定位；锚点没了（行被重渲染）才关闭
+let _portalMenu = null, _portalAnchor = null;
+window.addEventListener('scroll', () => {
+  if (_portalMenu && _portalAnchor && _portalAnchor.isConnected) {
+    const r = _portalAnchor.getBoundingClientRect();
+    _portalMenu.style.right = Math.max(8, window.innerWidth - r.right) + 'px';
+    const mh = _portalMenu.offsetHeight || 200;
+    _portalMenu.style.top = (r.bottom + mh + 12 < window.innerHeight ? r.bottom + 6 : Math.max(8, r.top - mh - 6)) + 'px';
+  } else if (_portalMenu) closeSubMenus();
+}, { capture: true, passive: true });
+window.addEventListener('resize', () => closeSubMenus());
 document.addEventListener('click', e => { if (!e.target.closest('.sg-menu') && !e.target.closest('.sgc-more')) closeSubMenus(); });
 async function copySubUrl(id) {
   const s = subsItems.find(x => x.id === id); if (!s || !s.url) return;

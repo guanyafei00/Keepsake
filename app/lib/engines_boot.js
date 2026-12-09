@@ -6,7 +6,9 @@
 //   autoupdate.js 同源）；Codeberg API 不限流。
 // - ffmpeg：gyan.dev essentials(~109MB) 优先，BtbN(~200MB) 兜底；
 //   GitHub 资产直连失败自动切换国内镜像（ghproxy 系）。
-// 不覆盖：yt-dlp（win 随包附带）、bili-probe、whisper-cli（MIT，随包附带）
+// 不覆盖：yt-dlp（win 随包附带）、bili-probe（win 随包附带；mac 2026-12-09 起由本模块从
+// Keepsake Release 装 CI 自建版——mac 安装包不带任何二进制，此前 B 站订阅在 Mac 恒失败的真因）、
+// whisper-cli（MIT，随包附带）
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -132,6 +134,20 @@ function quickProbe(p, args, timeoutMs = 15000) {
   });
 }
 
+// mac 装后加固（对齐 autoupdate.updateEngine 的 mac 通道）：chmod 0755 已由 dlOnce 做，
+// 这里补「剥下载隔离属性 + ad-hoc 重签」——ffmpeg-static 等无签名二进制在某些 macOS 配置下
+// 隔离属性/无签名会被 exec 拒。两项失败都不阻断（探测闸随后会如实暴露跑不动的真相）
+function macHarden(p) {
+  return new Promise(r => {
+    const a = spawn('xattr', ['-d', 'com.apple.quarantine', p], { windowsHide: true });
+    a.on('close', () => {
+      const c = spawn('codesign', ['--force', '-s', '-', p], { windowsHide: true });
+      c.on('close', () => r()); c.on('error', () => r());
+    });
+    a.on('error', () => { const c = spawn('codesign', ['--force', '-s', '-', p], { windowsHide: true }); c.on('close', () => r()); c.on('error', () => r()); });
+  });
+}
+
 async function ensureEngines(binDir) {
   fs.mkdirSync(binDir, { recursive: true });
   const out = { ok: true, installed: [] };
@@ -139,12 +155,14 @@ async function ensureEngines(binDir) {
   const isMac = process.platform === 'darwin';
   if (!isWin && !isMac) return { skip: true };
   const exeName = n => isWin ? n + '.exe' : n;
-  const all = isMac ? ['yt-dlp', 'ffmpeg', 'gallery-dl'] : ['gallery-dl', 'ffmpeg'];
+  const all = isMac ? ['yt-dlp', 'ffmpeg', 'gallery-dl', 'bili-probe'] : ['gallery-dl', 'ffmpeg'];
 
-  // 需要的引擎清单：mac 三件套；win 只补 gallery-dl + ffmpeg（yt-dlp 随包）
+  // 需要的引擎清单：mac 四件套（bili-probe 是 B 站订阅检查的专用探针，2026-12-09 实锤 mac
+  // 从未提供过它——B 站订阅在 Mac 上检查恒 ENOENT 失败→「需关注」误报的真因）；
+  // win 只补 gallery-dl + ffmpeg（yt-dlp/bili-probe 随包）
   // 判缺失四连：①文件不存在 ②空文件（中断残骸）③无执行位（mac，v0.3.11 落盘 0644 实锤）
   // ④跑不动（arm64 包落在 Intel 上 X_OK 照样过但 exec format error 实锤 → spawn --version 探测，15s 超时兜底）
-  const probeArgs = { 'yt-dlp': ['--version'], 'gallery-dl': ['--version'], 'ffmpeg': ['-version'] };
+  const probeArgs = { 'yt-dlp': ['--version'], 'gallery-dl': ['--version'], 'ffmpeg': ['-version'], 'bili-probe': ['--version'] };
   const need = [];
   for (const n of all) {
     const p = path.join(binDir, exeName(n));
@@ -204,14 +222,14 @@ async function ensureEngines(binDir) {
           const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
           let expect = null, srcUrl = null;
           try {
-            const m = await (await fetch(base + '/gallery-dl-mac.json', { headers: HDRS })).json();
+            const m = await (await fetch(base + '/gallery-dl-mac.json', { headers: HDRS.headers })).json();
             const ent = m && m[ARCH_KEY];
             if (ent && ent.asset && ent.sha256 && m.version) { expect = { sha: ent.sha256, ver: m.version }; srcUrl = base + '/' + ent.asset; }
             else if (m && m.sha256 && m.version) { expect = { sha: m.sha256, ver: m.version }; srcUrl = base + '/gallery-dl-macos'; }   // 旧单资产格式
           } catch (e) {}
           if (!expect) {
             try {
-              const j = await (await fetch('https://guanyafei00.github.io/fetchie-rules/engine-stable.json', { headers: HDRS })).json();
+              const j = await (await fetch('https://guanyafei00.github.io/fetchie-rules/engine-stable.json', { headers: HDRS.headers })).json();
               const c = j && j['gallery-dl-macos-' + ARCH_KEY];
               if (c && c.sha256 && c.url && c.version) { expect = { sha: c.sha256, ver: c.version }; srcUrl = c.url; }
             } catch (e) {}
@@ -246,13 +264,13 @@ async function ensureEngines(binDir) {
           const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
           let expect = null, srcUrl = null;
           try {
-            const m = await (await fetch(base + '/ffmpeg-mac.json', { headers: HDRS })).json();
+            const m = await (await fetch(base + '/ffmpeg-mac.json', { headers: HDRS.headers })).json();
             const ent = m && m[ARCH_KEY];
             if (ent && ent.asset && ent.sha256 && m.version) { expect = { sha: ent.sha256, ver: m.version }; srcUrl = base + '/' + ent.asset; }
           } catch (e) {}
           if (!expect) {
             try {
-              const j = await (await fetch('https://guanyafei00.github.io/fetchie-rules/engine-stable.json', { headers: HDRS })).json();
+              const j = await (await fetch('https://guanyafei00.github.io/fetchie-rules/engine-stable.json', { headers: HDRS.headers })).json();
               const c = j && j['ffmpeg-macos-' + ARCH_KEY];
               if (c && c.sha256 && c.url && c.version) { expect = { sha: c.sha256, ver: c.version }; srcUrl = c.url; }
             } catch (e) {}
@@ -264,6 +282,40 @@ async function ensureEngines(binDir) {
           fs.chmodSync(dest, 0o755);
           installedAs = 'ffmpeg-macos-' + ARCH_KEY + '(' + expect.ver + ')';
         }
+      } else if (n === 'bili-probe') {
+        // mac 无随包探针（win 的 bili-probe.exe 随安装包 resources/bin；mac 安装包不带任何二进制）。
+        // B 站订阅检查专用（wbi 签名拉动态列表）：缺了它 B 站订阅在 Mac 上恒「检查失败→需关注」误报。
+        // 链路同 mac gallery-dl： Keepsake CI PyInstaller 自建（tools/bili_probe.py，纯标准库），
+        // ① bili-probe-mac.json manifest（per-arch + sha256 硬闸）② engine-stable.json 兜底
+        const ARCH_KEY = process.arch === 'arm64' ? 'arm64' : 'x64';
+        const dest = path.join(binDir, 'bili-probe');
+        const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
+        let expect = null, srcUrl = null;
+        try {
+          const m = await (await fetch(base + '/bili-probe-mac.json', { headers: HDRS.headers })).json();
+          const ent = m && m[ARCH_KEY];
+          if (ent && ent.asset && ent.sha256 && m.version) { expect = { sha: ent.sha256, ver: m.version }; srcUrl = base + '/' + ent.asset; }
+        } catch (e) {}
+        if (!expect) {
+          try {
+            const j = await (await fetch('https://guanyafei00.github.io/fetchie-rules/engine-stable.json', { headers: HDRS.headers })).json();
+            const c = j && j['bili-probe-macos-' + ARCH_KEY];
+            if (c && c.sha256 && c.url && c.version) { expect = { sha: c.sha256, ver: c.version }; srcUrl = c.url; }
+          } catch (e) {}
+        }
+        if (!expect) throw new Error('bili-probe 清单（bili-probe-mac.json）与固定清单均不可得，拒绝安装未校验的二进制；稍后重启重试');
+        await dl([srcUrl], dest);
+        const got = sha256File(dest);
+        if (got !== expect.sha) throw new Error('bili-probe sha256 与 manifest 不符(' + got.slice(0, 12) + ')，已丢弃');
+        fs.chmodSync(dest, 0o755);
+        installedAs = 'bili-probe-macos-' + ARCH_KEY + '(' + expect.ver + ')';
+      }
+      // mac 装后两道收尾（2026-12-09 实锤链）：① xattr/codesign 加固（无签名/隔离属性在部分
+      // macOS 配置下 exec 被拒）② 装后探测——文件就位 ≠ 能跑，跑不动要当场报错而非等下次启动
+      if (isMac) {
+        await macHarden(path.join(binDir, exeName(n)));
+        const okRun = await quickProbe(path.join(binDir, exeName(n)), probeArgs[n] || ['--version']);
+        if (!okRun) throw new Error('已下载并校验，但安装后探测失败（本机无法执行该二进制）——请截图报错反馈');
       }
       out.installed.push(installedAs);
     } catch (e) {
