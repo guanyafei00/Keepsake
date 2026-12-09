@@ -4,7 +4,8 @@
 # 与版本 manifest 一起上传到 Keepsake 最新 Release。
 #   - 资产 gallery-dl-macos-x64 / gallery-dl-macos-arm64 → engines_boot / autoupdate 的 mac 下载源（按 CPU 架构取用）
 #   - 资产 gallery-dl-mac.json → 双架构 sha256 校验清单（fail-closed：拉不到/哈希不符一律拒装）
-#   - 资产 ffmpeg-macos + ffmpeg-mac.json → mac ffmpeg 兜底源（evermeet 主源连不上时走 Release 镜像链）
+#   - 资产 ffmpeg-macos-x64 / ffmpeg-macos-arm64 + ffmpeg-mac.json → mac ffmpeg（eugeneware/ffmpeg-static
+#     双架构静态构建，GPL-3.0；2026-12-09 起 evermeet.cx 410 下线后为唯一来源，github.com 直链吃应用镜像链）
 # GPL 合规：gallery-dl 为 GPL-3.0，构建自公开源码 tag，源码获取方式随 manifest 的 source 字段明示。
 # 触发：手动 dispatch / 每月 1 日定时（跟进上游新版本）。
 # 注意：每次新 Release 发布后要重跑一次本 workflow（资产挂在 latest Release 上，新 Release 不自动继承）。
@@ -82,29 +83,34 @@ jobs:
           [ "$ARCH" = "12" ] || { echo "FAIL: arm64 binary wrong arch (cputype=$ARCH)"; exit 1; }
           ./dist/gallery-dl-macos-arm64 --version
 
-      - name: Fetch ffmpeg (evermeet.cx, pinned at build time)
+      - name: Fetch ffmpeg per-arch (eugeneware/ffmpeg-static)
         run: |
-          curl -fsSL -o ffmpeg.zip "https://evermeet.cx/ffmpeg/get/zip"
-          unzip -o ffmpeg.zip -d dist
-          chmod +x dist/ffmpeg-macos
-          ARCH=$(python3 -c "import struct;d=open('dist/ffmpeg-macos','rb').read(8);print(struct.unpack('<I',d[4:8])[0]&0x00ffffff)")
-          echo "ffmpeg cputype=$ARCH (7=x86_64 预期，evermeet 仅出 x86_64)"
-          [ "$ARCH" = "7" ] || { echo "FAIL: unexpected ffmpeg arch"; exit 1; }
-          FFVER=$(./dist/ffmpeg-macos -version | head -1 | awk '{print $3}')
-          echo "ffmpeg version=$FFVER"
-          echo "ffmpeg_ver=$FFVER" >> "$GITHUB_ENV"
-          rm -f ffmpeg.zip
+          # 2026-12-09：evermeet.cx 全线 410（服务下线，主人 Mac ffmpeg 恒缺失的真因不是网络）。
+          # 改用 eugeneware/ffmpeg-static：双架构原生静态构建，GPL-3.0（LICENSE/README 随资产发布），
+          # GitHub 直链自动吃应用侧镜像链。固定 tag b6.1.1（ffmpeg 6.1.1）防漂移。
+          FFV="b6.1.1"
+          curl -fsSL -o dist/ffmpeg-macos-arm64 "https://github.com/eugeneware/ffmpeg-static/releases/download/${FFV}/ffmpeg-darwin-arm64"
+          curl -fsSL -o dist/ffmpeg-macos-x64  "https://github.com/eugeneware/ffmpeg-static/releases/download/${FFV}/ffmpeg-darwin-x64"
+          chmod +x dist/ffmpeg-macos-arm64 dist/ffmpeg-macos-x64
+          A1=$(python3 -c "import struct;d=open('dist/ffmpeg-macos-arm64','rb').read(8);print(struct.unpack('<I',d[4:8])[0]&0x00ffffff)")
+          A2=$(python3 -c "import struct;d=open('dist/ffmpeg-macos-x64','rb').read(8);print(struct.unpack('<I',d[4:8])[0]&0x00ffffff)")
+          echo "ffmpeg arm64 cputype=$A1, x64 cputype=$A2"
+          [ "$A1" = "12" ] || { echo "FAIL: ffmpeg arm64 wrong arch"; exit 1; }
+          [ "$A2" = "7" ] || { echo "FAIL: ffmpeg x64 wrong arch"; exit 1; }
+          ./dist/ffmpeg-macos-arm64 -version | head -1
+          ./dist/ffmpeg-macos-x64 -version | head -1
 
       - name: Write manifests
         run: |
           SHA64=$(shasum -a 256 dist/gallery-dl-macos-x64 | awk '{print $1}')
           SHAARM=$(shasum -a 256 dist/gallery-dl-macos-arm64 | awk '{print $1}')
-          SHAFF=$(shasum -a 256 dist/ffmpeg-macos | awk '{print $1}')
+          SHAFFX=$(shasum -a 256 dist/ffmpeg-macos-x64 | awk '{print $1}')
+          SHAFFA=$(shasum -a 256 dist/ffmpeg-macos-arm64 | awk '{print $1}')
           VER="${{ steps.tag.outputs.tag }}"
           COMMIT=$(cat src-commit.txt)
-          python3 - "$VER" "$SHA64" "$SHAARM" "$SHAFF" "$COMMIT" "${{ env.ffmpeg_ver }}" <<'PYEOF'
+          python3 - "$VER" "$SHA64" "$SHAARM" "$SHAFFX" "$SHAFFA" "$COMMIT" <<'PYEOF'
           import json, sys, datetime
-          ver, sha64, shaarm, shaff, commit, ffver = sys.argv[1:7]
+          ver, sha64, shaarm, shaffx, shaffa, commit = sys.argv[1:7]
           day = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d")
           gdl = {
               "version": ver,
@@ -116,12 +122,13 @@ jobs:
               "note": "PyInstaller onefile built by Keepsake CI from upstream tag; per-arch sha256 cross check (x64=Intel native, arm64=Apple Silicon native)",
           }
           ff = {
-              "version": ffver,
-              "asset": "ffmpeg-macos",
-              "sha256": shaff,
+              "version": "6.1.1",
+              "tag": "b6.1.1",
+              "x64":   {"asset": "ffmpeg-macos-x64",   "sha256": shaffx},
+              "arm64": {"asset": "ffmpeg-macos-arm64", "sha256": shaffa},
               "built": day,
-              "source": "https://evermeet.cx/ffmpeg/ (x86_64; Apple Silicon via Rosetta 2)",
-              "note": "mac ffmpeg fallback asset for engines_boot (primary: evermeet.cx latest)",
+              "source": "https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1 (GPL-3.0, LICENSE/README 资产同页)",
+              "note": "mac ffmpeg per-arch static builds for engines_boot fallback",
           }
           with open("dist/gallery-dl-mac.json", "w") as f: json.dump(gdl, f, indent=2)
           with open("dist/ffmpeg-mac.json", "w") as f: json.dump(ff, f, indent=2)
@@ -133,9 +140,9 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
-          for A in gallery-dl-macos gallery-dl-macos-x64 gallery-dl-macos-arm64 ffmpeg-macos gallery-dl-mac.json ffmpeg-mac.json; do
+          for A in gallery-dl-macos gallery-dl-macos-x64 gallery-dl-macos-arm64 ffmpeg-macos ffmpeg-macos-x64 ffmpeg-macos-arm64 gallery-dl-mac.json ffmpeg-mac.json; do
             ID=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq ".assets[] | select(.name==\"$A\") | .id" 2>/dev/null || true)
             if [ -n "$ID" ]; then gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$ID"; fi
           done
-          gh release upload "$TAG" dist/gallery-dl-macos-x64 dist/gallery-dl-macos-arm64 dist/gallery-dl-mac.json dist/ffmpeg-macos dist/ffmpeg-mac.json --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" dist/gallery-dl-macos-x64 dist/gallery-dl-macos-arm64 dist/gallery-dl-mac.json dist/ffmpeg-macos-x64 dist/ffmpeg-macos-arm64 dist/ffmpeg-mac.json --repo "$GITHUB_REPOSITORY" --clobber
           echo "uploaded to release $TAG"

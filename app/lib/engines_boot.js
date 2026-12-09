@@ -238,42 +238,31 @@ async function ensureEngines(binDir) {
           } finally { try { fs.unlinkSync(zip); } catch (e) {} }
           if (!fs.existsSync(path.join(binDir, 'ffmpeg.exe'))) throw new Error('zip 内未找到 ffmpeg.exe');
         } else {
-          // mac ffmpeg 降级链（2026-12-09 实锤：evermeet.cx 在主人网络连不通 → 徽章恒「缺失」）：
-          // ① evermeet.cx latest（原主源）② Keepsake Release ffmpeg-mac.json manifest（asset ffmpeg-macos，
-          //    github.com URL 自动吃镜像链）③ engine-stable.json 固定 tag 直链兜底。都带 sha256 硬闸。
+          // mac ffmpeg（2026-12-09：evermeet.cx 全线 410 服务下线——主人 Mac ffmpeg 恒缺失的真因）。
+          // 新降级链：① Keepsake Release ffmpeg-mac.json manifest（per-arch asset ffmpeg-macos-x64/-arm64，
+          //    github.com URL 自动吃镜像链，sha256 硬闸）② engine-stable.json 固定 tag 直链兜底
+          const ARCH_KEY = process.arch === 'arm64' ? 'arm64' : 'x64';
           const dest = path.join(binDir, 'ffmpeg');
-          let done = false, lastErr = null;
+          const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
+          let expect = null, srcUrl = null;
           try {
-            const zip = path.join(binDir, 'ffmpeg.zip');
-            await dl('https://evermeet.cx/ffmpeg/get/zip', zip);   // 302 到最新版单文件 zip
-            await new Promise((res, rej) => execFile('unzip', ['-o', zip, '-d', binDir], e => e ? rej(e) : res()));
-            fs.chmodSync(dest, 0o755);
-            try { fs.unlinkSync(zip); } catch (e) {}
-            if (fs.existsSync(dest) && fs.statSync(dest).size > 1024 * 512) done = true;
-          } catch (e) { lastErr = e; }
-          if (!done) {
-            // ② Release manifest：{version, asset:'ffmpeg-macos', sha256} → raw 二进制直链
-            const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
-            let expect = null, srcUrl = null;
+            const m = await (await fetch(base + '/ffmpeg-mac.json', { headers: HDRS })).json();
+            const ent = m && m[ARCH_KEY];
+            if (ent && ent.asset && ent.sha256 && m.version) { expect = { sha: ent.sha256, ver: m.version }; srcUrl = base + '/' + ent.asset; }
+          } catch (e) {}
+          if (!expect) {
             try {
-              const m = await (await fetch(base + '/ffmpeg-mac.json', { headers: HDRS })).json();
-              if (m && m.asset && m.sha256 && m.version) { expect = { sha: m.sha256, ver: m.version }; srcUrl = base + '/' + m.asset; }
+              const j = await (await fetch('https://guanyafei00.github.io/fetchie-rules/engine-stable.json', { headers: HDRS })).json();
+              const c = j && j['ffmpeg-macos-' + ARCH_KEY];
+              if (c && c.sha256 && c.url && c.version) { expect = { sha: c.sha256, ver: c.version }; srcUrl = c.url; }
             } catch (e) {}
-            // ③ engine-stable 固定 tag 直链兜底
-            if (!expect) {
-              try {
-                const j = await (await fetch('https://guanyafei00.github.io/fetchie-rules/engine-stable.json', { headers: HDRS })).json();
-                const c = j && j['ffmpeg-macos'];
-                if (c && c.sha256 && c.url && c.version) { expect = { sha: c.sha256, ver: c.version }; srcUrl = c.url; }
-              } catch (e) {}
-            }
-            if (!expect) throw new Error('ffmpeg 主源与兜底清单均不可得' + (lastErr ? '（主源：' + String(lastErr.message || lastErr).slice(0, 80) + '）' : ''));
-            await dl([srcUrl], dest);
-            const got = sha256File(dest);
-            if (got !== expect.sha) throw new Error('ffmpeg sha256 与 manifest 不符(' + got.slice(0, 12) + ')，已丢弃');
-            fs.chmodSync(dest, 0o755);
-            installedAs = 'ffmpeg-macos(' + expect.ver + ')';
           }
+          if (!expect) throw new Error('ffmpeg 清单（ffmpeg-mac.json）与固定清单均不可得，拒绝安装未校验的二进制；稍后重启重试');
+          await dl([srcUrl], dest);
+          const got = sha256File(dest);
+          if (got !== expect.sha) throw new Error('ffmpeg sha256 与 manifest 不符(' + got.slice(0, 12) + ')，已丢弃');
+          fs.chmodSync(dest, 0o755);
+          installedAs = 'ffmpeg-macos-' + ARCH_KEY + '(' + expect.ver + ')';
         }
       }
       out.installed.push(installedAs);
