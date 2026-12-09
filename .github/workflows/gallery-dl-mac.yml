@@ -8,8 +8,10 @@
 # GPL 合规：gallery-dl 为 GPL-3.0，构建自公开源码 tag，源码获取方式随 manifest 的 source 字段明示。
 # 触发：手动 dispatch（主人拍板 2026-12-08）/ 每月 1 日定时（跟进上游新版本）
 # 架构（2026-12-09 实锤修正）：必须 x86_64 —— macos-latest 是 ARM runner，产出的 arm64-only
-# 二进制在 Intel 黑苹果上 exec format error →「更新完成却显示未安装」。macos-13 为 Intel
-# runner，产物 Intel 原生可执行（Apple Silicon 需 Rosetta，manifest note 注明）。
+# 二进制在 Intel 黑苹果上 exec format error →「更新完成却显示未安装」。
+# GitHub macos-13(Intel) runner 已退役（实测 macos-13 永久 queued）→ 在 ARM runner 上用
+# conda osx-64 交叉环境构建 x86_64：Miniforge(arm64) + CONDA_SUBDIR=osx-64 造 x86_64 Python，
+# Rosetta 2 执行，PyInstaller 产出 x86_64 单文件（Intel 原生可执行；Apple Silicon 走 Rosetta）。
 name: gallery-dl mac build
 
 on:
@@ -22,7 +24,7 @@ permissions:
 
 jobs:
   build-mac:
-    runs-on: macos-13
+    runs-on: macos-latest
     steps:
       - name: Resolve latest gallery-dl tag
         id: tag
@@ -34,6 +36,18 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "Using gallery-dl $TAG"
 
+      - name: Ensure Rosetta 2
+        run: |
+          /usr/bin/softwareupdate --install-rosetta --agree-to-license 2>/dev/null || true
+          pgrep -q oahd && echo "Rosetta 2 ready" || { echo "Rosetta 2 unavailable"; exit 1; }
+
+      - name: Set up x86_64 Python (conda osx-64 cross-env)
+        run: |
+          curl -fsSL -o miniforge.sh https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-MacOSX-arm64.sh
+          bash miniforge.sh -b -p "$HOME/miniforge"
+          CONDA_SUBDIR=osx-64 "$HOME/miniforge/bin/conda" create -y -p "$PWD/py-x64" python=3.12
+          "$PWD/py-x64/bin/python" -c "import platform; print('python arch:', platform.machine())"
+
       - name: Checkout gallery-dl source
         run: |
           git clone --depth 1 --branch "${{ steps.tag.outputs.tag }}" \
@@ -42,16 +56,14 @@ jobs:
 
       - name: Build single-file binary
         run: |
-          # macos-13 自带 Python 为 x86_64 原生，externally-managed → venv 内构建
-          python3 -m venv .venv
-          .venv/bin/pip install --upgrade pip pyinstaller
-          PYTHONPATH=src .venv/bin/python -m PyInstaller \
+          ./py-x64/bin/python -m pip install --upgrade pip pyinstaller
+          PYTHONPATH=src ./py-x64/bin/python -m PyInstaller \
             --onefile --clean --noconfirm \
             --collect-all gallery_dl \
             --name gallery-dl-macos \
             src/gallery_dl/__main__.py
           chmod +x dist/gallery-dl-macos
-          # 架构硬闸：必须 x86_64（cputype 7），防 runner 再漂回 ARM
+          # 架构硬闸：必须 x86_64（cputype 7），防 runner 产出再漂回 ARM
           ARCH=$(python3 -c "import struct;d=open('dist/gallery-dl-macos','rb').read(8);print(struct.unpack('<I',d[4:8])[0]&0x00ffffff)")
           echo "cputype=$ARCH"
           [ "$ARCH" = "7" ] || { echo "FAIL: built binary is not x86_64 (cputype=$ARCH)"; exit 1; }
