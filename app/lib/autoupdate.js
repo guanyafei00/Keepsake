@@ -199,13 +199,34 @@ async function latestGalleryDl() {
 }
 // mac gallery-dl：Keepsake CI 自建版 manifest（资产 gallery-dl-macos 与清单同 Release，
 // sha256 由 updateEngine 的 expectSha 硬闸执行；清单拉不到时本函数抛错 → checkAll 降级无该条目）
-async function latestGalleryDlMac() {
+// 2026-12-09 韧性修复：latest/download 链路只在「最新 Release 恰好带 mac 资产」时成立——
+// v0.3.11 发版未带 mac 资产即 404，全量 mac 用户 gallery-dl 检查/首启全断（实锤）。
+// 降级链：latest manifest → engine-stable.json 的 gallery-dl-macos 条目（固定 tag 直链 + sha256，
+// 教训同 11-19 engine-dev.json：固定 tag 直链，禁 latest/download）
+async function latestGalleryDlMac(deps = {}) {
+  const gj = deps.getJson || getJson;
+  const stable = deps.stable || getStableMeta;
   const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
-  const m = await getJson(base + '/gallery-dl-mac.json');
-  if (!m || !m.version || !m.sha256) throw new Error('gallery-dl-mac.json 清单不完整');
-  return { version: m.version, url: base + '/gallery-dl-macos', sha256: m.sha256,
-    page: 'https://github.com/guanyafei00/Keepsake/releases/latest',
-    notes: 'Keepsake CI 自建（上游无 mac 官方二进制；PyInstaller 从上游 tag 构建）' };
+  let firstErr = null;
+  try {
+    const m = await gj(base + '/gallery-dl-mac.json');
+    if (m && m.version && m.sha256) {
+      return { version: m.version, url: base + '/gallery-dl-macos', sha256: m.sha256,
+        page: 'https://github.com/guanyafei00/Keepsake/releases/latest',
+        notes: 'Keepsake CI 自建（上游无 mac 官方二进制；PyInstaller 从上游 tag 构建）' };
+    }
+    firstErr = new Error('gallery-dl-mac.json 清单不完整');
+  } catch (e) { firstErr = e; }
+  try {
+    const s = await stable();
+    const cand = s && s['gallery-dl-macos'];
+    if (cand && cand.version && cand.url && cand.sha256) {
+      return { version: cand.version, url: cand.url, sha256: cand.sha256,
+        page: cand.page || 'https://github.com/guanyafei00/Keepsake/releases',
+        notes: cand.notes || 'Keepsake CI 自建（固定 tag 直链兜底）' };
+    }
+  } catch (e) {}
+  throw firstErr || new Error('gallery-dl-mac 无可用更新源');
 }
 
 // ===== 自建开发版元数据（engine-dev.json 放 Pages 更新源同仓库）=====
@@ -288,8 +309,21 @@ async function checkAll() {
     IS_MAC ? latestGalleryDlMac().catch(() => null) : latestGalleryDl().catch(() => null),
     latestYtDlpNightly().catch(() => null), getDevMeta(), getStableMeta()
   ]);
-  const yUse = yRemote || (stableMeta['yt-dlp.exe'] ? stableMeta['yt-dlp.exe'] : null);
-  let gUse = gRemote || (stableMeta['gallery-dl.exe'] ? stableMeta['gallery-dl.exe'] : null);
+  // mac 稳定清单兜底：engine-stable.json 存的是 win 资产直链——mac 上同 tag 换官方 mac 资产名
+  // （yt-dlp_macos），哈希置空走官方 SUMS 实时校验；URL 形态不符则不给 mac 出条目（防装上 Windows PE）
+  const yUse = (() => {
+    if (yRemote) return yRemote;
+    const s = stableMeta['yt-dlp.exe'];
+    if (!s) return null;
+    if (IS_MAC) {
+      const url = (s.url && s.url.endsWith('/yt-dlp.exe')) ? s.url.slice(0, -'/yt-dlp.exe'.length) + '/yt-dlp_macos' : null;
+      return url ? { ...s, url, sha256: '' } : null;
+    }
+    return s;
+  })();
+  // 2026-12-09 Mac 实锤：win 的稳定清单条目（codeberg .exe 直链）绝不能落到 mac——
+  // v0.3.11 期间 latest manifest 404 → gUse 落到 stableMeta['gallery-dl.exe'] → mac 白名单拒 → 「更新失败」
+  let gUse = gRemote || (!IS_MAC && stableMeta['gallery-dl.exe'] ? stableMeta['gallery-dl.exe'] : null);
   // 2026-12-06 供应链补链：上游实时版本与固化清单版本一致时继承清单 sha256——
   // 否则实时条目无哈希 → updateEngine fail-closed 拒装（v1.32.20 实锤：清单还 pin 在 1.32.17 期间，
   // codeberg 实时 API 返回 1.32.20 优先于清单，手动更新全部被「清单缺 sha256」拒绝）
@@ -449,6 +483,9 @@ async function updateEngine(engine, url, onProgress, expectSha) {
     }
   }
   if (!swapped) throw new Error('新版已下载，但引擎文件正被下载任务占用——当前任务完成后重试即可直接替换（无需重新下载）' + (lastErr ? '：' + String(lastErr.message || lastErr).slice(0, 60) : ''));
+  // 2026-12-09 Mac 实锤修复：下载落盘默认 0644 不可执行——win 无执行位概念感知不到，
+  // mac 上 spawn EACCES → 更新「完成」但本地探测恒 null（显示未安装）
+  if (process.platform !== 'win32') { try { fs.chmodSync(exe, 0o755); } catch (e) {} }
   const v = await localVersion(engine);
   return { engine, newVersion: v, backup: bak, hashChecked, installDir: BIN };
 }

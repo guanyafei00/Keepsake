@@ -132,7 +132,11 @@ async function ensureEngines(binDir) {
     const p = path.join(binDir, exeName(n));
     if (!fs.existsSync(p)) return true;
     // 空文件（上次下载中断的残骸）视为缺失
-    try { return fs.statSync(p).size < 1024 * 512; } catch (e) { return true; }
+    try { if (fs.statSync(p).size < 1024 * 512) return true; } catch (e) { return true; }
+    // 2026-12-09 Mac 自愈：v0.3.11 手动更新落盘 0644（无执行位）→ spawn EACCES 恒「未安装」。
+    // 不可执行视为缺失，重下即自动修复（boot 带 chmod 0755）
+    if (!isWin) { try { fs.accessSync(p, fs.constants.X_OK); } catch (e) { return true; } }
+    return false;
   });
   if (!need.length) return { ok: true, fresh: false };
 
@@ -174,15 +178,24 @@ async function ensureEngines(binDir) {
           // mac 无上游官方二进制（GitHub/Codeberg 只有 .exe+源码包）：用 Keepsake CI 自建版
           // （gallery-dl-mac.yml：macos runner PyInstaller 从上游 tag 构建）+ 同 Release manifest
           // 交叉校验；manifest 拉不到或哈希不符一律 fail-closed 拒装（同 win 供应链口径）
+          // 2026-12-09 韧性：latest/download 仅当最新 Release 恰好带 mac 资产才成立（v0.3.11 断链实锤），
+          // 降级链：latest manifest → engine-stable.json 固定 tag 直链（Pages，含 sha256）
           const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
-          let expect = null;
+          let expect = null, srcUrl = base + '/gallery-dl-macos';
           try {
             const m = await (await fetch(base + '/gallery-dl-mac.json', { headers: HDRS })).json();
             if (m && m.sha256 && m.version) expect = { sha: m.sha256, ver: m.version };
           } catch (e) {}
+          if (!expect) {
+            try {
+              const j = await (await fetch('https://guanyafei00.github.io/fetchie-rules/engine-stable.json', { headers: HDRS })).json();
+              const c = j && j['gallery-dl-macos'];
+              if (c && c.sha256 && c.url && c.version) { expect = { sha: c.sha256, ver: c.version }; srcUrl = c.url; }
+            } catch (e) {}
+          }
           if (!expect) throw new Error('自建版清单（gallery-dl-mac.json）拉取失败，拒绝安装以防供应链投毒；稍后重启重试，或 python3 -m pip install -U gallery-dl 后在引擎页「从本地文件安装」导入');
           const dest = path.join(binDir, 'gallery-dl');
-          await dl([base + '/gallery-dl-macos'], dest);
+          await dl([srcUrl], dest);
           const got = sha256File(dest);
           if (got !== expect.sha) throw new Error('sha256 与 manifest 不符(' + got.slice(0, 12) + ')，已丢弃');
           fs.chmodSync(dest, 0o755);

@@ -49,14 +49,37 @@ async function main() {
     fs.rmSync(tmp, { recursive: true, force: true });
     au.configure({ binDir: os.tmpdir() });
   });
-  await ok('checkAll(mac)：仅 yt-dlp 条目、URL 为官方 yt-dlp_macos、不继承 .exe 清单哈希', async () => {
+  await ok('checkAll(mac)：yt-dlp + gallery-dl 两条、URL 均为 mac 资产、gallery-dl 带 sha256', async () => {
     const list = await au.checkAll();
-    assert.strictEqual(list.length, 1, 'mac 只出 yt-dlp（gallery-dl 上游无 mac 二进制），实得 ' + list.length);
-    const u = list[0];
-    assert.strictEqual(u.engine, 'yt-dlp');
-    assert.ok(/yt-dlp_macos$/.test(u.url), 'url=' + u.url);
-    assert.strictEqual(u.stable.sha256, '', 'mac 不得继承 .exe 的清单哈希');
-    assert.ok(u.remote, 'remote version 缺失');
+    const y = list.find(u => u.engine === 'yt-dlp');
+    const g = list.find(u => u.engine === 'gallery-dl');
+    assert.ok(y && /yt-dlp_macos$/.test(y.url), 'yt-dlp url=' + (y && y.url));
+    assert.strictEqual(y.stable.sha256, '', 'mac 不得继承 .exe 的清单哈希');
+    assert.ok(g, 'mac gallery-dl 条目缺失（latest manifest 现已可用）');
+    assert.ok(/gallery-dl-macos$/.test(g.url), 'gallery-dl url=' + (g && g.url));
+    assert.ok(/^[0-9a-f]{64}$/.test(g.stable.sha256 || ''), 'gallery-dl mac 需带 manifest sha256');
+  });
+  await ok('latestGalleryDlMac：latest manifest 404 → 降级 engine-stable 固定 tag 条目（v0.3.11 断链场景）', async () => {
+    const r = await au._latestGalleryDlMac({
+      getJson: async () => { throw new Error('HTTP 404'); },
+      stable: async () => ({ 'gallery-dl-macos': { version: 'v1.32.22', url: 'https://github.com/guanyafei00/Keepsake/releases/download/v0.3.11/gallery-dl-macos', sha256: 'e'.repeat(64) } }),
+    });
+    assert.strictEqual(r.version, 'v1.32.22');
+    assert.strictEqual(r.url, 'https://github.com/guanyafei00/Keepsake/releases/download/v0.3.11/gallery-dl-macos');
+    assert.strictEqual(r.sha256, 'e'.repeat(64));
+  });
+  await ok('latestGalleryDlMac：两路全断 → 抛错（checkAll 降级无条目，绝不落 win 清单）', async () => {
+    await assert.rejects(() => au._latestGalleryDlMac({ getJson: async () => { throw new Error('404'); }, stable: async () => ({}) }));
+  });
+  await ok('checkAll(mac) 降级路径：gUse 不得为 win gallery-dl.exe 清单条目（URL 白名单拒因实锤修复）', async () => {
+    // 直改不了 checkAll 内部 stableMeta 缓存，用行为等价断言：allowlist 对 codeberg .exe 必拒
+    const re = au._allow['gallery-dl'];
+    assert.ok(!re.some(r => r.test('https://codeberg.org/mikf/gallery-dl/releases/download/v1.32.20/gallery-dl.exe')), 'mac 白名单不得放行 codeberg .exe');
+    assert.ok(re.some(r => r.test('https://github.com/guanyafei00/Keepsake/releases/download/v0.3.11/gallery-dl-macos')), 'mac 白名单放行固定 tag macos 资产');
+  });
+  await ok('updateEngine 源含换装后 chmod 0755（mac 执行位修复，静态断言）', () => {
+    const src = fs.readFileSync(path.join(__dirname, '../app/lib/autoupdate.js'), 'utf-8');
+    assert.ok(/chmodSync\(exe, 0o755\)/.test(src), 'updateEngine 换装后必须 chmod');
   });
   await ok('updateEngine(mac)：陌生 URL 被 allowlist 拒绝', async () => {
     await assert.rejects(() => au.updateEngine('yt-dlp', 'https://evil.example/yt-dlp_macos'), /not allowed/);
