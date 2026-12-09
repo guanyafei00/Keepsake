@@ -522,7 +522,11 @@ document.addEventListener('DOMContentLoaded', () => {
     assert(/function checkGapMs/.test(subsSrcGap), 'subs.js 缺 checkGapMs');
     assert(/CHECK_GAP_SENSITIVE = 60 \* 1000/.test(subsSrcGap), '敏感站间隔非 60s');
     assert(/x\\.com\|twitter\\.com/.test(subsSrcGap), '敏感名单缺 X');
-    assert(/_siteCheckAt\.get\(_host\)/.test(mainSrc), 'main.js 检查链未接错峰闸');
+    // R1 风控调度（2026-12-10）：错峰时刻改走 strategy 持久化（siteCheckAt/setSiteCheckAt），同块断言熔断贯通+每轮配额
+    assert(/strategy\.siteCheckAt\(_host\)/.test(mainSrc), 'main.js 检查链未接持久化错峰闸');
+    assert(/strategy\.setSiteCheckAt\(_host, Date\.now\(\)\)/.test(mainSrc), '检查完成未回写错峰时刻');
+    assert(/!onlyId && strategy\.isBreakered\(real\.url\)/.test(mainSrc), '巡检未接入熔断贯通（手动单查豁免）');
+    assert(/CHECK_ROUND_HOST_QUOTA/.test(mainSrc), '缺每 host 每轮检查配额');
     assert(/站点检查错峰中/.test(mainSrc), '缺手动单查错峰 toast');
   });
   ok('v4 §5.1 回溯态：subBackfillState 从队列推算 + pauseBackfill 复用现有 cancel（零后端改动）', () => {    assert(/function subBackfillState/.test(src), '缺 subBackfillState');

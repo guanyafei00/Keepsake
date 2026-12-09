@@ -157,9 +157,10 @@ test('篡改一个参数 → 验签拒绝', () => {
   assert.strictEqual(r.ok, false);
 });
 
-test('无 sig → 当前容忍放行（unsigned 标记）', () => {
+test('无 sig → 一律拒绝（2026-12-03 签名链收紧：签名版已上线，不再容忍 unsigned）', () => {
   const r = strategy.verifyRulesSig({ version: 'v', rules: [] }, pubDerHex);
-  assert.ok(r.ok && r.unsigned, '线上规则站还没部署签名版，必须容忍无签名');
+  assert.strictEqual(r.ok, false, '签名版已上线，无 sig 必须拒绝（fail-closed）');
+  assert.match(r.reason, /未签名/);
 });
 
 test('sig 字段非法 / 非对象 → 拒绝', () => {
@@ -169,6 +170,32 @@ test('sig 字段非法 / 非对象 → 拒绝', () => {
 });
 
 test('内置公钥路径可用（verifyRulesSig 不传 pub 也不抛错）', () => {
-  const r = strategy.verifyRulesSig({ version: 'v', rules: [] });   // 无 sig → 走内置钥路径前的 unsigned 分支
-  assert.ok(r.ok && r.unsigned);
+  const r = strategy.verifyRulesSig({ version: 'v', rules: [] });   // 无 sig → 在内置钥路径前就被拒绝
+  assert.strictEqual(r.ok, false);
+  assert.match(r.reason, /未签名/);
+});
+
+// ===== R1 风控调度：检查侧错峰时刻持久化 =====
+test('siteCheckAt/setSiteCheckAt 写读往返 + 空值默认 0', () => {
+  fresh('r1a');
+  assert.strictEqual(strategy.siteCheckAt('space.bilibili.com'), 0);
+  strategy.setSiteCheckAt('space.bilibili.com', 1111);
+  strategy.setSiteCheckAt('www.pixiv.net', 2222);
+  assert.strictEqual(strategy.siteCheckAt('space.bilibili.com'), 1111);
+  assert.strictEqual(strategy.siteCheckAt('www.pixiv.net'), 2222);
+});
+
+test('siteCheckAt 持久化：重新 configure 后仍在（重启不清零）', () => {
+  const f = fresh('r1b');
+  strategy.setSiteCheckAt('x.com', 3333);
+  strategy.setSiteCheckAt('instagram.com', 4444);
+  strategy.configure({ stateFile: f });   // 模拟重启
+  assert.strictEqual(strategy.siteCheckAt('x.com'), 3333);
+  assert.strictEqual(strategy.siteCheckAt('instagram.com'), 4444);
+});
+
+test('setSiteCheckAt 空 host 静默忽略（不写脏键）', () => {
+  fresh('r1c');
+  strategy.setSiteCheckAt('', 5555);
+  assert.strictEqual(strategy.siteCheckAt(''), 0);
 });

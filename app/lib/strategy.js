@@ -84,6 +84,18 @@ function breakerRemainMs(url) {
   return st && st.breakerUntil ? Math.max(0, st.breakerUntil - Date.now()) : 0;
 }
 
+// R1 风控调度：检查侧错峰时刻持久化（并入 site-state.json，重启不清零）——
+// 防止「重启 → 全量轮立即对同站连查」绕过错峰闸。key=hostname，与 main.js 检查闸同粒度
+function siteCheckAt(host) {
+  return (state._checkAt || {})[host] || 0;
+}
+function setSiteCheckAt(host, at) {
+  if (!host) return;
+  if (!state._checkAt) state._checkAt = {};
+  state._checkAt[host] = at;
+  save();
+}
+
 // 失败：failures++；连续超阈值 → 熔断 + 档位升级
 function reportFailure(url, isRateLimit) {
   const key = stateKey(url);
@@ -239,4 +251,4 @@ function verifyRulesSig(j, pubDerHex) {
   }
 }
 
-module.exports = { configure, forUrl, isBreakered, breakerRemainMs, reportFailure, reportSuccess, applyRemoteRules, loadPersistedRemote, fetchRemoteRules, snapshot, verifyRulesSig };
+module.exports = { configure, forUrl, isBreakered, breakerRemainMs, reportFailure, reportSuccess, applyRemoteRules, loadPersistedRemote, fetchRemoteRules, snapshot, verifyRulesSig, siteCheckAt, setSiteCheckAt };
