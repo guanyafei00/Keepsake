@@ -186,5 +186,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   onSubs: (cb) => evBind('subs:changed', cb),
   offSubs: (cb) => evUnbind('subs:changed', cb),
   onEngineProgress: (cb) => evBind('engine:progress', cb),
-  offEngineProgress: (cb) => evUnbind('engine:progress', cb)
+  offEngineProgress: (cb) => evUnbind('engine:progress', cb),
+  onAppUpdateProgress: (cb) => evBind('app:update-progress', cb),
+  offAppUpdateProgress: (cb) => evUnbind('app:update-progress', cb)
 });

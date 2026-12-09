@@ -259,11 +259,12 @@ async function main() {
     assert.ok(/"\$ARCH" = "7"/.test(src) && /"\$ARCH" = "12"/.test(src), 'cputype 硬闸');
     assert.ok(/--version\n/.test(src) || /--version\$/.test(src) || /OUT=\$\(\.\/dist\/bili-probe-macos-x64 --version\)/.test(src), '--version 冒烟');
   });
-  await ok('engine-stable.json：bili-probe 兜底条目占位（sha 空=应用自动跳过）', () => {
+  await ok('engine-stable.json：bili-probe 兜底条目为真实构建（v0.3.14 起全量回填，不再占位）', () => {
     const j = JSON.parse(fs.readFileSync(path.join(ROOT, '../_rules-work/fetchie-rules/engine-stable.json'), 'utf-8'));
     assert.ok('bili-probe-macos-x64' in j && 'bili-probe-macos-arm64' in j, '两个兜底键在位');
     for (const k of ['bili-probe-macos-x64', 'bili-probe-macos-arm64']) {
-      assert.strictEqual(j[k].sha256, '', '占位 sha 必须为空（有值会被应用当可信源用）');
+      assert.ok(/^[0-9a-f]{64}$/.test(j[k].sha256 || ''), k + ' sha256 必须是真实 64 位十六进制（占位时代已结束）');
+      assert.ok(/\/releases\/download\/v\d+\.\d+\.\d+\//.test(j[k].url || ''), k + ' url 必须定版直链（禁 latest/download，见 11-19 教训）');
     }
   });
 

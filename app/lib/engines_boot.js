@@ -20,7 +20,9 @@ const HDRS = { headers: { 'User-Agent': 'Keepsake/0.1 (github release bootstrap)
 const MIRRORS = ['', 'https://ghproxy.net/', 'https://gh-proxy.com/', 'https://ghfast.top/'];
 
 // 单源下载：连接/响应头 20s 超时；正文 10 分钟超时；<200KB 视为错误页拒绝落盘
-async function dlOnce(url, dest) {
+// onProgress(received,total)：流式分块计数（2026-12-09 进度条统一改造——此前整包 arrayBuffer
+// 无从报进度，百 MB 引擎下载全程黑箱）；回调按 ≥256KB 或总量 5% 节流，避免 IPC 风暴
+async function dlOnce(url, dest, onProgress) {
   const ctrl = new AbortController();
   const t1 = setTimeout(() => ctrl.abort(), 20 * 1000);
   let res;
@@ -32,23 +34,35 @@ async function dlOnce(url, dest) {
     clearTimeout(t1);
   }
   if (!res.ok) throw new Error('HTTP ' + res.status);
+  const total = parseInt(res.headers.get('content-length') || '0', 10) || 0;
   const t2 = setTimeout(() => ctrl.abort(), 600 * 1000);
-  let buf;
-  try { buf = Buffer.from(await res.arrayBuffer()); }
-  finally { clearTimeout(t2); }
+  const chunks = [];
+  let received = 0, lastSent = 0;
+  try {
+    for await (const c of res.body) {
+      chunks.push(c); received += c.length;
+      if (onProgress && total && received - lastSent >= Math.max(256 * 1024, total / 20)) {
+        lastSent = received;
+        try { onProgress(received, total); } catch (e) {}
+      }
+    }
+  } catch (e) {
+    throw new Error(/abort/i.test(String(e)) ? '下载超时/中断' : String(e.message || e));
+  } finally { clearTimeout(t2); }
+  const buf = Buffer.concat(chunks);
   if (buf.length < 200 * 1024) throw new Error(`响应仅 ${Math.round(buf.length / 1024)}KB，疑似错误页`);
   fs.writeFileSync(dest, buf);
   fs.chmodSync(dest, 0o755);
 }
 
 // 多源下载：GitHub 资产自动展开为「直连+镜像」候选列表，逐个试到成功
-async function dl(urlOrList, dest) {
+async function dl(urlOrList, dest, onProgress) {
   const list = Array.isArray(urlOrList) ? urlOrList
     : /^https:\/\/github\.com\//.test(urlOrList) ? MIRRORS.map(m => m + urlOrList)
     : [urlOrList];
   let last;
   for (const c of list) {
-    try { await dlOnce(c, dest); return; } catch (e) { last = e; }
+    try { await dlOnce(c, dest, onProgress); return; } catch (e) { last = e; }
   }
   throw new Error(`${last && last.message || last}（已试 ${list.length} 个源${list.length > 1 ? '，含国内镜像' : ''}）`);
 }
@@ -148,7 +162,8 @@ function macHarden(p) {
   });
 }
 
-async function ensureEngines(binDir) {
+async function ensureEngines(binDir, onProgress) {
+  // onProgress(engine, received, total)：boot 下载进度透传给 UI（2026-12-09 统一进度条）
   fs.mkdirSync(binDir, { recursive: true });
   const out = { ok: true, installed: [] };
   const isWin = process.platform === 'win32';
@@ -184,7 +199,7 @@ async function ensureEngines(binDir) {
       if (n === 'yt-dlp') {
         // 固定资产名免 API（api.github.com 会限流 403），镜像自动重试
         await dl('https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos',
-                 path.join(binDir, 'yt-dlp'));
+                 path.join(binDir, 'yt-dlp'), (rc, tt) => onProgress && onProgress(n, rc, tt));
       } else if (n === 'gallery-dl') {
         if (isWin) {
           // 降级链（顺序写死，禁止静默换源；结果带来源标注供 UI 明示）：
@@ -203,7 +218,7 @@ async function ensureEngines(binDir) {
           let lastErr, used = null;
           for (const s of sources) {
             try {
-              await dl(s.url, dest);
+              await dl(s.url, dest, (rc, tt) => onProgress && onProgress(n, rc, tt));
               const got = sha256File(dest);
               if (got !== expect) throw new Error('sha256 与官方清单不符(' + got.slice(0, 12) + ')，已丢弃');
               used = s.label;
@@ -236,7 +251,7 @@ async function ensureEngines(binDir) {
           }
           if (!expect) throw new Error('自建版清单（gallery-dl-mac.json）拉取失败，拒绝安装以防供应链投毒；稍后重启重试，或 python3 -m pip install -U gallery-dl 后在引擎页「从本地文件安装」导入');
           const dest = path.join(binDir, 'gallery-dl');
-          await dl([srcUrl], dest);
+          await dl([srcUrl], dest, (rc, tt) => onProgress && onProgress(n, rc, tt));
           const got = sha256File(dest);
           if (got !== expect.sha) throw new Error('sha256 与 manifest 不符(' + got.slice(0, 12) + ')，已丢弃');
           fs.chmodSync(dest, 0o755);
@@ -251,7 +266,7 @@ async function ensureEngines(binDir) {
           ];
           const zip = path.join(binDir, 'ffmpeg-dl.zip');
           try {
-            await dl(urls, zip);
+            await dl(urls, zip, (rc, tt) => onProgress && onProgress(n, rc, tt));
             await winExpand(zip, binDir);
           } finally { try { fs.unlinkSync(zip); } catch (e) {} }
           if (!fs.existsSync(path.join(binDir, 'ffmpeg.exe'))) throw new Error('zip 内未找到 ffmpeg.exe');
@@ -276,7 +291,7 @@ async function ensureEngines(binDir) {
             } catch (e) {}
           }
           if (!expect) throw new Error('ffmpeg 清单（ffmpeg-mac.json）与固定清单均不可得，拒绝安装未校验的二进制；稍后重启重试');
-          await dl([srcUrl], dest);
+          await dl([srcUrl], dest, (rc, tt) => onProgress && onProgress(n, rc, tt));
           const got = sha256File(dest);
           if (got !== expect.sha) throw new Error('ffmpeg sha256 与 manifest 不符(' + got.slice(0, 12) + ')，已丢弃');
           fs.chmodSync(dest, 0o755);
@@ -304,7 +319,7 @@ async function ensureEngines(binDir) {
           } catch (e) {}
         }
         if (!expect) throw new Error('bili-probe 清单（bili-probe-mac.json）与固定清单均不可得，拒绝安装未校验的二进制；稍后重启重试');
-        await dl([srcUrl], dest);
+        await dl([srcUrl], dest, (rc, tt) => onProgress && onProgress(n, rc, tt));
         const got = sha256File(dest);
         if (got !== expect.sha) throw new Error('bili-probe sha256 与 manifest 不符(' + got.slice(0, 12) + ')，已丢弃');
         fs.chmodSync(dest, 0o755);

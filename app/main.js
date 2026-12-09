@@ -945,7 +945,13 @@ app.whenReady().then(() => {
     let last = null;
     for (let i = 0; i < 3; i++) {
       if (i > 0) await new Promise(r => setTimeout(r, (i === 1 ? 60 : 120) * 1000));
-      try { last = await enginesBoot.ensureEngines(binDir()); }
+      try {
+        last = await enginesBoot.ensureEngines(binDir(), (engine, received, total) => {
+          // boot 引擎下载进度 → 复用 engine:progress 通道（UI 引擎卡在视野用行内条，不在视野落全局 chip）
+          if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine, received, total, pct: total ? Math.round(received / total * 100) : null });
+        });
+        if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine: '_boot_clear', done: true });   // boot 结束清全局 chip
+      }
       catch (e) { last = { ok: false, boot: String(e.message || e).slice(0, 120) }; continue; }
       // Linux 等不支持的平台 ensureEngines 返回 {skip:true}（无 ok 字段）——直接当成功收场，
       // 别空转重试 3 分钟再弹「下载失败（空原因）」的误导 toast
@@ -1037,7 +1043,11 @@ app.whenReady().then(() => {
       const c = autoupdate.cmpVer(u.remote, u.local);
       if (c === null || c <= 0) continue;
       try {
-        const r = await autoupdate.updateEngine(u.engine, u.url, null, (u.stable && u.stable.sha256) || '');   // R1.6：无官方 SUMS 的引擎必须带清单哈希（fail-closed）
+        const r = await autoupdate.updateEngine(u.engine, u.url, (received, total) => {
+          // 静默自动更新也报进度：全局 chip 可见（不打断、无 toast），用户知道网络忙的原因
+          if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine: u.engine, received, total, pct: total ? Math.round(received / total * 100) : null });
+        }, (u.stable && u.stable.sha256) || '');   // R1.6：无官方 SUMS 的引擎必须带清单哈希（fail-closed）
+        if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine: u.engine, done: true });
         toastMsg(`${u.engine.replace('.exe', '')} 引擎已自动更新 → ${r.newVersion}`);
       } catch (e) { /* 静默失败，下轮再试 */ }
     }
@@ -1103,7 +1113,15 @@ app.whenReady().then(() => {
     const isMac = process.platform === 'darwin';
     const pkg = isMac ? 'dmg' : 'exe';
     const inst = path.join(os.tmpdir(), 'keepsake-setup-' + Date.now() + '.' + pkg);
-    await autoupdate.downloadPublic(mu.url, inst);
+    // 下载进度透传（2026-12-09 统一进度条：百 MB 安装包下载不再黑箱）
+    const onProg = (received, total) => {
+      if (win && !win.isDestroyed()) win.webContents.send('app:update-progress', { received, total, pct: total ? Math.round(received / total * 100) : null });
+    };
+    try {
+      await autoupdate.downloadPublic(mu.url, inst, onProg);
+    } finally {
+      if (win && !win.isDestroyed()) win.webContents.send('app:update-progress', { done: true });
+    }
     const size = fs.existsSync(inst) ? fs.statSync(inst).size : 0;
     if (size < 10 * 1024 * 1024) { try { fs.unlinkSync(inst); } catch (e2) {} return { ok: false, reason: '安装包异常（' + Math.round(size / 1048576) + 'MB），已取消' }; }
     // 魔数校验：镜像/被墙网络把网页当文件返回时（200+大 HTML），
@@ -2086,7 +2104,9 @@ app.whenReady().then(() => {
   // 原实现用 _checkingSubs 布尔互斥，冲突时静默 return []：订阅添加触发的首检被吞，基线建立延迟到下个 10 分钟轮
   let _subChain = Promise.resolve([]);
   // 站点检查错峰闸：host -> 上次检查时刻（A 方案，X 封号实证；间隔规则见 subs.checkGapMs）
-  const _siteCheckAt = new Map();
+  // R1 风控调度：错峰时刻改由 strategy.site-state.json 持久化（重启不清零，防重启后同站连查），不再用内存 Map
+  // R1 风控调度：每 host 每轮检查配额——同站一轮最多查 K 个订阅，超出顺延下一轮（账号信誉是全局预算，防单轮内同站连打）
+  const CHECK_ROUND_HOST_QUOTA = 5;
   // #24 删帖检测通知去重：记录各订阅已通知过的 gone id，避免已删除项每轮检查都重复弹通知
   const _goneNotified = new Map();   // subId -> Set<goneId>
   const _goneEverNotified = new Map();   // subId -> Set<goneId>；避免 gone 清空后旧条目再次出现时重复通知
@@ -2141,6 +2161,7 @@ app.whenReady().then(() => {
   async function doCheckAllSubs(onlyId) {
     try {
       const results = [];
+      const _hostQuota = new Map();   // R1：本轮 host -> 已检查订阅数（每轮重置）
       for (const sub of subs.list()) {
         if (onlyId && sub.id !== onlyId) continue;
         const real = subs.get(sub.id);
@@ -2177,16 +2198,30 @@ app.whenReady().then(() => {
             continue;
           }
         }
+        // R1 风控调度：站点熔断贯通——host 熔断中时巡检跳过（此前只有下载队列吃熔断，
+        // 巡检照打等于绕过熔断保护继续消耗账号信誉）。手动单查（onlyId）保留豁免（修好 cookie 立即生效的既定语义），
+        // 风险确认与审计留痕属 R2
+        if (!onlyId && strategy.isBreakered(real.url)) {
+          results.push({ id: sub.id, name: sub.name, ok: false, reason: `站点冷却中（剩 ${Math.ceil(strategy.breakerRemainMs(real.url) / 60000)} 分钟，防风控升级）` });
+          continue;
+        }
+        // R1 风控调度：每 host 每轮配额（手动单查不受限）
+        const _quotaHost = subs.checkGapHost(real.url);
+        if (!onlyId && _quotaHost && (_hostQuota.get(_quotaHost) || 0) >= CHECK_ROUND_HOST_QUOTA) {
+          results.push({ id: sub.id, name: sub.name, ok: false, reason: `本轮 ${_quotaHost} 检查配额已用完（${CHECK_ROUND_HOST_QUOTA} 个），顺延下一轮` });
+          continue;
+        }
         try {
           // 站点错峰闸（手动单查也吃闸）：同 host 间隔敏感站 60s/默认 15s；等待期间按钮 busy 转圈即「排队中」反馈
           const _host = subs.checkGapHost(real.url);
           if (_host) {
-            const wait = subs.checkGapMs(real.url, _siteCheckAt.get(_host) || 0, Date.now());
+            const wait = subs.checkGapMs(real.url, strategy.siteCheckAt(_host), Date.now());
             if (wait > 0) {
               if (onlyId === sub.id && win && !win.isDestroyed()) win.webContents.send('toast:event', { msg: `${real.name || _host} 站点检查错峰中：${Math.ceil(wait / 1000)}s 后自动开始（防连续访问触发站点风控）` });
               await new Promise(r => setTimeout(r, wait));
             }
-            _siteCheckAt.set(_host, Date.now());
+            strategy.setSiteCheckAt(_host, Date.now());
+            if (_quotaHost) _hostQuota.set(_quotaHost, (_hostQuota.get(_quotaHost) || 0) + 1);
           }
           // 占位名/URL 兜底名（订阅 N、Instagram · nasa）先补救：入队标题才有真名，不再出现「订阅 3」这种标记（bilibili 也在 refreshName 覆盖范围内）
           if ((real.name || '').startsWith('订阅 ') || real._auto) { try { await subs.refreshName(real.id); } catch (e) {} }
@@ -2800,10 +2835,11 @@ app.whenReady().then(() => {
     });
   }
 
-  // 订阅检查循环：启动 30s 后第一轮，之后每 10 分钟
+  // 订阅检查循环：启动 30s 后第一轮，之后每 10 分钟 ±10% jitter（R1 风控调度：固定整点节奏是机器指纹，
+  // gallery-dl 社区共识「区间随机让节奏不可预测」，9-11 分钟浮动对追新时效无感）
   let checkTimer = setTimeout(function schedule() {
     checkAllSubs().catch(() => {});
-    checkTimer = setTimeout(schedule, CHECK_INTERVAL_MS);
+    checkTimer = setTimeout(schedule, CHECK_INTERVAL_MS * (0.9 + Math.random() * 0.2));
   }, 30 * 1000);
 
   // 自动测试（主进程级，不依赖渲染层）
