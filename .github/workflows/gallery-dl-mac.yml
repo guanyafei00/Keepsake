@@ -7,6 +7,9 @@
 #                                      拉不到 manifest 一律 fail-closed 拒装）
 # GPL 合规：gallery-dl 为 GPL-3.0，构建自公开源码 tag，源码获取方式随 manifest 的 source 字段明示。
 # 触发：手动 dispatch（主人拍板 2026-12-08）/ 每月 1 日定时（跟进上游新版本）
+# 架构（2026-12-09 实锤修正）：必须 x86_64 —— macos-latest 是 ARM runner，产出的 arm64-only
+# 二进制在 Intel 黑苹果上 exec format error →「更新完成却显示未安装」。macos-13 为 Intel
+# runner，产物 Intel 原生可执行（Apple Silicon 需 Rosetta，manifest note 注明）。
 name: gallery-dl mac build
 
 on:
@@ -19,7 +22,7 @@ permissions:
 
 jobs:
   build-mac:
-    runs-on: macos-latest
+    runs-on: macos-13
     steps:
       - name: Resolve latest gallery-dl tag
         id: tag
@@ -39,7 +42,7 @@ jobs:
 
       - name: Build single-file binary
         run: |
-          # macos-latest 的 Homebrew Python 为 externally-managed → venv 内构建
+          # macos-13 自带 Python 为 x86_64 原生，externally-managed → venv 内构建
           python3 -m venv .venv
           .venv/bin/pip install --upgrade pip pyinstaller
           PYTHONPATH=src .venv/bin/python -m PyInstaller \
@@ -48,6 +51,10 @@ jobs:
             --name gallery-dl-macos \
             src/gallery_dl/__main__.py
           chmod +x dist/gallery-dl-macos
+          # 架构硬闸：必须 x86_64（cputype 7），防 runner 再漂回 ARM
+          ARCH=$(python3 -c "import struct;d=open('dist/gallery-dl-macos','rb').read(8);print(struct.unpack('<I',d[4:8])[0]&0x00ffffff)")
+          echo "cputype=$ARCH"
+          [ "$ARCH" = "7" ] || { echo "FAIL: built binary is not x86_64 (cputype=$ARCH)"; exit 1; }
           ./dist/gallery-dl-macos --version
 
       - name: Write manifest
@@ -64,6 +71,7 @@ jobs:
               "built": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d"),
               "source": "https://codeberg.org/mikf/gallery-dl/archive/" + ver + ".tar.gz",
               "commit": commit,
+              "arch": "x86_64 (Intel native; Apple Silicon via Rosetta 2)",
               "note": "PyInstaller onefile built by Keepsake CI from upstream tag; asset+manifest same-release cross check",
           }
           with open("dist/gallery-dl-mac.json", "w") as f:
