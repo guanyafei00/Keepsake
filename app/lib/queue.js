@@ -518,17 +518,18 @@ class DownloadQueue {
       if (it._done) return;         // 幂等守卫（#20）：spawn 的 error+close 双触发只算一次
       it._done = true;
       it.status = status;
-      if (status === 'done') it._doneAt = Date.now();   // 完成时间戳：bridge /status「今日完成」统计用
-      if (status === 'done') it._watchdogRetries = 0;   // 成功即清零看门狗重试计数（避免历史失败拖累后续重试额度）
+      const isOk = status === 'done' || status === 'partial';   // A2：partial 算成功落账（部分文件已入库），但不算完整完成
+      if (isOk) it._doneAt = Date.now();   // 完成时间戳：bridge /status「今日完成」统计用
+      if (isOk) it._watchdogRetries = 0;   // 成功即清零看门狗重试计数（避免历史失败拖累后续重试额度）
       Object.assign(it, extra);
       if (status === 'done') {
         // 归档文本化 S2：X 推文 metadata json → note.md（在 onDone/来源索引前写，失败不阻塞）
         try { this._writeXNoteMd(it); } catch (e) { console.warn('[queue] X note hook fail:', e.message); }
       }
-      if (status === 'done' && this.onDone) {
+      if (isOk && this.onDone) {
         try { this.onDone(it); } catch (e) { console.warn('[queue] onDone hook fail:', e.message); }   // 来源索引（媒体库溯源用）
       }
-      if (status === 'done' && AUTO_CBZ) {
+      if (status === 'done' && AUTO_CBZ) {   // partial 不打包漫画册（不完整图集，补齐后重试成功时触发）
         this._maybeCbz(it).catch(e => console.warn('[queue] cbz fail:', e.message));   // 异步打包，不阻塞队列补位
       }
       this.active = Math.max(0, this.active - 1);
@@ -1017,7 +1018,8 @@ class DownloadQueue {
         if (!okN) return fail('全部图片下载失败（' + badN + '/' + total + '，防盗链或直链过期——重试会重新提取）');
         if (!it._files.includes(destDir)) it._files.push(destDir);
         strategy.reportSuccess(it.url);
-        done('done', { progress: 100, filePath: destDir, fileCount: okN });
+        // A2（审计 P0-2）：部分成功不得伪装成完整成功——okN<total 独立 partial 终态（UI 显形 成功/失败数，重试=补齐）
+        done(okN < total ? 'partial' : 'done', { progress: 100, filePath: destDir, fileCount: okN, failCount: badN, totalFiles: total });
         return;
       }
       const u = urls[i];

@@ -2311,7 +2311,7 @@ function taskTimeline(t) {
   const st = ['wait', 'wait', 'wait', 'wait', 'wait'];
   const prog = t.progress || 0;
   const asr = t._transcribe ? asrStates[t.filePath] : null;
-  if (t.status === 'done') {
+  if (t.status === 'done' || t.status === 'partial') {
     st[0] = st[1] = st[2] = st[3] = 'done';
     if (t._transcribe) st[4] = asr ? (asr.state === 'done' ? 'done' : (asr.state === 'error' ? 'fail' : 'now')) : 'now';
     else st[4] = 'skip';
@@ -2581,7 +2581,7 @@ const siteBadgeOf = t => {
   if (/kuaishou\.com|chenzhongtech/i.test(u) || /[\\/]kuaishou[\\/]/i.test(p)) return '快手';
   return '';
 };
-const stName = { queued:'排队中', downloading:'下载中', held:'限流冷却', done:'完成', error:'失败', canceled:'已取消', interrupted:'已中断', ignored:'已忽略' };   // #39 interrupted：异常退出未完成的任务；ignored：用户忽略的链接（黑名单）
+const stName = { queued:'排队中', downloading:'下载中', held:'限流冷却', done:'完成', partial:'部分成功', error:'失败', canceled:'已取消', interrupted:'已中断', ignored:'已忽略' };   // #39 interrupted：异常退出未完成的任务；ignored：用户忽略的链接（黑名单）；partial：A2 部分成功（图组 okN<total）
 const heldMin = ms => Math.max(1, Math.ceil(ms/60000));
 
 const selectedTaskIds = new Set();
@@ -2598,12 +2598,12 @@ function taskGroupOf(t) {
 }
 function visibleTaskList() {
   const active = items.filter(t => ['queued','downloading','held'].includes(t.status));
-  const done = items.filter(t => t.status === 'done');
+  const done = items.filter(t => t.status === 'done' || t.status === 'partial');   // A2：partial 归已完成区（带部分成功徽章）
   const failed = items.filter(t => ['error','canceled','interrupted','ignored'].includes(t.status));
   return p2TaskViewMode === 'active' ? active : p2TaskViewMode === 'done' ? done.concat(failed) : active.concat(done, failed);
 }
 function taskPill(t) {
-  const tone = t.status === 'done' ? 'ok' : ['error','canceled'].includes(t.status) ? 'err' : ['held','interrupted'].includes(t.status) ? 'warn' : ['queued','downloading'].includes(t.status) ? 'run' : t.status === 'ignored' ? 'neutral' : '';
+  const tone = t.status === 'done' ? 'ok' : t.status === 'partial' ? 'warn' : ['error','canceled'].includes(t.status) ? 'err' : ['held','interrupted'].includes(t.status) ? 'warn' : ['queued','downloading'].includes(t.status) ? 'run' : t.status === 'ignored' ? 'neutral' : '';
   return `<span class="rv-pill rv-pill--${tone}">${esc(stName[t.status] || t.status || '—')}</span>`;
 }
 function renderTaskRow(t) {
@@ -2624,9 +2624,10 @@ function renderTaskRow(t) {
   const folder = openPath ? `<button type="button" class="ks-btn" onclick="openFileFolderById('${escAttr(t.id)}')" aria-label="打开文件位置">文件夹</button>` : '';
   const cbzFolder = t.cbz ? `<button type="button" class="ks-btn" onclick="openFileFolderById('${escAttr(t.id)}|cbz')" aria-label="打开漫画册文件夹">漫画册</button>` : '';
   // 1:1 preview queue-row：状态并入 tag（下载中带百分比），held/探测/报错文案并入 meta 警示段，进度条贴行底
-  const tone = t.status === 'done' ? 'ok' : ['error','canceled'].includes(t.status) ? 'err' : ['held','interrupted'].includes(t.status) ? 'warn' : ['downloading'].includes(t.status) ? 'run' : 'neutral';
+  const tone = t.status === 'done' ? 'ok' : t.status === 'partial' ? 'warn' : ['error','canceled'].includes(t.status) ? 'err' : ['held','interrupted'].includes(t.status) ? 'warn' : ['downloading'].includes(t.status) ? 'run' : 'neutral';
   const statusTxt = stName[t.status] || t.status || '—';
-  const tagTxt = t.status === 'done' ? '完成' : t.status === 'downloading' ? (probing ? statusTxt : statusTxt + ' ' + Math.round(pct) + '%') : statusTxt;
+  // A2：partial 显形 成功/总数（「部分成功 12/20」，数字诚实——不得伪装成完整完成）
+  const tagTxt = t.status === 'partial' ? `部分成功 ${t.fileCount != null ? t.fileCount : '?'}/${t.totalFiles != null ? t.totalFiles : '?'}` : t.status === 'done' ? '完成' : t.status === 'downloading' ? (probing ? statusTxt : statusTxt + ' ' + Math.round(pct) + '%') : statusTxt;
   const site = t.site || siteBadgeOf(t) || (()=>{try{return new URL(t.url).hostname.replace(/^www\./,'');}catch(e){return '—';}})();
   const note = t.status==='held' ? '站点限流冷却，约 ' + heldMin(t.heldRemainMs||0) + ' 分钟后自动再试' : probing ? '正在读取视频信息…' : t.error ? (errLineHtml(t) || esc(translateError(t.error))) : '';
   const titleTip = taskTimeline(t).replace(/<[^>]+>/g,' ').replace(/\s+/g,' ');
@@ -2893,7 +2894,8 @@ async function cancel(id) { await window.keepsake.cancel(id); }
 async function retryTask(id) { await window.keepsake.retry(id); }
 // 1:1 preview 工具行：重试全部失败（error/interrupted；canceled 是用户主动取消不重试）
 async function retryFailedAll() {
-  const fail = (Array.isArray(items) ? items : []).filter(t => ['error', 'interrupted'].includes(t.status));
+  // A2：partial 也进「重试全部失败」——补齐语义（重跑同链接，引擎对已存在文件天然跳过）
+  const fail = (Array.isArray(items) ? items : []).filter(t => ['error', 'interrupted', 'partial'].includes(t.status));
   if (!fail.length) { toast('没有失败的任务'); return; }
   let okN = 0, badN = 0;
   for (const t of fail) { try { const r = await window.keepsake.retry(t.id); (r && r.ok === false) ? badN++ : okN++; } catch (e) { badN++; } }
