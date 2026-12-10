@@ -1,5 +1,5 @@
-# R1.3 最小 CI：零依赖单测（不需要 npm install，纯 Node 断言）
-# 后续给 main 开分支保护时，这里就是 required status checks 的检查项
+# CI 门禁（2.2/2.3）：unit+contract 确定性测试 + Windows E2E 启动冒烟。
+# Node 与发布流水线统一 22；依赖一律 npm ci 以 lockfile 为准；Actions pin commit SHA。
 name: test
 
 on:
@@ -10,12 +10,39 @@ on:
 jobs:
   unit:
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: app
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: 20
-      - run: npm test
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install (lockfile)
+        working-directory: app
+        run: npm ci --ignore-scripts
+      - name: Unit + contract gates
+        working-directory: app
+        run: npm test
+
+  e2e-smoke:
+    # 2.3：至少一个目标平台 runner 跑启动冒烟（五工作区切换/设置重启保留/隔离 userData）
+    runs-on: windows-latest
+    needs: unit
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install app (含 Electron 二进制)
+        working-directory: app
+        run: npm ci
+      - name: Install e2e harness (不另下浏览器，驱动 app 自带 Electron)
+        working-directory: app/tools/e2e
+        run: npm ci --ignore-scripts
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      - name: E2E smoke
+        working-directory: app
+        run: npm run test:e2e

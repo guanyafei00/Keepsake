@@ -10,8 +10,11 @@
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder --win nsis",
-    "test": "node test/strategy.test.js && node test/secure.test.js && node ../test/lint.test.js",
-    "test:e2e": "node tools/e2e/smoke.js"
+    "test": "npm run test:unit && npm run test:contract",
+    "test:unit": "node ../_tools/test_unit.js",
+    "test:contract": "node ../_tools/test_gates_contract.js",
+    "test:e2e": "node tools/e2e/smoke.js",
+    "check:release": "node ../_tools/check_release.js"
   },
   "devDependencies": {
     "electron": "^33.0.0",
@@ -24,6 +27,8 @@
       "main.js",
       "preload.js",
       "index.html",
+      "mcp-entry.js",
+      "fonts/**/*",
       "lib/**/*"
     ],
     "mac": {
@@ -106,5 +111,11 @@
   },
   "dependencies": {
     "@mozilla/readability": "^0.6.0"
+  },
+  "engines": {
+    "node": "22.x"
+  },
+  "optionalDependencies": {
+    "dmg-license": "1.0.11"
   }
 }

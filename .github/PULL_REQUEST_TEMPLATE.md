@@ -17,5 +17,7 @@
 - [ ] 没有把 Cookie、token、登录态或本机绝对路径带进仓库
 - [ ] 规则文件如果动了，参数与 `version` 是否变化已说明
 - [ ] 已发布的 release notes 没有被回炉修改
+- [ ] `npm test` 本地通过（或说明未跑原因）；改打包/工作流时 ASAR 与发布预检脚本通过
 
-> 合并前由主理人确认发版批次。仓库目前没有 CI 测试门禁，`npm test` 尚未接入，别把「CI 绿了」当验收依据。
+> 合并前由主理人确认发版批次。CI 已接入 unit+contract 门禁（`npm test`）与 Windows E2E 冒烟；
+> 新增测试脚本须先在 `docs/TESTING.md` 分类登记。
