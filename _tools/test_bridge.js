@@ -94,8 +94,7 @@ function req(method, p, { body, token, origin } = {}) {
     assert(r.code === 200 && r.json.ok && /^[0-9a-f]{64}$/.test(r.json.deviceKey), JSON.stringify(r));
     assert(/127\.0\.0\.1:\d+/.test(r.json.baseUrl), 'baseUrl 缺');
     deviceKey = r.json.deviceKey;
-    assert(store.bridgeDeviceKey === deviceKey, 'key 未存');
-    assert(store.bridgeOrigins.includes(ORIGIN), 'origin 未登记');
+    assert(Array.isArray(store.bridgeDevices) && store.bridgeDevices.length===1, '多设备表未存'); assert(store.bridgeDevices[0].origin===ORIGIN,'origin 未绑定');
     assert(!store.bridgePairToken, 'token 未消费');
     const r2 = await req('POST', '/pair', { body: { token: t.token }, origin: ORIGIN });
     assert(r2.code === 403, 'token 复用未拒');
@@ -148,7 +147,7 @@ function req(method, p, { body, token, origin } = {}) {
 
   await ok('撤销：deviceKey 清空 → /add 立即 401', async () => {
     bridge.revoke();
-    assert(!store.bridgeDeviceKey && !(store.bridgeOrigins || []).length, '撤销未清干净');
+    assert(!(store.bridgeDevices||[]).length, '撤销未清干净');
     const r = await req('POST', '/add', { body: { url: 'https://a.example/v' }, origin: ORIGIN, token: deviceKey });
     assert(r.code === 401, '撤销后未拒');
   });

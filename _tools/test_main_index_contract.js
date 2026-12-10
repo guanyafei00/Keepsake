@@ -13,7 +13,7 @@ ok(/hasKey/.test(main),'ai hasKey');
 // 3.1 主窗口导航锁精确 index
 ok(/isAppIndexUrl/.test(main),'exact index navigation guard');
 // 3.3 MCP trigger 复核
-ok(/mcpOn/.test(main.slice(main.lastIndexOf('mcp-trigger.json'),main.lastIndexOf('mcp-trigger.json')+2500)),'mcp trigger checks mcpOn');
+ok(/consumeTrigger/.test(main),'mcp trigger consumeTrigger');
 ok(/trigger_check/.test(main),'mcp trigger tool switch');
 // 3.3 更新防降级
 ok(/hasUpdate/.test(main.slice(main.indexOf("ipcMain.handle('app:applyUpdate'"),main.indexOf("ipcMain.handle('app:applyUpdate'")+1500)),'applyUpdate checks hasUpdate');

@@ -148,7 +148,7 @@ ipcMain.handle = (channel, fn) => _ipcHandle(channel, (e, ...args) => {
   if (!win || win.isDestroyed() || e.sender !== win.webContents || (e.senderFrame && e.senderFrame !== win.webContents.mainFrame)) return { ok: false, reason: 'IPC sender rejected' };
   return fn(e, ...args);
 });
-function settingsDto() { return _settingsDto(settings.get()); }
+function settingsDto() { return settings.publicGet ? settings.publicGet() : _settingsDto(settings.get()); }
 let queue = null;
 let booted = false;   // #39：whenReady 初始化完成后置 true——before-quit 只在真实运行过的实例写干净退出标记（重复启动实例拿不到锁提前退出，booted=false 不写，防误报异常退出）
 let embed = null;   // #32 受控内嵌浏览器管理器（whenReady 里创建，before-quit 关窗）
@@ -415,11 +415,13 @@ app.whenReady().then(() => {
   const _credReport = cred.migrateAndEnsure(userData);
   if (_credReport.migrated.length) log.info('subs', `凭据加密迁移完成：${_credReport.migrated.join(', ')}`);
   if (_credReport.degraded) log.warn('subs', 'safeStorage 不可用，凭据仅明文保留（检查系统 keyring）');
+  if (_credReport.errors && _credReport.errors.length) log.warn('subs', '凭据收编错误：' + _credReport.errors.join('; '));
+  try { cred.scrubMigratedBak(path.dirname(userData)); } catch(e) {}
   credClean = () => cred.collectAndClean(userData);
   const cookiePath = cred.tempCookies(userData);
   const legacyCookie = path.join(__dirname, 'resources', 'cookies.txt');
   if (!fs.existsSync(cred.tempCookies(userData)) && !fs.existsSync(path.join(userData, 'cookies.enc')) && fs.existsSync(legacyCookie)) {
-    try { fs.copyFileSync(legacyCookie, cred.tempCookies(userData)); cred.collect(userData); } catch (e) {}   // 旧包内明文一并收编加密
+    try { const _lt=fs.readFileSync(legacyCookie,'utf-8'); const _cur=fs.existsSync(cred.tempCookies(userData))?fs.readFileSync(cred.tempCookies(userData),'utf-8'):''; fs.writeFileSync(cred.tempCookies(userData), cred.mergeNetscape ? cred.mergeNetscape(_cur,_lt) : _lt); cred.collect(userData); } catch (e) {}
   }
 
   const enginesDir = path.join(userData, 'engines');   // 可写引擎目录：自更新落这里，spawn 优先取新版
@@ -1034,7 +1036,7 @@ app.whenReady().then(() => {
     try {
       // ok:true 必须带上：渲染层以 r.ok 判成败——以前裸返 updateEngine 结果（无 ok 字段），
       // 更新成功也报「引擎更新失败：未知原因」（实测实锤：重启后才发现其实装上了）
-      const r = await autoupdate.updateEngine(engine, src.url, onProgress, src.sha256 || '');
+      const r = await autoupdate.updateEngine(engine, src.url, onProgress, src.sha256 || '', { channel: channel === 'dev' ? 'dev' : 'stable' });
       return { ok: true, ...r };
     } catch (err) {
       return { ok: false, reason: err.message || String(err) };
@@ -1062,7 +1064,7 @@ app.whenReady().then(() => {
         const r = await autoupdate.updateEngine(u.engine, u.url, (received, total) => {
           // 静默自动更新也报进度：全局 chip 可见（不打断、无 toast），用户知道网络忙的原因
           if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine: u.engine, received, total, pct: total ? Math.round(received / total * 100) : null });
-        }, (u.stable && u.stable.sha256) || '');   // R1.6：无官方 SUMS 的引擎必须带清单哈希（fail-closed）
+        }, (u.stable && u.stable.sha256) || '', { channel: 'stable' });   // R1.6：无官方 SUMS 的引擎必须带清单哈希（fail-closed）
         if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine: u.engine, done: true });
         toastMsg(`${u.engine.replace('.exe', '')} 引擎已自动更新 → ${r.newVersion}`);
       } catch (e) { /* 静默失败，下轮再试 */ }
@@ -1088,8 +1090,14 @@ app.whenReady().then(() => {
     // 发布闸门③：更新清单必须带 Ed25519 签名，验证失败一律拒绝（防更新通道劫持 = 持久化 RCE）
     if (!updateSign.verify(j)) return { ok: false, reason: '更新清单签名校验失败（非官方发布或被篡改），已拒绝' };
     // 验签通过的清单留存在主进程，安装路径只信这份，不信渲染层回传参数
-    _verifiedUpdate = { version: remote, url: j.url || '', sha256: j.sha256 || '' };
     const hasUpdate = cmpVer(remote, app.getVersion()) > 0;
+    if (hasUpdate) {
+      let highestSeen = null; try { highestSeen = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'),'update-highest.json'),'utf-8')).version; } catch(e) {}
+      const ar = updateSign.checkAntiRollback(j, { currentVersion: app.getVersion(), highestSeen });
+      if (!ar.ok) { _verifiedUpdate = null; return { ok: false, reason: ar.reason }; }
+      try { fs.writeFileSync(path.join(app.getPath('userData'),'update-highest.json'), JSON.stringify({ version: ar.highestSeen })); } catch(e) {}
+    }
+    _verifiedUpdate = hasUpdate ? { version: remote, url: j.url || '', sha256: j.sha256 || '' } : null;
     return { ok: true, hasUpdate, version: remote, current: app.getVersion(), url: j.url || '', notes: j.notes || '', page: j.page || '', sha256: j.sha256 || '' };
   }
   function toastMsg(msg) {
@@ -1839,7 +1847,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('bridge:state', () => bridge.state());
   ipcMain.handle('bridge:pairToken', () => bridge.newPairToken());
-  ipcMain.handle('bridge:revoke', () => { bridge.revoke(); return { ok: true }; });
+  ipcMain.handle('bridge:revoke', (e, { deviceId } = {}) => { bridge.revoke(deviceId); return { ok: true }; });
   ipcMain.handle('bridge:setOn', async (e, { on }) => {
     settings.set({ bridgeOn: !!on });
     if (on) {
@@ -1854,22 +1862,15 @@ app.whenReady().then(() => {
     bridge.start().then(r => { if (!r.ok) log.warn('bridge', '自启失败: ' + (r.reason || '')); });
   }
 
-  // ===== MCP trigger_check 消费（2026-11-29 功能②）：MCP 进程写 mcp-trigger.json 请求，主进程轮询取走执行 =====
+  // ===== MCP trigger_check 消费：lib 复核开关/工具/subId/nonce/过期/重放/间隔 =====
+  const _mcpTriggerState = mcp.newTriggerState();
   setInterval(() => {
     try {
-      const f = path.join(userData, 'mcp-trigger.json');
-      if (!fs.existsSync(f)) return;
-      const req = JSON.parse(fs.readFileSync(f, 'utf-8'));
-      fs.unlinkSync(f);
-      const scfg = settings.get();
-      const toolOn = !scfg.mcpTools || scfg.mcpTools.trigger_check !== false;
-      const fresh = req.ts && Math.abs(Date.now() - Number(req.ts)) < 2 * 60 * 1000;
-      if (!scfg.mcpOn || !toolOn || !fresh || !req.nonce || (req.subId && !subs.get(req.subId))) {
-        if (win && !win.isDestroyed()) win.webContents.send('toast:event', { msg: 'AI 助手检查请求已拒绝（MCP 关闭/工具关闭/请求过期/订阅不存在）' });
-        return;
-      }
-      checkAllSubs(req.subId || null).then(rs => {
-        const need = Array.isArray(rs) && rs.some(r => r.needConfirm);
+      const r = mcp.consumeTrigger(userData, { state: _mcpTriggerState, settings: settings.get(), subs: subs.list() });
+      if (r.empty) return;
+      if (!r.ok) { if (win && !win.isDestroyed()) win.webContents.send('toast:event', { msg: 'AI 助手检查请求未执行：' + r.reason }); return; }
+      checkAllSubs(r.subId || null).then(rs => {
+        const need = Array.isArray(rs) && rs.some(x => x.needConfirm);
         if (win && !win.isDestroyed()) win.webContents.send('toast:event', { msg: need ? 'AI 助手请求检查：因站点冷却未执行' : 'AI 助手请求了订阅检查：已执行（走站点错峰闸）' });
       }).catch(() => {});
     } catch (e) {}
