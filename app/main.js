@@ -76,6 +76,7 @@ const urlnorm = require('./lib/urlnorm');   // 功能① D4：订阅主页去重
 const bridge = require('./lib/bridge');   // 功能① D1：浏览器插件回环 HTTP 桥（默认关）
 const srtLib = require('./lib/srt');
 const backup = require('./lib/backup');
+const { isAppIndexUrl, settingsDto: _settingsDto, cmpVer: _cmpVer } = require('./lib/main_helpers');
 const textindex = require('./lib/textindex');
 // 元数据语料回填 S1：这些站点的媒体文件名常含真实标题（B站/YouTube/小红书），无正文时退用文件名建索引。
 // twitter/X 不在列——文件名是纯数字推文 ID，无语料价值（其正文走 S2 的 note.md）。
@@ -147,16 +148,7 @@ ipcMain.handle = (channel, fn) => _ipcHandle(channel, (e, ...args) => {
   if (!win || win.isDestroyed() || e.sender !== win.webContents || (e.senderFrame && e.senderFrame !== win.webContents.mainFrame)) return { ok: false, reason: 'IPC sender rejected' };
   return fn(e, ...args);
 });
-function isAppIndexUrl(url) {
-  try { const u = new URL(url); return u.protocol === 'file:' && !u.hostname && decodeURIComponent(u.pathname).replace(/\\/g,'/').endsWith('/index.html'); } catch(e){ return false; }
-}
-function settingsDto() {
-  const c = { ...settings.get() };
-  for (const k of ['bridgeDeviceKey','bridgePairToken','aiKey']) delete c[k];
-  if (c.notifyRemote) c.notifyRemote = { ...c.notifyRemote, token: c.notifyRemote.token ? '***' : '', hasToken: !!c.notifyRemote.token };
-  c.hasAiKey = !!settings.get().aiKey;
-  return c;
-}
+function settingsDto() { return _settingsDto(settings.get()); }
 let queue = null;
 let booted = false;   // #39：whenReady 初始化完成后置 true——before-quit 只在真实运行过的实例写干净退出标记（重复启动实例拿不到锁提前退出，booted=false 不写，防误报异常退出）
 let embed = null;   // #32 受控内嵌浏览器管理器（whenReady 里创建，before-quit 关窗）
@@ -1079,16 +1071,7 @@ app.whenReady().then(() => {
   setTimeout(() => { engineAutoUpdateOnce(); setInterval(() => engineAutoUpdateOnce(), 24 * 3600 * 1000); }, 5 * 60 * 1000);
 
   // ===== 软件自身更新（手动检查 + 启动自动检查）=====
-  function cmpVer(a, b) {
-    const pa = String(a || '').replace(/^v/, '').split('.').map(Number);
-    const pb = String(b || '').replace(/^v/, '').split('.');
-    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
-      const x = pa[i] || 0, y = pb[i] || 0;
-      if (x > y) return 1;
-      if (x < y) return -1;
-    }
-    return 0;
-  }
+  function cmpVer(a,b){ return _cmpVer(a,b); }
   async function appCheckUpdate() {
     let updateUrl = settings.get().updateUrl || UPDATE_URL_PRESET;
     // 双清单（2026-12-04）：mac 拉独立 update-mac.json（同私钥同 canonical 签名）——
