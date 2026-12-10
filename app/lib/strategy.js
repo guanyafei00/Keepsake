@@ -77,7 +77,7 @@ function forUrl(url) {
 
 function isBreakered(url) {
   const st = state._hosts[stateKey(url)];
-  return !!(st && st.breakerUntil && Date.now() < st.breakerUntil);
+  return !!(st && ((st.breakerUntil && Date.now() < st.breakerUntil) || (st.dayCoolUntil && Date.now() < st.dayCoolUntil)));
 }
 function breakerRemainMs(url) {
   const st = state._hosts[stateKey(url)];
@@ -96,6 +96,118 @@ function setSiteCheckAt(host, at) {
   save();
 }
 
+// ===== R3 平台风险分级（立项 §3.1 静态表）=====
+// 依据：公开 feed 无账号风险（低）；匿名可读、风控以限流为主（中）；隐藏窗+登录态/cookie 必备、
+// 封号成本最高（高）。RSS/weread 按 kind 判低（feed host 千差万别无法枚举）；未知 host 归中（保守默认）。
+// dailyBudget=每日检查访问预算（0=不限）；回溯每次按 2 倍权重计数（§3.3-③：回溯一次翻页=多次访问）
+const RISK_TIERS = [
+  { host: 'weread.qq.com', tier: 'low', dailyBudget: 0 },
+  { host: 'bilibili.com', tier: 'mid', dailyBudget: 300 },
+  { host: 'weibo.com', tier: 'mid', dailyBudget: 300 },
+  { host: 'reddit.com', tier: 'mid', dailyBudget: 300 },
+  { host: 'redd.it', tier: 'mid', dailyBudget: 300 },
+  { host: 'pinterest.com', tier: 'mid', dailyBudget: 300 },
+  { host: 'tumblr.com', tier: 'mid', dailyBudget: 300 },
+  { host: 'lofter.com', tier: 'mid', dailyBudget: 300 },
+  { host: 'xiaohongshu.com', tier: 'high', dailyBudget: 100 },
+  { host: 'xhslink.com', tier: 'high', dailyBudget: 100 },
+  { host: 'kuaishou.com', tier: 'high', dailyBudget: 100 },
+  { host: 'zhihu.com', tier: 'high', dailyBudget: 100 },
+  { host: 'x.com', tier: 'high', dailyBudget: 100 },
+  { host: 'twitter.com', tier: 'high', dailyBudget: 100 },
+  { host: 'instagram.com', tier: 'high', dailyBudget: 100 },
+  { host: 'pixiv.net', tier: 'high', dailyBudget: 100 },
+];
+function riskTierOf(url, kind) {
+  if (kind === 'rss' || kind === 'weread') return { tier: 'low', dailyBudget: 0 };
+  const h = hostOf(url);
+  const m = h && RISK_TIERS.find(d => h === d.host || h.endsWith('.' + d.host));
+  return m ? { tier: m.tier, dailyBudget: m.dailyBudget } : { tier: 'mid', dailyBudget: 300 };
+}
+
+// ===== R3 每日预算 + R4 观测计数（state._daily，随 site-state 持久化，跨日自动滚动）=====
+function _today() { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); }
+function _daily() {
+  if (!state._daily || state._daily.day !== _today()) state._daily = { day: _today(), hosts: {} };
+  return state._daily;
+}
+function _dayHost(url) {
+  const d = _daily();
+  const key = stateKey(url);
+  if (!d.hosts[key]) d.hosts[key] = { checks: 0, backfillChecks: 0, trips: 0, fails: {} };
+  return d.hosts[key];
+}
+// 每次实际发起检查/回溯访问时计数；backfill=true 按双倍权重（回溯翻页一次≈普通检查两次访问）
+function recordCheck(url, { backfill } = {}) {
+  const h = _dayHost(url);
+  if (backfill) h.backfillChecks += 2; else h.checks += 1;
+  save();
+}
+function recordFailType(url, failType) {
+  const h = _dayHost(url);
+  const k = ['rateLimit', 'forbidden', 'auth'].includes(failType) ? failType : 'other';
+  h.fails[k] = (h.fails[k] || 0) + 1;
+  save();
+}
+// 预算判定：预算 0=不限；回溯消耗计入同一预算（权重已在 recordCheck 体现）
+function budgetExceeded(url, kind) {
+  const { dailyBudget } = riskTierOf(url, kind);
+  if (!dailyBudget) return false;
+  const h = _daily().hosts[stateKey(url)];
+  const used = h ? (h.checks + h.backfillChecks) : 0;
+  return used >= dailyBudget;
+}
+function budgetUsed(url, kind) {
+  const { tier, dailyBudget } = riskTierOf(url, kind);
+  const h = _daily().hosts[stateKey(url)];
+  return { tier, budget: dailyBudget, used: h ? (h.checks + h.backfillChecks) : 0 };
+}
+
+// ===== R2 手动覆盖审计日志（本地留痕，不遥测；进「账号风险」面板可查）=====
+function auditLog(entry) {
+  if (!state._audit) state._audit = [];
+  state._audit.push({ t: Date.now(), ...entry });
+  state._audit = state._audit.slice(-200);   // 环形上限防膨胀
+  save();
+}
+function getAudit(n = 50) { return (state._audit || []).slice(-n); }
+
+// ===== R4 全日冷却（降级阶梯最高级：熔断 ≥3 次/日 → host 全日冷却）=====
+function _nextMidnight() { const d = new Date(); d.setHours(24, 0, 0, 0); return d.getTime(); }
+function isDayCooled(url) {
+  const st = state._hosts[stateKey(url)];
+  return !!(st && st.dayCoolUntil && Date.now() < st.dayCoolUntil);
+}
+// 用户确认解除（次日到期自动解除，无需手动）
+function clearDayCool(url) {
+  const st = state._hosts[stateKey(url)];
+  if (st && st.dayCoolUntil) { st.dayCoolUntil = 0; save(); return true; }
+  return false;
+}
+// R4 账号风险摘要（巡检页待处置区）：各平台今日预算/冷却/全日冷却/降级档位
+function accountSummary(kindOf) {
+  const d = _daily();
+  const out = [];
+  for (const key of Object.keys(d.hosts)) {
+    const h = d.hosts[key];
+    const m = RISK_TIERS.find(x => key === x.host || key.endsWith('.' + x.host));
+    const tier = m ? m.tier : (key === '_direct' ? 'low' : 'mid');
+    const budget = m ? m.dailyBudget : 300;
+    const st = state._hosts[key] || {};
+    out.push({
+      key, tier, budget,
+      used: h.checks + h.backfillChecks,
+      breaker: !!(st.breakerUntil && Date.now() < st.breakerUntil),
+      breakerRemainMin: st.breakerUntil && Date.now() < st.breakerUntil ? Math.ceil((st.breakerUntil - Date.now()) / 60000) : 0,
+      dayCool: !!(st.dayCoolUntil && Date.now() < st.dayCoolUntil),
+      trips: h.trips || 0,
+      level: st.level || 0,
+      fails: h.fails || {},
+    });
+  }
+  return out;
+}
+
 // 失败：failures++；连续超阈值 → 熔断 + 档位升级
 function reportFailure(url, isRateLimit) {
   const key = stateKey(url);
@@ -112,6 +224,12 @@ function reportFailure(url, isRateLimit) {
   if (st.failures >= threshold) {
     st.breakerUntil = Date.now() + cooldown;
     st.failures = 0;
+    // R4 降级阶梯：熔断触发计数（当日口径），≥3 次/日 → host 全日冷却（次日自动解除，或用户确认解除）
+    const dh = _dayHost(url);
+    dh.trips = (dh.trips || 0) + 1;
+    if (dh.trips >= 3 && !st.dayCoolUntil) {
+      st.dayCoolUntil = _nextMidnight();
+    }
   }
   save();
   return st;
@@ -251,4 +369,4 @@ function verifyRulesSig(j, pubDerHex) {
   }
 }
 
-module.exports = { configure, forUrl, isBreakered, breakerRemainMs, reportFailure, reportSuccess, applyRemoteRules, loadPersistedRemote, fetchRemoteRules, snapshot, verifyRulesSig, siteCheckAt, setSiteCheckAt };
+module.exports = { configure, forUrl, isBreakered, breakerRemainMs, reportFailure, reportSuccess, applyRemoteRules, loadPersistedRemote, fetchRemoteRules, snapshot, verifyRulesSig, siteCheckAt, setSiteCheckAt, riskTierOf, recordCheck, recordFailType, budgetExceeded, budgetUsed, auditLog, getAudit, isDayCooled, clearDayCool, accountSummary };

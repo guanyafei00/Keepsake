@@ -1703,6 +1703,8 @@
       <button type="button" class="ks-btn" onclick="go('subs')">全部订阅</button>
     </div>
     <div class="inset-group" id="dashTodo"><div class="ks-row" style="height:42px"><span class="row-meta" style="grid-column:2/6">一切正常 · 无待处置事项</span></div></div>
+    <div class="sec-head" id="riskHead" style="display:none"><span class="sec-title">账号风险 · 各平台今日预算与冷却</span><button type="button" class="ks-btn" onclick="renderRiskSummary()">刷新</button></div>
+    <div class="inset-group" id="dashRisk" style="display:none"></div>
     <div class="banner-strip" id="dashEngineBar" style="display:none"></div>
     <div class="sec-head">
       <span class="sec-title">近期入库成果</span>
@@ -3042,6 +3044,7 @@ function dashAgo(ts) {
   return Math.floor(d / 864e5) + ' 天前';
 }
 function renderDash() {
+  renderRiskSummary().catch(() => {});   // R4：账号风险摘要随巡检页刷新（本地 IPC，快）
   const subs = Array.isArray(subsItems) ? subsItems : [];
   const groups = (libData && Array.isArray(libData.groups)) ? libData.groups : [];
   const files = [];
@@ -3083,6 +3086,15 @@ function renderDash() {
   });
   for (const s of subs) {
     if (s.paused || s.userPaused) continue;
+    // R4 观察档：全日冷却自动转/用户未批准——发现新内容暂不入队，待处置区显形批准入口
+    if (s.observe) {
+      todoRows.push({
+        site: s.url, title: '「' + esc(s.name || s.url || '订阅') + '」处于观察档：发现新内容暂不入队',
+        meta: '站点曾反复触发风控冷却；批准执行后新内容恢复自动入库', gone: '<span class="tag warn">观察档</span>', status: '<span class="tag ok">安全</span>',
+        act: '<button type="button" class="ks-btn pri" onclick="approveObserve(\'' + escAttr(s.id) + '\')">批准执行</button>'
+      });
+      continue;
+    }
     if (!(s.lastError && (!s.lastCheck || (s.lastFailAt || 0) > (s.lastCheck || 0)))) continue;
     // 错因分类（2026-12-09 实锤）：引擎缺失（ENOENT/spawn）≠ 登录态失效——旧文案一律
     // 「登录态可能失效」误导用户去折腾 Cookie，真凶却是 mac 引擎没装上
@@ -4702,19 +4714,27 @@ async function backfillSub(id) {
   } catch (e) { toast('回溯失败：' + (e.message || e)); }
   loadSubs();
 }
-async function checkSub(id) {
-  toast('检查中…');
-  const rs = await window.keepsake.subsCheck(id);
-  loadSubs();
-  const list = Array.isArray(rs) ? rs : [];
-  const bad = list.filter(r => r.ok === false && r.name && !/间隔未到|已暂停/.test(r.reason || ''));
-  // 浏览器登录态警告：Set 去重（同浏览器多个订阅命中同一条文案）拼进同一条 toast，防连弹覆盖/刷屏
-  const warns = [...new Set(list.filter(r => r.warning).map(r => String(r.warning)))];
-  const wTail = warns.length ? '；⚠ ' + warns.join('；⚠ ') : '';
-  if (bad.length) toast(`「${bad[0].name}」检查失败：${friendlySubFail(bad[0].reason)}（卡片上有详情）${wTail}`);
-  else toast('检查完成 ✓' + wTail);
-}
 async function checkAllSubs() {
+  // R2 全部同步预览（§3.5）：点击前显形「将检查 N 个平台 / M 个订阅 / X 轮错峰 / Y 个冷却中将跳过」，确认才跑
+  let p = null;
+  try { p = await window.keepsake.subsCheckPreview(); } catch (e) {}
+  if (p && p.subs >= 0) {
+    openModal('全部同步 · 执行预览', `
+      <div style="font-size:12px;line-height:1.8;color:var(--txt2)">
+        将检查 <b style="color:var(--txt1)">${p.platforms}</b> 个平台 / <b style="color:var(--txt1)">${p.subs}</b> 个订阅。
+        每轮每站最多 ${p.quota} 个（超出顺延下一轮，轮间隔约 ${p.intervalMin} 分钟）；同站订阅之间自动错峰。
+        ${p.cooling ? `<div style="margin-top:8px;color:var(--err,#c0504d)">⚠ ${p.cooling} 个订阅所在站点正在冷却中，本轮将跳过（防风控升级）。</div>` : ''}
+        <div style="margin-top:8px;opacity:.75">预计 1 轮完成${p.rounds > 1 ? `（配额限制下最多 ${p.rounds} 轮，后续轮次自动顺延）` : ''}。检查只拉清单，下载由队列限速进行。</div>
+      </div>
+      <div style="text-align:right;margin-top:14px;display:flex;gap:8px;justify-content:flex-end">
+        <button type="button" class="ks-btn pri" onclick="closeModal();doCheckAllConfirmed()">确认开始</button>
+        <button type="button" class="ks-btn" onclick="closeModal()">取消</button>
+      </div>`);
+    return;
+  }
+  doCheckAllConfirmed();
+}
+async function doCheckAllConfirmed() {
   toast('检查全部订阅中…');
   const rs = await window.keepsake.subsCheck(null);
   loadSubs();
@@ -4724,6 +4744,82 @@ async function checkAllSubs() {
   const wTail = warns.length ? '；⚠ ' + warns.join('；⚠ ') : '';
   if (bad.length) toast(`检查完毕：${bad.length} 个失败（${bad.slice(0, 2).map(b => b.name).join('、')}${bad.length > 2 ? ' 等' : ''}）— 卡片上红字就是原因，悬停看技术详情${wTail}`);
   else toast('检查完毕，全部正常 ✓' + wTail);
+  renderRiskSummary().catch(() => {});
+}
+// ===== R2 手动覆盖纪律：熔断中的手动单查确认（确认后放行并写本地审计）=====
+let _riskConfirmSub = null;
+async function checkSub(id) {
+  toast('检查中…');
+  const rs = await window.keepsake.subsCheck(id);
+  const list = Array.isArray(rs) ? rs : [];
+  const nc = list.find(r => r.needConfirm);
+  if (nc) {
+    _riskConfirmSub = id;
+    openModal('站点冷却中 · 手动检查确认', `
+      <div style="font-size:12px;line-height:1.8;color:var(--txt2)">
+        「${esc(nc.name)}」所在站点正在冷却中（剩约 ${nc.remainMin} 分钟）。冷却解除前立即检查可能加重站点风控。
+        <div style="margin-top:8px">本次确认会作为手动绕闸记录在本地审计日志（不遥测）。</div>
+      </div>
+      <div style="text-align:right;margin-top:14px;display:flex;gap:8px;justify-content:flex-end">
+        <button type="button" class="ks-btn pri" onclick="doRiskBypassCheck()">仍然检查</button>
+        <button type="button" class="ks-btn" onclick="closeModal()">等待冷却</button>
+      </div>`);
+    return;
+  }
+  loadSubs();
+  const bad = list.filter(r => r.ok === false && r.name && !/间隔未到|已暂停/.test(r.reason || ''));
+  // 浏览器登录态警告：Set 去重（同浏览器多个订阅命中同一条文案）拼进同一条 toast，防连弹覆盖/刷屏
+  const warns = [...new Set(list.filter(r => r.warning).map(r => String(r.warning)))];
+  const wTail = warns.length ? '；⚠ ' + warns.join('；⚠ ') : '';
+  if (bad.length) toast(`「${bad[0].name}」检查失败：${friendlySubFail(bad[0].reason)}（卡片上有详情）${wTail}`);
+  else toast('检查完成 ✓' + wTail);
+}
+function doRiskBypassCheck() {
+  const id = _riskConfirmSub; _riskConfirmSub = null;
+  closeModal();
+  if (!id) return;
+  toast('检查中…（已确认绕过冷却，本地审计已留痕）');
+  window.keepsake.subsCheck(id, true).then(() => loadSubs()).catch(() => {});
+}
+// ===== R4 观察档批准 + 账号风险摘要 =====
+async function approveObserve(id) {
+  const r = await window.keepsake.subsUpdate(id, { observe: false });
+  if (r && r.ok) { toast('已批准执行：下轮检查发现的新内容将正常入库'); loadSubs(); renderRiskSummary().catch(() => {}); }
+  else toast((r && r.reason) || '操作失败');
+}
+async function renderRiskSummary() {
+  const head = $('riskHead'), box = $('dashRisk');
+  if (!head || !box) return;
+  let d = null;
+  try { d = await window.keepsake.riskSummary(); } catch (e) { return; }
+  const hosts = (d && Array.isArray(d.hosts)) ? d.hosts : [];
+  const audit = (d && Array.isArray(d.audit)) ? d.audit : [];
+  const observeN = (d && Array.isArray(d.observeSubs)) ? d.observeSubs.length : 0;
+  const interesting = hosts.some(h => h.breaker || h.dayCool || (h.used > 0)) || audit.length || observeN;
+  if (!interesting) { head.style.display = 'none'; box.style.display = 'none'; return; }
+  const tierName = { low: '低', mid: '中', high: '高' };
+  const rows = hosts.map(h => {
+    const pct = h.budget ? Math.min(100, Math.round(h.used / h.budget * 100)) : 0;
+    const st = h.dayCool ? '<span class="tag err">全日冷却</span>'
+      : h.breaker ? `<span class="tag warn">冷却 ${h.breakerRemainMin} 分</span>`
+      : h.trips ? `<span class="tag warn">今日熔断 ${h.trips} 次</span>` : '<span class="tag ok">正常</span>';
+    const clearBtn = h.dayCool ? `<button type="button" class="ks-btn" onclick="clearDayCool('${escAttr(h.key)}')">确认解除</button>` : '';
+    return `<div class="ks-row"><span class="row-ico" style="grid-column:1/2"></span>
+      <span class="row-main" style="grid-column:2/4"><b>${esc(h.key)}</b> <span class="row-meta">${tierName[h.tier] || '中'}风险 · 今日已用 ${h.used}${h.budget ? '/' + h.budget : ''}${h.level ? ' · 退避档 +' + h.level : ''}</span></span>
+      <span style="grid-column:4/6">${st}${h.budget ? ` <span class="row-meta">预算 ${pct}%</span>` : ''} ${clearBtn}</span></div>`;
+  }).join('');
+  const auditRows = audit.slice(0, 5).map(a => {
+    const t = a.t ? new Date(a.t).toLocaleString('zh-CN', { hour12: false }) : '';
+    const txt = a.action === 'manual-check-bypass' ? `手动绕闸检查「${esc(a.sub || '')}」（${esc(a.host || '')}）` : a.action === 'daycool-clear' ? `确认解除 ${esc(a.host || '')} 全日冷却` : esc(a.action || '');
+    return `<div class="ks-row" style="height:34px"><span class="row-meta" style="grid-column:2/6">${t} · ${txt}</span></div>`;
+  }).join('');
+  head.style.display = ''; box.style.display = '';
+  box.innerHTML = rows + (auditRows ? `<div class="d-ops-hint" style="margin-top:8px">手动覆盖审计（近 ${Math.min(audit.length, 20)} 条，只存本机）</div>` + auditRows : '');
+}
+async function clearDayCool(host) {
+  const r = await window.keepsake.riskClearDayCool(host);
+  if (r && r.ok) { toast('已确认解除该站点全日冷却（已留痕）'); renderRiskSummary().catch(() => {}); loadSubs(); }
+  else toast('该站点当前没有全日冷却');
 }
 // ===== GAP-08 修复（2026-12-07 会审定性）：高频推送单飞合并 =====
 // 旧行为：main 端回溯/检查循环逐条 fire subs:changed，每条都全量 loadSubs()（3 次 IPC + 全列表重渲染），

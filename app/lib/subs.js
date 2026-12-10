@@ -477,7 +477,7 @@ function remove(id) {
 }
 
 // #70② 订阅属性更新（白名单字段，防注入未知键）
-const UPDATABLE = ['name', 'userPaused', 'group', 'intervalMin', 'autoTranscribe', 'autoSubs', 'latestN', 'maxBackfill'];
+const UPDATABLE = ['name', 'userPaused', 'group', 'intervalMin', 'autoTranscribe', 'autoSubs', 'latestN', 'maxBackfill', 'observe'];   // observe=R4 观察档（全日冷却自动转/用户批准执行解除）
 function update(id, patch) {
   const s = get(id);
   if (!s) return { ok: false, reason: '订阅不存在' };
@@ -485,7 +485,7 @@ function update(id, patch) {
   let renamed = null;
   for (const k of UPDATABLE) {
     if (patch[k] === undefined) continue;
-    if (k === 'userPaused' || k === 'autoTranscribe' || k === 'autoSubs') s[k] = !!patch[k];
+    if (k === 'userPaused' || k === 'autoTranscribe' || k === 'autoSubs' || k === 'observe') s[k] = !!patch[k];
     else if (k === 'group') s[k] = String(patch[k] || '').trim().slice(0, 20);
     else if (k === 'name') {
       // 手动改名（用户反馈：订阅 N 挂着难看还没法改）。空名/全空白拒绝，不静默吞

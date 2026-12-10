@@ -2151,8 +2151,8 @@ app.whenReady().then(() => {
     if (t && t.duplicate) return false;
     return true;
   }
-  function checkAllSubs(onlyId = null) {
-    const run = _subChain.then(() => doCheckAllSubs(onlyId));
+  function checkAllSubs(onlyId = null, opts = {}) {
+    const run = _subChain.then(() => doCheckAllSubs(onlyId, opts));
     _subChain = run.then(() => {}, () => []);
     return run;
   }
@@ -2170,7 +2170,7 @@ app.whenReady().then(() => {
     if (cls.engine === 'yt-dlp' || cls.engine === 'gallery-dl' || cls.engine === 'direct') return cls.engine;
     return 'article';
   }
-  async function doCheckAllSubs(onlyId) {
+  async function doCheckAllSubs(onlyId, opts = {}) {
     try {
       const results = [];
       const _hostQuota = new Map();   // R1：本轮 host -> 已检查订阅数（每轮重置）
@@ -2217,10 +2217,27 @@ app.whenReady().then(() => {
           results.push({ id: sub.id, name: sub.name, ok: false, reason: `站点冷却中（剩 ${Math.ceil(strategy.breakerRemainMs(real.url) / 60000)} 分钟，防风控升级）` });
           continue;
         }
+        // R4 降级阶梯最高级：host 全日冷却 → 该站订阅转观察档（发现新增不入队，徽章提示待批准；
+        // 用户在订阅卡「批准执行」或次日冷却到期后恢复）
+        if (strategy.isDayCooled(real.url) && !real.observe) { real.observe = true; subs.save(); }
+        // R2 手动覆盖纪律：熔断中的手动单查先要确认——首次调用返回 needConfirm 由前端弹层，
+        // 用户确认后 bypassBreaker=true 才放行，并写本地审计日志（时间/订阅/是否绕熔断）
+        if (onlyId === sub.id && strategy.isBreakered(real.url)) {
+          if (!opts.bypassBreaker) {
+            return [{ id: sub.id, name: sub.name, needConfirm: true, remainMin: Math.ceil(strategy.breakerRemainMs(real.url) / 60000) }];
+          }
+          strategy.auditLog({ action: 'manual-check-bypass', sub: sub.name, subId: sub.id, host: subs.checkGapHost(real.url), bypassBreaker: true });
+        }
         // R1 风控调度：每 host 每轮配额（手动单查不受限）
         const _quotaHost = subs.checkGapHost(real.url);
         if (!onlyId && _quotaHost && (_hostQuota.get(_quotaHost) || 0) >= CHECK_ROUND_HOST_QUOTA) {
           results.push({ id: sub.id, name: sub.name, ok: false, reason: `本轮 ${_quotaHost} 检查配额已用完（${CHECK_ROUND_HOST_QUOTA} 个），顺延下一轮` });
+          continue;
+        }
+        // R3 每日 host 预算：达限后当日剩余轮次跳过该 host 全部订阅（显形原因，明日自动恢复；手动单查豁免）
+        if (!onlyId && strategy.budgetExceeded(real.url, real.kind)) {
+          const bu = strategy.budgetUsed(real.url, real.kind);
+          results.push({ id: sub.id, name: sub.name, ok: false, reason: `今日该平台检查预算已用完（${bu.used}/${bu.budget}），明日自动恢复` });
           continue;
         }
         try {
@@ -2235,11 +2252,14 @@ app.whenReady().then(() => {
             strategy.setSiteCheckAt(_host, Date.now());
             if (_quotaHost) _hostQuota.set(_quotaHost, (_hostQuota.get(_quotaHost) || 0) + 1);
           }
+          strategy.recordCheck(real.url);   // R3 每日预算计数（实际发起检查才计）
           // 占位名/URL 兜底名（订阅 N、Instagram · nasa）先补救：入队标题才有真名，不再出现「订阅 3」这种标记（bilibili 也在 refreshName 覆盖范围内）
           if ((real.name || '').startsWith('订阅 ') || real._auto) { try { await subs.refreshName(real.id); } catch (e) {} }
           const gdlSeqs = [];   // gallery-dl 型订阅：新内容只有序号没有独立 URL，先收集再合并连续段
           const r = await subs.checkSub(real, (s, it) => {
             if (it.type === 'text') return;   // 纯文字动态无媒体，只记录不入队
+            // R4 观察档：发现新增不入队（返回 false 不记 known，下轮仍算 fresh；用户「批准执行」后自然入队）
+            if (real.observe) return false;
             if (!kwMatch(real, it.text)) return;   // 关键词不匹配：记 known 但不入队
             if (it.type === 'gdl') { gdlSeqs.push(it.seq); return; }
             // RSS feed 条目：按链接分流引擎（文章/视频/图站各自走对），不硬塞 article
@@ -2351,6 +2371,7 @@ app.whenReady().then(() => {
             continue;
           }
           real.failStreak = (real.failStreak || 0) + 1;
+          strategy.recordFailType(real.url, /rate|limit|429|频/i.test(String(e.message)) ? 'rateLimit' : /403|forbidden/i.test(String(e.message)) ? 'forbidden' : /cookie|登录|auth|expired/i.test(String(e.message)) ? 'auth' : 'other');   // R4 观测：失败类型分布（本地留痕）
           // 失败态显式化：lastCheck 保持旧值不动，另记 lastFailAt/lastError——
           // 旧行为失败时UI永远显示「尚未检查」，用户根本不知道该站点是缺 cookie 还是网络断了
           real.lastFailAt = Date.now();
@@ -2415,7 +2436,33 @@ app.whenReady().then(() => {
     return { ok: true, kw: s.kw };
   });
   ipcMain.handle('subs:remove', (e, { id }) => subs.remove(id));
-  ipcMain.handle('subs:check', (e, { id }) => checkAllSubs(id || null));
+  ipcMain.handle('subs:check', (e, { id, bypass }) => checkAllSubs(id || null, { bypassBreaker: !!bypass }));
+  // R2 全部同步预览：点击前显形「将检查 N 个平台 / M 个订阅 / X 轮错峰 / Y 个冷却中将跳过」（§3.5）
+  ipcMain.handle('subs:checkPreview', () => {
+    const subsToCheck = subs.list().filter(s => !s.userPaused && !s.paused);
+    const hosts = new Map();   // host -> 订阅数
+    let cooling = 0;
+    for (const s of subsToCheck) {
+      const h = subs.checkGapHost(s.url) || '_direct';
+      hosts.set(h, (hosts.get(h) || 0) + 1);
+      if (strategy.isBreakered(s.url)) cooling++;
+    }
+    let rounds = 1;
+    for (const [, n] of hosts) rounds = Math.max(rounds, Math.ceil(n / CHECK_ROUND_HOST_QUOTA));
+    return { platforms: hosts.size, subs: subsToCheck.length, cooling, rounds, quota: CHECK_ROUND_HOST_QUOTA, intervalMin: Math.round(CHECK_INTERVAL_MS / 60000) };
+  });
+  // R4 账号风险摘要：各平台今日预算/冷却/全日冷却/失败类型 + 手动绕闸审计近 20 条（本地留痕，不遥测）
+  ipcMain.handle('risk:summary', () => ({
+    hosts: strategy.accountSummary(),
+    audit: strategy.getAudit(20),
+    observeSubs: subs.list().filter(s => s.observe).map(s => ({ id: s.id, name: s.name })),
+  }));
+  // R4 全日冷却用户确认解除（写审计；次日到期本就自动解除）
+  ipcMain.handle('risk:clearDayCool', (e, { host }) => {
+    const ok = strategy.clearDayCool(String(host || ''));
+    if (ok) strategy.auditLog({ action: 'daycool-clear', host: String(host || '') });
+    return { ok };
+  });
   // #70② 订阅属性：暂停/分组/频率/自动转写（白名单见 subs.update）
   ipcMain.handle('subs:update', (e, { id, patch }) => {
     const r = subs.update(id, patch);
@@ -2644,6 +2691,13 @@ app.whenReady().then(() => {
     }
   }
   async function runBackfill(real) {
+    // R3：回溯吃熔断+每日回溯预算（双倍权重）——熔断触发时回溯立即挂起而非继续（§3.3-③）
+    if (strategy.isBreakered(real.url)) return { ok: false, reason: '站点冷却中，回溯已挂起（防风控升级），冷却后自动重试或手动触发' };
+    if (strategy.budgetExceeded(real.url, real.kind)) {
+      const bu = strategy.budgetUsed(real.url, real.kind);
+      return { ok: false, reason: `今日该平台预算已用完（${bu.used}/${bu.budget}），回溯暂缓，明日自动恢复` };
+    }
+    strategy.recordCheck(real.url, { backfill: true });   // 双倍权重计入同预算
     if (_runningBackfills < MAX_BACKFILL_PARALLEL()) {
       // 有空位即刻开跑（不再等下载队列全空——回溯只是拉清单入队，下载限速由队列管）
       _runningBackfills++;

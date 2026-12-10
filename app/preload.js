@@ -67,10 +67,13 @@ contextBridge.exposeInMainWorld('keepsake', {
   storageGetDownloadCapacity: () => ipcRenderer.invoke('storage:getDownloadCapacity'),
   subsAdd: (url, name, maxBackfill) => ipcRenderer.invoke('subs:add', { url, name, maxBackfill }),
   subsRemove: (id) => ipcRenderer.invoke('subs:remove', { id }),
-  subsCheck: (id) => ipcRenderer.invoke('subs:check', { id }),
+  subsCheck: (id, bypass) => ipcRenderer.invoke('subs:check', { id, bypass: !!bypass }),
   openSubUrl: (id) => ipcRenderer.invoke('subs:openUrl', { id }),
   openLibSource: (filePath) => ipcRenderer.invoke('lib:openSource', { filePath }),
   archiveGetByPath: (filePath) => ipcRenderer.invoke('archive:getByPath', { filePath }),   // A2：归档清单五问
+  subsCheckPreview: () => ipcRenderer.invoke('subs:checkPreview'),   // R2：全部同步预览
+  riskSummary: () => ipcRenderer.invoke('risk:summary'),             // R4：账号风险摘要
+  riskClearDayCool: (host) => ipcRenderer.invoke('risk:clearDayCool', { host }),
   subsResume: (id) => ipcRenderer.invoke('subs:resume', { id }),
   subsBackfill: (id) => ipcRenderer.invoke('subs:backfill', { id }),
   subsOpenFolder: (id) => ipcRenderer.invoke('subs:openFolder', { id }),
