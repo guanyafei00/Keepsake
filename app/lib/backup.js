@@ -7,6 +7,7 @@
 // A3（2026-12-10，外部审计 P0-4 收编）：导出带增量状态但导入不恢复的断点修复——
 //   known/lastSeen/goneSeen 恢复防「换机误报删帖、重复下载」；来源索引随包防「来源对照断裂」。
 const fs = require('fs');
+const path = require('path');
 
 const BUNDLE_VERSION = 2;
 
@@ -16,16 +17,30 @@ const SETTINGS_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'aiUrl', 'aiKey', '
 // 跨机器解不开——导出只会得到一串废密文，导入还会被当明文 key 配给 AI（换机 AI 必坏的根因）
 const NO_MIGRATE_KEYS = ['aiKey'];
 
-function buildBundle({ settings, subs, sourceIndex, sourceManifest }) {
+function buildBundle({ settings, subs, sourceIndex, sourceManifest, includeSourceIndex }) {
   const cleanSettings = Object.fromEntries(Object.entries(settings || {}).filter(([k]) => !NO_MIGRATE_KEYS.includes(k)));
+  const withIndex = includeSourceIndex !== false && !!sourceIndex;
   return {
     app: 'Keepsake', bundleVersion: BUNDLE_VERSION, at: new Date().toISOString(),
-    // A3：AI Key 不随包迁移（原警告「含明文 Key」与实际不符——导出的一直是 DPAPI 密文）
-    _warning: 'AI Key 不随迁移包迁移（新机器请到设置重填）；请妥善保管本文件，不要分享',
+    // 3.2 明示包内容：订阅/路径/标题/原文案随包；来源索引可关（includeSourceIndex=false）
+    includes: ['settings', 'subs', ...(withIndex ? ['sourceIndex'] : []), ...(sourceManifest ? ['sourceManifest'] : [])],
+    _warning: 'AI Key 不随迁移包迁移（新机器请到设置重填）；包内含订阅、本地路径、标题与原文案，请妥善保管，不要分享',
     settings: cleanSettings, subs,
-    ...(sourceIndex ? { sourceIndex } : {}),
+    ...(withIndex ? { sourceIndex } : {}),
     ...(sourceManifest ? { sourceManifest } : {}),
   };
+}
+// 3.2 导入文件大小上限（解析前把关，防超大包打爆内存）
+const MAX_BUNDLE_BYTES = 50 * 1024 * 1024;
+function parseBundle(text, { maxBytes } = {}) {
+  const cap = maxBytes || MAX_BUNDLE_BYTES;
+  const bytes = Buffer.byteLength(String(text || ''), 'utf8');
+  if (bytes > cap) return { ok: false, reason: '迁移包过大（' + bytes + ' > ' + cap + ' 字节），已拒绝' };
+  try {
+    const bundle = JSON.parse(text);
+    if (!bundle || typeof bundle !== 'object' || Array.isArray(bundle)) return { ok: false, reason: '迁移包不是 JSON 对象' };
+    return { ok: true, bundle };
+  } catch (e) { return { ok: false, reason: '迁移包 JSON 解析失败: ' + e.message }; }
 }
 
 // —— 增量状态类型钳制（导入防注入：字段逐个校验，坏数据剔除不中断）——
@@ -42,7 +57,11 @@ function cleanRoundMap(v, cap) {   // goneSeen / goneSuspected：{ id: {n,t} }
     const n = Number(e.n), t = Number(e.t);
     if (!Number.isFinite(n) || n < 1 || n > 9) continue;
     if (!Number.isFinite(t) || t <= 0) continue;
-    out[k.slice(0, 300)] = { n: Math.round(n), t };
+    const entry = { n: Math.round(n), t };
+    const fm = Number(e.firstMissingAt), lm = Number(e.lastMissingAt);
+    if (Number.isFinite(fm) && fm > 0) entry.firstMissingAt = fm;
+    if (Number.isFinite(lm) && lm > 0) entry.lastMissingAt = lm;
+    out[k.slice(0, 300)] = entry;
   }
   return Object.keys(out).length ? out : undefined;
 }
@@ -59,11 +78,11 @@ function cleanGoneAt(v, cap) {   // { id: timestamp }
 function cleanGoneEvents(v) {
   if (!Array.isArray(v)) return undefined;
   const out = [];
-  for (const e of v.slice(-200)) {
+  for (const e of v.slice(-5000)) {
     if (!e || typeof e !== 'object' || Array.isArray(e)) continue;
     if (typeof e.id !== 'string' || !e.id.length || e.id.length > 300) continue;
     const at = Number(e.at), rd = Number(e.rounds);
-    out.push({ id: e.id, at: Number.isFinite(at) && at > 0 ? at : 0, rounds: Number.isFinite(rd) ? Math.min(9, Math.max(1, Math.round(rd))) : undefined });
+    out.push({ id: e.id, at: Number.isFinite(at) && at > 0 ? at : 0, rounds: Number.isFinite(rd) ? Math.min(99, Math.max(1, Math.round(rd))) : undefined, ...(e.type === 'retracted' ? { type: 'retracted' } : {}) });
   }
   return out.length ? out : undefined;
 }
@@ -74,7 +93,7 @@ function cleanInt(v, lo, hi) {
 // 从包内单条订阅提取增量恢复字段（A3：known/lastSeen/goneSeen/账本/计数）
 function extractIncrement(sub) {
   const inc = {};
-  const known = cleanIdList(sub.known, 500);
+  const known = cleanIdList(sub.known, 100000);   // 3.5 known 不截断（仅防注入上限）
   if (known) inc.known = known;
   const lastSeen = cleanIdList(sub.lastSeen, 100);
   if (lastSeen) inc.lastSeen = lastSeen;
@@ -94,7 +113,17 @@ function extractIncrement(sub) {
   if (lastCheck !== undefined) inc.lastCheck = lastCheck;
   return Object.keys(inc).length ? inc : null;
 }
-// 来源索引整包钳制（键=绝对路径字符串，值=记录对象）
+// 3.2 来源索引字段白名单+类型长度钳制；URL 只收 http(s) 并剥敏感/跟踪 query
+const SENSITIVE_Q = /^(utm_|token|access_token|auth|sign|signature|expires|key|secret|password|session|cookie|xsec_token)/i;
+function cleanUrl(v) {
+  if (typeof v !== 'string' || v.length > 2048) return null;
+  try {
+    const u = new URL(v);
+    if (!['https:', 'http:'].includes(u.protocol)) return null;
+    for (const k of [...u.searchParams.keys()]) if (SENSITIVE_Q.test(k)) u.searchParams.delete(k);
+    return u.toString();
+  } catch (e) { return null; }
+}
 function cleanSourceIndex(v, cap) {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
   const out = {};
@@ -102,28 +131,56 @@ function cleanSourceIndex(v, cap) {
     if (typeof k !== 'string' || !k || k.length > 1024) continue;
     const r = v[k];
     if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
-    out[k] = r;
+    const url = cleanUrl(r.url);
+    if (!url) continue;
+    const rec = { url, via: r.via === 'sub' ? 'sub' : 'task',
+      subId: typeof r.subId === 'string' ? r.subId.slice(0, 100) : null,
+      title: typeof r.title === 'string' ? r.title.slice(0, 300) : '',
+      at: Number.isFinite(Number(r.at)) ? Number(r.at) : 0 };
+    if (typeof r.archiveId === 'string' && r.archiveId.length <= 2048) rec.archiveId = r.archiveId;
+    if (r.snap && typeof r.snap === 'object' && !Array.isArray(r.snap)) {
+      const snap = {};
+      for (const sk of ['cover', 'text', 'date']) if (typeof r.snap[sk] === 'string') snap[sk] = r.snap[sk].slice(0, sk === 'text' ? 4000 : 1024);
+      for (const sk of ['dur', 'count', 'size']) if (Number.isFinite(Number(r.snap[sk]))) snap[sk] = Number(r.snap[sk]);
+      if (Object.keys(snap).length) rec.snap = snap;
+    }
+    out[k] = rec;
   }
   return Object.keys(out).length ? out : undefined;
+}
+// 相对路径安全：拒绝绝对路径与 .. 穿越
+function safeRp(rp) {
+  if (typeof rp !== 'string' || !rp || rp.length > 1024) return false;
+  if (path.isAbsolute(rp) || /^[a-zA-Z]:[\\/]/.test(rp)) return false;
+  return !rp.split(/[\\/]/).includes('..');
 }
 
 // 导出：paths = { settingsFile, subsFile, sourceIndexFile? }；返回 { ok, bundle, counts } 或 { ok:false, reason }
 function collect(paths) {
   try {
     const settings = JSON.parse(fs.readFileSync(paths.settingsFile, 'utf-8'));
-    let subs = [];
-    try { subs = JSON.parse(fs.readFileSync(paths.subsFile, 'utf-8')); } catch (e) {}
-    if (!Array.isArray(subs)) subs = [];
+    // 3.2 导出读失败如实报错，不静默导空（ENOENT=尚无数据可空，损坏/权限=报错）
+    const readOptional = (file, label) => {
+      try { return JSON.parse(fs.readFileSync(file, 'utf-8')); }
+      catch (e) {
+        if (e && e.code === 'ENOENT') return null;
+        throw new Error(label + '读取失败: ' + e.message);
+      }
+    };
+    let subs = readOptional(paths.subsFile, '订阅文件');
+    if (subs === null) subs = [];
+    if (!Array.isArray(subs)) return { ok: false, reason: '订阅文件格式非法（应为数组），已中止导出' };
     let sourceIndex = null;
-    if (paths.sourceIndexFile) {
-      try { sourceIndex = cleanSourceIndex(JSON.parse(fs.readFileSync(paths.sourceIndexFile, 'utf-8')), 20000); } catch (e) {}
+    if (paths.sourceIndexFile && paths.includeSourceIndex !== false) {
+      const raw = readOptional(paths.sourceIndexFile, '来源索引');
+      if (raw !== null) sourceIndex = cleanSourceIndex(raw, 20000);
     }
     let sourceManifest = null;
-    if (paths.manifestFile) {   // A2：归档清单随包（archiveId=URL 粒度）
-      try {
-        sourceManifest = JSON.parse(fs.readFileSync(paths.manifestFile, 'utf-8'));
-        if (!sourceManifest || typeof sourceManifest !== 'object' || Array.isArray(sourceManifest)) sourceManifest = null;
-      } catch (e) {}
+    if (paths.manifestFile) {
+      sourceManifest = readOptional(paths.manifestFile, '归档清单');
+      if (sourceManifest !== null && (typeof sourceManifest !== 'object' || Array.isArray(sourceManifest))) {
+        return { ok: false, reason: '归档清单格式非法，已中止导出' };
+      }
     }
     const bundle = buildBundle({
       settings: Object.fromEntries(SETTINGS_KEYS.filter(k => settings[k] !== undefined).map(k => [k, settings[k]])),
@@ -134,6 +191,7 @@ function collect(paths) {
       }),
       ...(sourceIndex ? { sourceIndex } : {}),
       ...(sourceManifest ? { sourceManifest } : {}),
+      includeSourceIndex: paths.includeSourceIndex,
     });
     return { ok: true, bundle, counts: { subs: bundle.subs.length, settings: Object.keys(bundle.settings).length, sourceIndex: sourceIndex ? Object.keys(sourceIndex).length : 0, sourceManifest: sourceManifest ? Object.keys(sourceManifest).length : 0 } };
   } catch (e) { return { ok: false, reason: '读取配置失败: ' + e.message }; }
@@ -143,9 +201,9 @@ function collect(paths) {
 //   extra = 包内订阅的 group/intervalMin/userPaused/autoTranscribe（调用方自行恢复）；
 //   increment = 增量状态（known/lastSeen/goneSeen/goneEvents/账本/计数，backup 已钳制类型，A3 新参，旧调用方忽略）；
 // 返回摘要（含 out.sourceIndex 供调用方经 source.restoreAll 落盘）。全程逐条防御：单个坏元素只记 errors，绝不中断整体
-async function apply(bundle, { settingsSetter, subsAdd, subsUrls }) {
+async function apply(bundle, { settingsSetter, subsAdd, subsUrls, subsMerge }) {
   if (!bundle || !['Keepsake', 'DGO'].includes(bundle.app) || !bundle.bundleVersion) return { ok: false, reason: '不是有效的 Keepsake 迁移包（兼容旧版 DGO 包）' };
-  const out = { settingsApplied: 0, subsAdded: 0, subsSkipped: 0, errors: [] };
+  const out = { settingsApplied: 0, subsAdded: 0, subsSkipped: 0, subsMerged: 0, errors: [] };
   // 1) 设置覆盖合并（只动白名单键；aiKey 双闸剔除——旧包/篡改包带进来的密文或明文一律不落盘）
   const s = bundle.settings || {};
   const patch = {};
@@ -156,6 +214,19 @@ async function apply(bundle, { settingsSetter, subsAdd, subsUrls }) {
     delete patch.outDir;
     out.errors.push('outDir: 类型非法（应为字符串路径），已跳过');
   }
+  // 3.2 aiUrl 只收 https（http 仅 localhost），防迁移包把 AI 请求改道到测试/恶意服务器
+  if (patch.aiUrl !== undefined) {
+    let okUrl = false;
+    try {
+      const u = new URL(String(patch.aiUrl));
+      okUrl = u.protocol === 'https:' || (u.protocol === 'http:' && ['localhost', '127.0.0.1', '::1'].includes(u.hostname));
+    } catch (e) {}
+    if (!okUrl) { delete patch.aiUrl; out.errors.push('aiUrl: 非 https（http 仅限 localhost），已拒绝导入该项'); }
+  }
+  for (const k of ['minFreeMB', 'maxConcurrent', 'rateLimitMB']) {
+    if (patch[k] !== undefined && !Number.isFinite(Number(patch[k]))) { delete patch[k]; out.errors.push(k + ': 类型非法，已跳过'); }
+  }
+  for (const k of ['notifyDone']) if (patch[k] !== undefined) patch[k] = !!patch[k];
   if (Object.keys(patch).length) { settingsSetter(patch); out.settingsApplied = Object.keys(patch).length; }
   // 2) 订阅按 URL 合并（URL 已存在的跳过；导入包里的 URL 必须能被当前版本分类，失败的记 errors 不中断）
   // subs 非数组按空清单处理并报错
@@ -165,18 +236,32 @@ async function apply(bundle, { settingsSetter, subsAdd, subsUrls }) {
     subsIn = [];
   }
   const existing = new Set((subsUrls || []).map(u => String(u).trim()));
+  if (subsIn.length > 5000) { out.errors.push('订阅条数超上限 5000，已截断'); subsIn = subsIn.slice(0, 5000); }
   for (const sub of subsIn) {
     try {
       if (!sub || typeof sub !== 'object' || Array.isArray(sub)) { out.errors.push('订阅条目格式非法，已跳过'); continue; }
       const url = String(sub.url || '').trim();
       if (!url) { out.errors.push(String(sub.name || '（无名订阅）') + ': URL 为空，已跳过'); continue; }
-      if (existing.has(url)) { out.subsSkipped++; continue; }
+      if (existing.has(url)) {
+        // 1.4 已有订阅合并增量状态（subsMerge 回调），不再直接跳过丢连续性
+        const inc0 = extractIncrement(sub);
+        if (typeof subsMerge === 'function' && inc0) {
+          const mr = subsMerge(url, inc0, sub);
+          if (mr && mr.ok) out.subsMerged++; else out.subsSkipped++;
+        } else out.subsSkipped++;
+        continue;
+      }
       // 分组/频率/暂停/自动转写随包恢复（未带字段的旧包不受影响）
       const extra = {};
-      if (sub.group !== undefined) extra.group = sub.group;
-      if (sub.intervalMin !== undefined) extra.intervalMin = sub.intervalMin;
-      if (sub.userPaused !== undefined) extra.userPaused = sub.userPaused;
-      if (sub.autoTranscribe !== undefined) extra.autoTranscribe = sub.autoTranscribe;
+      if (sub.autoTranscribe !== undefined) extra.autoTranscribe = !!sub.autoTranscribe;
+      // 3.2 全量属性白名单恢复（类型钳制）
+      if (sub.autoSubs !== undefined) extra.autoSubs = !!sub.autoSubs;
+      if (sub.observe !== undefined) extra.observe = !!sub.observe;
+      if (sub.latestN !== undefined) { const n = cleanInt(sub.latestN, 0, 100); if (n !== undefined) extra.latestN = n; }
+      if (sub.maxBackfill !== undefined && [0, 10, 20, 50, 100].includes(Number(sub.maxBackfill))) extra.maxBackfill = Number(sub.maxBackfill);
+      if (typeof sub.group === 'string') extra.group = sub.group.slice(0, 20);
+      if (sub.intervalMin !== undefined && [0, 10, 30, 60].includes(Number(sub.intervalMin))) extra.intervalMin = Number(sub.intervalMin);
+      if (sub.userPaused !== undefined) extra.userPaused = !!sub.userPaused;
       // A3：增量状态（known/lastSeen/goneSeen/删帖账本）单独走第 4 参——update 白名单不管这些内部字段
       const increment = extractIncrement(sub);
       const r = subsAdd(url, sub.name || undefined, extra, increment);
@@ -191,14 +276,16 @@ async function apply(bundle, { settingsSetter, subsAdd, subsUrls }) {
   const sm = bundle.sourceManifest;
   if (sm && typeof sm === 'object' && !Array.isArray(sm)) {
     const clean = {};
-    for (const id of Object.keys(sm)) {
+    for (const id of Object.keys(sm).slice(0, 2000)) {   // 3.2 manifest 档案数上限
       const m = sm[id];
       if (!m || typeof m !== 'object' || typeof m.url !== 'string' || !Array.isArray(m.files)) continue;
-      clean[id] = { url: m.url, via: m.via === 'sub' ? 'sub' : 'task', subId: typeof m.subId === 'string' ? m.subId : null, title: typeof m.title === 'string' ? m.title.slice(0, 300) : '', capturedAt: Number(m.capturedAt) || 0, expectedFiles: Number(m.expectedFiles) || 0, actualFiles: Number(m.actualFiles) || 0, files: m.files.filter(f => f && typeof f === 'object' && typeof f.rp === 'string').slice(0, 5000).map(f => ({ rp: f.rp, size: Number(f.size) || null, verifiedAt: Number(f.verifiedAt) || null, sha256: typeof f.sha256 === 'string' ? f.sha256 : null })) };
+      const url = cleanUrl(m.url);
+      if (!url) continue;
+      clean[id] = { archiveId: typeof m.archiveId === 'string' && m.archiveId.length <= 2048 ? m.archiveId : id, url, via: m.via === 'sub' ? 'sub' : 'task', subId: typeof m.subId === 'string' ? m.subId.slice(0, 100) : null, title: typeof m.title === 'string' ? m.title.slice(0, 300) : '', capturedAt: Number(m.capturedAt) || 0, expectedKnown: m.expectedFiles ? true : !!m.expectedKnown, expectedFiles: Number(m.expectedFiles) || null, actualFiles: Number(m.actualFiles) || 0, files: m.files.filter(f => f && typeof f === 'object' && safeRp(f.rp)).slice(0, 5000).map(f => ({ rp: f.rp, size: Number(f.size) || null, verifiedAt: Number(f.verifiedAt) || null, sha256: typeof f.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(f.sha256) ? f.sha256 : null })) };
     }
     if (Object.keys(clean).length) out.sourceManifest = clean;
   }
   return { ok: true, ...out };
 }
 
-module.exports = { collect, apply, SETTINGS_KEYS, NO_MIGRATE_KEYS };
+module.exports = { collect, apply, buildBundle, parseBundle, cleanSourceIndex, cleanUrl, safeRp, extractIncrement, SETTINGS_KEYS, NO_MIGRATE_KEYS, MAX_BUNDLE_BYTES };

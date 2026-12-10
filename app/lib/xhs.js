@@ -5,7 +5,7 @@
 // 登录态与受控浏览器窗口（embed_browser 的 xhs 分区）共享 persist:xhs，扫码一次长期复用。
 // 失败语义：登录态失效抛 e.xhsExpired（main 短路不计 failStreak，同公众号 wereadExpired 模式）。
 'use strict';
-const { BrowserWindow } = require('electron');
+function electron() { return require('electron'); }
 
 // 固定正常 Chrome UA：Electron 默认 UA 带 Electron 字样，小红书会风控
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -15,13 +15,20 @@ const REFERER = 'https://www.xiaohongshu.com/';
 function delay(ms) { return new Promise(r => setTimeout(r, ms)); }
 
 // 隐藏窗口公共创建（受控分区 + 域名锁 + 禁开新窗）
+const HOSTS = ['xiaohongshu.com', 'xhslink.com', 'xhscdn.com'];
+function isAllowedUrl(url) {
+  try { const u = new URL(String(url)); return u.protocol === 'https:' && HOSTS.some(h => u.hostname === h || u.hostname.endsWith('.' + h)); } catch (e) { return false; }
+}
 function _hiddenWindow() {
+  const { BrowserWindow } = electron();
   const win = new BrowserWindow({
     show: false, width: 480, height: 900,
     webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   win.webContents.setUserAgent(UA);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (e, url) => { if (!isAllowedUrl(url)) e.preventDefault(); });
+  win.webContents.on('will-redirect', (e, url) => { if (!isAllowedUrl(url)) e.preventDefault(); });
   // dom-ready 尽早注入 hook：挂载时客户端发出的 user_posted 第一页若在注入前发出就永久漏掉
   win.webContents.on('dom-ready', () => { win.webContents.executeJavaScript(HOOK_JS, true).catch(() => {}); });
   return win;
@@ -253,4 +260,4 @@ async function resolveNote(noteUrl) {
   }
 }
 
-module.exports = { fetchPosted, resolveNote, UA, REFERER };
+module.exports = { fetchPosted, resolveNote, UA, REFERER, isAllowedUrl };

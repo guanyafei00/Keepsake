@@ -10,18 +10,30 @@ const crypto = require('crypto');
 const { atomicWrite, readJson } = require('./jsonfile');
 
 let statePath = null;
-let state = {};          // host -> { level, failures, breakerUntil }
+let state = { _hosts: {} };          // host -> { level, failures, breakerUntil }
+let _rulesPubkeyOverride = null;   // 测试注入公钥（生产用内置）
+let _lastSaveError = null;
+let _onSaveError = null;
+function onSaveError(cb) { _onSaveError = typeof cb === 'function' ? cb : null; }
+function lastSaveError() { return _lastSaveError; }
 
-function configure({ stateFile }) {
+function configure({ stateFile, rulesPubkeyDerHex }) {
   statePath = stateFile;
+  if (rulesPubkeyDerHex !== undefined) _rulesPubkeyOverride = rulesPubkeyDerHex || null;
   state = readJson(stateFile, {}, v => v && typeof v === 'object' && !Array.isArray(v));
   if (!state._hosts) state._hosts = {};
   loadPersistedRemote();   // 启动即恢复上次远程规则（远程 > 学习 > 内置 的「远程」层）
 }
 
 function save() {
-  if (!statePath) return;
-  try { atomicWrite(statePath, JSON.stringify(state, null, 2)); } catch (e) { console.warn('[strategy] save fail:', e.message); }
+  if (!statePath) return { ok: false, reason: '未配置 stateFile' };
+  try { atomicWrite(statePath, JSON.stringify(state, null, 2)); _lastSaveError = null; return { ok: true }; }
+  catch (e) {
+    _lastSaveError = e;
+    console.warn('[strategy] save fail:', e.message);
+    if (_onSaveError) { try { _onSaveError(e); } catch (e2) {} }
+    return { ok: false, error: e, reason: e.message };
+  }
 }
 
 // 内置兜底策略：按 host 后缀匹配（子域自动命中，如 space.bilibili.com → bilibili.com）
@@ -64,6 +76,17 @@ function stateKey(url) {
   const m = matchHost(url);
   return m ? m.host : (hostOf(url) || '_direct');
 }
+// 1.5 host key 契约：UI 传裸 host key（如 bilibili.com）与传 URL 等价。
+// 裸 key 先按 DEFAULTS/RISK 后缀归一到 canonical key，未知裸 host 原样作 key。
+function hostKeyOf(urlOrKey) {
+  const v = String(urlOrKey || '').trim();
+  if (!v) return '_direct';
+  if (/^https?:\/\//i.test(v)) return stateKey(v);
+  const h = v.toLowerCase();
+  const m = DEFAULTS.find(d => h === d.host || h.endsWith('.' + d.host));
+  return m ? m.host : h;
+}
+function _hostState(urlOrKey) { return (state._hosts || {})[hostKeyOf(urlOrKey)]; }
 
 // 取当前生效策略：档位决定 sleep（自适应退避的核心）
 function forUrl(url) {
@@ -76,12 +99,14 @@ function forUrl(url) {
 }
 
 function isBreakered(url) {
-  const st = state._hosts[stateKey(url)];
+  const st = _hostState(url);
   return !!(st && ((st.breakerUntil && Date.now() < st.breakerUntil) || (st.dayCoolUntil && Date.now() < st.dayCoolUntil)));
 }
+// 1.5 剩余时间取 max(breakerUntil, dayCoolUntil)：全日冷却时不再显示 0 分钟
 function breakerRemainMs(url) {
-  const st = state._hosts[stateKey(url)];
-  return st && st.breakerUntil ? Math.max(0, st.breakerUntil - Date.now()) : 0;
+  const st = _hostState(url);
+  if (!st) return 0;
+  return Math.max(0, Math.max(st.breakerUntil || 0, st.dayCoolUntil || 0) - Date.now());
 }
 
 // R1 风控调度：检查侧错峰时刻持久化（并入 site-state.json，重启不清零）——
@@ -175,14 +200,41 @@ function getAudit(n = 50) { return (state._audit || []).slice(-n); }
 // ===== R4 全日冷却（降级阶梯最高级：熔断 ≥3 次/日 → host 全日冷却）=====
 function _nextMidnight() { const d = new Date(); d.setHours(24, 0, 0, 0); return d.getTime(); }
 function isDayCooled(url) {
-  const st = state._hosts[stateKey(url)];
+  const st = _hostState(url);
   return !!(st && st.dayCoolUntil && Date.now() < st.dayCoolUntil);
 }
-// 用户确认解除（次日到期自动解除，无需手动）
-function clearDayCool(url) {
-  const st = state._hosts[stateKey(url)];
+function dayCoolUntilOf(urlOrKey) {
+  const st = _hostState(urlOrKey);
+  return (st && st.dayCoolUntil) || 0;
+}
+// 用户确认解除（次日到期自动解除，无需手动）；接受 URL 或裸 host key（1.5 契约）
+function clearDayCool(urlOrKey) {
+  const st = _hostState(urlOrKey);
   if (st && st.dayCoolUntil) { st.dayCoolUntil = 0; save(); return true; }
   return false;
+}
+// 1.5 观察档恢复后端事务：仍全日冷却且未 force → 拒绝并给恢复时间；
+// force（用户二次确认）→ 同时解除全日冷却并审计。订阅侧 observe 清理由调用方
+// 在 ok 后执行 subs.approveObserve（或 expireObserve 到期自动清）。
+function approveRecovery(urlOrKey, { force } = {}) {
+  const key = hostKeyOf(urlOrKey);
+  const remainMs = breakerRemainMs(key);
+  const dayCooled = isDayCooled(key);
+  if (dayCooled && !force) {
+    return { ok: false, reason: '仍处于全日冷却，批准观察档不会恢复入库', key, remainMs, recoverAt: dayCoolUntilOf(key), needsConfirm: true };
+  }
+  let clearedDayCool = false;
+  if (dayCooled && force) clearedDayCool = clearDayCool(key);
+  auditLog({ action: 'approveRecovery', key, force: !!force, clearedDayCool });
+  return { ok: true, key, clearedDayCool, remainMs: breakerRemainMs(key) };
+}
+// 1.5 检查失败喂策略层：风控类（限流/拒绝）计熔断，登录失效等非风控豁免
+function reportCheckFailure(url, failType) {
+  const k = ['rateLimit', 'forbidden', 'auth'].includes(failType) ? failType : 'other';
+  recordFailType(url, k);
+  if (k === 'auth' || k === 'other') return { fed: false, failType: k, reason: '非风控失败不计熔断' };
+  const st = reportFailure(url, k === 'rateLimit');
+  return { fed: true, failType: k, breakered: isBreakered(url), dayCooled: isDayCooled(url), level: st.level };
 }
 // R4 账号风险摘要（巡检页待处置区）：各平台今日预算/冷却/全日冷却/降级档位
 function accountSummary(kindOf) {
@@ -198,7 +250,7 @@ function accountSummary(kindOf) {
       key, tier, budget,
       used: h.checks + h.backfillChecks,
       breaker: !!(st.breakerUntil && Date.now() < st.breakerUntil),
-      breakerRemainMin: st.breakerUntil && Date.now() < st.breakerUntil ? Math.ceil((st.breakerUntil - Date.now()) / 60000) : 0,
+      breakerRemainMin: Math.ceil(breakerRemainMs(key) / 60000),
       dayCool: !!(st.dayCoolUntil && Date.now() < st.dayCoolUntil),
       trips: h.trips || 0,
       level: st.level || 0,
@@ -227,7 +279,7 @@ function reportFailure(url, isRateLimit) {
     // R4 降级阶梯：熔断触发计数（当日口径），≥3 次/日 → host 全日冷却（次日自动解除，或用户确认解除）
     const dh = _dayHost(url);
     dh.trips = (dh.trips || 0) + 1;
-    if (dh.trips >= 3 && !st.dayCoolUntil) {
+    if (dh.trips >= 3 && !(st.dayCoolUntil && Date.now() < st.dayCoolUntil)) {   // 1.5 当前不在冷却期才触发（旧值过期后可再触发）
       st.dayCoolUntil = _nextMidnight();
     }
   }
@@ -265,18 +317,31 @@ const RULE_FIELDS = ['host', 'sleep', 'backoffLevels', 'breakerThreshold', 'brea
 function validRule(r) {
   if (!r || typeof r.host !== 'string' || !/^[a-z0-9.-]+\.[a-z]{2,}$/i.test(r.host)) return false;
   if (typeof r.sleep !== 'number' || r.sleep < 1 || r.sleep > 600) return false;
+  // 3.3 安全地板：退避/冷却不得为 0（远程规则不得关闭风控防线）
   if (r.backoffLevels !== undefined &&
       (!Array.isArray(r.backoffLevels) || !r.backoffLevels.length ||
-       !r.backoffLevels.every(n => typeof n === 'number' && n >= 0 && n <= 3600))) return false;
+       !r.backoffLevels.every(n => typeof n === 'number' && n >= 1 && n <= 3600))) return false;
   if (r.breakerThreshold !== undefined && (typeof r.breakerThreshold !== 'number' || r.breakerThreshold < 1 || r.breakerThreshold > 100)) return false;
-  if (r.breakerCooldownMs !== undefined && (typeof r.breakerCooldownMs !== 'number' || r.breakerCooldownMs < 0 || r.breakerCooldownMs > 24 * 3600 * 1000)) return false;
+  if (r.breakerCooldownMs !== undefined && (typeof r.breakerCooldownMs !== 'number' || r.breakerCooldownMs < 60 * 1000 || r.breakerCooldownMs > 24 * 3600 * 1000)) return false;
   if (r.note !== undefined && typeof r.note !== 'string') return false;
   return true;
 }
 
+function compareRulesVersion(a, b) {
+  const sa = String(a == null ? '' : a), sb = String(b == null ? '' : b);
+  if (sa === sb) return 0;
+  return sa < sb ? -1 : 1;
+}
 // 应用远程规则并持久化（meta.persist=false 时不落盘，供测试）
+// 3.3：meta 带 version/issuedAt/expiresAt/sig 时做版本单调+过期校验，
+// 持久化原始签名对象 {version,rules,sig,issuedAt,expiresAt} 供重启验签恢复；
+// 无 sig 的规则只内存应用、不落盘（落盘的无签名缓存重启必被拒，写了也白写）。
 function applyRemoteRules(rules, meta = {}) {
   if (!Array.isArray(rules)) return { applied: 0, total: 0, error: 'rules 必须是数组' };
+  if (meta.expiresAt && Date.now() > Number(meta.expiresAt)) return { applied: 0, total: rules.length, error: '规则已过期，拒绝应用' };
+  if (meta.version && state._rulesVersion && compareRulesVersion(meta.version, state._rulesVersion) < 0) {
+    return { applied: 0, total: rules.length, error: '规则版本回退（' + meta.version + ' < ' + state._rulesVersion + '），拒绝应用' };
+  }
   const valid = rules.filter(validRule);
   for (const raw of valid) {
     // 字段白名单：未知字段不进策略层（
@@ -292,9 +357,13 @@ function applyRemoteRules(rules, meta = {}) {
     if (i >= 0) DEFAULTS[i] = { ...DEFAULTS[i], ...r, _src: 'remote' };
     else DEFAULTS.push({ note: '', ...r, _src: 'remote' });
   }
-  if (meta.persist !== false && valid.length && remoteFile()) {
+  if (meta.version && valid.length) { state._rulesVersion = meta.version; save(); }
+  if (meta.persist !== false && valid.length && remoteFile() && meta.sig) {
     try {
-      atomicWrite(remoteFile(), JSON.stringify({ appliedAt: Date.now(), version: meta.version || null, rules: valid }, null, 2));
+      atomicWrite(remoteFile(), JSON.stringify({
+        version: meta.version || null, rules: valid, sig: meta.sig,
+        issuedAt: meta.issuedAt || null, expiresAt: meta.expiresAt || null, appliedAt: Date.now(),
+      }, null, 2));
     } catch (e) { console.error('[strategy] remote rules persist fail:', e.message); }
   }
   return { applied: valid.length, total: rules.length };
@@ -307,9 +376,10 @@ function loadPersistedRemote() {
   if (!f) return;
   try {
     const j = JSON.parse(fs.readFileSync(f, 'utf-8'));
-    const v = verifyRulesSig(j);
+    const v = verifyRulesSig(j, _rulesPubkeyOverride || undefined);
     if (!v.ok) { console.warn('[strategy] 本地远程规则缓存验签失败，忽略缓存（用内置策略兜底）:', v.reason); return; }
-    if (Array.isArray(j.rules)) applyRemoteRules(j.rules, { version: j.version, persist: false });
+    if (j.expiresAt && Date.now() > Number(j.expiresAt)) { console.warn('[strategy] 本地远程规则缓存已过期，忽略（用内置策略兜底）'); return; }
+    if (Array.isArray(j.rules)) applyRemoteRules(j.rules, { version: j.version, issuedAt: j.issuedAt, expiresAt: j.expiresAt, sig: j.sig, persist: false });
   } catch (e) { console.warn('[strategy] 远程规则本地缓存读取失败（忽略，用内置策略兜底）:', e.message); }   // #46⑥
 }
 
@@ -329,6 +399,7 @@ function fetchRemoteRules(url, timeoutMs = 10000) {
             const j = JSON.parse(d);
             const v = verifyRulesSig(j);   // R1.5：签名坏/无 sig = 整体拒收，绝不把可疑参数放进策略层
             if (!v.ok) return reject(new Error('规则文件验签失败，已拒绝应用: ' + v.reason));
+            if (j.expiresAt && Date.now() > Number(j.expiresAt)) return reject(new Error('规则文件已过期，已拒绝应用'));
             if (!Array.isArray(j.rules)) return reject(new Error('rules 字段缺失'));
             resolve(j);
           } catch (e) { reject(new Error('bad json')); }
@@ -369,4 +440,4 @@ function verifyRulesSig(j, pubDerHex) {
   }
 }
 
-module.exports = { configure, forUrl, isBreakered, breakerRemainMs, reportFailure, reportSuccess, applyRemoteRules, loadPersistedRemote, fetchRemoteRules, snapshot, verifyRulesSig, siteCheckAt, setSiteCheckAt, riskTierOf, recordCheck, recordFailType, budgetExceeded, budgetUsed, auditLog, getAudit, isDayCooled, clearDayCool, accountSummary };
+module.exports = { configure, forUrl, isBreakered, breakerRemainMs, reportFailure, reportSuccess, applyRemoteRules, loadPersistedRemote, fetchRemoteRules, snapshot, verifyRulesSig, siteCheckAt, setSiteCheckAt, riskTierOf, recordCheck, recordFailType, budgetExceeded, budgetUsed, auditLog, getAudit, isDayCooled, clearDayCool, accountSummary, hostKeyOf, dayCoolUntilOf, approveRecovery, reportCheckFailure, save, onSaveError, lastSaveError, compareRulesVersion };

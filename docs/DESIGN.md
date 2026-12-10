@@ -157,3 +157,10 @@ symbol 注册表（§12）已有「单一来源」，补构造规则——**先�
 - **命中区拍板（2026-12-10）**：`--btn-h:28px` 过 WCAG 2.5.8 的 24px 硬线，维持紧凑档；`--fs-badge:11px` 徽章为纯装饰元数据（不承载状态/决策文字），维持。div/span onclick 高频位改 button 列入 A4 第二批挂账。
 - **注意力预算三级**：任务核心（--txt/--acc）/ 导航定向（--txt2）/ 辅助元数据（--txt3/tertiary）——审计项 `attention/aux` 自动查辅助类不得用正文强色。
 - **圆角档位**（Geist 收敛）：micro ≤3px（进度条）/ --r-xs / --r-sm / --r(=--r-md) / --r-lg / pill(999px/50%)，全量在档；同心圆角：嵌套内=外−padding（卡 10−3=行 7 成立，固化为规则）。
+
+## 17. 设计审计进 CI（3.6）
+
+`_tools/audit_design_v2.js` 已升级为组件级配对检查并随 `npm test` 的 contract 门禁进 CI：
+承载文字的实底控件逐规则算 background×color 对比度（双主题取最差），`--acc-solid`
+实底必须配 `--acc-solid-text`；存量未迁 `--acc-solid*` 的选择器登记 WAIVED 清单
+（审计输出 `solid-pair/legacy`），渲染层修复后逐条移除，新增违规直接 FAIL。
