@@ -99,14 +99,19 @@ test('字段白名单：未知字段不透传进策略层', () => {
   assert.strictEqual(bili.totallyUnknown, undefined);
 });
 
-test('远程规则持久化后可恢复（configure 再加载）', () => {
+test('远程规则持久化后可恢复（3.3 签名对象落盘，configure 验签再加载）', () => {
   const f = tmpStateFile('t8');
-  strategy.configure({ stateFile: f });
-  strategy.applyRemoteRules([{ host: 'bilibili.com', sleep: 7 }]); // persist 默认 true
+  const kp8 = require('crypto').generateKeyPairSync('ed25519');
+  const pub8 = kp8.publicKey.export({ format: 'der', type: 'spki' }).toString('hex');
+  strategy.configure({ stateFile: f, rulesPubkeyDerHex: pub8 });
+  const rules8 = [{ host: 'bilibili.com', sleep: 7 }];
+  const sig8 = require('crypto').sign(null, Buffer.from(JSON.stringify({ version: '2026-12-10', rules: rules8 })), kp8.privateKey).toString('base64');
+  strategy.applyRemoteRules(rules8, { version: '2026-12-10', sig: sig8, expiresAt: Date.now() + 3600000 });
   const persisted = JSON.parse(fs.readFileSync(path.join(path.dirname(f), 'remote-rules.json'), 'utf-8'));
   assert.ok(Array.isArray(persisted.rules) && persisted.rules.length === 1);
-  // 重新 configure：模拟重启，远程规则应自动恢复
-  strategy.configure({ stateFile: f });
+  assert.strictEqual(persisted.sig, sig8, '原始签名对象落盘');
+  strategy.applyRemoteRules([{ host: 'bilibili.com', sleep: 3 }], { persist: false });
+  strategy.configure({ stateFile: f, rulesPubkeyDerHex: pub8 });
   assert.strictEqual(strategy.forUrl('https://bilibili.com').sleep, 7, '重启后远程规则应恢复');
 });
 
