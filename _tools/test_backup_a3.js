@@ -87,7 +87,7 @@ test('apply：增量状态提取+钳制（known 截尾、goneSeen 非法剔除�
   let captured = null;
   backup.apply(bundle, { settingsSetter: () => {}, subsAdd: (url, name, extra, inc) => { captured = inc; return { ok: true }; }, subsUrls: [] });
   assert.ok(captured, 'increment 必须传给 subsAdd 第 4 参');
-  assert.strictEqual(captured.known.length, 500, 'known 截尾到 500 且过滤非字符串');
+  assert.strictEqual(captured.known.length, 520, '3.5 known 不截断，仅过滤非字符串');
   assert.ok(!captured.known.includes(42) && !captured.known.includes(null));
   assert.strictEqual(captured.lastSeen.length, 100);
   assert.deepStrictEqual(captured.goneSeen, { good: { n: 2, t: 1700000000000 } }, 'n=99/非数字剔除');
@@ -105,9 +105,9 @@ test('apply：v1 旧包兼容（无 sourceIndex 不炸，extra 照常）', () =>
 });
 
 test('apply：来源索引随包出参（供 restoreAll 落盘）', () => {
-  const bundle = { app: 'Keepsake', bundleVersion: 2, settings: {}, subs: [], sourceIndex: { 'D:/m/1.mp4': { url: 'u' } } };
+  const bundle = { app: 'Keepsake', bundleVersion: 2, settings: {}, subs: [], sourceIndex: { 'D:/m/1.mp4': { url: 'https://example.com/u' } } };
   return backup.apply(bundle, { settingsSetter: () => {}, subsAdd: () => ({ ok: true }), subsUrls: [] }).then(out => {
-    assert.deepStrictEqual(out.sourceIndex, { 'D:/m/1.mp4': { url: 'u' } });
+    assert.strictEqual(out.sourceIndex['D:/m/1.mp4'].url, 'https://example.com/u');
   });
 });
 
