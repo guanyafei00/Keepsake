@@ -14,8 +14,9 @@ function defaultProvider() {
   if (_provider) return _provider;
   try {
     const { safeStorage } = require('electron');
+    if (!safeStorage || typeof safeStorage.isEncryptionAvailable !== 'function') throw new Error('safeStorage unavailable');
     _provider = {
-      isAvailable: () => safeStorage.isEncryptionAvailable(),
+      isAvailable: () => { try { return safeStorage.isEncryptionAvailable(); } catch(e) { return false; } },
       encrypt: (s) => safeStorage.encryptString(s),
       decrypt: (buf) => safeStorage.decryptString(buf),
     };
