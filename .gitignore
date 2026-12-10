@@ -111,3 +111,6 @@ _tools/staging-sidebar2/lib/browsercookies.js
 /video-plan-*.md
 /清单.md
 /deliverables/
+
+# 4.4 生成输出不入库（article 引擎本地样本，已 git rm --cached 移出索引）
+app/tools/article-out/
