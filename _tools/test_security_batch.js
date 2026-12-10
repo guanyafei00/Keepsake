@@ -91,7 +91,9 @@ const mode = p => fs.statSync(p).mode & 0o777;
     assert.throws(() => boot.validateStableEntry('gallery-dl-macos-arm64', { version: '1', url: 'https://github.com/guanyafei00/Keepsake/releases/download/v1/evil.exe', sha256: h }), /asset|allowlist|不允许|拒绝/);
     const good = boot.validateStableEntry('gallery-dl-macos-arm64', { version: '1', url: 'https://github.com/guanyafei00/Keepsake/releases/download/v1/gallery-dl-macos-arm64', sha256: h });
     assert.strictEqual(good.sha256, h);
-    assert.ok(boot.FFMPEG_WIN_PIN === null || Object.values(boot.FFMPEG_WIN_PIN).every(v => /^[0-9a-f]{64}$/.test(v.sha256 || '') && v.version), 'ffmpeg pin 必须版本+哈希齐备或 fail-closed null');
+    const pin = boot.FFMPEG_WIN_PIN;
+    assert.ok(pin === null || (pin.version && /^[0-9a-f]{64}$/.test(pin.sha256) && /^[0-9a-f]{64}$/.test(pin.exeSha256)
+      && require('../app/lib/autoupdate').validateEngineUrl('ffmpeg.exe', pin.url, 'stable')), 'ffmpeg pin 必须版本+zip/exe 哈希齐备且 URL 在 allowlist，或 fail-closed null');
   });
   await ok('1.2/3.3 签名清单：现有公钥验签接口、过期/降级/requireSig 拒绝', () => {
     const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
