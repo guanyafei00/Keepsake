@@ -11,19 +11,23 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/test_archive_manifest.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_autoupdate_platform.js` | live | 是 | 否 | 临时目录 | 全平台 | 分钟级 | 否 |
 | `_tools/test_backup_a3.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
-| `_tools/test_bridge.js` | contract | 否 | 否 | 临时目录+回环HTTP | 全平台 | 秒级 | 否 |
+| `_tools/test_bridge.js` | unit | 否 | 否 | 临时目录+回环HTTP | 全平台 | 秒级 | 是 |
+| `_tools/test_core_reliability.js` | unit | 否 | 否 | 临时目录+本机HTTP | 全平台 | 秒级 | 是 |
+| `_tools/test_security_batch.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_main_helpers.js` | unit | 否 | 否 | 无 | 全平台 | 秒级 | 是 |
+| `_tools/test_main_index_contract.js` | unit | 否 | 否 | 无 | 全平台 | 秒级 | 是 |
 | `_tools/test_c6_autosummary.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
 | `_tools/test_check_gap.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
-| `_tools/test_credfile.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `_tools/test_credfile.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_douyin.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
 | `_tools/test_douyincapture.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
 | `_tools/test_gap02_state.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
 | `_tools/test_gates_contract.js` | contract | 否 | 否 | 无（跑门禁脚本） | 全平台 | 秒级 | 是 |
 | `_tools/test_gone_states.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_kuaishou_sub.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
-| `_tools/test_mcp.js` | contract | 否 | 否 | 临时 userData | 全平台 | 秒级 | 否 |
+| `_tools/test_mcp.js` | unit | 否 | 否 | 临时 userData | 全平台 | 秒级 | 是 |
 | `_tools/test_mech_upgrade.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
-| `_tools/test_notify.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `_tools/test_notify.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_platform_expand.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
 | `_tools/test_queue_trio.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
 | `_tools/test_risk_tiers.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |

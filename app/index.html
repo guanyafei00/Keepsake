@@ -1605,12 +1605,12 @@
        媒体库页切搜索框（§6 搜索入口），其余页显示粘贴识别 ============ -->
   <header class="toolbar toolbar-top" id="topbar">
     <button type="button" class="tb-burger" id="sidebarToggle" title="侧栏" aria-label="切换侧栏"><svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><line x1="4" y1="6.5" x2="20" y2="6.5"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="17.5" x2="20" y2="17.5"/></svg></button>
-    <div class="view-heading" id="viewHeading">巡检</div>
+    <div class="view-heading" id="viewHeading" data-testid="view-heading">巡检</div>
     <div class="toolbar-right">
       <div class="omni-wrap" id="tbPasteWrap">
         <div class="ks-field-shell">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="color:var(--text-tertiary)"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-          <input id="tbUrl" placeholder="粘贴链接归档 / 订阅，或 Ctrl+K 检索…" autocomplete="off" spellcheck="false" onkeydown="if(event.key==='Enter'){const v=this.value.trim();if(v&&!/^https?:\\/\\//i.test(v)&&!/^www\\./i.test(v)){openCmdk(v);}else{addUrls('tb');}}" oninput="omniHint(this.value)">
+          <input id="tbUrl" data-testid="task-url-input" placeholder="粘贴链接归档 / 订阅，或 Ctrl+K 检索…" autocomplete="off" spellcheck="false" onkeydown="if(event.key==='Enter'){const v=this.value.trim();if(v&&!/^https?:\\/\\//i.test(v)&&!/^www\\./i.test(v)){openCmdk(v);}else{addUrls('tb');}}" oninput="omniHint(this.value)">
           <kbd class="tb-kbd" id="tbCmdk" onclick="openCmdk()" title="命令面板：搜索媒体与指令" style="cursor:pointer">Ctrl K</kbd>
         </div>
         <div class="omni-card" id="omniCard"></div>
@@ -1637,7 +1637,7 @@
     <div class="inset-group" id="rvQueueRows"><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:42%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:31%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:37%;margin:auto 14px"></span></div></div>
     <div class="hint" style="margin:10px 2px 0">限流冷却中的任务不占下载名额。</div>
     <!-- 粘贴栏已上移内嵌顶栏（#urls/#btnAdd 由 renderP2 注入），此处不再有第二个加入队列 -->
-    <div id="probeStrip" style="display:none;margin:8px 2px 0;font-size:12px;line-height:1.6;color:var(--txt2);padding:7px 11px;background:var(--panel);border:1px dashed var(--line);border-radius:var(--r-md)"></div>
+    <div id="probeStrip" data-testid="probe-strip" style="display:none;margin:8px 2px 0;font-size:12px;line-height:1.6;color:var(--txt2);padding:7px 11px;background:var(--panel);border:1px dashed var(--line);border-radius:var(--r-md)"></div>
     <div class="opts rv-chiprow" style="margin-top:12px">
       <span class="pick" id="pickSubs" onclick="togglePick('pickSubs')"><span class="box">✓</span><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-dl"></use></svg> 带字幕 <span class="n">自动抓中文字幕</span></span>
       <span class="pick" id="pickAudio" onclick="togglePick('pickAudio')"><span class="box">✓</span><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-headphone"></use></svg> 仅音频 <span class="n">转 mp3，体积小</span></span>
@@ -1891,7 +1891,7 @@
       <div class="ck-cols"><div class="ck-col">
       <div class="row" style="margin:12px 0 0">
         <label>漫画册打包</label>
-        <input type="checkbox" id="autoCbzChk" onchange="saveAutoCbz(this.checked)">
+        <input type="checkbox" id="autoCbzChk" data-testid="setting-auto-cbz" onchange="saveAutoCbz(this.checked)">
         <span class="note">图站（Pixiv/微博/Booru 等）任务完成后，把图片目录自动打包成 .cbz 漫画册（媒体库/阅读器可直接看）</span>
       </div>
       <div class="row" style="margin:12px 0 0">
@@ -1922,7 +1922,7 @@
     </div>
 
     <div class="card">
-      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-text"></use></svg> 本地转写（Whisper）<span class="rec">推荐 Turbo</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc-solid);color:var(--acc-solid-text);margin-left:6px">本地 AI</span></h3>
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-text"></use></svg> 本地转写（Whisper）<span class="mac-asr-note" style="display:none;font-size:12px;color:var(--txt2)">（macOS 暂不可用，见平台能力矩阵）</span><span class="rec">推荐 Turbo</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc-solid);color:var(--acc-solid-text);margin-left:6px">本地 AI</span></h3>
       <div class="desc">下载转写模型到本机，<b>音频不会上传任何服务器</b>，模型下载后完全离线可用 · 下载任务勾「转写」或媒体库文件操作里点转写图标即可生成带时间戳的字幕（SRT）和文字稿（TXT）</div>
       <div id="asrModelList"><div class="empty">加载中…</div></div>
       <div class="row" style="margin:12px 0 0">
@@ -2238,6 +2238,7 @@ const $ = id => document.getElementById(id);
 let items = [];
 
 // UI v4 §2.1：body 平台类（Win 圆角收小 / Segoe 字体栈 / 自绘标题栏显隐）——UA 判断零主进程依赖
+if(/Mac OS X|Macintosh/.test(navigator.userAgent)){document.querySelectorAll('.mac-asr-note').forEach(e=>e.style.display='inline');const _ac=document.getElementById('asrModelList');if(_ac)_ac.innerHTML='<div class="empty">macOS 版暂不提供本地转写（Whisper 未随包分发），Windows 版可用。</div>';}
 document.body.classList.add(/Windows NT/.test(navigator.userAgent) ? 'platform-win' : (/Mac OS X|Macintosh/.test(navigator.userAgent) ? 'platform-mac' : 'platform-other'));
 
 function toast(msg) {
@@ -3360,7 +3361,7 @@ function renderP2() {
       : '';
     html = intBanner + `<div class="banner-strip" style="margin-bottom:10px"><span class="set-desc" style="color:var(--text-secondary)">队列策略：最大并发 <b>${_queueConcurrency == null ? '—' : _queueConcurrency}</b> · 回溯并发 1 · ${engTxt}${fail.length ? ' ' + failNote : ''}${_gracefulStop ? ' · <span style="color:var(--sem-warn)">已暂停接新</span>' : ''}</span><span class="rv-spacer"></span><button type="button" class="ks-btn" onclick="_gotoSettingsCard('set-conc')">调整并发策略</button></div>` +
       `<div class="kpi-paste"><span>${ico('link',15)}</span><textarea id="urls" rows="1" placeholder="粘贴视频 / 图片 / 文章链接（每行一个），自动识别并加入下载队列" autocomplete="off"></textarea>` +
-      `<button class="btn-dl" id="btnAdd" onclick="addUrls()">＋ 加入队列</button></div>`;
+      `<button class="btn-dl" id="btnAdd" data-testid="task-add-btn" onclick="addUrls()">＋ 加入队列</button></div>`;
   }
   // lib 页不渲染 KPI 卡组：已收藏数/占用已在页内工具行（l-sum），重复信息只添乱（设计图主视图也无 KPI）
   // kpiHost 每 15s 重建：保留正在输入的粘贴内容
