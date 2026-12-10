@@ -44,6 +44,13 @@ async function launchApp() {
   win.on('pageerror', e => renderErrors.push(String(e && e.message || e)));
   await win.waitForSelector('.side-item[data-view="guard"]', { timeout: 60 * 1000 });
   await win.waitForSelector('#viewHeading', { timeout: 10 * 1000 });
+  // 全新 profile 首启引导浮层 700ms 后弹出并拦截点击（CI 首跑实测）；等它出现后点「开始使用」关掉
+  await win.waitForTimeout(1200);
+  const mask = await win.$('#onboardMask');
+  if (mask && await mask.isVisible()) {
+    await win.click('#onboardMask .btn-dl');
+    await win.waitForSelector('#onboardMask', { state: 'hidden', timeout: 10 * 1000 });
+  }
   return { app, win, renderErrors };
 }
 
