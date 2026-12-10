@@ -72,4 +72,6 @@ function migrateSecret(getStored, setStored) {
   return true;
 }
 
-module.exports = { ENC_PREFIX, isEncrypted, encryptSecret, decryptSecret, migrateSecret, configureProvider };
+function maskSecret(stored) { return stored ? '••••••••' : ''; }
+function hasSecret(stored) { return !!stored; }
+module.exports = { ENC_PREFIX, isEncrypted, encryptSecret, decryptSecret, migrateSecret, configureProvider, maskSecret, hasSecret };
