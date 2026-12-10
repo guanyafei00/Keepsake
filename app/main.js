@@ -121,7 +121,7 @@ const BRAND_TTS = {
 async function refreshRemoteRules() {
   try {
     const j = await strategy.fetchRemoteRules(RULES_URL);
-    const r = strategy.applyRemoteRules(j.rules || [], { version: j.version, sig: j.sig, raw: j });
+    const r = strategy.applyRemoteRules(j.rules || [], { version: j.version, sig: j.sig, issuedAt: j.issuedAt, expiresAt: j.expiresAt, raw: j });
     _rulesVersion = j.version || null;
     console.log('[rules] remote rules applied:', r.applied, '/', r.total, 'version:', j.version || '-');
     return { ok: true, applied: r.applied, total: r.total, version: _rulesVersion };
@@ -425,7 +425,7 @@ app.whenReady().then(() => {
   }
 
   const enginesDir = path.join(userData, 'engines');   // 可写引擎目录：自更新落这里，spawn 优先取新版
-  configure({ binDir: binDir(), enginesDir, cookiePath, outDir, proxy: settings.get().proxy, minFreeMB: settings.get().minFreeMB, maxConcurrent: settings.get().maxConcurrent, rateLimitMB: settings.get().rateLimitMB });
+  configure({ binDir: binDir(), enginesDir, cookiePath, outDir, userDataDir: userData, proxy: settings.get().proxy, minFreeMB: settings.get().minFreeMB, maxConcurrent: settings.get().maxConcurrent, rateLimitMB: settings.get().rateLimitMB });
   identify.setBinDir(binDir());
   identify.setCookiePath(cookiePath);   // 登录后识别探针也带 cookie（原先断链，登录对识别无效）
   identify.setProxy(settings.get().proxy);
@@ -503,7 +503,8 @@ app.whenReady().then(() => {
   applyClipboardWatch(!!settings.get().clipboardWatch);
   library.configure({ outDir, sourceGet: p => source.get(p) });
   textindex.configure({ file: path.join(userData, 'text-index.json') });   // #70③：文稿全文检索索引
-  source.configure({ file: path.join(userData, 'source-index.json'), manifestFile: path.join(userData, 'archive-manifest.json'), outDir });   // 来源索引+归档清单（A2）持久化（此前从未接线：重启清零导致手动下载判定全丢、订阅角标消失）
+  source.configure({ file: path.join(userData, 'source-index.json'), manifestFile: path.join(userData, 'archive-manifest.json'), outDir });
+  try { source.onSaveError(r => log.warn('source', '保存失败: ' + (r.reason || ''))); subs.onSaveError(r => log.warn('subs', '保存失败: ' + (r.reason || ''))); strategy.onSaveError(r => log.warn('strategy', '保存失败: ' + (r.reason || ''))); } catch(e) {}   // 来源索引+归档清单（A2）持久化（此前从未接线：重启清零导致手动下载判定全丢、订阅角标消失）
   asr.configure({
     binDir: binDir(), modelsDir: path.join(userData, 'asr-models'),
     onPersist: patch => settings.set(patch)   // 默认模型持久化到 settings.json
@@ -819,7 +820,7 @@ app.whenReady().then(() => {
     // A2 第二步：归档清单落账（五问：源头/何时抓/应有几件/现有几件/最后验证）。
     // expectedFiles：图组任务带 totalFiles（含失败数），其余任务产出即应有（partial 重试补齐同 URL 合流到同一档案）
     try {
-      source.recordArchive(files, { url: it.url, via: it._subId ? 'sub' : 'task', subId: it._subId || null, title: it.title, expectedFiles: it.totalFiles || files.length });
+      source.recordArchive(files, { url: it.url, via: it._subId ? 'sub' : 'task', subId: it._subId || null, title: it.title, expectedFiles: it.totalFiles || null, contentId: it._contentId || it.vid || null });
     } catch (e) { log.warn('source', '归档清单落账失败（不影响主流程）: ' + (e.message || e)); }
     log.info('source', `来源记录 ${files.length} 个文件 ← ${it.url}`);
     buildSnap(it, files).catch(() => {});   // §7 快照异步补存（§ 规格唯一授权后端改动）
@@ -1345,7 +1346,7 @@ app.whenReady().then(() => {
       if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, reason: '已取消' };
       const MAX_IMPORT_BYTES = 20 * 1024 * 1024;
       if (fs.statSync(r.filePaths[0]).size > MAX_IMPORT_BYTES) return { ok: false, reason: '迁移包超过 20MB 上限，已拒绝' };
-      const bundle = JSON.parse(fs.readFileSync(r.filePaths[0], 'utf-8'));
+      const _pb = backup.parseBundle(fs.readFileSync(r.filePaths[0], 'utf-8')); if (!_pb.ok) return { ok:false, reason:_pb.reason }; const bundle = _pb.bundle;
       // 导入前明示影响面（覆盖设置项数 / 订阅数 / AI 密钥），用户确认才执行
       const bs = (bundle && bundle.settings) || {};
       const pendingKeys = backup.SETTINGS_KEYS.filter(k => bs[k] !== undefined && bs[k] !== null && bs[k] !== '');
@@ -1400,7 +1401,7 @@ app.whenReady().then(() => {
           if (a.ok && increment) subs.restoreIncrement(a.sub.id, increment);
           return a; // 导入不逐条立即检查，统一走巡检调度与预算
         },
-        subsUrls: subs.list().map(su => su.url),
+        subsUrls: subs.list().map(su => su.url), subsMerge: (url, inc) => { const ex = subs.findByUrl(url); return ex ? subs.restoreIncrement(ex.id, inc) : false; },
       });
       if (out.ok) {
         if (droppedOutDir) out.settingsApplied = Math.max(0, out.settingsApplied - 1);   // 被剔除的键不计入成功数
@@ -1548,7 +1549,7 @@ app.whenReady().then(() => {
     return { added, duplicates, invalid };
   });
   ipcMain.handle('queue:cancel', (e, { id }) => queue.cancel(id));
-  ipcMain.handle('queue:retry', (e, { id }) => { const r = queue.retry(id); return (r && typeof r === 'object') ? r : { ok: !!r, reason: r ? undefined : '任务不存在或状态不可重试' }; });
+  ipcMain.handle('queue:retry', (e, { id }) => queue.retryEx ? queue.retryEx(id) : { ok: !!queue.retry(id) });
   // 忽略/插队/优雅停止（借鉴 Tube Archivist 队列交互，clean-room）
   ipcMain.handle('queue:ignore', (e, { id }) => queue.ignore(id));
   ipcMain.handle('queue:prioritize', (e, { id }) => queue.prioritize(id));
@@ -2238,7 +2239,7 @@ app.whenReady().then(() => {
         }
         // R4 降级阶梯最高级：host 全日冷却 → 该站订阅转观察档（发现新增不入队，徽章提示待批准；
         // 用户在订阅卡「批准执行」或次日冷却到期后恢复）
-        if (strategy.isDayCooled(real.url) && !real.observe) { real.observe = true; real.observeSince = Date.now(); real.observeFreshCount = real.observeFreshCount || 0; subs.save(); }
+        if (strategy.isDayCooled(real.url) && !real.observe) { subs.setObserve(real.id); } try { subs.expireObserve(); } catch(e) {}
         if (real.observe && !strategy.isDayCooled(real.url) && real.observeSince && Date.now() - real.observeSince > 24*3600*1000) { real.observe = false; real.observeFreshCount = 0; subs.save(); }
         // R2 手动覆盖纪律：熔断中的手动单查先要确认——首次调用返回 needConfirm 由前端弹层，
         // 用户确认后 bypassBreaker=true 才放行，并写本地审计日志（时间/订阅/是否绕熔断）
@@ -2391,7 +2392,7 @@ app.whenReady().then(() => {
             continue;
           }
           real.failStreak = (real.failStreak || 0) + 1;
-          if (!/cookie|登录|auth|expired/i.test(String(e.message))) { try { strategy.reportFailure(real.url, /rate|limit|429|频/i.test(String(e.message))); } catch(e2) {} }
+          if (!/cookie|登录|auth|expired/i.test(String(e.message))) { try { strategy.reportCheckFailure(real.url, /rate|limit|429|频/i.test(String(e.message)) ? 'rateLimit' : /403|forbidden/i.test(String(e.message)) ? 'forbidden' : 'other'); } catch(e2) {} }
           strategy.recordFailType(real.url, /rate|limit|429|频/i.test(String(e.message)) ? 'rateLimit' : /403|forbidden/i.test(String(e.message)) ? 'forbidden' : /cookie|登录|auth|expired/i.test(String(e.message)) ? 'auth' : 'other');   // R4 观测：失败类型分布（本地留痕）
           // 失败态显式化：lastCheck 保持旧值不动，另记 lastFailAt/lastError——
           // 旧行为失败时UI永远显示「尚未检查」，用户根本不知道该站点是缺 cookie 还是网络断了
@@ -2440,7 +2441,7 @@ app.whenReady().then(() => {
     if (!insideOutDir(String(filePath || ''))) return { ok: false, reason: '路径不在下载目录内', manifest: null };
     const m = source.archiveByPath(String(filePath || ''));
     if (!m) return { ok: true, manifest: null };
-    return { ok: true, manifest: { url: m.url, via: m.via, capturedAt: m.capturedAt, expectedFiles: m.expectedFiles, actualFiles: m.actualFiles, files: m.files } };
+    const v = source.verifyArchive(m.archiveId || m.url); return { ok: true, manifest: { url: m.url, via: m.via, capturedAt: m.capturedAt, expectedFiles: m.expectedFiles, expectedKnown: m.expectedKnown, actualFiles: v && v.actualFiles != null ? v.actualFiles : m.actualFiles, missingFiles: v ? v.missingFiles : [], files: m.files } };
   });
   ipcMain.handle('subs:add', (e, { url, name, maxBackfill }) => {
     const r = subs.add(url, name, maxBackfill);
@@ -2493,7 +2494,7 @@ app.whenReady().then(() => {
   });
   // #70② 订阅属性：暂停/分组/频率/自动转写（白名单见 subs.update）
   ipcMain.handle('subs:update', (e, { id, patch }) => {
-    if (patch && patch.observe === false) { const real = subs.get(id); if (real && strategy.isDayCooled(real.url) && !patch.clearDayCool) return { ok:false, reason:'仍在全日冷却中，批准后也不会入库；请等冷却结束或在风险摘要确认解除', remainMin: Math.ceil(strategy.breakerRemainMs(real.url)/60000) }; if (real && patch.clearDayCool) { const h=subs.checkGapHost(real.url); if (strategy.clearDayCoolByHost) strategy.clearDayCoolByHost(h); strategy.auditLog({action:'observe-approve-clear-daycool', subId:id, host:h}); } }
+    if (patch && patch.observe === false) { const real = subs.get(id); if (real) { const rec = strategy.approveRecovery(real.url, { force: !!patch.clearDayCool }); if (!rec.ok) return { ok:false, reason: rec.reason || '仍在全日冷却中', remainMin: rec.remainMin }; subs.approveObserve(id); } }
     const r = subs.update(id, patch);
     if (r.ok && patch && patch.observe === false) { const real=subs.get(id); if(real){real.observeFreshCount=0;} checkAllSubs(id).catch(()=>{}); }
     // 手动改名 → 队列历史任务标题同步（旧任务还挂着「订阅 N」，改名后追平；机制同 onNameChange）
@@ -3171,7 +3172,7 @@ app.on('window-all-closed', () => {
   if (quitting) app.quit();
 });
 
-app.on('before-quit', () => {
+app.on('before-quit', () => { try { source.flush(); } catch(e) {}
   quitting = true;
   // #39 干净退出标记：正常退出先写 userData/cleanExit.flag——启动时标记缺失即判上次异常退出。
   // 仅真实运行过的实例写（booted=false 的重复启动实例不写，防把常驻实例误报成异常退出）

@@ -23,7 +23,7 @@ ok(!/if \(out\.sourceIndex\) \{[^}]*restoreManifests/s.test(main),'manifest inde
 // 1.5/3.5 预览分类与观察档
 ok(/intervalSkip|budgetSkip|observeSkip/.test(main),'preview eligibility buckets');
 ok(/observeFreshCount/.test(main),'observe fresh count recorded');
-ok(/reportFailure/.test(main.split('real.failStreak = (real.failStreak')[1].slice(0,1500)),'check failure feeds breaker');
+ok(/reportCheckFailure/.test(main.split('real.failStreak = (real.failStreak')[1].slice(0,1500)),'check failure feeds breaker');
 // index 文案与 a11y
 ok(!idx.includes('本地副本完好'),'no unproven intact claim');
 ok(!idx.includes('含 AI Key 明文'),'no stale ai key export claim');
