@@ -10,7 +10,7 @@
 #     （2026-12-09 实锤：mac 安装包不带任何二进制且 boot 不装探针，B 站订阅在 Mac 上检查恒 ENOENT
 #     失败→「需关注」误报。PyInstaller 构建 app/tools/bili_probe.py，纯标准库）
 # GPL 合规：gallery-dl 为 GPL-3.0，构建自公开源码 tag，源码获取方式随 manifest 的 source 字段明示。
-# 触发：手动 dispatch / 每月 1 日定时（跟进上游新版本）。
+# 触发：手动 dispatch / 每月 1 日定时 / 发布流水线 workflow_call（4.4 自动挂资产）。版本全部锁定见 env。
 # 注意：每次新 Release 发布后要重跑一次本 workflow（资产挂在 latest Release 上，新 Release 不自动继承）。
 # 架构（2026-12-09 实锤）：macos-latest 是 ARM runner。macos-13(Intel) 已退役（实测永久 queued）。
 # 方案：双构建——① x86_64：Miniforge(arm64) + CONDA_SUBDIR=osx-64 交叉环境（Rosetta 执行）
@@ -19,8 +19,26 @@ name: gallery-dl mac build
 
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '挂资产的 Release tag（空=最新已发布 Release）'
+        required: false
+        type: string
+  workflow_call:
+    inputs:
+      release_tag:
+        required: false
+        type: string
   schedule:
     - cron: '0 3 1 * *'   # 每月 1 日 03:00 UTC
+
+# 4.4 版本锁定：升级任一项须改这里并在 PR 说明，禁止浮动取最新
+env:
+  GALLERY_DL_VERSION: 'v1.32.22'
+  MINIFORGE_VERSION: '26.9.4-2'
+  PYTHON_VERSION: '3.12.12'
+  PIP_VERSION: '26.3.1'
+  PYINSTALLER_VERSION: '6.22.3'
 
 permissions:
   contents: write
@@ -30,17 +48,13 @@ jobs:
     runs-on: macos-latest
     steps:
       - name: Checkout Keepsake (bili-probe source)
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Resolve latest gallery-dl tag
+      - name: Use pinned gallery-dl version
         id: tag
         run: |
-          # Codeberg API 对 runner IP 限流（实测返回非 JSON）→ 改 git ls-remote 取最新稳定 tag
-          TAG=$(git ls-remote --tags https://github.com/mikf/gallery-dl.git \
-            | awk -F/ '{print $NF}' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -1)
-          if [ -z "$TAG" ]; then echo "no tag found"; exit 1; fi
-          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "Using gallery-dl $TAG"
+          echo "tag=$GALLERY_DL_VERSION" >> "$GITHUB_OUTPUT"
+          echo "Using pinned gallery-dl $GALLERY_DL_VERSION"
 
       - name: Ensure Rosetta 2
         run: |
@@ -49,9 +63,9 @@ jobs:
 
       - name: Set up x86_64 Python (conda osx-64 cross-env)
         run: |
-          curl -fsSL -o miniforge.sh https://github.com/conda-forge/miniforge/releases/latest/download/Miniforge3-MacOSX-arm64.sh
+          curl -fsSL -o miniforge.sh https://github.com/conda-forge/miniforge/releases/download/${MINIFORGE_VERSION}/Miniforge3-MacOSX-arm64.sh
           bash miniforge.sh -b -p "$HOME/miniforge"
-          CONDA_SUBDIR=osx-64 "$HOME/miniforge/bin/conda" create -y -p "$PWD/py-x64" python=3.12
+          CONDA_SUBDIR=osx-64 "$HOME/miniforge/bin/conda" create -y -p "$PWD/py-x64" python=${PYTHON_VERSION}
           "$PWD/py-x64/bin/python" -c "import platform; print('python arch:', platform.machine())"
 
       - name: Checkout gallery-dl source
@@ -62,7 +76,7 @@ jobs:
 
       - name: Build x86_64 binary
         run: |
-          ./py-x64/bin/python -m pip install --upgrade pip pyinstaller
+          ./py-x64/bin/python -m pip install pip==${PIP_VERSION} pyinstaller==${PYINSTALLER_VERSION}
           PYTHONPATH=src ./py-x64/bin/python -m PyInstaller \
             --onefile --clean --noconfirm \
             --collect-all gallery_dl \
@@ -76,9 +90,9 @@ jobs:
 
       - name: Build arm64 binary
         run: |
-          python3 -m venv .venv-arm
-          .venv-arm/bin/pip install --upgrade pip pyinstaller
-          PYTHONPATH=src .venv-arm/bin/python -m PyInstaller \
+          "$HOME/miniforge/bin/conda" create -y -p "$PWD/py-arm" python=${PYTHON_VERSION}
+          ./py-arm/bin/python -m pip install pip==${PIP_VERSION} pyinstaller==${PYINSTALLER_VERSION}
+          PYTHONPATH=src ./py-arm/bin/python -m PyInstaller \
             --onefile --clean --noconfirm \
             --collect-all gallery_dl \
             --name gallery-dl-macos-arm64 \
@@ -92,7 +106,7 @@ jobs:
       - name: Build bili-probe binaries (per-arch)
         run: |
           # B 站检查探针（纯标准库 PyInstaller）：B 站订阅在 Mac 上恒失败的真因——此前 mac 从未提供
-          ./py-x64/bin/python -m pip install pyinstaller
+          ./py-x64/bin/python -m pip install pip==${PIP_VERSION} pyinstaller==${PYINSTALLER_VERSION}
           ./py-x64/bin/python -m PyInstaller \
             --onefile --clean --noconfirm \
             --name bili-probe-macos-x64 \
@@ -105,8 +119,8 @@ jobs:
           echo "bili-probe x64 --version: $OUT"
           echo "$OUT" | grep -q '"code": *0' || { echo "FAIL: --version smoke"; exit 1; }
 
-          .venv-arm/bin/pip install pyinstaller
-          .venv-arm/bin/python -m PyInstaller \
+          ./py-arm/bin/python -m pip install pip==${PIP_VERSION} pyinstaller==${PYINSTALLER_VERSION}
+          ./py-arm/bin/python -m PyInstaller \
             --onefile --clean --noconfirm \
             --name bili-probe-macos-arm64 \
             app/tools/bili_probe.py
@@ -157,7 +171,9 @@ jobs:
               "built": day,
               "source": "https://codeberg.org/mikf/gallery-dl/archive/" + ver + ".tar.gz",
               "commit": commit,
-              "note": "PyInstaller onefile built by Keepsake CI from upstream tag; per-arch sha256 cross check (x64=Intel native, arm64=Apple Silicon native)",
+              "license": "GPL-3.0",
+              "build": "PyInstaller onefile built by Keepsake CI from upstream tag (pinned toolchain, see workflow env)",
+              "note": "per-arch sha256 cross check (x64=Intel native, arm64=Apple Silicon native)",
           }
           ff = {
               "version": "6.1.1",
@@ -166,6 +182,8 @@ jobs:
               "arm64": {"asset": "ffmpeg-macos-arm64", "sha256": shaffa},
               "built": day,
               "source": "https://github.com/eugeneware/ffmpeg-static/releases/tag/b6.1.1 (GPL-3.0, LICENSE/README 资产同页)",
+              "license": "GPL-3.0",
+              "build": "upstream eugeneware/ffmpeg-static static builds, republished unchanged",
               "note": "mac ffmpeg per-arch static builds for engines_boot fallback",
           }
           bp = {
@@ -174,8 +192,19 @@ jobs:
               "arm64": {"asset": "bili-probe-macos-arm64", "sha256": shabpa},
               "built": day,
               "source": "Keepsake repo app/tools/bili_probe.py (commit " + kscommit + ")",
-              "note": "mac B站检查探针 per-arch builds (PyInstaller, pure stdlib); version = build date",
+              "license": "MIT (Keepsake)",
+              "build": "PyInstaller onefile from app/tools/bili_probe.py (pinned toolchain, see workflow env)",
+              "note": "mac B站检查探针 per-arch builds (pure stdlib); version = build date",
           }
+          binaries = {"generated": day, "binaries": [
+              {"name": "gallery-dl-macos-x64", "version": ver, "source": gdl["source"], "build": gdl["build"], "sha256": sha64, "license": "GPL-3.0"},
+              {"name": "gallery-dl-macos-arm64", "version": ver, "source": gdl["source"], "build": gdl["build"], "sha256": shaarm, "license": "GPL-3.0"},
+              {"name": "ffmpeg-macos-x64", "version": "6.1.1", "source": ff["source"], "build": ff["build"], "sha256": shaffx, "license": "GPL-3.0"},
+              {"name": "ffmpeg-macos-arm64", "version": "6.1.1", "source": ff["source"], "build": ff["build"], "sha256": shaffa, "license": "GPL-3.0"},
+              {"name": "bili-probe-macos-x64", "version": bp["version"], "source": bp["source"], "build": bp["build"], "sha256": shabpx, "license": "MIT (Keepsake)"},
+              {"name": "bili-probe-macos-arm64", "version": bp["version"], "source": bp["source"], "build": bp["build"], "sha256": shabpa, "license": "MIT (Keepsake)"},
+          ]}
+          with open("dist/binary-manifest.json", "w") as f: json.dump(binaries, f, indent=2)
           with open("dist/gallery-dl-mac.json", "w") as f: json.dump(gdl, f, indent=2)
           with open("dist/ffmpeg-mac.json", "w") as f: json.dump(ff, f, indent=2)
           with open("dist/bili-probe-mac.json", "w") as f: json.dump(bp, f, indent=2)
@@ -186,10 +215,11 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName); fi
           for A in gallery-dl-macos gallery-dl-macos-x64 gallery-dl-macos-arm64 ffmpeg-macos ffmpeg-macos-x64 ffmpeg-macos-arm64 gallery-dl-mac.json ffmpeg-mac.json bili-probe-macos-x64 bili-probe-macos-arm64 bili-probe-mac.json; do
             ID=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq ".assets[] | select(.name==\"$A\") | .id" 2>/dev/null || true)
             if [ -n "$ID" ]; then gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$ID"; fi
           done
-          gh release upload "$TAG" dist/gallery-dl-macos-x64 dist/gallery-dl-macos-arm64 dist/gallery-dl-mac.json dist/ffmpeg-macos-x64 dist/ffmpeg-macos-arm64 dist/ffmpeg-mac.json dist/bili-probe-macos-x64 dist/bili-probe-macos-arm64 dist/bili-probe-mac.json --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" dist/gallery-dl-macos-x64 dist/gallery-dl-macos-arm64 dist/gallery-dl-mac.json dist/ffmpeg-macos-x64 dist/ffmpeg-macos-arm64 dist/ffmpeg-mac.json dist/bili-probe-macos-x64 dist/bili-probe-macos-arm64 dist/bili-probe-mac.json dist/binary-manifest.json --repo "$GITHUB_REPOSITORY" --clobber
           echo "uploaded to release $TAG"
