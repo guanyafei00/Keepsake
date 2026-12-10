@@ -70,6 +70,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   subsCheck: (id) => ipcRenderer.invoke('subs:check', { id }),
   openSubUrl: (id) => ipcRenderer.invoke('subs:openUrl', { id }),
   openLibSource: (filePath) => ipcRenderer.invoke('lib:openSource', { filePath }),
+  archiveGetByPath: (filePath) => ipcRenderer.invoke('archive:getByPath', { filePath }),   // A2：归档清单五问
   subsResume: (id) => ipcRenderer.invoke('subs:resume', { id }),
   subsBackfill: (id) => ipcRenderer.invoke('subs:backfill', { id }),
   subsOpenFolder: (id) => ipcRenderer.invoke('subs:openFolder', { id }),

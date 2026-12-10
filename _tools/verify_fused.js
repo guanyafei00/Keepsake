@@ -351,7 +351,7 @@ document.addEventListener('DOMContentLoaded', () => {
     tabs: document.querySelectorAll('[data-drawer-tab]').length,
     width: libDrawer.getBoundingClientRect().width
   }));
-  ok('点档案卡打开430px单文件抽屉：完整文件名+四行真实信息+文件/文稿tabs', () => assert(st.open && st.title === 'a.mp4' && st.rows === 4 && st.files === 0 && st.tabs === 2 && Math.abs(st.width-430)<1, JSON.stringify(st)));
+  ok('点档案卡打开430px单文件抽屉：完整文件名+五行真实信息（含A2归档清单行）+文件/文稿tabs', () => assert(st.open && st.title === 'a.mp4' && st.rows === 5 && st.files === 0 && st.tabs === 2 && Math.abs(st.width-430)<1, JSON.stringify(st)));
   const dOps = await page.evaluate(() => document.querySelectorAll('#libDrawerBody #rvDrawerFile .d-actions .x').length);
   ok('单文件抽屉保留真实操作挂点（a.mp4：AI/转写/双语/烧字幕/来源/文件夹/删除等8项）', () => assert(dOps === 8, 'ops=' + dOps));
   const dCtx = await page.evaluate(() => ({

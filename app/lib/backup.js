@@ -16,13 +16,15 @@ const SETTINGS_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'aiUrl', 'aiKey', '
 // 跨机器解不开——导出只会得到一串废密文，导入还会被当明文 key 配给 AI（换机 AI 必坏的根因）
 const NO_MIGRATE_KEYS = ['aiKey'];
 
-function buildBundle({ settings, subs, sourceIndex }) {
+function buildBundle({ settings, subs, sourceIndex, sourceManifest }) {
   const cleanSettings = Object.fromEntries(Object.entries(settings || {}).filter(([k]) => !NO_MIGRATE_KEYS.includes(k)));
   return {
     app: 'Keepsake', bundleVersion: BUNDLE_VERSION, at: new Date().toISOString(),
     // A3：AI Key 不随包迁移（原警告「含明文 Key」与实际不符——导出的一直是 DPAPI 密文）
     _warning: 'AI Key 不随迁移包迁移（新机器请到设置重填）；请妥善保管本文件，不要分享',
-    settings: cleanSettings, subs, ...(sourceIndex ? { sourceIndex } : {}),
+    settings: cleanSettings, subs,
+    ...(sourceIndex ? { sourceIndex } : {}),
+    ...(sourceManifest ? { sourceManifest } : {}),
   };
 }
 
@@ -116,6 +118,13 @@ function collect(paths) {
     if (paths.sourceIndexFile) {
       try { sourceIndex = cleanSourceIndex(JSON.parse(fs.readFileSync(paths.sourceIndexFile, 'utf-8')), 20000); } catch (e) {}
     }
+    let sourceManifest = null;
+    if (paths.manifestFile) {   // A2：归档清单随包（archiveId=URL 粒度）
+      try {
+        sourceManifest = JSON.parse(fs.readFileSync(paths.manifestFile, 'utf-8'));
+        if (!sourceManifest || typeof sourceManifest !== 'object' || Array.isArray(sourceManifest)) sourceManifest = null;
+      } catch (e) {}
+    }
     const bundle = buildBundle({
       settings: Object.fromEntries(SETTINGS_KEYS.filter(k => settings[k] !== undefined).map(k => [k, settings[k]])),
       subs: subs.map(s => {
@@ -124,8 +133,9 @@ function collect(paths) {
         return rest;
       }),
       ...(sourceIndex ? { sourceIndex } : {}),
+      ...(sourceManifest ? { sourceManifest } : {}),
     });
-    return { ok: true, bundle, counts: { subs: bundle.subs.length, settings: Object.keys(bundle.settings).length, sourceIndex: sourceIndex ? Object.keys(sourceIndex).length : 0 } };
+    return { ok: true, bundle, counts: { subs: bundle.subs.length, settings: Object.keys(bundle.settings).length, sourceIndex: sourceIndex ? Object.keys(sourceIndex).length : 0, sourceManifest: sourceManifest ? Object.keys(sourceManifest).length : 0 } };
   } catch (e) { return { ok: false, reason: '读取配置失败: ' + e.message }; }
 }
 
@@ -177,6 +187,17 @@ async function apply(bundle, { settingsSetter, subsAdd, subsUrls }) {
   // 3) 来源索引随包恢复（A3）：合并语义由调用方 source.restoreAll 决定（本机已有键保留）
   const sourceIndex = cleanSourceIndex(bundle.sourceIndex, 20000);
   if (sourceIndex) out.sourceIndex = sourceIndex;
+  // 4) 归档清单随包恢复（A2）：结构校验后原样出参，合并语义由 source.restoreManifests 决定
+  const sm = bundle.sourceManifest;
+  if (sm && typeof sm === 'object' && !Array.isArray(sm)) {
+    const clean = {};
+    for (const id of Object.keys(sm)) {
+      const m = sm[id];
+      if (!m || typeof m !== 'object' || typeof m.url !== 'string' || !Array.isArray(m.files)) continue;
+      clean[id] = { url: m.url, via: m.via === 'sub' ? 'sub' : 'task', subId: typeof m.subId === 'string' ? m.subId : null, title: typeof m.title === 'string' ? m.title.slice(0, 300) : '', capturedAt: Number(m.capturedAt) || 0, expectedFiles: Number(m.expectedFiles) || 0, actualFiles: Number(m.actualFiles) || 0, files: m.files.filter(f => f && typeof f === 'object' && typeof f.rp === 'string').slice(0, 5000).map(f => ({ rp: f.rp, size: Number(f.size) || null, verifiedAt: Number(f.verifiedAt) || null, sha256: typeof f.sha256 === 'string' ? f.sha256 : null })) };
+    }
+    if (Object.keys(clean).length) out.sourceManifest = clean;
+  }
   return { ok: true, ...out };
 }
 

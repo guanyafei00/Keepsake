@@ -490,7 +490,7 @@ app.whenReady().then(() => {
   applyClipboardWatch(!!settings.get().clipboardWatch);
   library.configure({ outDir, sourceGet: p => source.get(p) });
   textindex.configure({ file: path.join(userData, 'text-index.json') });   // #70③：文稿全文检索索引
-  source.configure({ file: path.join(userData, 'source-index.json') });   // 来源索引持久化（此前从未接线：重启清零导致手动下载判定全丢、订阅角标消失）
+  source.configure({ file: path.join(userData, 'source-index.json'), manifestFile: path.join(userData, 'archive-manifest.json'), outDir });   // 来源索引+归档清单（A2）持久化（此前从未接线：重启清零导致手动下载判定全丢、订阅角标消失）
   asr.configure({
     binDir: binDir(), modelsDir: path.join(userData, 'asr-models'),
     onPersist: patch => settings.set(patch)   // 默认模型持久化到 settings.json
@@ -803,6 +803,11 @@ app.whenReady().then(() => {
     const files = (Array.isArray(it._files) && it._files.length) ? it._files : (it.filePath ? [it.filePath] : []);
     if (!files.length) return;
     source.record(files, { url: it.url, via: it._subId ? 'sub' : 'task', subId: it._subId || null, title: it.title });   // via 按 _subId 判定（_subs 是字幕选项，此前误用导致订阅内容混进手动添加视图）
+    // A2 第二步：归档清单落账（五问：源头/何时抓/应有几件/现有几件/最后验证）。
+    // expectedFiles：图组任务带 totalFiles（含失败数），其余任务产出即应有（partial 重试补齐同 URL 合流到同一档案）
+    try {
+      source.recordArchive(files, { url: it.url, via: it._subId ? 'sub' : 'task', subId: it._subId || null, title: it.title, expectedFiles: it.totalFiles || files.length });
+    } catch (e) { log.warn('source', '归档清单落账失败（不影响主流程）: ' + (e.message || e)); }
     log.info('source', `来源记录 ${files.length} 个文件 ← ${it.url}`);
     buildSnap(it, files).catch(() => {});   // §7 快照异步补存（§ 规格唯一授权后端改动）
   };
@@ -1313,7 +1318,7 @@ app.whenReady().then(() => {
         filters: [{ name: 'Keepsake 迁移包', extensions: ['json'] }],
       });
       if (r.canceled || !r.filePath) return { ok: false, reason: '已取消' };
-      const bundle = backup.collect({ settingsFile: path.join(app.getPath('userData'), 'settings.json'), subsFile: path.join(app.getPath('userData'), 'subs.json'), sourceIndexFile: path.join(app.getPath('userData'), 'source-index.json') });
+      const bundle = backup.collect({ settingsFile: path.join(app.getPath('userData'), 'settings.json'), subsFile: path.join(app.getPath('userData'), 'subs.json'), sourceIndexFile: path.join(app.getPath('userData'), 'source-index.json'), manifestFile: path.join(app.getPath('userData'), 'archive-manifest.json') });
       if (!bundle.ok) return bundle;
       atomicWrite(r.filePath, JSON.stringify(bundle.bundle, null, 2));   // tmp+rename，磁盘满不再留半截 JSON
       log.info('backup', `导出迁移包 → ${r.filePath}（${bundle.counts.subs} 个订阅）`);
@@ -1387,6 +1392,7 @@ app.whenReady().then(() => {
         // A3：来源索引随包恢复（本机已有键保留，只补缺失）——换机后来源对照不断
         if (out.sourceIndex) {
           try { const n = source.restoreAll(out.sourceIndex); if (n) log.info('backup', `来源索引恢复 ${n} 条`); } catch (e) { out.errors.push('来源索引恢复失败: ' + e.message); }
+          try { const m = source.restoreManifests(out.sourceManifest); if (m) log.info('backup', `归档清单恢复 ${m} 个档案（A2）`); } catch (e) { out.errors.push('归档清单恢复失败: ' + e.message); }
         }
         log.info('backup', `导入迁移包：设置 ${out.settingsApplied} 项，订阅 +${out.subsAdded}（跳过 ${out.subsSkipped}）`);
       }
@@ -2386,6 +2392,12 @@ app.whenReady().then(() => {
     if (!/^https:\/\//i.test(src.url)) return { ok: false, reason: '来源链接不是 https，已在主进程拦截' };
     shell.openExternal(src.url);
     return { ok: true };
+  });
+  // A2 第二步：按文件路径反查归档清单（五问数据）；无清单返回 null（UI 显形「未记录」，不伪造完整）
+  ipcMain.handle('archive:getByPath', (e, { filePath }) => {
+    const m = source.archiveByPath(String(filePath || ''));
+    if (!m) return { ok: true, manifest: null };
+    return { ok: true, manifest: { url: m.url, via: m.via, capturedAt: m.capturedAt, expectedFiles: m.expectedFiles, actualFiles: m.actualFiles, files: m.files } };
   });
   ipcMain.handle('subs:add', (e, { url, name, maxBackfill }) => {
     const r = subs.add(url, name, maxBackfill);

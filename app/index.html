@@ -6080,6 +6080,7 @@ function openFileDrawer(gKey, p) {
         <div class="d-row"><span class="k">大小</span><span class="v">${esc(f.sizeText || '—')}</span></div>
         <div class="d-row"><span class="k">归档时间</span><span class="v rv-num">${date}${f.mtime?'（'+esc(timeAgo(f.mtime))+'）':''}</span></div>
         <div class="d-row"><span class="k">所在文件夹</span><span class="v">${esc(dir)}</span></div>
+        <div class="d-row" id="dRowArchive"><span class="k">归档清单</span><span class="v" style="opacity:.6">…</span></div>
       </div>
       <div class="d-actions">${dFileOps(f)}</div>
     </div>
@@ -6092,6 +6093,27 @@ function openFileDrawer(gKey, p) {
     </div>`;
   $('libDrawer').classList.add('open');$('libDrawerScrim').classList.add('show');
   setTimeout(()=>$('libDrawerClose')?.focus(),60);
+  // A2 第二步：归档清单五问（源头/何时抓/应有几件/现有几件/最后验证）。异步补行，无清单显形「未记录」不伪造
+  fillArchiveRow(f.path);
+}
+
+async function fillArchiveRow(p) {
+  const el = $('dRowArchive');
+  if (!el) return;
+  try {
+    const r = await keepsake.archiveGetByPath(p);
+    if (!$('dRowArchive')) return;   // 抽屉已被重开/关闭，旧结果丢弃
+    const m = r && r.manifest;
+    if (!m) { el.innerHTML = '<span class="k">归档清单</span><span class="v" style="opacity:.65">未记录（来源索引建立前的老文件）</span>'; return; }
+    const cap = m.capturedAt ? _fmtWhen(m.capturedAt) : '—';
+    const ver = Math.max(0, ...(m.files || []).map(x => x.verifiedAt || 0));
+    const exp = m.expectedFiles || (m.files || []).length;
+    const act = m.actualFiles != null ? m.actualFiles : (m.files || []).filter(x => x.verifiedAt).length;
+    const mismatch = act < exp;
+    el.innerHTML = `<span class="k">归档清单</span><span class="v rv-num">应有 ${exp} · 现有 ${act}${mismatch ? '（<span style="color:var(--warn,#c7862b)">缺 '+ (exp-act) +'，重试可补齐</span>）' : ''} · 抓于 ${cap}${ver ? ' · 核验 ' + _fmtWhen(ver) : ''}</span>`;
+  } catch (e) {
+    if ($('dRowArchive')) $('dRowArchive').innerHTML = '<span class="k">归档清单</span><span class="v" style="opacity:.65">未记录</span>';
+  }
 }
 
 function openLibDrawer(key) {
