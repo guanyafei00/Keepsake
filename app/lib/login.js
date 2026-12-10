@@ -2,17 +2,23 @@
 // 从该窗口 session 提取 cookie 写 Netscape 格式 cookies.txt。
 // 下游（yt-dlp --cookies / gallery-dl --cookies / bili-probe 参数）读同一文件，自动生效。
 // 关键设计：登录页 + cookie 下发全程走 Chromium 网络栈——完全绕开 Node 直连 B 站的 TLS 指纹风控。
-// cookie 存 userData/cookies.txt（打包态 asar 内 resources 不可写）。
-const { BrowserWindow, session } = require('electron');
+// 1.1：cookie 只写运行时临时区 work/auth/cookies.txt 并立即 cred.collect() 加密收编，
+// 与现有其他站 Cookie 合并（不覆盖）；userData 根目录永不留明文。
 const fs = require('fs');
 const path = require('path');
+const cred = require('./credfile');
+function electron() { return require('electron'); }   // 惰性：纯函数可在 Node 单测
 
 const LOGIN_URL = 'https://passport.bilibili.com/login';
 const PARTITION = 'persist:bilibili-login';   // 持久 session：下次登录窗口保留浏览器侧 cookie
 
 let win = null;
 
-function cookieFile(userData) { return path.join(userData, 'cookies.txt'); }
+function cookieFile(userData) { return cred.tempCookies(userData); }
+// 登录域名锁（后缀锚定，URL 解析防 userinfo 伪造）
+function isAllowedLoginUrl(url) {
+  try { const u = new URL(String(url)); return u.protocol === 'https:' && (u.hostname === 'bilibili.com' || u.hostname.endsWith('.bilibili.com')); } catch (e) { return false; }
+}
 
 // session cookies → Netscape 格式文本（7 列 tab 分隔，yt-dlp/gallery-dl/探针通吃）
 async function sessionToNetscape(ses) {
@@ -33,16 +39,17 @@ function openLoginWindow(userData, onDone) {
     win.focus();
     return { ok: false, reason: '登录窗口已打开' };
   }
+  const { BrowserWindow } = electron();
   win = new BrowserWindow({
     width: 430, height: 580, title: '登录 B 站（扫码或账号登录）',
     autoHideMenuBar: true,
-    webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false }
+    webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
   win.loadURL(LOGIN_URL);
   // 导航限制（登录窗口只许访问 B 站域名，防 passport 页外链跳去任意站点
-  win.webContents.on('will-navigate', (e, url) => {
-    if (!/^https:\/\/([a-z0-9-]+\.)*bilibili\.com/i.test(url)) e.preventDefault();
-  });
+  win.webContents.on('will-navigate', (e, url) => { if (!isAllowedLoginUrl(url)) e.preventDefault(); });
+  win.webContents.on('will-redirect', (e, url) => { if (!isAllowedLoginUrl(url)) e.preventDefault(); });
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
   let settled = false;
   let poll = null;
@@ -55,7 +62,12 @@ function openLoginWindow(userData, onDone) {
       if (ok) {
         const txt = await sessionToNetscape(win.webContents.session);
         if (!txt.includes('SESSDATA')) return onDone({ ok: false, reason: '未检测到登录凭证（SESSDATA）' });
-        fs.writeFileSync(cookieFile(userData), txt);
+        cred.ensureTempDir(userData);
+        cred.collectRootPlaintext(userData);   // 旧根明文先合并收编
+        const cur = fs.existsSync(cookieFile(userData)) ? fs.readFileSync(cookieFile(userData), 'utf-8') : '';
+        // 先剥旧 B 站条目再合并新登录态，他站不丢、旧 SESSDATA 不残留
+        cred.atomicWrite0600(cookieFile(userData), cred.mergeNetscape(cred.stripDomain(cur, 'bilibili.com'), txt));
+        cred.collect(userData, { forceFiles: ['cookies.txt'] });
         onDone({ ok: true, cookieFile: cookieFile(userData) });
       } else {
         onDone({ ok: false, reason: '已取消' });
@@ -87,6 +99,7 @@ function openLoginWindow(userData, onDone) {
 
 // 当前登录态：cookies.txt 是否含 SESSDATA（顺带取 DedeUserID 当 uid）
 function loginState(userData) {
+  try { cred.collectRootPlaintext(userData); } catch (e) {}
   try {
     const txt = fs.readFileSync(cookieFile(userData), 'utf-8');
     let loggedIn = false, uid = null;
@@ -102,8 +115,16 @@ function loginState(userData) {
 
 // 退出登录：删 cookies.txt + 清登录 session 的 bilibili cookie
 async function logout(userData) {
-  try { fs.unlinkSync(cookieFile(userData)); } catch (e) {}
+  // 清临时区 B 站条目（他站保留）+ 更新密文 + 删根目录明文残留
   try {
+    cred.ensureTempDir(userData);
+    const cur = fs.existsSync(cookieFile(userData)) ? fs.readFileSync(cookieFile(userData), 'utf-8') : '';
+    cred.atomicWrite0600(cookieFile(userData), cred.stripDomain(cur, 'bilibili.com'));
+    cred.collect(userData, { forceFiles: ['cookies.txt'] });
+  } catch (e) {}
+  try { fs.unlinkSync(path.join(userData, 'cookies.txt')); } catch (e) {}
+  try {
+    const { session } = electron();
     const ses = session.fromPartition(PARTITION);
     const cookies = await ses.cookies.get({ domain: 'bilibili.com' });
     for (const c of cookies) {
@@ -111,8 +132,9 @@ async function logout(userData) {
       const host = c.domain.startsWith('.') ? c.domain.slice(1) : c.domain;
       try { await ses.cookies.remove('https://' + host, c.name); } catch (e) {}
     }
+    try { await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'cachestorage', 'service_workers'] }); } catch (e) {}
   } catch (e) {}
   return { ok: true };
 }
 
-module.exports = { openLoginWindow, loginState, logout, cookieFile };
+module.exports = { openLoginWindow, loginState, logout, cookieFile, isAllowedLoginUrl, sessionToNetscape, PARTITION };

@@ -9,6 +9,8 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
+const { StringDecoder } = require('string_decoder');
 
 const PROTOCOL = '2025-06-18';
 const SUPPORTED = ['2025-06-18', '2025-03-26', '2024-11-05'];
@@ -42,7 +44,9 @@ function toolVisible(settings, name) {
 // ---- 审计日志 ----
 function audit(userData, entry) {
   try {
-    fs.appendFileSync(path.join(userData, 'mcp-calls.jsonl'), JSON.stringify({ at: Date.now(), ...entry }) + '\n');
+    const f = path.join(userData, 'mcp-calls.jsonl');
+    try { if (fs.statSync(f).size > 1024 * 1024) { try { fs.unlinkSync(f + '.1'); } catch (e) {} fs.renameSync(f, f + '.1'); } } catch (e) {}
+    fs.appendFileSync(f, JSON.stringify({ at: Date.now(), ...entry }) + '\n');
   } catch (e) {}
 }
 
@@ -117,12 +121,49 @@ async function toolExportPaths(userData, a) {
 
 // 写操作经请求文件转交主进程（主进程轮询消费，见 main.js mcpTriggerPoll）
 function toolTriggerCheck(userData, a) {
-  const appRunning = fs.existsSync(path.join(userData, 'cleanExit.flag')) || fs.existsSync(path.join(userData, 'settings.json'));
-  // 主进程活着与否用「settings.json 存在且最近有任务落盘」无法精确判断——直接写请求文件，
-  // 主进程 30s 内消费；MCP 端 3s 后回查 mcp-trigger.json 是否已被取走
-  const req = { subId: a.subId ? String(a.subId) : null, at: Date.now() };
-  fs.writeFileSync(path.join(userData, 'mcp-trigger.json'), JSON.stringify(req));
-  return { accepted: 'queued', note: 'request written; the Keepsake app consumes it within ~30s if running (checks respect per-site spacing). If nothing happens, the app is probably not running.' };
+  const settings = readJsonSafe(path.join(userData, 'settings.json')) || {};
+  if (!toolVisible(settings, 'trigger_check')) return { error: 'trigger_check disabled by user settings' };
+  const req = { subId: a.subId ? String(a.subId) : null, at: Date.now(), nonce: crypto.randomBytes(16).toString('hex') };
+  const f = path.join(userData, 'mcp-trigger.json');
+  const tmp = f + '.tmp-' + process.pid;
+  fs.writeFileSync(tmp, JSON.stringify(req), { mode: 0o600 });
+  fs.renameSync(tmp, f);
+  try { fs.chmodSync(f, 0o600); } catch (e) {}
+  return { accepted: 'queued', note: 'request written; the Keepsake app re-validates switches/subscription and consumes it within ~30s if running (checks respect per-site spacing). If nothing happens, the app is probably not running.' };
+}
+
+// 3.3 trigger 消费复核（主进程调用）：总开关/逐工具/subId 存在/nonce+时间戳（超 2 分钟丢弃）/
+// nonce 重放/最小间隔 60s；无论成败都取走请求文件并审计。state 由主进程持有（newTriggerState）。
+function newTriggerState() { return { seenNonces: new Set(), lastAt: 0 }; }
+function consumeTrigger(userData, opts = {}) {
+  const now = opts.now || Date.now();
+  const state = opts.state || newTriggerState();
+  const f = path.join(userData, 'mcp-trigger.json');
+  if (!fs.existsSync(f)) return { ok: false, reason: 'no-request', empty: true };
+  let req = null;
+  try { req = JSON.parse(fs.readFileSync(f, 'utf-8')); } catch (e) {}
+  try { fs.unlinkSync(f); } catch (e) {}   // 先取走：坏请求也不留着反复消费
+  const deny = (reason) => { audit(userData, { tool: 'trigger_check', status: 'denied', reason }); return { ok: false, reason }; };
+  if (!req || typeof req !== 'object') return deny('请求格式错误');
+  const settings = opts.settings || readJsonSafe(path.join(userData, 'settings.json')) || {};
+  if (!settings.mcpOn) return deny('MCP 总开关已关闭，未执行');
+  if (!toolVisible(settings, 'trigger_check')) return deny('trigger_check 已单独关闭，未执行');
+  if (!req.nonce || !/^[0-9a-f]{16,128}$/i.test(String(req.nonce))) return deny('请求缺 nonce，未执行');
+  if (state.seenNonces.has(req.nonce)) return deny('请求 nonce 重放，未执行');
+  const at = Number(req.at) || 0;
+  if (!at || now - at > 2 * 60 * 1000) return deny('请求已过期（超 2 分钟），未执行');
+  if (at - now > 30 * 1000) return deny('请求时间戳在未来，未执行');
+  if (state.lastAt && now - state.lastAt < 60 * 1000) return deny('触发过于频繁（最小间隔 60 秒），未执行');
+  if (req.subId) {
+    const subs = opts.subs || readJsonSafe(path.join(userData, 'subs.json')) || [];
+    const list = Array.isArray(subs) ? subs : [];
+    if (!list.some(x => String(x.id) === String(req.subId))) return deny('订阅不存在，未执行');
+  }
+  state.seenNonces.add(req.nonce);
+  if (state.seenNonces.size > 500) state.seenNonces = new Set([...state.seenNonces].slice(-250));
+  state.lastAt = now;
+  audit(userData, { tool: 'trigger_check', status: 'accepted', subId: req.subId || null });
+  return { ok: true, subId: req.subId || null, nonce: req.nonce };
 }
 
 async function dispatch(userData, name, args) {
@@ -139,13 +180,37 @@ async function dispatch(userData, name, args) {
 // ---- stdio JSON-RPC 主循环 ----
 // IO 层不走 process.stdin/stdout（Windows Electron GUI 进程的 stdio 管道 write 可能静默丢失，实测）——
 // 直写 fd 1 / fs.read(0) 异步循环，与 GUI 子系统无关，stdio spawn 语义下可靠
+const MAX_LINE_BYTES = 1024 * 1024;
+// StringDecoder 防多字节字符被分片截断；超长行整行丢弃（防内存撑爆），后续行照常
+function createLineDecoder(maxBytes = MAX_LINE_BYTES) {
+  const dec = new StringDecoder('utf8');
+  let buf = '';
+  let discarding = false;
+  return {
+    push(chunk) {
+      buf += dec.write(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      const out = [];
+      let idx;
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx);
+        buf = buf.slice(idx + 1);
+        if (discarding) { discarding = false; continue; }
+        if (Buffer.byteLength(line) > maxBytes) continue;
+        out.push(line);
+      }
+      if (Buffer.byteLength(buf) > maxBytes) { buf = ''; discarding = true; }
+      return out;
+    },
+  };
+}
 async function runStdio({ userData, clientName = 'unknown' }) {
   const sendRaw = s => { try { fs.writeSync(1, s); } catch (e) {} };
   const send = obj => sendRaw(JSON.stringify(obj) + '\n');
   const reply = (id, result) => send({ jsonrpc: '2.0', id, result });
   const replyErr = (id, code, message) => send({ jsonrpc: '2.0', id, error: { code, message } });
 
-  let lineBuf = '';
+  const decoder = createLineDecoder(MAX_LINE_BYTES);
+  let queue = Promise.resolve();   // 串行队列：响应顺序与请求一致，不并发跑工具
   let closed = false;
   let resolveDone = null;
   const done = new Promise(r => { resolveDone = r; });
@@ -175,7 +240,7 @@ async function runStdio({ userData, clientName = 'unknown' }) {
         let out;
         try { out = await dispatch(userData, name, (params && params.arguments) || {}); }
         catch (err) { out = { error: err.message }; }
-        audit(userData, { client: clientName, tool: name, args: params && params.arguments, status: out && out.error ? 'error' : 'ok', ms: Date.now() - t0 });
+        audit(userData, { client: clientName, tool: name, argKeys: params && params.arguments ? Object.keys(params.arguments) : [], status: out && out.error ? 'error' : 'ok', ms: Date.now() - t0 });
         reply(id, { content: [{ type: 'text', text: JSON.stringify(out, null, 2) }] });
       } else if (method === 'ping') {
         reply(id, {});
@@ -191,12 +256,8 @@ async function runStdio({ userData, clientName = 'unknown' }) {
     fs.read(0, buf, 0, buf.length, null, (err, n) => {
       if (closed) return;
       if (err || n === 0) { closed = true; resolveDone(); return; }
-      lineBuf += buf.subarray(0, n).toString('utf-8');
-      let idx;
-      while ((idx = lineBuf.indexOf('\n')) >= 0) {
-        const line = lineBuf.slice(0, idx);
-        lineBuf = lineBuf.slice(idx + 1);
-        handleLine(line);
+      for (const line of decoder.push(buf.subarray(0, n))) {
+        queue = queue.then(() => handleLine(line)).catch(() => {});
       }
       pump();
     });
@@ -240,4 +301,4 @@ function groupByDay(calls) {
   return groups;
 }
 
-module.exports = { TOOLS, toolVisible, runStdio, dispatch, readLogSlice, groupByDay };
+module.exports = { TOOLS, toolVisible, runStdio, dispatch, readLogSlice, groupByDay, consumeTrigger, newTriggerState, createLineDecoder, MAX_LINE_BYTES };

@@ -21,7 +21,7 @@
 const path = require('path');
 const fs = require('fs');
 const crypto = require('crypto');
-const { BrowserWindow } = require('electron');
+function electron() { return require('electron'); }   // 惰性：纯函数可 Node 单测
 const sites = require('./article-sites');
 const { atomicWrite } = require('./jsonfile');
 
@@ -292,13 +292,24 @@ function buildRecheckJs(rule) {
 }
 
 // ---- 隐藏加载窗口 ----
-function createHiddenWindow() {
-  const win = new BrowserWindow({
+// 3.1 隐藏窗隔离工厂：sandbox + contextIsolation + 无 node + 一次性内存 partition（不共享登录态）
+function hiddenWindowOptions() {
+  return {
     show: false, width: 1280, height: 2400,
-    webPreferences: { javascript: true, images: true },
-  });
+    webPreferences: {
+      javascript: true, images: true,
+      sandbox: true, contextIsolation: true, nodeIntegration: false,
+      partition: 'article-capture-' + crypto.randomBytes(8).toString('hex'),
+    },
+  };
+}
+function createHiddenWindow() {
+  const { BrowserWindow } = electron();
+  const win = new BrowserWindow(hiddenWindowOptions());
   // 页面弹窗/新窗口一律拒绝（防部分站点抓取过程中弹登录窗）
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (e, url) => { if (!/^https?:\/\//i.test(url)) e.preventDefault(); });
+  win.webContents.on('will-redirect', (e, url) => { if (!/^https?:\/\//i.test(url)) e.preventDefault(); });
   return win;
 }
 
@@ -607,7 +618,7 @@ async function recheck({ dir, cancel = null, onProgress = () => {} }) {
   }
 }
 
-module.exports = { fetchArticle, recheck, ArticleError,
+module.exports = { fetchArticle, recheck, ArticleError, hiddenWindowOptions,
   // 页内脚本构建器一并导出：QA 可离线单测提取逻辑（不抓网、只喂 DOM）
   _pageScripts: { buildExtractJs, buildRecheckJs, HTML_TO_MD_JS, readabilitySrc },
   // 目录规划函数一并导出：QA 可离线单测路径穿越防护（P0-1）

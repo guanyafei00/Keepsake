@@ -10,7 +10,11 @@ const THROTTLE_MS = 60 * 1000;
 const _lastPush = new Map();   // key=event+title → ts（同事件同标题 60s 内去重，防检查轮询重复推）
 
 // 各渠道请求构造：返回 { url, opts }（fetch 参数）
+function isHttpsOrLocalhost(u) {
+  try { const x = new URL(String(u)); return x.protocol === 'https:' || (x.protocol === 'http:' && ['localhost', '127.0.0.1', '::1'].includes(x.hostname)); } catch (e) { return false; }
+}
 function buildRequest(channel, token, webhookUrl, title, body) {
+  if (channel === 'webhook' && !isHttpsOrLocalhost(webhookUrl)) throw new Error('webhook 必须使用 https（http 仅允许 localhost）');
   if (channel === 'serverchan') {
     // Server酱·Turbo：POST form，key 在 URL 路径；desp 支持 markdown 但纯文本最稳
     return {
@@ -94,4 +98,4 @@ async function testPush(deps) {
 
 function resetThrottle() { _lastPush.clear(); }   // 单测用
 
-module.exports = { pushEvent, testPush, buildRequest, resetThrottle };
+module.exports = { pushEvent, testPush, buildRequest, resetThrottle, isHttpsOrLocalhost };
