@@ -483,7 +483,7 @@ class DownloadQueue {
     }
     while (this.active < MAX_CONCURRENT && !this.stopNew) {   // 并发数热更新：读模块级值，调小立即生效；优雅停止时不接新
       const next = this.order.map(i => this.items.get(i))
-        .find(it => it.status === 'queued' && !strategy.isBreakered(it.url));
+        .find(it => it.status === 'queued' && !strategy.isBreakered(it.url) && !strategy.budgetExceeded(it.url));
       if (!next) break;
       if (diskLow()) { next.status = 'held'; next._diskHeld = true; next.error = '磁盘空间不足，已暂停——清理空间后自动继续'; continue; }
       this.run(next);
@@ -553,7 +553,7 @@ class DownloadQueue {
     // 事件晚到时凭 seq 识别并丢弃，绝不误清新一轮的 timer 或把新任务打成 error
     const seq = (it._runSeq = (it._runSeq || 0) + 1);
     it._done = false;   // 新一轮 run 重置幂等守卫（重试/磁盘挂起重跑都算新 run）
-    it.status = 'downloading';
+    it.status = 'downloading'; try { strategy.recordCheck(it.url); } catch(e) {} // 3.5 下载/重试计入每日预算
     it._startedAt = Date.now();   // 看门狗：总时长基准（恢复的重试任务重新计时）
     it._lastOutput = Date.now();  // 看门狗：无输出判定基准
     it._probing = true;           // B 级探测阶段文案：还没拿到真实进度时任务卡显示「正在读取视频信息」（_runDirectDownload 入口清除）
