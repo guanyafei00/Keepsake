@@ -6,6 +6,10 @@ const { atomicWrite, readJson } = require('./jsonfile');
 let tasksPath = null;
 let _saveTimer = null;
 let _pendingItems = null;
+let _lastSaveError = null;
+let _onSaveError = null;
+function onSaveError(cb) { _onSaveError = typeof cb === 'function' ? cb : null; }
+function lastSaveError() { return _lastSaveError; }
 function configure({ userData }) {
   tasksPath = path.join(userData, 'tasks.json');
 }
@@ -16,17 +20,26 @@ function load() {
 // 1s 防抖（下载高峰每次进度推送都全量同步写盘太重；flushNow 在退出前强制落盘
 function save(items) {
   _pendingItems = items;
-  if (_saveTimer) return;
+  if (_saveTimer) return { ok: true, deferred: true };
   _saveTimer = setTimeout(() => { _saveTimer = null; flushNow(); }, 1000);
+  return { ok: true, deferred: true };
 }
 function flushNow() {
   if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; }
-  if (_pendingItems === null || !tasksPath) return;
+  if (_pendingItems === null || !tasksPath) return { ok: true, noop: true };
   const items = _pendingItems;
-  _pendingItems = null;
   try {
-    atomicWrite(tasksPath, JSON.stringify(items.map(({ _child, _wasActive, ...rest }) => rest)));
-  } catch (e) { console.warn('[store] save fail:', e.message); }
+    atomicWrite(tasksPath, JSON.stringify(items.map(({ _child, _wasActive, _files, _directReq, _articleCtl, _diskTimer, ...rest }) => rest)));
+    _pendingItems = null;
+    _lastSaveError = null;
+    return { ok: true };
+  } catch (e) {
+    // 1.8 失败显形：保留 pending 供下次 flush 重试，不逻辑清空
+    _lastSaveError = e;
+    console.warn('[store] save fail:', e.message);
+    if (_onSaveError) { try { _onSaveError(e); } catch (e2) {} }
+    return { ok: false, error: e, reason: e.message };
+  }
 }
 
 // #39 启动恢复判定（纯函数，便于单测）：
@@ -45,4 +58,4 @@ function startupRecovery({ cleanExitFlagExists, tasks }) {
   };
 }
 
-module.exports = { configure, load, save, flushNow, startupRecovery, NON_TERMINAL_STATUS };
+module.exports = { configure, load, save, flushNow, startupRecovery, NON_TERMINAL_STATUS, onSaveError, lastSaveError };
