@@ -3,6 +3,10 @@ const fs = require('fs');
 const path = require('path');
 const { atomicWrite, readJson } = require('./jsonfile');
 
+function isHttpsOrLocalhost(u) {
+  if (!u) return false;
+  try { const x = new URL(String(u)); return x.protocol === 'https:' || (x.protocol === 'http:' && ['localhost', '127.0.0.1', '::1'].includes(x.hostname)); } catch (e) { return false; }
+}
 let FILE = null;
 let data = {};
 
@@ -45,7 +49,7 @@ function configure({ file, defaultOutDir }) {
     nr.enable = !!nr.enable;
     if (!['serverchan', 'pushplus', 'webhook'].includes(nr.channel)) nr.channel = 'serverchan';
     if (typeof nr.token !== 'string') nr.token = '';
-    if (typeof nr.webhookUrl !== 'string') nr.webhookUrl = '';
+    if (typeof nr.webhookUrl !== 'string' || !isHttpsOrLocalhost(nr.webhookUrl)) nr.webhookUrl = '';   // 3.4 webhook https-only（localhost 例外）
     if (!nr.events || typeof nr.events !== 'object') nr.events = {};
     for (const k of ['gone', 'subNew', 'queueDone', 'subPaused']) if (nr.events[k] === undefined) nr.events[k] = true;
   }
@@ -54,7 +58,7 @@ function configure({ file, defaultOutDir }) {
   if (data.autoSubtitle === undefined) data.autoSubtitle = false; else data.autoSubtitle = !!data.autoSubtitle;
   // 剪贴板监听（复制链接自动填入输入框；#40 起默认开——主进程已带引擎过滤+24h 去重+焦点门控，
   // 且只填输入框绝不自动入队，打扰风险已收敛）
-  if (data.clipboardWatch === undefined) data.clipboardWatch = true; else data.clipboardWatch = !!data.clipboardWatch;
+  if (data.clipboardWatch === undefined) data.clipboardWatch = false; else data.clipboardWatch = !!data.clipboardWatch;   // 3.4 默认关，首次启用由 UI 明示
   // 公众号追更总开关（M-A5；默认开——仅控制 weread 相关 IPC 与订阅检查入口，不影响其他订阅）
   if (data.wereadEnabled === undefined) data.wereadEnabled = true; else data.wereadEnabled = !!data.wereadEnabled;
   // U6 外观设置（主题 light/dark/auto；强调色 brand/purple/green）
@@ -99,6 +103,11 @@ function set(patch) {
     if (p.ui.motionReduce !== undefined) p.ui.motionReduce = !!p.ui.motionReduce;
     if (p.ui.opacitySolid !== undefined) p.ui.opacitySolid = !!p.ui.opacitySolid;
   }
+  if (p.notifyRemote !== undefined) {
+    const nr = { ...(data.notifyRemote || {}), ...((p.notifyRemote && typeof p.notifyRemote === 'object') ? p.notifyRemote : {}) };
+    if (nr.webhookUrl && !isHttpsOrLocalhost(nr.webhookUrl)) nr.webhookUrl = '';
+    p.notifyRemote = nr;
+  }
   Object.assign(data, p);
   try { atomicWrite(FILE, JSON.stringify(data, null, 2)); } catch (e) { console.warn('[settings] save fail:', e.message); }
   return get();
@@ -112,4 +121,16 @@ function validateDir(dir) {
   } catch (e) { return { ok: false, reason: e.message }; }
 }
 
-module.exports = { configure, get, set, validateDir };
+// 3.1 渲染层 DTO：字段白名单，永不返回 bridgeDeviceKey/bridgeDevices/bridgePairToken/aiKey/notifyRemote.token
+const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'autoSubtitle', 'clipboardWatch', 'wereadEnabled', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'aiUrl', 'aiModel', 'updateUrl', 'proxy'];
+function publicGet() {
+  const out = {};
+  for (const k of PUBLIC_KEYS) if (data[k] !== undefined) out[k] = data[k];
+  if (out.proxy) { try { const u = new URL(out.proxy); if (u.password) { u.password = ''; u.username = ''; out.proxy = u.toString(); out.hasProxyAuth = true; } } catch (e) { out.proxy = ''; } }
+  out.hasAiKey = !!data.aiKey;
+  const nr = data.notifyRemote || {};
+  out.notifyRemote = { enable: !!nr.enable, channel: nr.channel, webhookUrl: nr.webhookUrl || '', events: nr.events || {}, hasToken: !!nr.token };
+  out.bridgePaired = !!(Array.isArray(data.bridgeDevices) && data.bridgeDevices.length) || !!data.bridgeDeviceKey;
+  return out;
+}
+module.exports = { configure, get, set, validateDir, publicGet, isHttpsOrLocalhost, PUBLIC_KEYS };

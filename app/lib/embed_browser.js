@@ -4,7 +4,7 @@
 // 带 token 时效签名、小红书 sns-video），配合窗口内「📥 归档」浮条一键入队下载。
 // 设计约束：不逆向任何私有协议、不 Hook 外部微信客户端——只在自家 Chromium 里看官方页面，
 // 对外表述为「本地受控浏览器与个人媒体备份」（只做不说红线）。
-const { BrowserWindow, session, clipboard } = require('electron');
+function electron() { return require('electron'); }   // 惰性：域名锁纯函数可 Node 单测
 const { UA: XHS_UA } = require('./xhs');   // 小红书前台窗与隐藏抓取窗用同一正常 Chrome UA（同分区不混两种身份）
 
 const SITES = {
@@ -22,6 +22,7 @@ const SITES = {
   },
   xhs: {
     site: 'xiaohongshu',
+    hosts: ['xiaohongshu.com', 'xhslink.com', 'xhscdn.com'],
     partition: 'persist:xhs',
     home: 'https://www.xiaohongshu.com/',
     title: '小红书 · 受控浏览器',
@@ -36,6 +37,7 @@ const SITES = {
   //   ② 播放后截获 douyinvod CDN 直链一键归档（与视频号/小红书同款交互）
   douyin: {
     site: 'douyin',
+    hosts: ['douyin.com', 'iesdouyin.com', 'douyinvod.com', 'snssdk.com', 'zjcdn.com'],
     partition: 'persist:douyin',
     home: 'https://www.douyin.com/',
     title: '抖音 · 受控浏览器',
@@ -48,6 +50,7 @@ const SITES = {
   // 2026-12-02 平台扩展：快手受控窗——登录态与 kuaishou.js 订阅检查隐藏窗共享 persist:kuaishou
   kuaishou: {
     site: 'kuaishou',
+    hosts: ['kuaishou.com', 'gifshow.com'],
     partition: 'persist:kuaishou',
     home: 'https://www.kuaishou.com/',
     title: '快手 · 受控浏览器',
@@ -61,6 +64,7 @@ const SITES = {
   // 主要职责是登录（游客态被风控拦时打开登录，检查自然恢复）；文章归档走队列粘贴链接（article 引擎）
   zhihu: {
     site: 'zhihu',
+    hosts: ['zhihu.com', 'zhimg.com'],
     partition: 'persist:zhihu',
     home: 'https://www.zhihu.com/',
     title: '知乎 · 受控浏览器',
@@ -71,6 +75,17 @@ const SITES = {
     hint: '知乎内容归档：复制内容链接粘贴到订阅页输入框即可（文章引擎）',
   },
 };
+
+// 3.1 每站域名锁：https-only + URL 解析主机后缀匹配（含登录域名），拒 userinfo 伪造
+function isAllowedUrl(siteKey, url) {
+  const cfg = SITES[siteKey];
+  if (!cfg) return false;
+  try {
+    const u = new URL(String(url));
+    if (u.protocol !== 'https:') return false;
+    return (cfg.hosts || []).some(h => u.hostname === h || u.hostname.endsWith('.' + h));
+  } catch (e) { return false; }
+}
 
 // DOM 元数据抓取脚本（浮条点击后执行）：按站点取标题/作者/笔记 ID + 小红书图组/视频直链。
 // 全程 try/catch 返回纯文本 JSON——站点改版只降级为空字段，绝不抛错卡住归档流程。
@@ -242,23 +257,17 @@ class EmbedBrowserManager {
   open(siteKey, initialUrl) {
     const cfg = SITES[siteKey];
     if (!cfg) return { ok: false, reason: '未知平台: ' + siteKey };
-    // 导航限制：受控窗口只许访问本站域名（官方页外链跳第三方一律拦下，收住暴露面）。
-    // 尾锚 $|[/?#]：无锚时 weixin.qq.com.evil.com 这类同前缀伪造域也能通过，等于没有域名锁
-    const hostRe = siteKey === 'channels'
-      ? /^https:\/\/([a-z0-9-]+\.)*(weixin|qq)\.com($|[/?#])/i
-      : siteKey === 'douyin'
-        ? /^https:\/\/([a-z0-9-]+\.)*(douyin|iesdouyin|douyinvod|snssdk|zjcdn)\.com($|[/?#])/i   // snssdk=验证码中间页域，必须放行否则登录/验证流程走不通
-        : /^https:\/\/([a-z0-9-]+\.)*(xiaohongshu|xhslink|xhscdn)\.com($|[/?#])/i;
     const w = this._wins[siteKey];
     if (w && !w.isDestroyed()) {
       w.show(); w.focus();
       // 唤起已有窗口时若带了初始 URL（如视频号分享链接），导航过去（will-navigate 域名锁对
       // loadURL 不生效，这里自行校验必须 https 且白名单域）
       const u = String(initialUrl || '');
-      if (/^https:\/\//i.test(u) && hostRe.test(u)) w.webContents.loadURL(u).catch(() => {});
+      if (isAllowedUrl(siteKey, u)) w.webContents.loadURL(u).catch(() => {});
       return { ok: true, reused: true };
     }
     this._captured[siteKey] = null;
+    const { BrowserWindow, session } = electron();
     const ses = session.fromPartition(cfg.partition);
     let win;
     try {
@@ -285,20 +294,21 @@ class EmbedBrowserManager {
       if (this._pollTimer[siteKey]) { clearInterval(this._pollTimer[siteKey]); this._pollTimer[siteKey] = null; }
       try { ses.webRequest.onBeforeRequest(null); } catch (e) {}   // 注销拦截监听，防后台网络监听泄漏
     });
-    win.webContents.on('will-navigate', (e, url) => { if (!hostRe.test(url)) e.preventDefault(); });
+    win.webContents.on('will-navigate', (e, url) => { if (!isAllowedUrl(siteKey, url)) e.preventDefault(); });
+    win.webContents.on('will-redirect', (e, url) => { if (!isAllowedUrl(siteKey, url)) e.preventDefault(); });
     // window.open / _blank 目标页：小红书作者头像/昵称/关注列表全是 target="_blank"，
     // 一刀切 deny 会导致点谁都没反应、进不去主页。改为：站内白名单域的新开标签在当前窗口内
     // 跳转（loadURL 不触发 will-navigate，白名单须在此自行校验）；站外仍一律 deny 防绕过。
     win.webContents.setWindowOpenHandler((details) => {
       const url = String((details && details.url) || '');
-      if (hostRe.test(url)) {
+      if (isAllowedUrl(siteKey, url)) {
         setImmediate(() => {
           try { if (!win.isDestroyed()) win.webContents.loadURL(url).catch(() => {}); } catch (e) {}
         });
       }
       return { action: 'deny' };
     });
-    win.loadURL(initialUrl && /^https?:\/\//i.test(String(initialUrl)) ? String(initialUrl) : cfg.home).catch(() => {});
+    win.loadURL(initialUrl && isAllowedUrl(siteKey, String(initialUrl)) ? String(initialUrl) : cfg.home).catch(() => {});   // 首开与复用共用域名锁
     win.show();
     return { ok: true };
   }
@@ -406,7 +416,7 @@ class EmbedBrowserManager {
       if (/^\/user\/profile\/[\w-]+$/.test(u.pathname)) out = u.origin + u.pathname;
     } catch (e) {}
     if (!out) return;
-    try { clipboard.writeText(out); } catch (e) {}
+    try { electron().clipboard.writeText(out); } catch (e) {}
     this._emit({ siteKey, type: 'copied', msg: '已复制链接：' + out.slice(0, 64) });
   }
 
@@ -451,7 +461,8 @@ class EmbedBrowserManager {
     if (!cfg) return false;
     this.closeWindow(siteKey);
     try {
-      const ses = session.fromPartition(cfg.partition);
+      const { BrowserWindow, session } = electron();
+    const ses = session.fromPartition(cfg.partition);
       await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'cachestorage', 'service_workers'] });
       await ses.clearCache();
       return true;
@@ -459,4 +470,4 @@ class EmbedBrowserManager {
   }
 }
 
-module.exports = { EmbedBrowserManager, SITES };
+module.exports = { EmbedBrowserManager, SITES, isAllowedUrl };

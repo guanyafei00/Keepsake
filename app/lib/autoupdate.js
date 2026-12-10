@@ -6,6 +6,7 @@ const path = require('path');
 const fs = require('fs');
 const https = require('https');
 const crypto = require('crypto');
+const updateSign = require('./update_sign');
 
 let BIN = null;          // 可写引擎目录（userData/engines）：更新落这里（装到 Program Files 时 resources/bin 只读）
 let FALLBACK_BIN = null; // 随包目录（resources/bin）：本地版本探测的回退位
@@ -55,12 +56,35 @@ function getRedirect(url) {
     else { res.resume(); reject(new Error('no redirect: ' + res.statusCode)); }
   });
 }
-function getJson(url) {
-  return getWithTimeout(url, { 'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json' }, (res, resolve, reject) => {
-    let d = '';
-    res.on('data', c => d += c);
-    res.on('end', () => { try { resolve(JSON.parse(d)); } catch (e) { reject(e); } });
+// 3.3 getJson 硬化：跟重定向（上限/相对路径/https-only 不降级）+ 状态码 + 响应上限 + 超时
+function getJson(url, opts = {}) {
+  const maxRedirects = opts.maxRedirects !== undefined ? opts.maxRedirects : 5;
+  const maxBytes = opts.maxBytes || 2 * 1024 * 1024;
+  const transport = opts.transport || https.get;
+  const attempt = (u, redirects) => new Promise((resolve, reject) => {
+    if (!/^https:\/\//i.test(String(u))) return reject(new Error('getJson 只许 https: ' + String(u).slice(0, 80)));
+    if (redirects > maxRedirects) return reject(new Error('too many redirects'));
+    let req;
+    try {
+      req = transport(u, { headers: { 'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json' } }, res => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+          if (res.resume) res.resume();
+          let next = null;
+          try { next = new URL(res.headers.location, u).toString(); } catch (e) {}
+          if (!next) return reject(new Error('bad redirect'));
+          return resolve(attempt(next, redirects + 1));
+        }
+        if (res.statusCode !== 200) { if (res.resume) res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
+        const chunks = []; let size = 0;
+        res.on('data', c => { size += c.length; if (size > maxBytes) { reject(new Error('响应超过上限 ' + maxBytes)); if (req.destroy) req.destroy(); return; } chunks.push(c); });
+        res.on('error', reject);
+        res.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (e) { reject(e); } });
+      });
+    } catch (e) { return reject(e); }
+    if (req.on) req.on('error', reject);
+    if (req.setTimeout) req.setTimeout(opts.timeoutMs || 15000, () => req.destroy && req.destroy(new Error('timeout')));
   });
+  return attempt(url, 0);
 }
 function getText(url, redirects = 0) {
   // 2026-12-06 修复：GitHub release 资产链接（含 SHA2-256SUMS）一律 302 到 objects.githubusercontent.com——
@@ -73,14 +97,14 @@ function getText(url, redirects = 0) {
         res.resume();
         let next = null;
         try { next = new URL(res.headers.location, url).toString(); } catch (e) {}
-        if (!next) return reject(new Error('bad redirect: ' + res.headers.location));
+        if (!next || !/^https:\/\//i.test(next)) return reject(new Error('bad redirect: ' + res.headers.location));
         return resolve(getText(next, redirects + 1));
       }
       if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
-      let d = '';
-      res.on('data', c => d += c);
+      const chunks = []; let size = 0;
+      res.on('data', c => { size += c.length; if (size > 5 * 1024 * 1024) { res.destroy(new Error('响应超过上限')); return; } chunks.push(c); });
       res.on('error', e => reject(e));
-      res.on('end', () => resolve(d));
+      res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
     });
     req.on('error', reject);
     req.setTimeout(20000, () => req.destroy(new Error('timeout')));
@@ -114,6 +138,7 @@ function download(url, dest, onProgress) {
           // new URL 解析成绝对再跟进；解析失败 reject 而不是让同步抛错击穿（ERR_INVALID_URL 实锤）
           try {
             const next = new URL(res.headers.location, uu).toString();
+            if (!/^https:\/\//i.test(next)) return reject(new Error('bad redirect (non-https): ' + res.headers.location));
             try { return get(next, redirects + 1); }
             catch (e) { return reject(e); }   // https.get 对怪 URL 会同步抛，res 回调里必须接住
           } catch (e) { return reject(new Error('bad redirect: ' + res.headers.location)); }
@@ -125,11 +150,15 @@ function download(url, dest, onProgress) {
         res.on('timeout', () => res.destroy(new Error('下载停滞超过 60 秒（网络中断？）')));
         const total = parseInt(res.headers['content-length'] || '0', 10) || 0;
         let received = 0;
-        res.on('data', c => { received += c.length; if (onProgress) { try { onProgress(received, total); } catch (e) {} } });
-        const f = fs.createWriteStream(dest);
+        res.on('data', c => { received += c.length; if (received > 1024 * 1024 * 1024) res.destroy(new Error('下载超过 1GB 上限')); if (onProgress) { try { onProgress(received, total); } catch (e) {} } });
+        const part = dest + '.part';
+        const f = fs.createWriteStream(part, { mode: 0o600 });
         res.pipe(f);
-        f.on('finish', () => f.close(() => resolve(dest)));
-        f.on('error', reject);
+        f.on('finish', () => f.close(() => {
+          try { const fd = fs.openSync(part, 'r'); fs.fsyncSync(fd); fs.closeSync(fd); fs.renameSync(part, dest); resolve(dest); }
+          catch (e) { try { fs.unlinkSync(part); } catch (e2) {} reject(e); }
+        }));
+        f.on('error', e => { try { fs.unlinkSync(part); } catch (e2) {} reject(e); });
       }).on('error', reject);
     };
     get(u);
@@ -137,7 +166,7 @@ function download(url, dest, onProgress) {
   return (async () => {
     let lastErr = null;
     for (const u of cands) {
-      try { return await attempt(u); } catch (e) { lastErr = e; }
+      try { return await attempt(u); } catch (e) { lastErr = e; try { fs.unlinkSync(dest + '.part'); } catch (e2) {} }
     }
     throw lastErr || new Error('download failed');
   })();
@@ -163,15 +192,36 @@ const ENGINE_ALLOW = {
   'gallery-dl.exe': [
     /^https:\/\/codeberg\.org\/mikf\/gallery-dl\/releases\/download\//,             // 稳定版
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/gallery-dl-dev\.exe$/,  // 自建开发版（2026-11-19 起改为固定 tag 直链，正则必须带 tag 段——11-19 后 dev 通道一直被误拒）
-    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/gallery-dl-dev\.exe$/   // latest 跳转
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/gallery-dl-dev\.exe$/,  // latest 跳转
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/gallery-dl\.exe$/,      // 自家 Release 副本（boot 降级链）
+    /^https:\/\/github\.com\/mikf\/gallery-dl\/releases\/download\//                                    // GitHub official
   ],
   // mac ffmpeg（2026-12-09 设置页补卡）：上游无官方 mac 发行源（evermeet.cx 已 410 下线），
   // 用 Keepsake CI 分发的 ffmpeg-static per-arch 静态构建（GPL-3.0），哈希走受信清单（fail-closed）
   'ffmpeg': [
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/ffmpeg-macos(-x64|-arm64)?$/,          // latest 跳转（无 tag 段）
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/ffmpeg-macos(-x64|-arm64)?$/            // 固定 tag 直链
+  ],
+  // 1.2 boot 共用 allowlist：bili-probe mac 自建、win ffmpeg 官方源、gallery-dl 自家副本
+  'bili-probe': [
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/bili-probe-macos(-x64|-arm64)?$/,
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/bili-probe-macos(-x64|-arm64)?$/
+  ],
+  'ffmpeg.exe': [
+    /^https:\/\/www\.gyan\.dev\/ffmpeg\/builds\/ffmpeg-[^\/]+\.zip$/,
+    /^https:\/\/github\.com\/BtbN\/FFmpeg-Builds\/releases\/download\/[^\/]+\/ffmpeg-[^\/]+win64[^\/]*\.zip$/
   ]
 };
+// dev 通道 URL 特征（master-builds / -dev 资产）：stable 校验一律拒绝（3.3 stable-only）
+const DEV_URL_RE = /yt-dlp-master-builds|gallery-dl-dev|engine-dev/i;
+function validateEngineUrl(engine, url, channel) {
+  const allowRe = ENGINE_ALLOW[engine];
+  if (!allowRe) return false;
+  const u = String(url || '');
+  if (!allowRe.some(re => re.test(u))) return false;
+  if (channel === 'stable' && DEV_URL_RE.test(u)) return false;
+  return true;
+}
 
 async function latestYtDlp() {
   const loc = await getRedirect('https://github.com/yt-dlp/yt-dlp/releases/latest');
@@ -222,7 +272,7 @@ async function latestGalleryDlMac(deps = {}) {
   try {
     const m = await gj(base + '/gallery-dl-mac.json');
     const ent = m && m[ARCH_KEY];
-    if (m && m.version && ent && ent.asset && ent.sha256) {
+    if (m && m.version && ent && ent.asset === 'gallery-dl-macos-' + ARCH_KEY && ent.sha256) {
       return { version: m.version, url: base + '/' + ent.asset, sha256: ent.sha256,
         page: 'https://github.com/guanyafei00/Keepsake/releases/latest',
         notes: 'Keepsake CI 自建 ' + ARCH_KEY + '（上游无 mac 官方二进制；PyInstaller 从上游 tag 构建）' };
@@ -239,7 +289,7 @@ async function latestGalleryDlMac(deps = {}) {
   try {
     const s = await stable();
     const cand = s && s['gallery-dl-macos-' + ARCH_KEY];
-    if (cand && cand.version && cand.url && cand.sha256) {
+    if (cand && cand.version && cand.url && cand.sha256 && validateEngineUrl('gallery-dl', cand.url, 'stable')) {
       return { version: cand.version, url: cand.url, sha256: cand.sha256,
         page: cand.page || 'https://github.com/guanyafei00/Keepsake/releases',
         notes: cand.notes || 'Keepsake CI 自建（固定 tag 直链兜底）' };
@@ -247,7 +297,7 @@ async function latestGalleryDlMac(deps = {}) {
     // 兜底再降级：单资产条目（x64 机器可用；arm64 机器上该条目无意义，不落）
     if (ARCH_KEY === 'x64') {
       const legacy = s && s['gallery-dl-macos'];
-      if (legacy && legacy.version && legacy.url && legacy.sha256) {
+      if (legacy && legacy.version && legacy.url && legacy.sha256 && validateEngineUrl('gallery-dl', legacy.url, 'stable')) {
         return { version: legacy.version, url: legacy.url, sha256: legacy.sha256,
           page: legacy.page || 'https://github.com/guanyafei00/Keepsake/releases',
           notes: legacy.notes || 'Keepsake CI 自建（固定 tag 直链兜底）' };
@@ -274,7 +324,7 @@ async function latestFfmpegMac(deps = {}) {
   try {
     const m = await gj(base + '/ffmpeg-mac.json');
     const ent = m && m[ARCH_KEY];
-    if (m && m.version && ent && ent.asset && ent.sha256) {
+    if (m && m.version && ent && ent.asset === 'ffmpeg-macos-' + ARCH_KEY && ent.sha256) {
       return { version: m.version, url: base + '/' + ent.asset, sha256: ent.sha256,
         page: 'https://github.com/guanyafei00/Keepsake/releases/latest',
         notes: 'Keepsake CI 分发 ffmpeg-static ' + ARCH_KEY + ' 静态构建（GPL-3.0，上游无 mac 官方发行源）' };
@@ -284,7 +334,7 @@ async function latestFfmpegMac(deps = {}) {
   try {
     const s = await stable();
     const c = s && s['ffmpeg-macos-' + ARCH_KEY];
-    if (c && c.version && c.url && c.sha256) {
+    if (c && c.version && c.url && c.sha256 && validateEngineUrl('ffmpeg', c.url, 'stable')) {
       return { version: c.version, url: c.url, sha256: c.sha256,
         page: c.page || 'https://github.com/guanyafei00/Keepsake/releases',
         notes: c.notes || 'ffmpeg 固定 tag 直链兜底' };
@@ -304,7 +354,9 @@ async function getDevMeta() {
   if (_devMeta && Date.now() - _devMetaAt < 600000) return _devMeta;   // 10 分钟缓存
   try {
     const j = await getJson(DEV_META_URL);
-    _devMeta = (j && typeof j === 'object') ? j : {};
+    // 1.2 签名清单：带 sig 必须验过（现有更新公钥）；未签名旧清单靠 allowlist+sha256，生成侧应签名
+    const entries = j && j.entries && typeof j.entries === 'object' ? j.entries : j;
+    _devMeta = (j && typeof j === 'object' && updateSign.verifyEngineManifest({ entries, sig: j.sig, expiresAt: j.expiresAt, issuedAt: j.issuedAt, version: j.version }).ok) ? entries : {};
   } catch (e) { _devMeta = {}; }   // 拉不到 = 无 dev 通道，静默
   _devMetaAt = Date.now();
   return _devMeta;
@@ -324,7 +376,11 @@ async function getStableMeta() {
   for (const u of STABLE_META_URLS) {
     try {
       const j = await getJson(u);
-      if (j && typeof j === 'object' && !Array.isArray(j)) { _stableMeta = j; _stableMetaAt = Date.now(); return j; }
+      if (j && typeof j === 'object' && !Array.isArray(j)) {
+        const entries = j.entries && typeof j.entries === 'object' ? j.entries : j;
+        if (!updateSign.verifyEngineManifest({ entries, sig: j.sig, expiresAt: j.expiresAt, issuedAt: j.issuedAt, version: j.version }).ok) continue;
+        _stableMeta = entries; _stableMetaAt = Date.now(); return entries;
+      }
     } catch (e) {}   // 试下一个源
   }
   return {};
@@ -394,13 +450,14 @@ async function checkAll() {
     if (!s) return null;
     if (IS_MAC) {
       const url = (s.url && s.url.endsWith('/yt-dlp.exe')) ? s.url.slice(0, -'/yt-dlp.exe'.length) + '/yt-dlp_macos' : null;
-      return url ? { ...s, url, sha256: '' } : null;
+      return url && validateEngineUrl('yt-dlp', url, 'stable') ? { ...s, url, sha256: '' } : null;
     }
-    return s;
+    return validateEngineUrl('yt-dlp.exe', s.url, 'stable') ? s : null;
   })();
   // 2026-12-09 Mac 实锤：win 的稳定清单条目（codeberg .exe 直链）绝不能落到 mac——
   // v0.3.11 期间 latest manifest 404 → gUse 落到 stableMeta['gallery-dl.exe'] → mac 白名单拒 → 「更新失败」
   let gUse = gRemote || (!IS_MAC && stableMeta['gallery-dl.exe'] ? stableMeta['gallery-dl.exe'] : null);
+  if (gUse && gUse !== gRemote && !validateEngineUrl(IS_MAC ? 'gallery-dl' : 'gallery-dl.exe', gUse.url, 'stable')) gUse = null;   // 1.2 清单 URL 不在 allowlist 直接丢弃
   // 2026-12-06 供应链补链：上游实时版本与固化清单版本一致时继承清单 sha256——
   // 否则实时条目无哈希 → updateEngine fail-closed 拒装（v1.32.20 实锤：清单还 pin 在 1.32.17 期间，
   // codeberg 实时 API 返回 1.32.20 优先于清单，手动更新全部被「清单缺 sha256」拒绝）
@@ -413,9 +470,8 @@ async function checkAll() {
   // 2026-12-06 主人反馈「依旧不能更新」：稳定清单滞后且实时条目仍无可信哈希时，
   // 回落到我们自发布的开发清单条目（engine-dev.json，带实测 sha256 的 Codeberg master 构建）——
   // 宁可更新到验证过的 dev 构建，也不让稳定通道自动更新永远失败；注意 gUse 重指向后 needUpdate 按新版本算
-  if (gUse && gUse === gRemote && !gUse.sha256 && devMeta && devMeta['gallery-dl.exe'] && devMeta['gallery-dl.exe'].sha256) {
-    gUse = { ...devMeta['gallery-dl.exe'], page: gUse.page || 'https://codeberg.org/mikf/gallery-dl/commits/branch/master' };
-  }
+  // 3.3 stable-only：稳定通道无可信哈希时如实不可更新，绝不静默换 dev 构建；
+  // dev 仅手动选择（checkAll 的 dev 字段）并在 UI 标注。
   const out = [];
   if (yUse) out.push({
     engine: IS_MAC ? 'yt-dlp' : 'yt-dlp.exe', local: yLocal,
@@ -496,9 +552,8 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // 仍失败则留下 .new 并报错，下次点「更新」检测到 30 分钟内暂存的新版会跳过下载直接换。
 // expectSha：dev 构建的可选校验（我们自建的 gallery-dl-dev 在 engine-dev.json 里带哈希）；
 // 官方发布走官方 SHA2-256SUMS，没有官方哈希的引擎该参数为空 → 降级为仅 allowlist+HTTPS
-async function updateEngine(engine, url, onProgress, expectSha) {
-  const allowRe = ENGINE_ALLOW[engine];
-  if (!allowRe || !allowRe.some(re => re.test(String(url || '')))) throw new Error('update url not allowed');
+async function updateEngine(engine, url, onProgress, expectSha, opts = {}) {
+  if (!validateEngineUrl(engine, url, opts.channel)) throw new Error('update url not allowed');
   // 目标目录必须先建：userData/engines 平时不存在（Windows 引擎装在随包 resources/bin，
   // 只有自更新第一次落 userData）——不建目录 createWriteStream 直接 ENOENT（0.2.5 用户机器实锤，
   // 全新环境第一次引擎自动更新 100% 复现）
@@ -563,6 +618,7 @@ async function updateEngine(engine, url, onProgress, expectSha) {
   }
   // 替换（含占用重试）：unlink 成功但 rename 失败的窗口里必须回滚旧版——
   // 留空档期会让正在跑的下载任务 ENOENT（引擎文件凭空消失）
+  try { const fd = fs.openSync(tmp, 'r'); fs.fsyncSync(fd); fs.closeSync(fd); if (process.platform !== 'win32') fs.chmodSync(tmp, 0o755); } catch (e) {}
   let swapped = false, lastErr = null;
   for (let i = 0; i < 12 && !swapped; i++) {
     try {
@@ -597,4 +653,4 @@ async function updateEngine(engine, url, onProgress, expectSha) {
   return { engine, newVersion: probe.version, probeError: probe.version ? null : probe.error, hashChecked, installDir: BIN };
 }
 
-module.exports = { configure, checkAll, updateEngine, localVersion, probeEngine, cmpVer, isDevVer, getJsonPublic: getJson, downloadPublic: download, sha256File, parseEngineSha, sumsUrlFor, _binName: binName, _allow: ENGINE_ALLOW, _isMac: () => IS_MAC, _archKey: () => ARCH_KEY, _latestGalleryDlMac: latestGalleryDlMac, _latestFfmpegMac: latestFfmpegMac, _normFfVer: normFfVer };
+module.exports = { configure, checkAll, updateEngine, localVersion, probeEngine, cmpVer, isDevVer, getJsonPublic: getJson, downloadPublic: download, sha256File, parseEngineSha, sumsUrlFor, _binName: binName, _allow: ENGINE_ALLOW, _isMac: () => IS_MAC, _archKey: () => ARCH_KEY, _latestGalleryDlMac: latestGalleryDlMac, _latestFfmpegMac: latestFfmpegMac, _normFfVer: normFfVer, validateEngineUrl, getTextPublic: getText };

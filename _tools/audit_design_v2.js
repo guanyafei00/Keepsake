@@ -231,6 +231,60 @@ else fail('type/fontstack', '字体栈顺序异常：' + fontStack.slice(0, 80))
   else fail('attention/aux', `辅助元数据用了 --txt：${[...new Set(bad)].join(', ')}`);
 }
 
+
+// ---------- G. 组件级配对（3.6）：实底控件 background×color 逐规则算对比度 ----------
+// 承载文字的实底控件应走 --acc-solid/--acc-solid-text 配对；其余实底规则逐条验 ≥4.5:1。
+// 存量违规登记 WAIVED（渲染层配合修复后逐条移除），新增违规直接 FAIL 进 CI。
+{
+  const WAIVED_SOLID = new Set([
+    // 存量：--acc 实底白字约 4.0:1，未迁 --acc-solid*（index.html 配合项，见 3.6 报告）
+    '.rv-btn--primary', '.rv-chip[aria-pressed="true"]', '.dh-btn.pri',
+    '.tb2 .chip[aria-pressed="true"]', '.tb2 .chip.on', '.pick.on .box',
+    '.lpill.origin.manual', '.sc-thumb .eng', '.sg-info:hover', '.lcard-info:hover',
+    'html[data-theme="dark"] .tb-brand .gem', 'html[data-theme="dark"] .logo .gem',
+    'html[data-theme="dark"] .rv-media__kind', '.badge-del',
+  ]);
+  const css = src.replace(/\/\*[\s\S]*?\*\//g, '');
+  const ruleRe = /([^{}]+)\{([^{}]*)\}/g;
+  let m, checkedPairs = 0; const badPairs = [], waivedPairs = [];
+  while ((m = ruleRe.exec(css))) {
+    const selector = m[1].trim().replace(/\s+/g, ' ');
+    const body = m[2];
+    const bgM = /(?:^|;)\s*background(?:-color)?\s*:\s*([^;!]+)/.exec(body);
+    const fgM = /(?:^|;)\s*color\s*:\s*([^;!]+)/.exec(body);
+    if (!bgM || !fgM) continue;
+    if (/gradient|url\(|transparent/.test(bgM[1])) continue;
+    // 只管实底控件：强调/语义实底令牌或深色字面量底（面板表面色由 A 节令牌对比度管）
+    const bgVal = bgM[1].trim();
+    const isSolidToken = /^var\(--(acc|accent|red|sem-err|txt)\)$/.test(bgVal);
+    const hexBg = parseColor(bgVal);
+    const isDarkLiteral = hexBg && hexBg.a >= 1 && luminance(hexBg) < 0.2;
+    if (!isSolidToken && !isDarkLiteral && !/var\(--acc-solid\)/.test(bgVal)) continue;
+    // --acc-solid 配对纪律：实底走 acc-solid 时文字必须走 acc-solid-text
+    if (/var\(--acc-solid\)/.test(bgM[1]) && !/var\(--acc-solid-text\)/.test(fgM[1])) {
+      badPairs.push(`${selector}: --acc-solid 实底未配 --acc-solid-text`); continue;
+    }
+    let worst = Infinity;
+    for (const T of [lightTokens, darkTokens]) {
+      const bg = parseColor(resolveColor(bgM[1].trim(), T));
+      const fgRaw = parseColor(resolveColor(fgM[1].trim(), T));
+      if (!bg || !fgRaw || bg.a < 1) { worst = null; break; }
+      worst = Math.min(worst, contrast(blend(fgRaw, bg), bg));
+    }
+    if (worst === null || worst === Infinity) continue;
+    checkedPairs++;
+    if (worst < 4.5) {
+      const entry = `${selector} ${worst.toFixed(2)}:1`;
+      if (selector.split(',').every(sel => WAIVED_SOLID.has(sel.trim()))) waivedPairs.push(entry);
+      else badPairs.push(entry);
+    }
+  }
+  info('solid-pair/inventory', `实底配对规则盘点 ${checkedPairs} 条`);
+  if (waivedPairs.length) waive('solid-pair/legacy', `存量实底配对 <4.5（待迁 --acc-solid*）: ${waivedPairs.join('; ')}`);
+  if (!badPairs.length) pass('solid-pair/contrast', '新增实底控件配对全部 ≥4.5:1 且 --acc-solid 配对纪律成立 ✓');
+  else fail('solid-pair/contrast', `实底配对违规: ${badPairs.join('; ')}`);
+}
+
 // ---------- 输出 ----------
 let fails = 0;
 for (const r of results) {

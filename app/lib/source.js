@@ -1,37 +1,70 @@
-// 来源索引（用户需求）：媒体文件 → 来源链接/下载方式（订阅 or 单条）
-// 数据来源：队列任务完成时记录（任务知道 URL 与产出的全部文件路径）。
-// 存 userData/source-index.json——下载目录保持纯净（不往里面写 sidecar 文件）。
-// 局限（诚实声明）：只对索引建立之后的下载生效，历史文件无来源记录。
-//
-// A2 第二步（立项 §A2）：ArchiveItem 归档清单层——任一档案可答五问：
-// 源头是什么(url)、何时抓(capturedAt)、应有几件(expectedFiles)、现有几件(actualFiles)、最后验证时间(files[].verifiedAt)。
-// archiveId = sourceUrl（URL 即档案 ID：重试补齐/重复下载天然合流到同一档案，淘汰按档案粒度）。
-// 绝对路径仍是上面 map 的键（定位缓存，消费方不动）；清单独立存 archive-manifest.json。
-// sha256 是可选档（大文件默认不哈希，字段在位、算哈希的开关待拍板），verifiedAt = 记录时 fs.stat 存在性+大小核验。
+// 来源索引：媒体文件 → 来源链接/下载方式（订阅 or 单条）
+// ArchiveItem 归档清单：源头(url)/何时抓(capturedAt)/应有(expectedFiles+expectedKnown)/
+// 现有(actualFiles，复核时重 stat)/文件清单(files[].rp/size/verifiedAt/sha256 可选)。
+// 1.7 archiveId = meta.contentId/archiveId 显式优先，否则规范化 URL（剥跟踪/敏感参数）；
+//     expected 未知不反推（expectedFiles=null, expectedKnown=false）；目录产出展开为文件；
+//     verifyArchive 复核存在性/大小（可选 sha256 真算）；淘汰计数显形（stats）。
+// 1.4 remapOutDir：换 outDir 时来源索引键与清单相对路径重映射。
+// 4.3 防抖合并写：record/recordArchive 默认防抖落盘，flush() 退出前强制落盘；
+//     configure 先 flush 旧 pending 再切换/重读。
+// 1.8 save/saveManifests/flush 返回结构化结果，失败经 onSaveError 显形。
 const { atomicWrite, readJson } = require('./jsonfile');
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 let FILE = null;
 let map = {};
-const MAX = 20000;   // 上限防无限膨胀：超过时淘汰最旧的记录
-
-let MFILE = null;    // archive-manifest.json
-let OUTDIR = null;   // relativePath 基准
-let manifests = {};  // archiveId(url) -> manifest
+const MAX = 20000;
+let MFILE = null;
+let OUTDIR = null;
+let manifests = {};
 const MAX_ARCHIVES = 2000;
 const MAX_FILES_PER_ARCHIVE = 5000;
+let _evictedIndex = 0;
+let _evictedArchives = 0;
+let _lastSaveError = null;
+let _onSaveError = null;
+let _debounceMs = 500;
+let _saveTimer = null;
+let _dirtyIndex = false;
+let _dirtyManifest = false;
 
-function configure({ file, manifestFile, outDir }) {
+function onSaveError(cb) { _onSaveError = typeof cb === 'function' ? cb : null; }
+function lastSaveError() { return _lastSaveError; }
+function _reportSaveError(e) {
+  _lastSaveError = e;
+  if (_onSaveError) { try { _onSaveError(e); } catch (e2) {} }
+  return { ok: false, error: e, reason: e && e.message };
+}
+
+// 跟踪/敏感参数剥离（archiveId 规范化 + 迁移包 URL 清洗共用口径）
+const TRACKING_PARAMS = /^(utm_|spm|from|ref|referrer|share_|fbclid|gclid|yclid|mc_|igshid|xsec_token|token|access_token|auth|sign|signature|expires|key|secret|password|session|cookie)/i;
+function normalizeArchiveUrl(url) {
+  const raw = String(url || '').trim();
+  try {
+    const u = new URL(raw);
+    u.hash = '';
+    for (const k of [...u.searchParams.keys()]) if (TRACKING_PARAMS.test(k)) u.searchParams.delete(k);
+    u.searchParams.sort();
+    return u.toString();
+  } catch (e) { return raw; }
+}
+function archiveIdOf(meta) {
+  if (meta && (meta.archiveId || meta.contentId)) return String(meta.archiveId || meta.contentId);
+  return normalizeArchiveUrl(meta && meta.url);
+}
+
+function configure({ file, manifestFile, outDir, debounceMs }) {
+  flush();   // 切换/重读前先落盘 pending，防防抖丢写
+  if (debounceMs !== undefined) _debounceMs = Math.max(0, Number(debounceMs) || 0);
   FILE = file;
   if (manifestFile !== undefined) {
     MFILE = manifestFile;
-    manifests = readJson(MFILE, {}, v => v && typeof v === 'object' && !Array.isArray(v));
+    manifests = MFILE ? readJson(MFILE, {}, v => v && typeof v === 'object' && !Array.isArray(v)) : {};
   }
   if (outDir !== undefined) OUTDIR = outDir;
-  map = readJson(FILE, {}, v => v && typeof v === 'object' && !Array.isArray(v));
-  // 自愈迁移（2026-11-26）：历史上 via 误用字幕标志 _subs 判定，导致订阅内容标成 task、
-  // 开转写的手动内容标成 sub。存量记录里 subId 是可靠字段（订阅任务入队必带），据此纠正。
+  map = FILE ? readJson(FILE, {}, v => v && typeof v === 'object' && !Array.isArray(v)) : {};
   let fixed = 0;
   for (const k of Object.keys(map)) {
     const r = map[k];
@@ -39,39 +72,79 @@ function configure({ file, manifestFile, outDir }) {
     const want = r.subId ? 'sub' : 'task';
     if (r.via !== want) { r.via = want; fixed++; }
   }
-  if (fixed) { try { save(); } catch (e) {} }
+  if (fixed) save();
 }
 
-function save() {
+function _writeIndex() {
+  if (!FILE) return { ok: false, reason: '未配置 source-index 文件' };
   try {
     const keys = Object.keys(map);
     if (keys.length > MAX) {
       keys.sort((a, b) => (map[a].at || 0) - (map[b].at || 0));
-      for (const k of keys.slice(0, keys.length - MAX)) delete map[k];
+      const drop = keys.slice(0, keys.length - MAX);
+      for (const k of drop) delete map[k];
+      _evictedIndex += drop.length;
     }
     atomicWrite(FILE, JSON.stringify(map));
-  } catch (e) { /* 日志索引写失败不影响主流程 */ }
+    _dirtyIndex = false;
+    _lastSaveError = null;
+    return { ok: true, evictedIndex: _evictedIndex };
+  } catch (e) { return _reportSaveError(e); }
+}
+function _writeManifests() {
+  if (!MFILE) return { ok: true, noop: true };
+  try {
+    const keys = Object.keys(manifests);
+    if (keys.length > MAX_ARCHIVES) {
+      keys.sort((a, b) => (manifests[a].capturedAt || 0) - (manifests[b].capturedAt || 0));
+      const drop = keys.slice(0, keys.length - MAX_ARCHIVES);
+      for (const k of drop) delete manifests[k];
+      _evictedArchives += drop.length;
+    }
+    atomicWrite(MFILE, JSON.stringify(manifests));
+    _dirtyManifest = false;
+    return { ok: true, evictedArchives: _evictedArchives };
+  } catch (e) { return _reportSaveError(e); }
+}
+// 立即落盘（显式调用语义不变）
+function save() { return _writeIndex(); }
+function saveManifests() { return _writeManifests(); }
+// 防抖调度（record 路径用）；debounceMs=0 时同步写
+function _schedule(which) {
+  if (which === 'index') _dirtyIndex = true; else _dirtyManifest = true;
+  if (_debounceMs <= 0) return flush();
+  if (_saveTimer) return { ok: true, deferred: true };
+  _saveTimer = setTimeout(() => { _saveTimer = null; flush(); }, _debounceMs);
+  if (_saveTimer.unref) _saveTimer.unref();
+  return { ok: true, deferred: true };
+}
+function flush() {
+  if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; }
+  let r = { ok: true };
+  if (_dirtyIndex) r = _writeIndex();
+  if (_dirtyManifest) { const m = _writeManifests(); if (!m.ok) r = m; }
+  return r;
+}
+function stats() {
+  return { indexSize: Object.keys(map).length, archiveCount: Object.keys(manifests).length,
+    evictedIndex: _evictedIndex, evictedArchives: _evictedArchives,
+    lastSaveError: _lastSaveError ? _lastSaveError.message : null };
 }
 
-// files: 单路径或路径数组；meta: { url, via: 'sub'|'task', subId, title }
 function record(files, meta) {
   const list = Array.isArray(files) ? files : [files];
   let dirty = false;
   for (const f of list) {
     if (!f || typeof f !== 'string') continue;
-    map[f] = { ...meta, at: Date.now() };
+    map[f] = { ...meta, archiveId: meta && meta.url ? archiveIdOf(meta) : (meta && meta.archiveId) || null, at: Date.now() };
     dirty = true;
   }
-  if (dirty) save();
+  if (dirty) _schedule('index');
   return dirty;
 }
-
 function get(p) { return map[p] || null; }
 function size() { return Object.keys(map).length; }
 
-// UI v4 §7 数据前提（规格唯一授权的后端改动）：归档完成时异步补存快照字段。
-// files 同任务产出共享一份 snap（引用同对象）；只补不覆盖基础字段，老记录无 snap → UI 降级显示。
-// snap: { cover: 封面路径（视频抽帧/图集首图引用）, dur: 视频秒数, count: 图集张数, size: 字节, text: 原文案, date: 发布时间 }
 function updateSnap(files, snap) {
   if (!snap || typeof snap !== 'object') return;
   const list = Array.isArray(files) ? files : [files];
@@ -82,27 +155,50 @@ function updateSnap(files, snap) {
     r.snap = snap;
     dirty = true;
   }
-  if (dirty) save();
+  if (dirty) _schedule('index');
 }
 
-// A3 迁移连续性：迁移包整包恢复来源索引（键=绝对路径）。
-// 合并语义：本机已有的键保留本机记录（本机为真，不覆盖），只补缺失键——绝不静默覆盖现有数据
-function restoreAll(obj) {
+// 迁移恢复来源索引：本机已有键保留；opts.remapFrom/remapTo 时旧机绝对路径重映射到新 outDir
+function restoreAll(obj, opts = {}) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return 0;
   let n = 0;
-  for (const k of Object.keys(obj)) {
-    if (typeof k !== 'string' || !k) continue;
-    const r = obj[k];
+  for (const k0 of Object.keys(obj)) {
+    if (typeof k0 !== 'string' || !k0) continue;
+    const r = obj[k0];
     if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
+    let k = k0;
+    if (opts.remapFrom && opts.remapTo) k = _remapPath(k0, opts.remapFrom, opts.remapTo);
     if (map[k]) continue;
     map[k] = r; n++;
   }
-  if (n) save();
+  if (n) _schedule('index');
   return n;
 }
+function _remapPath(p, from, to) {
+  const rel = path.relative(from, p);
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    // 跨盘/异构路径：按 basename 兜底拼到新 outDir（清单 rp 才是主定位，此为索引键兜底）
+    return path.join(to, path.basename(p));
+  }
+  return path.join(to, rel);
+}
+// 1.4 outDir 变更重映射：索引键 old→new，OUTDIR 同步更新（清单 rp 相对路径天然可移植）
+function remapOutDir(oldDir, newDir) {
+  if (!oldDir || !newDir || oldDir === newDir) { if (newDir) OUTDIR = newDir; return { indexRemapped: 0 }; }
+  let n = 0;
+  const next = {};
+  for (const k of Object.keys(map)) {
+    const rel = path.relative(oldDir, k);
+    if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) { next[path.join(newDir, rel)] = map[k]; n++; }
+    else next[k] = map[k];
+  }
+  map = next;
+  OUTDIR = newDir;
+  _schedule('index');
+  flush();
+  return { indexRemapped: n };
+}
 
-// ===== A2 第二步：ArchiveItem 清单 =====
-// 绝对路径 → 相对 outDir 的 rp；出 outDir 的文件诚实存绝对路径（不伪造相对性）
 function toRp(abs) {
   if (!OUTDIR) return abs;
   try {
@@ -111,72 +207,121 @@ function toRp(abs) {
     return rp;
   } catch (e) { return abs; }
 }
+function fromRp(rp) {
+  if (path.isAbsolute(rp) || !OUTDIR) return rp;
+  return path.join(OUTDIR, rp);
+}
+// 目录产出展开为文件清单（递归，上限保护）
+function expandFiles(files) {
+  const out = [];
+  const walk = p => {
+    if (out.length >= MAX_FILES_PER_ARCHIVE) return;
+    let st;
+    try { st = fs.statSync(p); } catch (e) { out.push(p); return; }   // 不存在：留名显形
+    if (st.isDirectory()) {
+      let names = [];
+      try { names = fs.readdirSync(p).sort(); } catch (e) { return; }
+      for (const name of names) walk(path.join(p, name));
+    } else out.push(p);
+  };
+  for (const f of (Array.isArray(files) ? files : [files])) {
+    if (f && typeof f === 'string') walk(f);
+  }
+  return out;
+}
 
-// files: 绝对路径数组；meta: { url(必), via, subId, title, expectedFiles }
-// 合并语义（重试补齐/重复下载同 URL）：files 按 rp 并集，已有记录只在新核验成功时刷新 size/verifiedAt；
-// capturedAt 取首次（min），expectedFiles 取历史最大。返回落好的 manifest。
 function recordArchive(files, meta) {
   if (!meta || !meta.url || typeof meta.url !== 'string') return null;
-  const id = meta.url;
+  const id = archiveIdOf(meta);
   const now = Date.now();
   const m = manifests[id] || {
-    url: id, via: meta.via || 'task', subId: meta.subId || null, title: meta.title || '',
-    capturedAt: now, expectedFiles: 0, actualFiles: 0, files: [],
+    archiveId: id, url: meta.url, via: meta.via || 'task', subId: meta.subId || null, title: meta.title || '',
+    capturedAt: now, expectedFiles: null, expectedKnown: false, actualFiles: 0, files: [],
   };
-  m.capturedAt = Math.min(m.capturedAt, now);
+  m.archiveId = id;
+  m.capturedAt = Math.min(m.capturedAt || now, now);
   if (meta.title && !m.title) m.title = String(meta.title).slice(0, 300);
   if (meta.subId && !m.subId) m.subId = meta.subId;
-  if (m.via === 'task' && meta.via === 'sub') m.via = 'sub';   // 归属以带 subId 的记录为准
+  if (m.via === 'task' && meta.via === 'sub') m.via = 'sub';
   const byRp = new Map(m.files.map(f => [f.rp, f]));
-  for (const abs of (Array.isArray(files) ? files : [files])) {
-    if (!abs || typeof abs !== 'string') continue;
+  for (const abs of expandFiles(files)) {
     const rp = toRp(abs);
     let size = null, verifiedAt = null;
-    try { const st = fs.statSync(abs); if (st.isFile()) { size = st.size; verifiedAt = now; } } catch (e) { /* 文件已被移走：rp 留名，核验留空（诚实） */ }
+    try { const st = fs.statSync(abs); if (st.isFile()) { size = st.size; verifiedAt = now; } } catch (e) {}
     const prev = byRp.get(rp);
-    if (prev) { if (size != null) { prev.size = size; prev.verifiedAt = verifiedAt; } }
-    else byRp.set(rp, { rp, size, verifiedAt, sha256: null });   // sha256 可选档：默认不算（大文件代价）
+    if (prev) { if (size != null) { prev.size = size; prev.verifiedAt = verifiedAt; prev.missing = false; } }
+    else byRp.set(rp, { rp, size, verifiedAt, sha256: null });
   }
   m.files = [...byRp.values()].slice(0, MAX_FILES_PER_ARCHIVE);
-  m.actualFiles = m.files.filter(f => f.verifiedAt).length;
-  m.expectedFiles = Math.max(m.expectedFiles || 0, meta.expectedFiles || 0, m.files.length);
+  m.actualFiles = m.files.filter(f => f.verifiedAt && !f.missing).length;
+  // 1.7 expected 只认显式传入，未知不反推
+  if (meta.expectedFiles !== undefined && meta.expectedFiles !== null && Number.isFinite(Number(meta.expectedFiles))) {
+    m.expectedKnown = true;
+    m.expectedFiles = Math.max(m.expectedKnown && m.expectedFiles ? m.expectedFiles : 0, Number(meta.expectedFiles));
+  }
+  if (!m.expectedKnown) m.expectedFiles = null;
   manifests[id] = m;
-  saveManifests();
+  _schedule('manifest');
   return m;
 }
 
-function archiveGet(url) { return (url && manifests[url]) || null; }
-
-// 按文件路径反查档案：先查定位缓存拿 url，再取清单。无记录 → null（UI 显形「未记录」，不伪造）
+function archiveGet(urlOrId) {
+  if (!urlOrId) return null;
+  return manifests[urlOrId] || manifests[normalizeArchiveUrl(urlOrId)] || null;
+}
 function archiveByPath(p) {
   const rec = map[p];
-  if (!rec || !rec.url) return null;
+  if (!rec) return null;
+  if (rec.archiveId && manifests[rec.archiveId]) return manifests[rec.archiveId];
+  if (!rec.url) return null;
   return archiveGet(rec.url);
 }
-
 function archiveCount() { return Object.keys(manifests).length; }
 
-function saveManifests() {
-  if (!MFILE) return;
-  try {
-    const keys = Object.keys(manifests);
-    if (keys.length > MAX_ARCHIVES) {   // 淘汰按档案（archiveId）粒度，绝不拆半个档案
-      keys.sort((a, b) => (manifests[a].capturedAt || 0) - (manifests[b].capturedAt || 0));
-      for (const k of keys.slice(0, keys.length - MAX_ARCHIVES)) delete manifests[k];
+// 1.7 复核：重 stat 每个文件，缺失/大小变化显形；opts.sha256=true 时真算哈希（可选档）
+function verifyArchive(urlOrId, opts = {}) {
+  const m = archiveGet(urlOrId);
+  if (!m) return null;
+  const now = Date.now();
+  let actual = 0, missing = 0;
+  for (const f of m.files) {
+    const abs = fromRp(f.rp);
+    try {
+      const st = fs.statSync(abs);
+      if (!st.isFile()) throw new Error('not file');
+      f.sizeChanged = f.size !== null && f.size !== undefined && st.size !== f.size;
+      f.size = st.size;
+      f.verifiedAt = now;
+      f.missing = false;
+      if (opts.sha256) f.sha256 = crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex');
+      actual++;
+    } catch (e) {
+      f.missing = true;
+      f.verifiedAt = null;
+      missing++;
     }
-    atomicWrite(MFILE, JSON.stringify(manifests));
-  } catch (e) { /* 清单写失败不影响主流程 */ }
+  }
+  m.actualFiles = actual;
+  m.missingFiles = missing;
+  m.lastVerifiedAt = now;
+  _schedule('manifest');
+  return m;
 }
 
-// 迁移包恢复清单：同 archiveId 合并（rp 并集、核验成功的 size/verifiedAt 刷新、capturedAt 取早）
 function restoreManifests(obj) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return 0;
   let n = 0;
-  for (const id of Object.keys(obj)) {
-    const inc = obj[id];
+  for (const id0 of Object.keys(obj)) {
+    const inc = obj[id0];
     if (!inc || typeof inc !== 'object' || !inc.url || !Array.isArray(inc.files)) continue;
+    const id = inc.archiveId || id0;
     const cur = manifests[id];
-    if (!cur) { manifests[id] = inc; n++; continue; }
+    if (!cur) {
+      manifests[id] = { ...inc, archiveId: id,
+        expectedKnown: inc.expectedKnown !== undefined ? !!inc.expectedKnown : (inc.expectedFiles ? true : false),
+        expectedFiles: inc.expectedFiles ? inc.expectedFiles : null };
+      n++; continue;
+    }
     const byRp = new Map(cur.files.map(f => [f.rp, f]));
     for (const f of inc.files) {
       if (!f || !f.rp) continue;
@@ -186,14 +331,15 @@ function restoreManifests(obj) {
     }
     cur.files = [...byRp.values()].slice(0, MAX_FILES_PER_ARCHIVE);
     cur.capturedAt = Math.min(cur.capturedAt || Date.now(), inc.capturedAt || Date.now());
-    cur.expectedFiles = Math.max(cur.expectedFiles || 0, inc.expectedFiles || 0, cur.files.length);
-    cur.actualFiles = cur.files.filter(f => f.verifiedAt).length;
+    if (inc.expectedFiles) { cur.expectedKnown = true; cur.expectedFiles = Math.max(cur.expectedFiles || 0, inc.expectedFiles); }
+    cur.actualFiles = cur.files.filter(f => f.verifiedAt && !f.missing).length;
     if (inc.title && !cur.title) cur.title = inc.title;
     if (inc.subId && !cur.subId) cur.subId = inc.subId;
     n++;
   }
-  if (n) saveManifests();
+  if (n) _schedule('manifest');
   return n;
 }
 
-module.exports = { configure, record, get, size, updateSnap, restoreAll, recordArchive, archiveGet, archiveByPath, archiveCount, restoreManifests };
+module.exports = { configure, record, get, size, updateSnap, restoreAll, recordArchive, archiveGet, archiveByPath, archiveCount, restoreManifests,
+  save, saveManifests, flush, stats, verifyArchive, remapOutDir, normalizeArchiveUrl, archiveIdOf, expandFiles, onSaveError, lastSaveError };

@@ -1,5 +1,9 @@
 # 系统架构设计与任务拆分说明书：#32 中国本土平台覆盖（微信视频号 + 小红书 + 抖音统一归档）
 
+> 状态：历史设计文档（#32 立项时点），非当前架构的单一事实来源。现行能力以
+> [平台能力矩阵](PLATFORM_MATRIX.md) 与代码为准；界面已演进为五工作区（巡检/订阅/任务/档案/系统），
+> 文中「设置页」入口与部分计划文件（如 test-embed-browser.js、test-queue-direct.js）未按原计划落地。
+
 ---
 
 ## Part A: 系统设计 (System Design)
@@ -46,8 +50,8 @@
 | `app/preload.js` | **安全桥接暴露** | Preload 脚本：暴露 `openChannels`、`openXhs`、`clearNativeSession` 等安全 API 给渲染层 |
 | `app/index.html` | **交互界面呈现** | 渲染层 UI：侧边栏/设置页新增视频号与小红书入口、任务卡片站点徽标与图文/视频形态标签呈现 |
 | `app/tools/test-china-platforms-unit.js` | **测试用例** | 单元测试：覆盖 identify 分流、directprobe 解析、sanitizeName 文件名安全过滤与路径拼装 |
-| `app/tools/test-queue-direct.js` | **测试用例** | 队列测试：覆盖 direct 免探针入队、多图下载、断网看门狗与取消幂等性 |
-| `app/tools/test-embed-browser.js` | **测试用例** | 内嵌窗口测试：验证 Partition 隔离、网络监听过滤规则与 Headers 提取 |
+| `app/tools/test-queue-direct.js`（未落地） | **测试用例（计划）** | 队列测试：覆盖 direct 免探针入队、多图下载、断网看门狗与取消幂等性 |
+| `app/tools/test-embed-browser.js`（未落地） | **测试用例（计划）** | 内嵌窗口测试：验证 Partition 隔离、网络监听过滤规则与 Headers 提取 |
 
 ---
 
@@ -267,7 +271,7 @@ sequenceDiagram
     %% 场景一：微信视频号内嵌窗口归档
     rect rgb(240, 248, 255)
     note over User, Disk: 【场景一】微信视频号（Channels）内嵌浏览与一键归档
-    User->>UI: 点击侧边栏/设置页「📹 视频号」
+    User->>UI: 点击侧边栏受控浏览入口
     UI->>Main: IPC 调用 channels:open
     Main->>EmbedMgr: openChannelsWindow(userData)
     EmbedMgr->>EmbedMgr: 创建 BrowserWindow (partition: 'persist:channels')

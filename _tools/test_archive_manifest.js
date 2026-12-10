@@ -104,7 +104,7 @@ test('restoreManifests：合并语义（本机核验更新保留、capturedAt �
 
 test('迁移包 apply：sourceManifest 类型钳制后随出参（坏档剔除）', async () => {
   const backup = require('../app/lib/backup.js');
-  const bundle = { app: 'Keepsake', bundleVersion: 2, settings: {}, subs: [], sourceManifest: { good: { url: 'u6', via: 'sub', subId: null, title: '', capturedAt: 1, expectedFiles: 1, actualFiles: 1, files: [{ rp: 'a.jpg', size: 1, verifiedAt: 1, sha256: null }] }, bad: { junk: true }, 'semi': { url: 42, files: 'x' } } };
+  const bundle = { app: 'Keepsake', bundleVersion: 2, settings: {}, subs: [], sourceManifest: { good: { url: 'https://example.com/u6', via: 'sub', subId: null, title: '', capturedAt: 1, expectedFiles: 1, actualFiles: 1, files: [{ rp: 'a.jpg', size: 1, verifiedAt: 1, sha256: null }] }, bad: { junk: true }, 'semi': { url: 42, files: 'x' } } };
   const out = await backup.apply(bundle, { settingsSetter: () => {}, subsAdd: () => ({ ok: true }), subsUrls: [] });
   assert.ok(out.sourceManifest, '好档必须随出参');
   assert.ok(out.sourceManifest.good);

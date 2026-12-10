@@ -11,6 +11,10 @@ const path = require('path');
 const fs = require('fs');
 const dy = require('./douyin');
 
+const HOSTS = ['douyin.com', 'iesdouyin.com', 'snssdk.com'];
+function isAllowedUrl(url) {
+  try { const u = new URL(String(url)); return u.protocol === 'https:' && HOSTS.some(h => u.hostname === h || u.hostname.endsWith('.' + h)); } catch (e) { return false; }
+}
 const UA_DESKTOP = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const ATTEMPTS = 3;          // 整页重开上限（Captae 同款）
 const BLOCKED_ENOUGH = 2;    // 本页被拦计数止损线
@@ -31,13 +35,15 @@ function recordStats(statsDir, entry) {
 function followShortUrl(url) {
   return new Promise(resolve => {
     try {
-      const mod = url.startsWith('https:') ? require('https') : require('http');
+      if (!isAllowedUrl(url)) return resolve(null);   // 短链只跟 https 抖音域
+      const mod = require('https');
       const req = mod.get(url, { headers: { 'User-Agent': UA_DESKTOP } }, res => {
         res.resume();
         // 30x 且有 Location：手动跟一跳（Node 自动跟随需 maxRedirects 支持，原生 http 无）
         if ([301, 302, 303, 307, 308].includes(res.statusCode)) {
           const loc = res.headers.location;
-          resolve(loc ? new URL(loc, url).toString() : url);
+          const next = loc ? new URL(loc, url).toString() : url;
+          resolve(isAllowedUrl(next) ? next : null);
         } else if (res.statusCode === 200) {
           resolve(url);   // 无跳转（少见，短链直接渲染）——原样返回
         } else {
@@ -94,6 +100,9 @@ function probe(url, { electron, note, statsDir } = {}) {
       if (pageCaptchaSeen) prevPageCaptcha = true;   // 上一页见过验证码墙：本页再见即止损
       pageCaptchaSeen = false;
       win.webContents.session.setUserAgent(UA_DESKTOP);
+      win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      win.webContents.on('will-navigate', (e, url) => { if (!isAllowedUrl(url)) e.preventDefault(); });
+      win.webContents.on('will-redirect', (e, url) => { if (!isAllowedUrl(url)) e.preventDefault(); });
       let pageDone = false;
       const deadline = Date.now() + PAGE_TIMEOUT;
       let blocked = 0;
@@ -299,4 +308,4 @@ function captureToInfoFile(url, { electron, tmpDir } = {}) {
   });
 }
 
-module.exports = { probe, detailToInfo, captureToInfoFile, followShortUrl, recordStats, UA_DESKTOP, ATTEMPTS };
+module.exports = { probe, detailToInfo, captureToInfoFile, followShortUrl, recordStats, UA_DESKTOP, ATTEMPTS, isAllowedUrl };

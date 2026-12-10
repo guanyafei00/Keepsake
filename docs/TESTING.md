@@ -1,0 +1,73 @@
+# 测试分类登记（2.2）
+
+唯一登记表，由 `_tools/check_test_registry.js` 校验：仓库内每个测试脚本必须在此登记，
+新增测试先登记再提交。类别：unit（纯函数/状态机）/ contract（IPC·HTTP·文件契约）/
+integration（真 Electron/浏览器）/ live（真实站点）/ manual（人工或运行器）。
+**只有确定性测试进 CI**：`test:unit` 跑下表 unit 且阻断发布=是的集合，`npm test` = unit + contract 门禁脚本；
+live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存量脚本，逐个在 CI 复验确定性后再升级阻断。
+
+| 路径 | 类别 | 联网 | 需登录态 | 写位置 | 平台 | 耗时 | 阻断发布 |
+|---|---|---|---|---|---|---|---|
+| `_tools/test_archive_manifest.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_autoupdate_platform.js` | live | 是 | 否 | 临时目录 | 全平台 | 分钟级 | 否 |
+| `_tools/test_backup_a3.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_bridge.js` | unit | 否 | 否 | 临时目录+回环HTTP | 全平台 | 秒级 | 是 |
+| `_tools/test_core_reliability.js` | unit | 否 | 否 | 临时目录+本机HTTP | 全平台 | 秒级 | 是 |
+| `_tools/test_security_batch.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_main_helpers.js` | unit | 否 | 否 | 无 | 全平台 | 秒级 | 是 |
+| `_tools/test_main_index_contract.js` | unit | 否 | 否 | 无 | 全平台 | 秒级 | 是 |
+| `_tools/test_c6_autosummary.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `_tools/test_check_gap.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `_tools/test_credfile.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_douyin.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `_tools/test_douyincapture.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `_tools/test_gap02_state.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `_tools/test_gates_contract.js` | contract | 否 | 否 | 无（跑门禁脚本） | 全平台 | 秒级 | 是 |
+| `_tools/test_gone_states.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_kuaishou_sub.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `_tools/test_mcp.js` | unit | 否 | 否 | 临时 userData | 全平台 | 秒级 | 是 |
+| `_tools/test_mech_upgrade.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `_tools/test_notify.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_platform_expand.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `_tools/test_queue_trio.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `_tools/test_risk_tiers.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_subgroup_kind.js` | integration | 否 | 否 | 临时目录 | 需 Playwright | 分钟级 | 否 |
+| `_tools/test_timeline.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `_tools/test_unit.js` | manual | 否 | 否 | 无（运行器） | 全平台 | 随 unit 集 | 否 |
+| `_tools/test_urlnorm.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `_tools/test_zhihu_bili.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `app/test/secure.test.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `app/test/strategy.test.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `app/tools/e2e/feature-test.js` | integration | 否 | 否 | 隔离 userData | Win/mac | 分钟级 | 否 |
+| `app/tools/e2e/smoke.js` | integration | 否 | 否 | 隔离 userData | Win/mac | 分钟级 | 否 |
+| `app/tools/e2e/weread-channels-test.js` | live | 是 | 是 | e2e profile | Win/mac | 分钟级 | 否 |
+| `app/tools/test-article-fixes-electron.js` | integration | 可选 | 否 | 临时目录 | 需 Electron | 分钟级 | 否 |
+| `app/tools/test-article-fixes-unit.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `app/tools/test-china-platforms-unit.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `app/tools/test-p1-audit.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `app/tools/test-p1-observability.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `app/tools/test-p2-batch-a-unit.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `app/tools/test-p2-batch-b-qa-edge.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `app/tools/test-p2-batch-b-unit.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `app/tools/test-p2-batch-c-unit.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `app/tools/test-qa-edward-attack.js` | integration | 否 | 否 | 临时目录 | 需 Electron | 分钟级 | 否 |
+| `app/tools/test-qa-edward-china-supplement.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `app/tools/test-qa-edward-p2c-edge.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `app/tools/test-qa-edward-queue-cancel.js` | integration | 否 | 否 | 临时目录 | 需 Electron | 分钟级 | 否 |
+| `app/tools/test-qa-edward-rss.js` | contract | 否 | 否 | 临时目录+本地HTTP | 全平台 | 秒级 | 否 |
+| `app/tools/test-qa-p2batcha.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `app/tools/test-qa-weread-edward.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `app/tools/test-queue-breaker-exempt.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `app/tools/test-rss-subscribe.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `app/tools/test-weread-subscribe.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `test/lint.test.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+
+## E2E data-testid 待办（2.3，需渲染层配合）
+
+E2E 现用结构/文本选择器（`.side-item[data-view]`、`#viewHeading`、既有 id）。
+以下稳定 `data-testid` 需在 `app/index.html` 添加后 E2E 再切换，添加前不要改 E2E 选择器：
+
+- `nav-guard` / `nav-subs` / `nav-tasks` / `nav-library` / `nav-system`（五工作区侧栏项）
+- `view-heading`（工作区标题）
+- `task-url-input` / `task-add-btn` / `probe-strip`（任务粘贴框/加入队列/探测条）
+- `setting-auto-cbz`（系统工作区 autoCbz 开关）

@@ -19,13 +19,25 @@ const TASKS = {
   },
 };
 
+// 3.4 AI 接口 https-only（http 仅 localhost 本地模型如 Ollama/LM Studio）
+function validateAiUrl(u) {
+  if (!u) return { ok: false, reason: '未填写接口地址' };
+  try {
+    const x = new URL(String(u).trim());
+    if (x.protocol === 'https:') return { ok: true };
+    if (x.protocol === 'http:' && ['localhost', '127.0.0.1', '::1'].includes(x.hostname)) return { ok: true, localHttp: true };
+    return { ok: false, reason: 'AI 接口必须使用 https（http 仅允许 localhost 本地模型），避免 API Key 明文传输' };
+  } catch (e) { return { ok: false, reason: '接口地址格式错误' }; }
+}
 let CFG = { url: '', key: '', model: '' };
 function configure(c) { CFG = { ...CFG, ...c }; }
-function ready() { return !!(CFG.url && CFG.key && CFG.model); }
+function ready() { return !!(CFG.url && CFG.key && CFG.model && validateAiUrl(CFG.url).ok); }
 
 async function run(taskId, text) {
   const task = TASKS[taskId];
   if (!task) throw new Error('未知任务类型');
+  const vu = validateAiUrl(CFG.url);
+  if (!vu.ok) throw new Error(vu.reason);
   if (!ready()) throw new Error('请先在设置里填 AI 接口地址 / API Key / 模型名');
   const body = JSON.stringify({
     model: CFG.model,
@@ -52,6 +64,8 @@ async function run(taskId, text) {
 // 空数组表示接口正常但无模型（调用方据此回退手动输入）；任何异常抛带人话的 Error
 async function fetchModels(baseUrl, apiKey) {
   if (!baseUrl) throw new Error('拉取失败：未填写接口地址（aiUrl）');
+  const vu2 = validateAiUrl(baseUrl);
+  if (!vu2.ok) throw new Error('拉取失败：' + vu2.reason);
   const base = String(baseUrl).trim().replace(/\/+$/, '');
   const candidates = [base + '/models', base + '/v1/models'];
   let lastErr = null;
@@ -63,14 +77,14 @@ async function fetchModels(baseUrl, apiKey) {
         headers: { Authorization: 'Bearer ' + (apiKey || '') },
       });
       if (!res.ok) {
-        lastErr = new Error('拉取失败：接口返回 HTTP ' + res.status + '（' + url + '）');
+        lastErr = new Error('拉取失败：接口返回 HTTP ' + res.status);
         continue;   // 非 200 试下一个候选
       }
       const j = await res.json().catch(() => null);
       const data = j && Array.isArray(j.data) ? j.data : null;
       if (!data) {
         // 200 但结构不是 OpenAI 的 { data:[...] } —— 试下一个候选；都失败则报人话错误
-        lastErr = new Error('拉取失败：该地址未返回模型列表（' + url + ' 可能不是 OpenAI 兼容的 /models 接口）');
+        lastErr = new Error('拉取失败：该地址未返回模型列表（可能不是 OpenAI 兼容的 /models 接口）');
         continue;
       }
       const ids = [];
@@ -81,11 +95,11 @@ async function fetchModels(baseUrl, apiKey) {
       return ids;   // 可能为空数组 —— 调用方据此回退手动输入
     } catch (e) {
       if (e && typeof e.message === 'string' && e.message.indexOf('拉取失败') === 0) throw e;  // 已封装的人话错误直接上抛
-      lastErr = new Error('拉取失败：请求 ' + url + ' 出错（' + (e ? e.message : '未知') + '）');
+      lastErr = new Error('拉取失败：请求出错（' + (e ? e.message : '未知') + '）');
       continue;
     }
   }
   throw lastErr || new Error('拉取失败：未知错误');
 }
 
-module.exports = { configure, ready, run, TASKS, fetchModels };
+module.exports = { configure, ready, run, TASKS, fetchModels, validateAiUrl };

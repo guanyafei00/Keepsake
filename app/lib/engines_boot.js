@@ -13,6 +13,8 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
+const autoupdate = require('./autoupdate');   // 1.2 boot/update 共用 ENGINE_ALLOW
+const updateSign = require('./update_sign');
 
 const HDRS = { headers: { 'User-Agent': 'Keepsake/0.1 (github release bootstrap)' } };
 
@@ -22,12 +24,49 @@ const MIRRORS = ['', 'https://ghproxy.net/', 'https://gh-proxy.com/', 'https://g
 // 单源下载：连接/响应头 20s 超时；正文 10 分钟超时；<200KB 视为错误页拒绝落盘
 // onProgress(received,total)：流式分块计数（2026-12-09 进度条统一改造——此前整包 arrayBuffer
 // 无从报进度，百 MB 引擎下载全程黑箱）；回调按 ≥256KB 或总量 5% 节流，避免 IPC 风暴
-async function dlOnce(url, dest, onProgress) {
+function sha256Buf(buf) { return crypto.createHash('sha256').update(buf).digest('hex'); }
+function parseSums(text, asset) {
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const m = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(line.trim());
+    if (m && m[2].trim() === asset) return m[1].toLowerCase();
+  }
+  return null;
+}
+// 固定 asset 枚举（1.2）：stable 清单 key → 允许的 asset 名/引擎 allowlist 键
+const STABLE_ASSETS = {
+  'gallery-dl-macos-x64': { engine: 'gallery-dl', asset: 'gallery-dl-macos-x64' },
+  'gallery-dl-macos-arm64': { engine: 'gallery-dl', asset: 'gallery-dl-macos-arm64' },
+  'gallery-dl-macos': { engine: 'gallery-dl', asset: 'gallery-dl-macos' },
+  'ffmpeg-macos-x64': { engine: 'ffmpeg', asset: 'ffmpeg-macos-x64' },
+  'ffmpeg-macos-arm64': { engine: 'ffmpeg', asset: 'ffmpeg-macos-arm64' },
+  'bili-probe-macos-x64': { engine: 'bili-probe', asset: 'bili-probe-macos-x64' },
+  'bili-probe-macos-arm64': { engine: 'bili-probe', asset: 'bili-probe-macos-arm64' },
+  'yt-dlp.exe': { engine: 'yt-dlp.exe', asset: 'yt-dlp.exe' },
+  'gallery-dl.exe': { engine: 'gallery-dl.exe', asset: 'gallery-dl.exe' },
+};
+// stable 条目校验：asset 枚举 + URL allowlist（stable 通道）+ sha256 格式；任意 HTTPS+自配哈希也拒
+function validateStableEntry(key, entry) {
+  const spec = STABLE_ASSETS[key];
+  if (!spec) throw new Error('stable 清单未知条目，拒绝: ' + key);
+  if (!entry || !entry.version || !entry.url || !/^[0-9a-f]{64}$/i.test(String(entry.sha256 || ''))) {
+    throw new Error('stable 条目不完整（version/url/sha256），拒绝安装');
+  }
+  const asset = String(entry.url).split('/').pop();
+  if (asset !== spec.asset || (entry.asset && entry.asset !== spec.asset)) throw new Error('stable 条目 asset 不在固定枚举，拒绝: ' + asset);
+  if (!autoupdate.validateEngineUrl(spec.engine, entry.url, 'stable')) throw new Error('stable 条目 URL 不在 allowlist，拒绝: ' + entry.url);
+  return { version: entry.version, url: entry.url, sha256: String(entry.sha256).toLowerCase(), asset: spec.asset };
+}
+// win ffmpeg pin（1.2）：无可信版本+哈希前 fail-closed（null=拒绝滚动 zip）；
+// 生成侧把 pin 好的 {version,url,sha256(zip),exeSha256} 填入或走签名 engine-stable 的 ffmpeg-win64 条目。
+const FFMPEG_WIN_PIN = null;
+
+async function dlOnce(url, dest, onProgress, opts = {}) {
+  const fetchImpl = opts.fetchImpl || fetch;
   const ctrl = new AbortController();
   const t1 = setTimeout(() => ctrl.abort(), 20 * 1000);
   let res;
   try {
-    res = await fetch(url, { ...HDRS, signal: ctrl.signal });
+    res = await fetchImpl(url, { ...HDRS, signal: ctrl.signal });
   } catch (e) {
     throw new Error(/abort/i.test(String(e)) ? '连接超时' : String(e.message || e));
   } finally {
@@ -41,6 +80,7 @@ async function dlOnce(url, dest, onProgress) {
   try {
     for await (const c of res.body) {
       chunks.push(c); received += c.length;
+      if (received > 1024 * 1024 * 1024) throw new Error('下载超过 1GB 上限');
       if (onProgress && total && received - lastSent >= Math.max(256 * 1024, total / 20)) {
         lastSent = received;
         try { onProgress(received, total); } catch (e) {}
@@ -50,21 +90,50 @@ async function dlOnce(url, dest, onProgress) {
     throw new Error(/abort/i.test(String(e)) ? '下载超时/中断' : String(e.message || e));
   } finally { clearTimeout(t2); }
   const buf = Buffer.concat(chunks);
-  if (buf.length < 200 * 1024) throw new Error(`响应仅 ${Math.round(buf.length / 1024)}KB，疑似错误页`);
-  fs.writeFileSync(dest, buf);
-  fs.chmodSync(dest, 0o755);
+  const minBytes = opts.minBytes !== undefined ? opts.minBytes : 200 * 1024;
+  if (buf.length < minBytes) throw new Error(`响应仅 ${Math.round(buf.length / 1024)}KB，疑似错误页`);
+  // 1.2：.part 暂存 → SHA-256 校验 → fsync → 原子 rename；失败删暂存、绝不覆盖现有引擎
+  if (opts.expectSha && sha256Buf(buf) !== String(opts.expectSha).toLowerCase()) {
+    throw new Error('sha256 校验失败（期望 ' + String(opts.expectSha).slice(0, 12) + '…），已丢弃');
+  }
+  const part = dest + '.part';
+  try {
+    const fd = fs.openSync(part, 'w', 0o755);
+    try { fs.writeFileSync(fd, buf); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.chmodSync(part, 0o755);
+    fs.renameSync(part, dest);
+  } catch (e) {
+    try { fs.unlinkSync(part); } catch (e2) {}
+    throw e;
+  }
 }
 
-// 多源下载：GitHub 资产自动展开为「直连+镜像」候选列表，逐个试到成功
-async function dl(urlOrList, dest, onProgress) {
+// 多源下载：GitHub 资产自动展开为「直连+镜像」候选列表，逐个试到成功（校验在 dlOnce 内，镜像投毒同样被拒）
+async function dl(urlOrList, dest, onProgress, opts = {}) {
   const list = Array.isArray(urlOrList) ? urlOrList
     : /^https:\/\/github\.com\//.test(urlOrList) ? MIRRORS.map(m => m + urlOrList)
     : [urlOrList];
   let last;
   for (const c of list) {
-    try { await dlOnce(c, dest, onProgress); return; } catch (e) { last = e; }
+    try { await dlOnce(c, dest, onProgress, opts); return; } catch (e) { last = e; try { fs.unlinkSync(dest + '.part'); } catch (e2) {} }
   }
   throw new Error(`${last && last.message || last}（已试 ${list.length} 个源${list.length > 1 ? '，含国内镜像' : ''}）`);
+}
+
+// 拉 JSON 清单并验签（带 sig 必须验过，复用更新公钥；未签名靠 allowlist+sha256）
+async function fetchManifestJson(url, fetchImpl) {
+  const r = await (fetchImpl || fetch)(url, HDRS);
+  if (!r.ok) throw new Error('清单 HTTP ' + r.status);
+  const j = await r.json();
+  const entries = j && j.entries && typeof j.entries === 'object' ? j.entries : j;
+  const v = updateSign.verifyEngineManifest({ entries, sig: j && j.sig, issuedAt: j && j.issuedAt, expiresAt: j && j.expiresAt, version: j && j.version });
+  if (!v.ok) throw new Error(v.reason);
+  return j;
+}
+async function fetchStableEntry(key, fetchImpl) {
+  const j = await fetchManifestJson('https://guanyafei00.github.io/fetchie-rules/engine-stable.json', fetchImpl);
+  const entries = j.entries && typeof j.entries === 'object' ? j.entries : j;
+  return validateStableEntry(key, entries && entries[key]);
 }
 
 // gallery-dl 官方 sha256 pin（版本→exe 哈希，抄自 Codeberg SHA256SUMS；离线可用，新版本靠 gdlExpected 拉 SHA256SUMS 自校验）
@@ -108,28 +177,31 @@ async function gdlTag() {
 // 路径里的单引号会截断 PS 字符串（甚至注入命令），PS 单引号串里 '' 才是一个字面单引号
 // v0.1.9 修复：解压出的 ffmpeg-*-essentials_build 目录（含 doc/ 约 500MB）此前从不清理，
 // 每次重下都往安装目录里堆一座垃圾山——复制出 ffmpeg.exe 后整个删掉
-function winExpand(zipPath, destDir) {
+function winExpand(zipPath, destDir, opts = {}) {
+  // 1.2：解压到 staging 目录 → exe 哈希校验 → .part 原子 rename，失败不覆盖现有 ffmpeg.exe
+  const staging = path.join(destDir, '.ffmpeg-staging-' + process.pid);
+  const part = path.join(destDir, 'ffmpeg.exe.part');
+  const cleanup = () => { try { fs.rmSync(staging, { recursive: true, force: true }); } catch (e) {} try { fs.unlinkSync(part); } catch (e) {} };
   return new Promise((res, rej) => {
+    try { fs.rmSync(staging, { recursive: true, force: true }); fs.mkdirSync(staging, { recursive: true }); } catch (e) { return rej(e); }
     const q = s => String(s).replace(/'/g, "''");
-    const ps = `Expand-Archive -LiteralPath '${q(zipPath)}' -DestinationPath '${q(destDir)}' -Force; ` +
-      `$f = Get-ChildItem -Path '${q(destDir)}' -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1; ` +
-      `if ($f) { Copy-Item $f.FullName '${q(path.join(destDir, 'ffmpeg.exe'))}' -Force; 'OK' } else { 'MISS' }`;
+    const ps = `Expand-Archive -LiteralPath '${q(zipPath)}' -DestinationPath '${q(staging)}' -Force; ` +
+      `$f = Get-ChildItem -Path '${q(staging)}' -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1; ` +
+      `if ($f) { Copy-Item $f.FullName '${q(part)}' -Force; 'OK' } else { 'MISS' }`;
     const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { stdio: ['ignore', 'pipe', 'pipe'] });
     let out = '';
     p.stdout.on('data', d => { out += d; });
-    p.on('error', rej);
+    p.on('error', e => { cleanup(); rej(e); });
     p.on('exit', code => {
-      if (!(code === 0 && out.includes('OK'))) return rej(new Error('Expand-Archive 失败 code=' + code));
-      // 清理：解压残留目录 + zip 本体（ffmpeg.exe 已提到 destDir 顶层；失败也只是留垃圾，不阻断）
       try {
-        for (const ent of fs.readdirSync(destDir, { withFileTypes: true })) {
-          if (ent.isDirectory() && /essentials_build|^ffmpeg-/i.test(ent.name)) {
-            fs.rmSync(path.join(destDir, ent.name), { recursive: true, force: true });
-          }
-        }
-        if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
-      } catch (e) { console.warn('[engines] 清理解压残留失败:', e.message); }
-      res();
+        if (!(code === 0 && out.includes('OK') && fs.existsSync(part))) throw new Error('Expand-Archive 失败 code=' + code);
+        if (opts.exeSha256 && sha256File(part) !== String(opts.exeSha256).toLowerCase()) throw new Error('ffmpeg.exe sha256 与 pin 不符，已丢弃');
+        const fd = fs.openSync(part, 'r'); fs.fsyncSync(fd); fs.closeSync(fd);
+        fs.renameSync(part, path.join(destDir, 'ffmpeg.exe'));
+        try { if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath); } catch (e) {}
+        cleanup();
+        res();
+      } catch (e) { cleanup(); rej(e); }
     });
   });
 }
@@ -165,6 +237,7 @@ function macHarden(p) {
 async function ensureEngines(binDir, onProgress) {
   // onProgress(engine, received, total)：boot 下载进度透传给 UI（2026-12-09 统一进度条）
   fs.mkdirSync(binDir, { recursive: true });
+  try { for (const f of fs.readdirSync(binDir)) if (f.endsWith('.part')) fs.unlinkSync(path.join(binDir, f)); } catch (e) {}
   const out = { ok: true, installed: [] };
   const isWin = process.platform === 'win32';
   const isMac = process.platform === 'darwin';
@@ -197,9 +270,20 @@ async function ensureEngines(binDir, onProgress) {
     let installedAs = n;
     try {
       if (n === 'yt-dlp') {
-        // 固定资产名免 API（api.github.com 会限流 403），镜像自动重试
-        await dl('https://github.com/yt-dlp/yt-dlp/releases/latest/download/yt-dlp_macos',
-                 path.join(binDir, 'yt-dlp'), (rc, tt) => onProgress && onProgress(n, rc, tt));
+        // 1.2 官方 SHA2-256SUMS：先解析 latest tag（同 tag 拉 SUMS+资产，防 latest 漂移），
+        // 镜像只作传输，哈希不符拒装；SUMS 拉不到 fail-closed
+        const locRes = await fetch('https://github.com/yt-dlp/yt-dlp/releases/latest', { ...HDRS, redirect: 'manual' });
+        const loc = locRes.headers.get('location') || '';
+        const tag = (loc.match(/tag\/([^/?#]+)/) || [])[1];
+        if (!tag) throw new Error('无法解析 yt-dlp 最新版本 tag，拒绝安装未校验二进制');
+        const sumsUrl = `https://github.com/yt-dlp/yt-dlp/releases/download/${tag}/SHA2-256SUMS`;
+        let expect = null;
+        for (const cand of MIRRORS.map(m => m + sumsUrl)) {
+          try { const r = await fetch(cand, HDRS); if (r.ok) { expect = parseSums(await r.text(), 'yt-dlp_macos'); if (expect) break; } } catch (e) {}
+        }
+        if (!expect) throw new Error('官方 SHA2-256SUMS 拉取失败，拒绝安装未校验的 yt-dlp');
+        await dl(`https://github.com/yt-dlp/yt-dlp/releases/download/${tag}/yt-dlp_macos`,
+                 path.join(binDir, 'yt-dlp'), (rc, tt) => onProgress && onProgress(n, rc, tt), { expectSha: expect });
       } else if (n === 'gallery-dl') {
         if (isWin) {
           // 降级链（顺序写死，禁止静默换源；结果带来源标注供 UI 明示）：
@@ -214,13 +298,12 @@ async function ensureEngines(binDir, onProgress) {
           const sources = [];
           if (tag) sources.push({ label: 'Codeberg官方', url: `https://codeberg.org/mikf/gallery-dl/releases/download/${tag}/gallery-dl.exe` });
           sources.push({ label: 'KeepsakeRelease副本', url: SELF_GDL_URL });
-          sources.push({ label: 'GitHub镜像', url: 'https://github.com/mikf/gallery-dl/releases/latest/download/gallery-dl.exe' });
+          if (tag) sources.push({ label: 'GitHub官方', url: `https://github.com/mikf/gallery-dl/releases/download/${tag}/gallery-dl.exe` });
           let lastErr, used = null;
           for (const s of sources) {
             try {
-              await dl(s.url, dest, (rc, tt) => onProgress && onProgress(n, rc, tt));
-              const got = sha256File(dest);
-              if (got !== expect) throw new Error('sha256 与官方清单不符(' + got.slice(0, 12) + ')，已丢弃');
+              if (!autoupdate.validateEngineUrl('gallery-dl.exe', s.url, 'stable')) throw new Error('来源不在 allowlist: ' + s.label);
+              await dl(s.url, dest, (rc, tt) => onProgress && onProgress(n, rc, tt), { expectSha: expect });
               used = s.label;
               break;
             } catch (e) { lastErr = e; }
@@ -237,37 +320,31 @@ async function ensureEngines(binDir, onProgress) {
           const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
           let expect = null, srcUrl = null;
           try {
-            const m = await (await fetch(base + '/gallery-dl-mac.json', { headers: HDRS.headers })).json();
+            const m = await fetchManifestJson(base + '/gallery-dl-mac.json');
             const ent = m && m[ARCH_KEY];
-            if (ent && ent.asset && ent.sha256 && m.version) { expect = { sha: ent.sha256, ver: m.version }; srcUrl = base + '/' + ent.asset; }
+            if (ent && ent.asset === 'gallery-dl-macos-' + ARCH_KEY && ent.sha256 && m.version) { expect = { sha: ent.sha256, ver: m.version }; srcUrl = base + '/' + ent.asset; }
             else if (m && m.sha256 && m.version) { expect = { sha: m.sha256, ver: m.version }; srcUrl = base + '/gallery-dl-macos'; }   // 旧单资产格式
           } catch (e) {}
           if (!expect) {
-            try {
-              const j = await (await fetch('https://guanyafei00.github.io/fetchie-rules/engine-stable.json', { headers: HDRS.headers })).json();
-              const c = j && j['gallery-dl-macos-' + ARCH_KEY];
-              if (c && c.sha256 && c.url && c.version) { expect = { sha: c.sha256, ver: c.version }; srcUrl = c.url; }
-            } catch (e) {}
+            try { const c = await fetchStableEntry('gallery-dl-macos-' + ARCH_KEY); expect = { sha: c.sha256, ver: c.version }; srcUrl = c.url; } catch (e) {}
           }
           if (!expect) throw new Error('自建版清单（gallery-dl-mac.json）拉取失败，拒绝安装以防供应链投毒；稍后重启重试，或 python3 -m pip install -U gallery-dl 后在引擎页「从本地文件安装」导入');
           const dest = path.join(binDir, 'gallery-dl');
-          await dl([srcUrl], dest, (rc, tt) => onProgress && onProgress(n, rc, tt));
-          const got = sha256File(dest);
-          if (got !== expect.sha) throw new Error('sha256 与 manifest 不符(' + got.slice(0, 12) + ')，已丢弃');
+          if (!autoupdate.validateEngineUrl('gallery-dl', srcUrl, 'stable')) throw new Error('gallery-dl 来源不在 allowlist，拒绝安装');
+          await dl(srcUrl, dest, (rc, tt) => onProgress && onProgress(n, rc, tt), { expectSha: expect.sha });
           fs.chmodSync(dest, 0o755);
           installedAs = ARCH_KEY + '/' + expect.ver;
         }
       } else if (n === 'ffmpeg') {
         if (isWin) {
-          // 主源 gyan.dev essentials(~109MB)，兜底 BtbN(~200MB，直连+镜像)
-          const urls = [
-            'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip',
-            ...MIRRORS.map(m => m + 'https://github.com/BtbN/FFmpeg-Builds/releases/latest/download/ffmpeg-master-latest-win64-gpl.zip'),
-          ];
+          // 1.2 ffmpeg pin：滚动 zip 无哈希绝不装。FFMPEG_WIN_PIN 填入 pin 版本+zip/exe 哈希后才放行；
+          // 在此之前 fail-closed（随包 ffmpeg.exe 正常时不会走到这里），或设置页手动导入。
+          if (!FFMPEG_WIN_PIN) throw new Error('ffmpeg 未 pin 可信版本/哈希，拒绝下载滚动构建（供应链校验）；请在设置页手动导入或等待签名清单');
+          if (!autoupdate.validateEngineUrl('ffmpeg.exe', FFMPEG_WIN_PIN.url, 'stable')) throw new Error('ffmpeg pin URL 不在 allowlist');
           const zip = path.join(binDir, 'ffmpeg-dl.zip');
           try {
-            await dl(urls, zip, (rc, tt) => onProgress && onProgress(n, rc, tt));
-            await winExpand(zip, binDir);
+            await dl(FFMPEG_WIN_PIN.url, zip, (rc, tt) => onProgress && onProgress(n, rc, tt), { expectSha: FFMPEG_WIN_PIN.sha256 });
+            await winExpand(zip, binDir, { exeSha256: FFMPEG_WIN_PIN.exeSha256 });
           } finally { try { fs.unlinkSync(zip); } catch (e) {} }
           if (!fs.existsSync(path.join(binDir, 'ffmpeg.exe'))) throw new Error('zip 内未找到 ffmpeg.exe');
         } else {
@@ -279,21 +356,16 @@ async function ensureEngines(binDir, onProgress) {
           const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
           let expect = null, srcUrl = null;
           try {
-            const m = await (await fetch(base + '/ffmpeg-mac.json', { headers: HDRS.headers })).json();
+            const m = await fetchManifestJson(base + '/ffmpeg-mac.json');
             const ent = m && m[ARCH_KEY];
-            if (ent && ent.asset && ent.sha256 && m.version) { expect = { sha: ent.sha256, ver: m.version }; srcUrl = base + '/' + ent.asset; }
+            if (ent && ent.asset === 'gallery-dl-macos-' + ARCH_KEY && ent.sha256 && m.version) { expect = { sha: ent.sha256, ver: m.version }; srcUrl = base + '/' + ent.asset; }
           } catch (e) {}
           if (!expect) {
-            try {
-              const j = await (await fetch('https://guanyafei00.github.io/fetchie-rules/engine-stable.json', { headers: HDRS.headers })).json();
-              const c = j && j['ffmpeg-macos-' + ARCH_KEY];
-              if (c && c.sha256 && c.url && c.version) { expect = { sha: c.sha256, ver: c.version }; srcUrl = c.url; }
-            } catch (e) {}
+            try { const c = await fetchStableEntry('ffmpeg-macos-' + ARCH_KEY); expect = { sha: c.sha256, ver: c.version }; srcUrl = c.url; } catch (e) {}
           }
           if (!expect) throw new Error('ffmpeg 清单（ffmpeg-mac.json）与固定清单均不可得，拒绝安装未校验的二进制；稍后重启重试');
-          await dl([srcUrl], dest, (rc, tt) => onProgress && onProgress(n, rc, tt));
-          const got = sha256File(dest);
-          if (got !== expect.sha) throw new Error('ffmpeg sha256 与 manifest 不符(' + got.slice(0, 12) + ')，已丢弃');
+          if (!autoupdate.validateEngineUrl('ffmpeg', srcUrl, 'stable')) throw new Error('ffmpeg 来源不在 allowlist，拒绝安装');
+          await dl(srcUrl, dest, (rc, tt) => onProgress && onProgress(n, rc, tt), { expectSha: expect.sha });
           fs.chmodSync(dest, 0o755);
           installedAs = 'ffmpeg-macos-' + ARCH_KEY + '(' + expect.ver + ')';
         }
@@ -307,21 +379,16 @@ async function ensureEngines(binDir, onProgress) {
         const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
         let expect = null, srcUrl = null;
         try {
-          const m = await (await fetch(base + '/bili-probe-mac.json', { headers: HDRS.headers })).json();
+          const m = await fetchManifestJson(base + '/bili-probe-mac.json');
           const ent = m && m[ARCH_KEY];
-          if (ent && ent.asset && ent.sha256 && m.version) { expect = { sha: ent.sha256, ver: m.version }; srcUrl = base + '/' + ent.asset; }
+          if (ent && ent.asset === 'gallery-dl-macos-' + ARCH_KEY && ent.sha256 && m.version) { expect = { sha: ent.sha256, ver: m.version }; srcUrl = base + '/' + ent.asset; }
         } catch (e) {}
         if (!expect) {
-          try {
-            const j = await (await fetch('https://guanyafei00.github.io/fetchie-rules/engine-stable.json', { headers: HDRS.headers })).json();
-            const c = j && j['bili-probe-macos-' + ARCH_KEY];
-            if (c && c.sha256 && c.url && c.version) { expect = { sha: c.sha256, ver: c.version }; srcUrl = c.url; }
-          } catch (e) {}
+          try { const c = await fetchStableEntry('bili-probe-macos-' + ARCH_KEY); expect = { sha: c.sha256, ver: c.version }; srcUrl = c.url; } catch (e) {}
         }
         if (!expect) throw new Error('bili-probe 清单（bili-probe-mac.json）与固定清单均不可得，拒绝安装未校验的二进制；稍后重启重试');
-        await dl([srcUrl], dest, (rc, tt) => onProgress && onProgress(n, rc, tt));
-        const got = sha256File(dest);
-        if (got !== expect.sha) throw new Error('bili-probe sha256 与 manifest 不符(' + got.slice(0, 12) + ')，已丢弃');
+        if (!autoupdate.validateEngineUrl('bili-probe', srcUrl, 'stable')) throw new Error('bili-probe 来源不在 allowlist，拒绝安装');
+        await dl(srcUrl, dest, (rc, tt) => onProgress && onProgress(n, rc, tt), { expectSha: expect.sha });
         fs.chmodSync(dest, 0o755);
         installedAs = 'bili-probe-macos-' + ARCH_KEY + '(' + expect.ver + ')';
       }
@@ -341,4 +408,4 @@ async function ensureEngines(binDir, onProgress) {
   return out;
 }
 
-module.exports = { ensureEngines, winExpand };
+module.exports = { ensureEngines, winExpand, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, _dl: dl, _dlOnce: dlOnce };

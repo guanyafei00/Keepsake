@@ -18,7 +18,45 @@ const PORT_TRIES = 20;
 const MAX_BODY = 64 * 1024;
 const PAIR_TOKEN_TTL = 10 * 60 * 1000;   // 一次性配对码有效期 10 分钟
 
-let _cfg = null;   // { getSettings, setSettings, onAdd, statusFn, userData, log }
+let _cfg = null;   // { getSettings, setSettings, onAdd, statusFn, userData, log, secretCodec? }
+// 3.1 加密存储：deviceKey 只存 secure.encryptSecret 密文（safeStorage）；测试可注入 secretCodec
+function codec() {
+  if (_cfg && _cfg.secretCodec) return _cfg.secretCodec;
+  const secure = require('./secure');
+  return { encrypt: (v) => secure.encryptSecret(v), decrypt: (v) => secure.decryptSecret(v) };
+}
+const sha256hex = v => crypto.createHash('sha256').update(String(v)).digest('hex');
+// 配对失败限速（origin+IP）：10 分钟内 5 次失败 → 429 锁定至窗口过期
+const _pairFails = new Map();
+function pairRateLimited(key) {
+  const now = Date.now();
+  const arr = (_pairFails.get(key) || []).filter(t => now - t < 10 * 60 * 1000);
+  _pairFails.set(key, arr);
+  return arr.length >= 5;
+}
+function pairFail(key) { const arr = _pairFails.get(key) || []; arr.push(Date.now()); _pairFails.set(key, arr); }
+// 多设备表：settings.bridgeDevices=[{id,origin,keyEnc,createdAt,lastSeenAt}]；旧 bridgeDeviceKey/bridgeOrigins 迁移
+function devices() {
+  const st = _cfg.getSettings();
+  const list = Array.isArray(st.bridgeDevices) ? st.bridgeDevices.filter(d => d && d.id && d.keyEnc) : [];
+  return list;
+}
+function migrateLegacy() {
+  const st = _cfg.getSettings();
+  if (st.bridgeDeviceKey && !String(st.bridgeDeviceKey).startsWith('enc:v1:')) {
+    const origins = Array.isArray(st.bridgeOrigins) && st.bridgeOrigins.length ? st.bridgeOrigins : [null];
+    const list = devices().concat(origins.map(o => ({ id: crypto.randomBytes(8).toString('hex'), origin: o, keyEnc: codec().encrypt(st.bridgeDeviceKey), createdAt: Date.now(), lastSeenAt: 0 })));
+    _cfg.setSettings({ bridgeDevices: list, bridgeDeviceKey: null, bridgeOrigins: origins.filter(Boolean) });
+  } else if (st.bridgeDeviceKey) {
+    // 已是密文的旧单 key：同样收进设备表
+    const origins = Array.isArray(st.bridgeOrigins) && st.bridgeOrigins.length ? st.bridgeOrigins : [null];
+    const list = devices().concat(origins.map(o => ({ id: crypto.randomBytes(8).toString('hex'), origin: o, keyEnc: st.bridgeDeviceKey, createdAt: Date.now(), lastSeenAt: 0 })));
+    _cfg.setSettings({ bridgeDevices: list, bridgeDeviceKey: null });
+  }
+  // 旧配对 token 明文 {value} → 只存哈希
+  const tok = _cfg.getSettings().bridgePairToken;
+  if (tok && tok.value) _cfg.setSettings({ bridgePairToken: { hash: sha256hex(tok.value), at: tok.at || Date.now() } });
+}
 let _srv = null;   // http.Server 单例
 let _port = 0;     // 实际监听端口（冲突递增后写回 settings.bridgePort）
 
@@ -29,7 +67,9 @@ function readJsonSafe(p) {
 function audit(entry) {
   if (!_cfg || !_cfg.userData) return;
   try {
-    fs.appendFileSync(path.join(_cfg.userData, 'bridge-calls.jsonl'), JSON.stringify(Object.assign({ at: Date.now() }, entry)) + '\n');
+    const f = path.join(_cfg.userData, 'bridge-calls.jsonl');
+    try { if (fs.statSync(f).size > 1024 * 1024) { try { fs.unlinkSync(f + '.1'); } catch (e) {} fs.renameSync(f, f + '.1'); } } catch (e) {}
+    fs.appendFileSync(f, JSON.stringify(Object.assign({ at: Date.now() }, entry)) + '\n');
   } catch (e) {}
 }
 
@@ -41,8 +81,9 @@ function safeEq(a, b) {
 }
 
 function corsHeaders(origin) {
+  const allow = origin && /^(chrome|moz)-extension:\/\//i.test(origin) ? origin : 'null';
   return {
-    'Access-Control-Allow-Origin': origin || '*',
+    'Access-Control-Allow-Origin': allow,
     'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
     'Access-Control-Allow-Headers': 'authorization, content-type',
     'Access-Control-Max-Age': '86400',
@@ -81,9 +122,17 @@ function originAllowed(origin, origins) {
   return (origins || []).some(o => o === origin);
 }
 
-function deviceKeyValid(key) {
-  const s = _cfg.getSettings();
-  return !!s.bridgeDeviceKey && safeEq(key, s.bridgeDeviceKey);
+function deviceForKey(key, origin) {
+  migrateLegacy();
+  for (const d of devices()) {
+    let plain = '';
+    try { plain = codec().decrypt(d.keyEnc); } catch (e) { continue; }
+    if (plain && safeEq(key, plain)) {
+      if (d.origin && origin && d.origin !== origin) return { device: d, originMismatch: true };
+      return { device: d };
+    }
+  }
+  return null;
 }
 
 async function handle(req, res) {
@@ -93,18 +142,45 @@ async function handle(req, res) {
   const settings = _cfg.getSettings();
   const done = (code, obj) => { audit({ ep: urlPath, origin, status: code === 200 && obj && obj.ok !== false ? 'ok' : 'denied', ms: Date.now() - t0 }); reply(res, code, obj, origin); };
 
-  if (req.method === 'OPTIONS') {   // CORS 预检：一律放行（真正门槛在下面的四闸）
+  if (req.method === 'OPTIONS') {
+    if (!origin || !/^(chrome|moz)-extension:\/\//i.test(origin)) { res.writeHead(403, corsHeaders(origin)); return res.end(); }
     res.writeHead(204, corsHeaders(origin));
     return res.end();
   }
   if (!settings.bridgeOn) return done(403, { ok: false, error: 'bridge disabled（Keepsake 设置页未开启）' });
 
+  // ---- POST /identity：无凭据身份挑战（扩展端口自愈先验明正身，绝不先发 deviceKey）----
+  // 服务端用各设备 key 对 nonce 做 HMAC，扩展本地算期望值比对；proof 不泄露 key。
+  if (req.method === 'POST' && urlPath === '/identity') {
+    const body = await readBody(req);
+    const nonce = body && String(body.nonce || '');
+    if (!/^[0-9a-f]{16,128}$/i.test(nonce)) return done(400, { ok: false, error: 'nonce 格式错误' });
+    migrateLegacy();
+    const proofs = [];
+    for (const d of devices()) {
+      try {
+        const plain = codec().decrypt(d.keyEnc);
+        if (plain) proofs.push({ deviceId: d.id, proof: crypto.createHmac('sha256', plain).update('keepsake-bridge-v1:' + nonce).digest('hex') });
+      } catch (e) {}
+    }
+    return done(200, { ok: true, app: 'keepsake-bridge', port: _port, proofs });
+  }
+
   // ---- POST /pair：一次性配对码 → deviceKey ----
   if (req.method === 'POST' && urlPath === '/pair') {
+    const rateKey = (origin || '') + '|' + (req.socket && req.socket.remoteAddress || '');
+    if (pairRateLimited(rateKey)) {
+      audit({ ep: '/pair', origin, status: 'rate-limited', ms: Date.now() - t0 });
+      return reply(res, 429, { ok: false, error: '配对失败次数过多，请 10 分钟后再试' }, origin);
+    }
+    if (!origin || !/^(chrome|moz)-extension:\/\//i.test(origin)) return done(403, { ok: false, error: '配对只接受浏览器扩展来源' });
     const body = await readBody(req);
+    migrateLegacy();
     const st = _cfg.getSettings();
     const tok = st.bridgePairToken;
-    if (!tok || !body || !safeEq(String(body.token || ''), tok.value)) {
+    const givenHash = body && body.token ? sha256hex(String(body.token)) : '';
+    if (!tok || !tok.hash || !safeEq(givenHash, tok.hash)) {
+      pairFail(rateKey);
       audit({ ep: '/pair', origin, status: 'bad-token', ms: Date.now() - t0 });
       return reply(res, 403, { ok: false, error: '配对码无效或已过期——到 Keepsake 设置页重新生成' }, origin);
     }
@@ -113,18 +189,22 @@ async function handle(req, res) {
       audit({ ep: '/pair', origin, status: 'expired', ms: Date.now() - t0 });
       return reply(res, 403, { ok: false, error: '配对码已过期（10 分钟有效）——到 Keepsake 设置页重新生成' }, origin);
     }
+    _pairFails.delete(rateKey);
     const deviceKey = crypto.randomBytes(32).toString('hex');
-    const origins = Array.from(new Set([].concat(st.bridgeOrigins || [], origin ? [origin] : [])));
-    _cfg.setSettings({ bridgeDeviceKey: deviceKey, bridgeOrigins: origins, bridgePairToken: null, bridgePort: _port });
-    const done2 = { ok: true, deviceKey, baseUrl: 'http://127.0.0.1:' + _port };
+    const device = { id: crypto.randomBytes(8).toString('hex'), origin, keyEnc: codec().encrypt(deviceKey), createdAt: Date.now(), lastSeenAt: Date.now() };
+    // 多设备：新配对追加设备表，不顶掉其他浏览器；同 origin 旧设备替换
+    const list = devices().filter(d => d.origin !== origin).concat([device]);
+    const origins = Array.from(new Set(list.map(d => d.origin).filter(Boolean)));
+    _cfg.setSettings({ bridgeDevices: list, bridgeDeviceKey: null, bridgeOrigins: origins, bridgePairToken: null, bridgePort: _port });
     audit({ ep: '/pair', origin, status: 'ok', ms: Date.now() - t0 });
-    return reply(res, 200, done2, origin);
+    return reply(res, 200, { ok: true, deviceKey, deviceId: device.id, baseUrl: 'http://127.0.0.1:' + _port }, origin);
   }
 
   // ---- 其余端点：deviceKey + origin 双闸 ----
   const key = bearerOf(req);
-  if (!key || !deviceKeyValid(key)) return done(401, { ok: false, error: '未配对或凭据失效——打开 Keepsake 设置页重新配对' });
-  if (!originAllowed(origin, settings.bridgeOrigins)) return done(403, { ok: false, error: '来源未登记——浏览器插件需重新配对' });
+  const auth = key ? deviceForKey(key, origin) : null;
+  if (!auth) return done(401, { ok: false, error: '未配对或凭据失效——打开 Keepsake 设置页重新配对' });
+  if (auth.originMismatch || !originAllowed(origin, _cfg.getSettings().bridgeOrigins)) return done(403, { ok: false, error: '来源未登记——浏览器插件需重新配对' });
 
   if (req.method === 'POST' && urlPath === '/add') {
     const body = await readBody(req);
@@ -169,6 +249,7 @@ function start() {
     if (!_cfg || !_cfg.getSettings || !_cfg.setSettings || !_cfg.onAdd || !_cfg.statusFn || !_cfg.userData) {
       return resolve({ ok: false, reason: 'bridge 未配置（configure 缺回调）' });
     }
+    try { migrateLegacy(); } catch (e) {}
     const base = Number(_cfg.getSettings().bridgePort) || DEFAULT_PORT;
     let port = base;
     let tries = 0;
@@ -203,12 +284,15 @@ function stop() {
 
 /** 设置页展示用状态（绝不外发 deviceKey 明文）。 */
 function state() {
+  if (_cfg) { try { migrateLegacy(); } catch (e) {} }
   const s = _cfg ? _cfg.getSettings() : {};
+  const list = _cfg ? devices() : [];
   return {
     on: !!s.bridgeOn,
     running: !!_srv,
     port: _port || Number(s.bridgePort) || DEFAULT_PORT,
-    paired: !!s.bridgeDeviceKey,
+    paired: list.length > 0,
+    devices: list.map(d => ({ id: d.id, origin: d.origin, createdAt: d.createdAt || 0, lastSeenAt: d.lastSeenAt || 0 })),
     origins: s.bridgeOrigins || [],
     hasPairToken: !!s.bridgePairToken && (Date.now() - s.bridgePairToken.at <= PAIR_TOKEN_TTL),
   };
@@ -216,14 +300,19 @@ function state() {
 
 /** 生成一次性配对码（10 分钟有效，单次消费）。 */
 function newPairToken() {
-  const token = crypto.randomBytes(8).toString('hex');
-  _cfg.setSettings({ bridgePairToken: { value: token, at: Date.now() } });
+  const token = crypto.randomBytes(16).toString('hex');
+  _cfg.setSettings({ bridgePairToken: { hash: sha256hex(token), at: Date.now() } });   // 只存哈希
   return { ok: true, token, ttlMin: PAIR_TOKEN_TTL / 60000 };
 }
 
 /** 撤销：deviceKey 与 origin 白名单全部清空，已配对浏览器立即失效。 */
-function revoke() {
-  _cfg.setSettings({ bridgeDeviceKey: null, bridgeOrigins: [] });
+function revoke(deviceId) {
+  if (deviceId) {
+    const list = devices().filter(d => d.id !== deviceId);
+    _cfg.setSettings({ bridgeDevices: list, bridgeDeviceKey: null, bridgeOrigins: Array.from(new Set(list.map(d => d.origin).filter(Boolean))) });
+  } else {
+    _cfg.setSettings({ bridgeDevices: [], bridgeDeviceKey: null, bridgeOrigins: [], bridgePairToken: null });
+  }
   audit({ ep: '/revoke', origin: null, status: 'ok' });
   return { ok: true };
 }

@@ -27,7 +27,8 @@ contextBridge.exposeInMainWorld('keepsake', {
   probe: () => ipcRenderer.invoke('engine:probe'),
   checkUpdate: () => ipcRenderer.invoke('engine:checkUpdate'),
   aiPack: (filePath) => ipcRenderer.invoke('ai:pack', { filePath }),   // 功能⑤ 发给 AI：文字稿+关键帧进剪贴板
-  mcpSet: (on) => ipcRenderer.invoke('settings:setMcp', { on }),   // 功能② MCP 总开关
+  mcpSet: (on) => ipcRenderer.invoke('settings:setMcp', { on }),
+  mcpSetTool: (tool, on) => ipcRenderer.invoke('settings:setMcpTool', { tool, on }),   // 功能② MCP 总开关
   mcpConf: () => ipcRenderer.invoke('mcp:conf'),   // MCP 客户端配置片段（含 exe 路径）
   mcpRecent: () => ipcRenderer.invoke('mcp:recent'),   // C6 降级版：审计日志尾部最近调用
   mcpPage: () => ipcRenderer.invoke('mcp:page'),       // C6 页化：全量按天归组（5MB 上限）
@@ -83,7 +84,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   subsUpdate: (id, patch) => ipcRenderer.invoke('subs:update', { id, patch }),
   textSearch: (q, limit) => ipcRenderer.invoke('text:search', { q, limit }),
   libSummarize: (key, paths) => ipcRenderer.invoke('lib:summarize', { key, paths: Array.isArray(paths) ? paths : [] }),
-  settingsExport: () => ipcRenderer.invoke('settings:export'),
+  settingsExport: (opts) => ipcRenderer.invoke('settings:export', opts || {}),
   settingsImport: () => ipcRenderer.invoke('settings:import'),
   settingsSetMinFree: (mb) => ipcRenderer.invoke('settings:setMinFree', { mb }),
   settingsSetQueue: (max, rate) => ipcRenderer.invoke('settings:setQueue', { max, rate }),

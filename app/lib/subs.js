@@ -6,6 +6,7 @@
 //   源头删除感知：knownIds 里的 id 若从最新列表消失 → 标记 sourceDeleted（仅标记，绝不删本地文件）
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 // ---- 站点检查错峰闸（2026-11-27 X 封号实证）----
 // 手动挨个点「追更/恢复追更」走 onlyId 单查，绕过自动轮询的 10 分钟兕底；
@@ -20,58 +21,81 @@ const SENSITIVE_HOSTS = /(^|\.)(x\.com|twitter\.com|pixiv\.net|instagram\.com|we
 // 证据分级：连续缺席 <3 轮 = 疑似消失（橙，带轮数/时间）；≥3 轮且观察期内仍缺席 = 确认删除（红）。
 // 观察期 30 分钟（约 3 轮检查）：id 滑出 lastSeen 窗口后观察不中断，过期清除防「自然滑出」误判。
 // 部分返回轮（拉回 < 上轮 60%）证据冻结：不计数也不累加——「宁可漏报也不误报」。
-function judgeGone(sub, items, nowMs) {
+// 1.6 确认要求：≥3 轮 且 firstMissingAt→now 跨度 ≥2h（手动连查不能快速确认）；
+// 观察过期与订阅间隔挂钩：max(30min, interval*2.5)，60 分钟间隔也能走到确认。
+const GONE_CONFIRM_SPAN_MS = 2 * 60 * 60 * 1000;
+function goneObserveMs(sub) {
+  const intervalMs = (Number(sub && sub.intervalMin) > 0 ? Number(sub.intervalMin) : 10) * 60 * 1000;
+  return Math.max(GONE_OBSERVE_MS, Math.floor(intervalMs * 2.5));
+}
+function _normGsEntry(e, nowMs) {
+  // 旧格式 {n,t}：t 是最近缺席时刻，作 firstMissingAt 的保守下界（跨度只会低估）
+  const first = Number(e && (e.firstMissingAt || e.t)) || nowMs;
+  const last = Number(e && (e.lastMissingAt || e.t)) || first;
+  return { n: Math.max(0, Number(e && e.n) || 0), t: last, firstMissingAt: first, lastMissingAt: last,
+    windowSize: (e && e.windowSize) || null, authState: (e && e.authState) || null };
+}
+function judgeGone(sub, items, nowMs, opts = {}) {
   const known = new Set(sub.known || []);
   const fresh = items.filter(it => !known.has(it.id));
   const visible = new Set(items.map(it => it.id));
   const gone = [];
   const goneAtNew = {};
   const rounds = {};
-  // rss/weread 一期明确只追新：列表通常只保留最近 N 条，旧文滑出 = 正常翻页，不做源头删除感知
+  const confirmRounds = opts.confirmRounds || GONE_CONFIRM_ROUNDS;
+  const confirmSpanMs = opts.confirmSpanMs !== undefined ? opts.confirmSpanMs : GONE_CONFIRM_SPAN_MS;
+  // 复活：账本里已确认删除的 id 再次可见 → revived（调用方写 retraction 事件派生撤销）
+  const revived = [...new Set((sub.goneEvents || []).filter(e => e && e.type !== 'retracted' && visible.has(e.id)).map(e => e.id))]
+    .filter(id => {
+      const evs = (sub.goneEvents || []).filter(e => e && e.id === id);
+      const last = evs[evs.length - 1];
+      return last && last.type !== 'retracted';
+    });
   if (sub.kind === 'rss' || sub.kind === 'weread') {
-    return { fresh, gone, goneAtNew, rounds, suspected: {}, gs: {}, blocked: false };
+    return { fresh, gone, goneAtNew, rounds, suspected: {}, gs: {}, blocked: false, revived };
   }
-  const gs = sub.goneSeen || {};
+  const gs = {};
+  for (const id of Object.keys(sub.goneSeen || {})) gs[id] = _normGsEntry(sub.goneSeen[id], nowMs);
   const partial = items.length < (sub.lastSeen || []).length * 0.6;
   if (partial) {
-    // 部分返回轮证据冻结：候选不计数、观察期既有 id 也不累加（suspected 仍从 gs 派生，只如实呈现既有进度）。
-    // 原实现此处 candidates=[] 但下方观察循环仍会累加，与「本轮整体跳过判定」注释不符（2026-12-10 修正）
+    // 部分返回轮证据冻结：不计数不累加（调用方同时不得覆盖 lastSeen 基线）
     const suspected = {};
-    for (const id of Object.keys(gs)) if (gs[id].n >= 1) suspected[id] = { n: gs[id].n, t: gs[id].t };
-    return { fresh, gone, goneAtNew, rounds, suspected, gs, blocked: true };
+    for (const id of Object.keys(gs)) if (gs[id].n >= 1) suspected[id] = { ...gs[id] };
+    return { fresh, gone, goneAtNew, rounds, suspected, gs, blocked: true, revived };
   }
   let candidates;
   if (sub.kind === 'bili-collection') {
-    // 合集=全量拉取（flat-playlist 秒回）：known 与 visible 均为全量，直接比对
     candidates = [...known].filter(id => !visible.has(id));
   } else {
-    // 部分窗口类型（bilibili 翻 2 页 / gdl、x 取 20 条）：只与上一轮实际窗口比对 + 新帖挤出宽容。
-    // 新帖在最前（倒序），把 lastSeen 最老的（尾部）挤出列表属正常滑动，不判删除
     const missing = (sub.lastSeen || []).filter(id => !visible.has(id));
     candidates = missing.slice(0, Math.max(0, missing.length - fresh.length));
   }
-  for (const id of candidates) gs[id] = { n: (gs[id] ? gs[id].n : 0) + 1, t: nowMs };
-  for (const id of Object.keys(gs)) {
-    if (visible.has(id)) { delete gs[id]; continue; }   // 复活即清除
-    if (candidates.includes(id)) continue;   // 本轮已计数，勿重复累加
-    if (nowMs - (gs[id].t || 0) < GONE_OBSERVE_MS) {   // 仍在观察期内
-      gs[id].n++; gs[id].t = nowMs;
-    } else delete gs[id];   // 观察过期
+  const observeMs = goneObserveMs(sub);
+  const counted = new Set();
+  for (const id of candidates) {
+    const prev = gs[id] || { n: 0, firstMissingAt: nowMs };
+    gs[id] = { n: prev.n + 1, t: nowMs, firstMissingAt: prev.firstMissingAt || nowMs, lastMissingAt: nowMs,
+      windowSize: items.length, authState: opts.authState || prev.authState || null };
+    counted.add(id);
   }
-  // 统一判定：n >= 确认阈值才删除。必须放在计数之后独立成环——
-  // 旧写法把判定塞进上面的循环里，而本轮候选会被 continue 跳过，导致合集型
-  // （候选每轮都出现）永远涨到 n 却永不判定，真删帖全部漏报（测试实锤）
   for (const id of Object.keys(gs)) {
-    if (gs[id].n >= GONE_CONFIRM_ROUNDS) {
+    if (visible.has(id)) { delete gs[id]; continue; }   // 疑似阶段复活即清除
+    if (counted.has(id)) continue;
+    if (nowMs - (gs[id].lastMissingAt || 0) <= observeMs) {
+      gs[id].n++; gs[id].t = nowMs; gs[id].lastMissingAt = nowMs; gs[id].windowSize = items.length;
+    } else delete gs[id];   // 观察过期（与间隔挂钩，见 goneObserveMs）
+  }
+  for (const id of Object.keys(gs)) {
+    if (gs[id].n >= confirmRounds && nowMs - gs[id].firstMissingAt >= confirmSpanMs) {
       gone.push(id);
-      goneAtNew[id] = gs[id].t || nowMs;   // UI v4 §5.3：删除检测时间（对比弹层「归档早于删除 N 天」依赖）
+      goneAtNew[id] = gs[id].firstMissingAt;
       rounds[id] = gs[id].n;
       delete gs[id];
     }
   }
   const suspected = {};
-  for (const id of Object.keys(gs)) if (gs[id].n >= 1) suspected[id] = { n: gs[id].n, t: gs[id].t };
-  return { fresh, gone, goneAtNew, rounds, suspected, gs, blocked: false };
+  for (const id of Object.keys(gs)) if (gs[id].n >= 1) suspected[id] = { ...gs[id] };
+  return { fresh, gone, goneAtNew, rounds, suspected, gs, blocked: false, revived };
 }
 const GONE_CONFIRM_ROUNDS = 3;
 const GONE_OBSERVE_MS = 30 * 60 * 1000;
@@ -122,6 +146,11 @@ function configure({ binDir, cookiePath, file }) {
   // 小红书订阅检查频率下限迁移（旧数据 intervalMin=0 → 30）：小红书检查走隐藏窗加载页面，
   // 10 分钟一轮风控风险高（报告评估 2026-11-19），与 weread 读书接口同红线待遇
   let migrated = false;
+  const seenIds = new Set();
+  for (const s of subs) {
+    if (!s.id || seenIds.has(s.id)) { s.id = newSubId(); migrated = true; }
+    seenIds.add(s.id);
+  }
   for (const s of subs) {
     if ((s.kind === 'xhs-user' || s.kind === 'kuaishou-user' || s.kind === 'zhihu-user') && (!Number.isFinite(s.intervalMin) || s.intervalMin < 30)) { s.intervalMin = 30; migrated = true; }
   }
@@ -160,19 +189,112 @@ function pixivAuthorized() {
   try { return !!JSON.parse(fs.readFileSync(PIXIV_AUTH, 'utf-8')).refresh_token; } catch (e) { return false; }
 }
 function setProxy(p) { PROXY = p || null; }
-function save() { try { atomicWrite(FILE, JSON.stringify(subs, null, 2)); } catch (e) { console.warn('[subs] save fail:', e.message); } }
+let _lastSaveError = null;
+let _onSaveError = null;
+function onSaveError(cb) { _onSaveError = typeof cb === 'function' ? cb : null; }
+function lastSaveError() { return _lastSaveError; }
+function save() {
+  if (!FILE) return { ok: false, reason: '未配置 subs 文件' };
+  try { atomicWrite(FILE, JSON.stringify(subs, null, 2)); _lastSaveError = null; return { ok: true }; }
+  catch (e) {
+    _lastSaveError = e;
+    console.warn('[subs] save fail:', e.message);
+    if (_onSaveError) { try { _onSaveError(e); } catch (e2) {} }
+    return { ok: false, error: e, reason: e.message };
+  }
+}
+// 1.4 ID 唯一：UUID（同毫秒批量导入不撞）；存量重复 ID 在 configure 时修复
+function newSubId() { return 's' + crypto.randomUUID(); }
+function findByUrl(url) { const u = String(url || '').trim(); return subs.find(x => x.url === u) || null; }
 function list() { return subs.map(s => ({ ...s, known: undefined, knownCount: (s.known || []).length, goneSeen: undefined })); }
 // A3 迁移连续性：导入包恢复增量比对状态（known/lastSeen/goneSeen/删帖账本/计数）。
 // update 白名单不管这些内部字段；类型钳制在 backup.extractIncrement 已做，这里仅按键赋值。
 // 恢复 checked/known>0 → 导入后首检走增量路径：不重复下载、不误报删帖（审计 P0-4 验收项）
 function restoreIncrement(id, patch) {
   const s = get(id);
-  if (!s || !patch || typeof patch !== 'object' || Array.isArray(patch)) return { ok: false };
-  for (const k of ['known', 'lastSeen', 'goneSeen', 'goneEvents', 'goneAt', 'goneSuspected', 'sourceDeleted', 'checked', 'lastCheck']) {
-    if (patch[k] !== undefined) s[k] = patch[k];
+  if (!s || !patch || typeof patch !== 'object' || Array.isArray(patch)) return { ok: false, reason: '订阅不存在或增量包非法' };
+  // 1.4 合并语义（已有订阅重导/部分导入后重导连续性不断）：并集/取大，绝不覆盖丢失
+  if (Array.isArray(patch.known)) s.known = [...new Set([...(s.known || []), ...patch.known])];
+  if (Array.isArray(patch.lastSeen) && patch.lastSeen.length) {
+    const cur = s.lastSeen || [];
+    s.lastSeen = [...new Set([...patch.lastSeen, ...cur])].slice(0, 100);
   }
+  for (const k of ['goneSeen', 'goneSuspected']) {
+    if (patch[k] && typeof patch[k] === 'object') {
+      const cur = s[k] || {};
+      for (const gid of Object.keys(patch[k])) {
+        const inc = patch[k][gid], old = cur[gid];
+        if (!old || (inc && (inc.n || 0) > (old.n || 0))) cur[gid] = inc;
+      }
+      s[k] = cur;
+    }
+  }
+  if (Array.isArray(patch.goneEvents)) {
+    const cur = s.goneEvents || [];
+    const key = e => e.id + '|' + e.at + '|' + (e.type || 'gone');
+    const seen = new Set(cur.map(key));
+    for (const e of patch.goneEvents) if (e && e.id && !seen.has(key(e))) { cur.push(e); seen.add(key(e)); }
+    cur.sort((a, b) => (a.at || 0) - (b.at || 0));
+    s.goneEvents = cur;
+  }
+  if (patch.goneAt && typeof patch.goneAt === 'object') s.goneAt = { ...(s.goneAt || {}), ...patch.goneAt };
+  if (patch.checked !== undefined) s.checked = Math.max(s.checked || 0, Number(patch.checked) || 0);
+  if (patch.lastCheck !== undefined) s.lastCheck = Math.max(s.lastCheck || 0, Number(patch.lastCheck) || 0);
+  if (patch.sourceDeleted !== undefined) s.goneCountFloor = Math.max(s.goneCountFloor || 0, Number(patch.sourceDeleted) || 0);
+  deriveGoneState(s);
+  const saved = save();
+  return { ok: true, saved: saved.ok, reason: saved.reason };
+}
+// 删帖派生状态：账本 append-only（含 retracted 撤销事件），最新事件决定当前状态
+function deriveGoneState(s) {
+  const latest = new Map();
+  for (const e of (s.goneEvents || [])) if (e && e.id) latest.set(e.id, e);
+  const goneIds = [...latest.values()].filter(e => e.type !== 'retracted').map(e => e.id);
+  s.goneAt = {};
+  for (const e of latest.values()) if (e.type !== 'retracted') s.goneAt[e.id] = e.at;
+  s.sourceDeleted = Math.max(goneIds.length, s.goneCountFloor || 0);   // 历史计数下限（账本曾截断时不回退）
+  s.gone = goneIds.slice(-20);
+  return goneIds;
+}
+// 1.5 观察档后端接口：setObserve 记录到期（默认次日零点）/发现数，expireObserve 到期自动清
+function setObserve(id, { until, now } = {}) {
+  const s = get(id);
+  if (!s) return { ok: false, reason: '订阅不存在' };
+  const t = now || Date.now();
+  s.observe = true;
+  s.observeSince = s.observeSince || t;
+  if (until) s.observeUntil = until;
+  else { const d = new Date(t); d.setHours(24, 0, 0, 0); s.observeUntil = d.getTime(); }
+  if (s.observeFreshCount === undefined) s.observeFreshCount = 0;
+  save();
+  return { ok: true, observeUntil: s.observeUntil };
+}
+function recordObserveFresh(id, count, now) {
+  const s = get(id);
+  if (!s || !s.observe) return { ok: false };
+  s.observeFreshCount = (s.observeFreshCount || 0) + Math.max(0, Number(count) || 0);
+  s.observeLastSeenAt = now || Date.now();
+  save();
+  return { ok: true, observeFreshCount: s.observeFreshCount };
+}
+function approveObserve(id) {
+  const s = get(id);
+  if (!s) return { ok: false, reason: '订阅不存在' };
+  s.observe = false; s.observeUntil = 0; s.observeFreshCount = 0; s.observeSince = 0;
   save();
   return { ok: true };
+}
+function expireObserve(now) {
+  const t = now || Date.now();
+  const cleared = [];
+  for (const s of subs) {
+    if (s.observe && s.observeUntil && t >= s.observeUntil) {
+      s.observe = false; s.observeUntil = 0; s.observeFreshCount = 0; s.observeSince = 0;
+      cleared.push(s.id);
+    }
+  }
+  if (cleared.length) save();
+  return cleared;
 }
 function get(id) { return subs.find(s => s.id === id); }
 
@@ -329,7 +451,7 @@ function addWeread({ mpId, biz, url, name } = {}) {
   if (subs.some(s => s.kind === 'weread' && s.mpId === String(mpId))) return { ok: false, reason: '该公众号已在订阅中' };
   const auto = !String(name || '').trim() && url ? wereadFallbackName(url) : null;
   const sub = {
-    id: 's' + Date.now().toString(36), kind: 'weread',
+    id: newSubId(), kind: 'weread',
     mpId: String(mpId), biz: biz || null, url: url || null,
     name: String(name || '').trim().slice(0, 40) || auto || ('公众号 ' + (subs.length + 1)),
     _auto: !!auto,
@@ -349,7 +471,7 @@ function add(url, name, maxBackfill) {
   if (!c) return { ok: false, reason: '支持 B站UP主/合集/专栏、知乎用户、YouTube频道、X用户、快手主页、Pixiv/微博/Reddit/Instagram/Danbooru 等用户页（部分站点需先导入 cookie）' };
   const auto = name ? null : fallbackName(c.url, c.kind, c.handle);   // 用户没起名 → URL 兜底名（_auto 可被真名替换）
   const sub = {
-    id: 's' + Date.now().toString(36), url: c.url || url.trim(),
+    id: newSubId(), url: c.url || url.trim(),
     kind: c.kind, uid: c.uid || null, handle: c.handle || null,
     name: name || auto || ('订阅 ' + (subs.length + 1)),
     _auto: !!auto,                    // 自动兜底名标记：adoptName 见到就替换（区别于用户手起的名）
@@ -859,18 +981,29 @@ async function checkSub(sub, onNew) {
   sub.goneSeen = judgment.gs;
   sub.goneSuspected = judgment.suspected;   // UI：「疑似消失 N（M 轮未观察）」橙色徽章
   sub.evidenceBlocked = judgment.blocked || undefined;   // 本轮证据不可用（部分返回），UI 可显形「暂时无法判断」
-  if (judgment.gone.length) {
+  {
     const ev = sub.goneEvents || [];
+    const latestType = id => { const m = ev.filter(e => e.id === id); return m.length ? (m[m.length - 1].type || 'gone') : null; };
     for (const id of judgment.gone) {
-      if (!ev.some(e => e.id === id)) ev.push({ id, at: judgment.goneAtNew[id] || Date.now(), rounds: judgment.rounds[id] || GONE_CONFIRM_ROUNDS });
+      if (latestType(id) !== 'gone') ev.push({ id, at: judgment.goneAtNew[id] || Date.now(), rounds: judgment.rounds[id] || GONE_CONFIRM_ROUNDS, type: 'gone' });
     }
-    sub.goneEvents = ev.slice(-200);   // append-only 账本（上限防膨胀）；不随下轮 gone=[] 被清空
+    // 1.6 复活写撤销事件（账本可查、派生状态撤销），不删历史事件
+    for (const id of (judgment.revived || [])) {
+      if (latestType(id) === 'gone') ev.push({ id, at: Date.now(), type: 'retracted' });
+    }
+    // 账本淘汰显形：超上限淘汰最旧并计数（goneEventsDropped），不静默 slice
+    const LEDGER_MAX = 5000;
+    if (ev.length > LEDGER_MAX) {
+      sub.goneEventsDropped = (sub.goneEventsDropped || 0) + (ev.length - LEDGER_MAX);
+      sub.goneEvents = ev.slice(-LEDGER_MAX);
+    } else sub.goneEvents = ev;
   }
   // lastSeen = 最近观察窗口（gone 判定基准）：普通订阅列表最新在前取头部；
   // 合集按时间正序追加，新内容在尾部 → 取尾部 100，否则合集变长会误报「源头删帖」；
   // RSS 无 gone 判定，不维护 lastSeen（省内存，也避免误用）
   const seenIds = items.map(it => it.id);
-  if (sub.kind !== 'rss' && sub.kind !== 'weread') sub.lastSeen = (sub.kind === 'bili-collection' ? seenIds.slice(-100) : seenIds.slice(0, 100));
+  // 1.6 部分返回轮不覆盖 lastSeen 基线（否则下一轮基线被残缺窗口污染）
+  if (!judgment.blocked && sub.kind !== 'rss' && sub.kind !== 'weread') sub.lastSeen = (sub.kind === 'bili-collection' ? seenIds.slice(-100) : seenIds.slice(0, 100));
 
   // 基线判定：首次 或 known 为空（此前全失败空转的订阅，第一次真正拉到清单时也要做基线防轰炸）
   if (sub.checked === 0 || !(sub.known || []).length) {
@@ -899,18 +1032,15 @@ async function checkSub(sub, onNew) {
       known.add(it.id);
       recorded++;
     }
-    sub.known = [...known].slice(-500);   // 防无限膨胀
+    sub.known = [...known];   // 3.5 known 持久集合不截断（500 截断会让老条目复活成 fresh 重复入队）
     sub.lastNew = recorded;
     sub.lastSkippedLatest = skippedLatest;   // UI 展示「本轮因只下最新 N 条跳过 K 条」；0/undefined=未启用或无跳过
   }
+  if (sub.observe && fresh.length) recordObserveFresh(sub.id, fresh.length);
   sub.lastCheck = Date.now();
   sub.checked++;
   // A1：派生量从 append-only 账本得出——确认过的删除不随后续轮次消失
-  const _goneIds = [...new Set((sub.goneEvents || []).map(e => e.id))];
-  sub.goneAt = {};
-  for (const e of sub.goneEvents || []) sub.goneAt[e.id] = e.at;   // UI v4 §5.3「归档早于删除 N 天」依赖
-  sub.sourceDeleted = _goneIds.length;   // 累计确认删除数（不再被下轮 gone=[] 重置）
-  sub.gone = _goneIds.slice(-20);   // 明细（只存 id，链回源用 itemUrl 规则）
+  deriveGoneState(sub);   // 账本派生（含 retracted 撤销）
   save();
   return { ok: true, fresh: fresh.length, total: items.length, gone: gone.length, skippedLatest: sub.lastSkippedLatest || 0, warning: cbWarn || undefined, items: items.map(i => ({ id: i.id, type: i.type })) };
 }
@@ -977,4 +1107,4 @@ function itemUrl(sub, it) {
   return null;
 }
 
-module.exports = { configure, list, get, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS };
+module.exports = { configure, list, get, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError };

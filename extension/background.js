@@ -2,7 +2,7 @@
 // 职责：右键菜单（页面/链接/图片/选区）→ POST {baseUrl}/add → badge 反馈。
 // 通信对端是 Keepsake 回环桥（app/lib/bridge.js）：配对后存 { baseUrl, deviceKey } 于 chrome.storage.local。
 // 端口自愈： Keepsake 桥端口冲突会 +1（最多 +20），配对响应和 /status 都带实际端口；
-// 连不上时扫 7357..7377 的 /status（带凭据，只有自家桥认识），找回来后写回存储。
+// 连不上时扫 7357..7377 做 /identity 身份挑战（不发凭据，HMAC 验明自家桥），找回来后写回存储。
 'use strict';
 
 const MENU_ROOT = 'ks-root';
@@ -36,21 +36,35 @@ async function apiFetch(path, { method = 'GET', body = null } = {}) {
   return { code: res.status, json: json || {} };
 }
 
-// ---------- 端口自愈：扫 7357..7377 的 /status ----------
+// ---------- 端口自愈：身份挑战扫 7357..7377（3.1：绝不先发 deviceKey）----------
+// 对每端口发随机 nonce 到 /identity（无凭据），服务端回 HMAC(deviceKey, nonce) 证明；
+// 本地用 WebCrypto 算期望值比对，验明是自家桥后才写回 baseUrl 并发业务请求。
+async function hmacHex(key, msg) {
+  const enc = new TextEncoder();
+  const k = await crypto.subtle.importKey('raw', enc.encode(key), { name: 'HMAC', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('HMAC', k, enc.encode(msg));
+  return [...new Uint8Array(sig)].map(b => b.toString(16).padStart(2, '0')).join('');
+}
 async function rediscoverPort() {
   const { deviceKey } = await get(['deviceKey']);
   if (!deviceKey) return null;
+  const nonce = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+  const expect = await hmacHex(deviceKey, 'keepsake-bridge-v1:' + nonce);
   for (let i = 0; i <= SCAN_PORTS; i++) {
-    const url = 'http://127.0.0.1:' + (7357 + i) + '/status';
+    const port = 7357 + i;
     try {
-      const res = await fetch(url, { headers: { 'Authorization': 'Bearer ' + deviceKey }, cache: 'no-store' });
+      const res = await fetch('http://127.0.0.1:' + port + '/identity', {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ nonce }), cache: 'no-store',
+      });
       const j = await res.json().catch(() => null);
-      if (res.status === 200 && j && j.ok && Number.isFinite(j.port)) {
-        const baseUrl = 'http://127.0.0.1:' + j.port;
+      if (res.status === 200 && j && j.ok && j.app === 'keepsake-bridge'
+          && Array.isArray(j.proofs) && j.proofs.some(p => p && p.proof === expect)) {
+        const baseUrl = 'http://127.0.0.1:' + (Number.isFinite(j.port) ? j.port : port);
         await set({ baseUrl });
         return baseUrl;
       }
-    } catch (e) { /* 端口没开，继续扫 */ }
+    } catch (e) { /* 端口没开/占位进程，继续扫 */ }
   }
   return null;
 }

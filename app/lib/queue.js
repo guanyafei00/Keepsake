@@ -16,6 +16,7 @@ let BIN = path.join(__dirname, '..', 'resources', 'bin');
 let ENGINES = null;   // 可写引擎目录（userData/engines）：自更新落这里；spawn 时优先取新版
 let COOKIE = path.join(__dirname, '..', 'resources', 'cookies.txt');
 let OUTDIR = null;
+let USERDATA_DIR = null;   // 3.5 磁盘双卷：userData 卷与 outDir 卷分别检查
 let PROXY = null;
 let MIN_FREE_MB = 1000;   // #70①：目标盘剩余空间低于此值任务挂起（0=关闭检测）
 let MAX_CONCURRENT = 2;   // 同时下载任务数（设置页可调 1-5，热更新即时生效）
@@ -64,10 +65,11 @@ function errCodeOf(msg) {
   return null;
 }
 
-function configure({ binDir, cookiePath, outDir, proxy, minFreeMB, enginesDir, watchdogTotalMin, watchdogStallMin, maxConcurrent, rateLimitMB }) {
+function configure({ binDir, cookiePath, outDir, userDataDir, proxy, minFreeMB, enginesDir, watchdogTotalMin, watchdogStallMin, maxConcurrent, rateLimitMB }) {
   if (binDir) BIN = binDir;
   if (cookiePath) COOKIE = cookiePath;
   if (outDir) OUTDIR = outDir;
+  if (userDataDir) USERDATA_DIR = userDataDir;
   if (proxy !== undefined) PROXY = proxy || null;   // 空串清除
   if (minFreeMB !== undefined) MIN_FREE_MB = Math.max(0, Number(minFreeMB) || 0);
   if (enginesDir) ENGINES = enginesDir;
@@ -167,15 +169,45 @@ function pick(name) {
 }
 
 // statfs 在部分环境不可用时返回 null（= 跳过检测，绝不能因检测失败阻断下载）
-function freeMB() {
-  if (!OUTDIR || !MIN_FREE_MB) return null;
+function freeMBFor(dir) {
+  if (!dir || !MIN_FREE_MB) return null;
   try {
     if (typeof fs.statfsSync !== 'function') return null;
-    const st = fs.statfsSync(OUTDIR);
+    const st = fs.statfsSync(dir);
     return Math.floor(st.bavail * st.bsize / (1024 * 1024));
   } catch (e) { return null; }
 }
-function diskLow() { const m = freeMB(); return m !== null && m < MIN_FREE_MB; }
+function freeMB() { return freeMBFor(OUTDIR); }
+// 3.5 双卷状态：检测失败 freeMB=null + error 显形（不阻断下载，但调用方可提示）
+function diskStatus() {
+  return [['outDir', OUTDIR], ['userData', USERDATA_DIR]].map(([label, dir]) => {
+    if (!dir) return { label, dir: null, freeMB: null, low: false, error: '未配置' };
+    let mb = null, error = null;
+    try {
+      if (typeof fs.statfsSync !== 'function') error = 'statfs 不可用';
+      else { const st = fs.statfsSync(dir); mb = Math.floor(st.bavail * st.bsize / (1024 * 1024)); }
+    } catch (e) { error = e.message; }
+    return { label, dir, freeMB: mb, low: mb !== null && MIN_FREE_MB > 0 && mb < MIN_FREE_MB, error };
+  });
+}
+function diskLow() { return diskStatus().some(v => v.low); }
+// 1.3 统一终态集合：partial 是终态（可重试补齐/清理/淘汰/忽略），不得再各处手写漏项
+const TERMINAL_STATUSES = ['done', 'partial', 'error', 'canceled', 'ignored', 'interrupted'];
+const FINISHED_STATUSES = ['done', 'partial', 'error', 'canceled'];
+const RETRYABLE_STATUSES = ['error', 'held', 'canceled', 'done', 'partial', 'interrupted', 'ignored'];
+// 3.5 队列产出对账（纯函数）：持久化任务的 outputFiles 与文件系统核对，供启动补 source/manifest
+function collectOutputs(items) {
+  const out = [];
+  for (const it of (Array.isArray(items) ? items : [])) {
+    if (!it) continue;
+    const files = [...new Set([...(Array.isArray(it.outputFiles) ? it.outputFiles : []), ...(it.filePath ? [it.filePath] : [])])];
+    if (!files.length) continue;
+    const existing = [], missing = [];
+    for (const f of files) { try { (fs.existsSync(f) ? existing : missing).push(f); } catch (e) { missing.push(f); } }
+    out.push({ id: it.id, url: it.url, status: it.status, subId: it._subId || null, title: it.title || '', files, existing, missing });
+  }
+  return out;
+}
 
 class DownloadQueue {
   constructor(broadcast) {
@@ -300,9 +332,12 @@ class DownloadQueue {
   // 重试：error/held/canceled/done/interrupted/ignored → queued（重置进度统计，防跨次累加虚高）
   // done 也允许重试——doneCard 本来就渲染了 ⟳ 按钮，点了却无响应；gallery-dl 重跑会自动跳过已有文件
   // interrupted（#39 异常退出中断）同 error 语义：一键恢复/手动 ⟳ 都走这里
-  retry(id) {
+  retry(id) { return this.retryEx(id).ok; }
+  // 1.3 结构化重试结果：IPC/UI 按 {ok,reason} 如实提示，不再误报「已重新排队」
+  retryEx(id) {
     const it = this.items.get(id);
-    if (!it || !['error', 'held', 'canceled', 'done', 'interrupted', 'ignored'].includes(it.status)) return false;
+    if (!it) return { ok: false, reason: '任务不存在' };
+    if (!RETRYABLE_STATUSES.includes(it.status)) return { ok: false, reason: '任务状态 ' + it.status + ' 不可重试', status: it.status };
     if (it.status === 'ignored') this._unignoreUrl(it.url);   // 重跑已忽略任务 = 用户改主意，顺带解除黑名单
     it.status = strategy.isBreakered(it.url) ? 'held' : 'queued';
     it.error = null;
@@ -311,14 +346,14 @@ class DownloadQueue {
     it._watchdogRetries = 0;   // 手动重试 = 重置看门狗额度，给用户一个干净的重跑机会
     it._diskHeld = false;   // 手动重试 = 用户确认空间已处理，清磁盘挂起标记
     this.tick(); this.push();
-    return true;
+    return { ok: true, status: it.status };
   }
 
   // 删除任务记录（只清列表记录，不动磁盘文件）。活跃任务先取消再删
   remove(id) {
     const it = this.items.get(id);
     if (!it) return false;
-    if (!['done', 'error', 'canceled'].includes(it.status)) this.cancel(id);
+    if (!FINISHED_STATUSES.includes(it.status) && it.status !== 'ignored' && it.status !== 'interrupted') this.cancel(id);
     this.items.delete(id);
     this.order = this.order.filter(x => x !== id);
     this.push();
@@ -327,8 +362,7 @@ class DownloadQueue {
 
   // 批量清空终态任务（done/error/canceled）的记录
   clearFinished() {
-    const FIN = ['done', 'error', 'canceled'];
-    const ids = this.order.filter(id => FIN.includes(this.items.get(id).status));
+    const ids = this.order.filter(id => FINISHED_STATUSES.includes(this.items.get(id).status));
     for (const id of ids) this.items.delete(id);
     this.order = this.order.filter(id => this.items.has(id));
     this.push();
@@ -340,7 +374,7 @@ class DownloadQueue {
   ignore(id) {
     const it = this.items.get(id);
     if (!it || it.status === 'ignored') return false;
-    if (!['done', 'error', 'canceled', 'interrupted'].includes(it.status)) this.cancel(id);
+    if (!FINISHED_STATUSES.includes(it.status) && it.status !== 'interrupted') this.cancel(id);
     it.status = 'ignored';
     it.error = '此链接已被忽略（可在队列页「已忽略」里解除）';
     it.progress = 0;
@@ -395,19 +429,32 @@ class DownloadQueue {
       // _directReq 是下载中挂着的 http.ClientRequest（含 TLSSocket 循环引用）：不剔除会导致
       // JSON.stringify 抛 circular structure（store 落盘全断）+ IPC 结构化克隆失败（UI 停更）——均不得泄漏
       const { _child, _wasActive, _files, _diskTimer, _diskHeld, _runSeq, _articleCtl, _directPayload, _directReq, ...rest } = this.items.get(id);
+      // 3.5 产出文件增量持久化：_files 本体不入快照，但 outputFiles 随 tasks.json 落盘，
+      // 启动对账（collectOutputs）据此补 source/manifest
+      rest.outputFiles = [...new Set([...(Array.isArray(_files) ? _files : []), ...(Array.isArray(rest.outputFiles) ? rest.outputFiles : [])])];
       if (rest.status === 'held') rest.heldRemainMs = strategy.breakerRemainMs(rest.url);
       return rest;
     });
   }
 
+  // 4.3 增量广播接口：注册后 push 额外发 {changed, removed} delta（全量 broadcast 保留兼容）
+  setDeltaBroadcast(fn) { this._deltaBroadcast = typeof fn === 'function' ? fn : null; this._lastSnapJson = null; }
   push() {
     this.pruneFinished();   // 终态任务上限淘汰，防长驻内存/tasks.json 无限膨胀
-    this.broadcast(this.snapshot());
+    const snap = this.snapshot();
+    if (this._deltaBroadcast) {
+      const cur = new Map(snap.map(i => [i.id, JSON.stringify(i)]));
+      const prev = this._lastSnapJson || new Map();
+      const changed = snap.filter(i => prev.get(i.id) !== cur.get(i.id));
+      const removed = [...prev.keys()].filter(id => !cur.has(id));
+      this._lastSnapJson = cur;
+      if (changed.length || removed.length) { try { this._deltaBroadcast({ type: 'queue-delta', changed, removed }); } catch (e) {} }
+    }
+    this.broadcast(snap);
   }
 
   pruneFinished() {
-    const FIN = ['done', 'error', 'canceled'];
-    const finished = this.order.filter(id => FIN.includes(this.items.get(id).status));
+    const finished = this.order.filter(id => FINISHED_STATUSES.includes(this.items.get(id).status));
     if (finished.length > 200) {
       for (const id of finished.slice(0, finished.length - 200)) this.items.delete(id);
       this.order = this.order.filter(id => this.items.has(id));
@@ -436,7 +483,7 @@ class DownloadQueue {
     }
     while (this.active < MAX_CONCURRENT && !this.stopNew) {   // 并发数热更新：读模块级值，调小立即生效；优雅停止时不接新
       const next = this.order.map(i => this.items.get(i))
-        .find(it => it.status === 'queued' && !strategy.isBreakered(it.url));
+        .find(it => it.status === 'queued' && !strategy.isBreakered(it.url) && !strategy.budgetExceeded(it.url));
       if (!next) break;
       if (diskLow()) { next.status = 'held'; next._diskHeld = true; next.error = '磁盘空间不足，已暂停——清理空间后自动继续'; continue; }
       this.run(next);
@@ -506,7 +553,7 @@ class DownloadQueue {
     // 事件晚到时凭 seq 识别并丢弃，绝不误清新一轮的 timer 或把新任务打成 error
     const seq = (it._runSeq = (it._runSeq || 0) + 1);
     it._done = false;   // 新一轮 run 重置幂等守卫（重试/磁盘挂起重跑都算新 run）
-    it.status = 'downloading';
+    it.status = 'downloading'; try { strategy.recordCheck(it.url); } catch(e) {} // 3.5 下载/重试计入每日预算
     it._startedAt = Date.now();   // 看门狗：总时长基准（恢复的重试任务重新计时）
     it._lastOutput = Date.now();  // 看门狗：无输出判定基准
     it._probing = true;           // B 级探测阶段文案：还没拿到真实进度时任务卡显示「正在读取视频信息」（_runDirectDownload 入口清除）
@@ -963,17 +1010,32 @@ class DownloadQueue {
     const doReq = (u, redirects) => {
       if (redirects > 5) return errOnce('CDN 重定向次数过多');
       const mod = u.startsWith('https') ? https : http;
+      let failQuarantineRef = null;
       const req = mod.get(u, { headers }, res => {
         if (seq !== it._runSeq) { res.resume(); return; }
         if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
           res.resume();
-          return doReq(new URL(u, res.headers.location).href, redirects + 1);
+          return doReq(new URL(res.headers.location, u).href, redirects + 1);   // 3.5 相对重定向：location 为相对、u 为 base（旧版参数反了直接抛 Invalid URL）
         }
         if (res.statusCode !== 200) { res.resume(); return errOnce('CDN 返回 HTTP ' + res.statusCode + '（直链可能已过期，重试会现取新链）'); }
         const total = parseInt(res.headers['content-length'] || '0', 10) || 0;
         let got = 0;
-        const out = fs.createWriteStream(destPath);
-        out.on('error', e => { req.destroy(); errOnce('写入文件失败: ' + e.message); });
+        // 3.5 写 .part 暂存：校验通过才原子 rename 到最终路径，半截文件隔离显形
+        const partPath = destPath + '.part';
+        try { fs.mkdirSync(path.dirname(destPath), { recursive: true }); fs.writeFileSync(partPath, ''); } catch (e) {}
+        const out = fs.createWriteStream(partPath);
+        const quarantine = () => {
+          try { if (fs.existsSync(partPath)) fs.renameSync(partPath, destPath + '.incomplete-' + Date.now()); } catch (e) {}
+        };
+        // 等写流真正关闭再隔离（createWriteStream 懒打开，立即 rename 会漏掉半截文件）
+        const failQuarantine = (msg) => {
+          if (settled) return;
+          const done = () => { quarantine(); errOnce(msg); };
+          if (out.closed) done();
+          else { out.once('close', done); try { out.destroy(); } catch (e) { done(); } }
+        };
+        failQuarantineRef = failQuarantine;
+        out.on('error', e => { req.destroy(); failQuarantine('写入文件失败: ' + e.message); });
         res.on('data', c => {
           if (seq !== it._runSeq) { req.destroy(); return; }
           got += c.length;
@@ -993,11 +1055,21 @@ class DownloadQueue {
           }
           this.pushThrottled();
         });
-        res.on('error', e => errOnce('网络中断: ' + e.message));
+        res.on('error', e => failQuarantine('网络中断: ' + e.message));
+        res.on('aborted', () => failQuarantine('网络中断: 响应被截断'));
         res.pipe(out);
-        out.on('finish', () => { if (seq === it._runSeq) okOnce(); });
+        out.on('finish', () => {
+          if (settled) { quarantine(); return; }
+          if (seq !== it._runSeq) { quarantine(); return; }
+          if (total && got !== total) { quarantine(); return errOnce('下载不完整: 收到 ' + got + '/' + total + ' 字节（半截已隔离）'); }
+          try { fs.renameSync(partPath, destPath); } catch (e) { quarantine(); return errOnce('落位失败: ' + e.message); }
+          okOnce();
+        });
       });
-      req.on('error', e => errOnce('网络请求失败: ' + e.message));
+      req.on('error', e => {
+        if (failQuarantineRef) failQuarantineRef('网络请求失败: ' + e.message);
+        else errOnce('网络请求失败: ' + e.message);
+      });
       req.setTimeout(20000, () => { req.destroy(new Error('CDN 连接超时')); });
       it._directReq = req;
     };
@@ -1166,4 +1238,4 @@ function engineState() {
   return { ready: missing.length === 0, missing };
 }
 
-module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState };   // isRateLimitError：#46③ 词边界单测用
+module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus };   // isRateLimitError：#46③ 词边界单测用

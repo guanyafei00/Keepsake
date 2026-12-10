@@ -26,7 +26,7 @@ test('第 1 轮缺席：仅疑似消失（n=1），不判定删除', () => {
   const sub = mkSub();
   const r = judgeGone(sub, itemsOf(['b', 'c']), NOW);
   assert.strictEqual(r.gone.length, 0);
-  assert.deepStrictEqual(r.suspected, { a: { n: 1, t: NOW } });
+  assert.strictEqual(r.suspected.a.n, 1); assert.strictEqual(r.suspected.a.firstMissingAt, NOW);
   assert.strictEqual(r.blocked, false);
 });
 
@@ -38,7 +38,7 @@ test('第 2 轮连续缺席：仍疑似（n=2），不判定删除（原 2 轮�
 });
 
 test('第 3 轮连续缺席：确认删除，rounds 记录轮数供账本', () => {
-  const sub = mkSub({ goneSeen: { a: { n: 2, t: NOW - 10 * 60 * 1000 } } });
+  const sub = mkSub({ goneSeen: { a: { n: 2, t: NOW - 10 * 60 * 1000, firstMissingAt: NOW - 2 * 3600 * 1000, lastMissingAt: NOW - 10 * 60 * 1000 } } });
   const r = judgeGone(sub, itemsOf(['b', 'c']), NOW);
   assert.deepStrictEqual(r.gone, ['a']);
   assert.strictEqual(r.rounds.a, 3);
@@ -79,7 +79,7 @@ test('合集型全量比对：全量窗口直接比对（每轮候选都会出�
   assert.strictEqual(r1.suspected.a.n, 1);
   const r2 = judgeGone({ ...sub, goneSeen: r1.gs }, itemsOf(['b', 'c']), NOW + 1);
   assert.strictEqual(r2.suspected.a.n, 2);
-  const r3 = judgeGone({ ...sub, goneSeen: r2.gs }, itemsOf(['b', 'c']), NOW + 2);
+  const r3 = judgeGone({ ...sub, goneSeen: r2.gs }, itemsOf(['b', 'c']), NOW + 2 * 3600 * 1000);
   assert.deepStrictEqual(r3.gone, ['a'], '合集型候选每轮出现也必须能涨到阈值（历史漏报 bug 回归位）');
 });
 
@@ -110,9 +110,9 @@ test('gdl 型 20 条窗口：挤出不误判 + 真缺席 3 轮确认', () => {
   let gs = {};
   let r = judgeGone({ ...sub, goneSeen: gs }, ids.slice(1).map(id => ({ id })), NOW);
   gs = r.gs;
-  r = judgeGone({ ...sub, goneSeen: gs }, ids.slice(1).map(id => ({ id })), NOW + 1);
+  r = judgeGone({ ...sub, goneSeen: gs }, ids.slice(1).map(id => ({ id })), NOW + 3600 * 1000);
   gs = r.gs;
-  r = judgeGone({ ...sub, goneSeen: gs }, ids.slice(1).map(id => ({ id })), NOW + 2);
+  r = judgeGone({ ...sub, goneSeen: gs }, ids.slice(1).map(id => ({ id })), NOW + 2 * 3600 * 1000);
   assert.deepStrictEqual(r.gone, ['id0']);
 });
 

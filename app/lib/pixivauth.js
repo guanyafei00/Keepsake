@@ -11,6 +11,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const https = require('https');
+const cred = require('./credfile');
 
 const LOGIN_URL = 'https://app-api.pixiv.net/web/v1/login';
 const TOKEN_HOST = 'oauth.secure.pixiv.net';
@@ -103,8 +104,9 @@ function saveAuth(userData, token) {
     user_id: token.user && token.user.id, user_name: token.user && token.user.name,
     account: token.user && token.user.account, savedAt: Date.now(),
   };
-  fs.writeFileSync(authFile(userData), JSON.stringify(j, null, 2));
-  fs.writeFileSync(gdlCfgFile(userData), JSON.stringify({ extractor: { pixiv: { 'refresh-token': token.refresh_token } } }, null, 2));
+  cred.ensureTempDir(userData);   // 0700 临时区
+  cred.atomicWrite0600(authFile(userData), JSON.stringify(j, null, 2));
+  cred.atomicWrite0600(gdlCfgFile(userData), JSON.stringify({ extractor: { pixiv: { 'refresh-token': token.refresh_token } } }, null, 2));
   return j;
 }
 
@@ -146,6 +148,9 @@ function installPixivProtocol() {
 }
 
 // 打开授权窗口。onDone({ok, reason?|userName?}) 只回调一次
+function isAllowedLoginUrl(url) {
+  try { const u = new URL(String(url)); return u.protocol === 'https:' && (u.hostname === 'pixiv.net' || u.hostname.endsWith('.pixiv.net')); } catch (e) { return false; }
+}
 let win = null;
 function openPixivLoginWindow(userData, opts, onDone) {
   if (win && !win.isDestroyed()) { win.focus(); return { ok: false, reason: 'Pixiv 授权窗口已打开' }; }
@@ -153,7 +158,7 @@ function openPixivLoginWindow(userData, opts, onDone) {
   const cc = pkce();
   win = new BrowserWindow({
     width: 420, height: 720, title: 'Pixiv 授权（登录后自动完成）', autoHideMenuBar: true,
-    webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false },
+    webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
   let settled = false;
   let timer = null;
@@ -206,9 +211,11 @@ function openPixivLoginWindow(userData, opts, onDone) {
   _deepLinkSink = onDeepLink;
   win.webContents.on('will-navigate', (e, url) => {
     if (/^pixiv:\/\//i.test(url)) { e.preventDefault(); onDeepLink(url); return; }
-    // 登录窗只许访问 pixiv.net 域名（防页内外链跳走）
-    if (!/^https:\/\/([a-z0-9-]+\.)*pixiv\.net/i.test(url)) e.preventDefault();
+    // 登录窗只许访问 pixiv.net 域名（后缀锚定 + URL 解析防 userinfo 伪造）
+    if (!isAllowedLoginUrl(url)) e.preventDefault();
   });
+  win.webContents.on('will-redirect', (e, url) => { if (!/^pixiv:\/\//i.test(url) && !isAllowedLoginUrl(url)) e.preventDefault(); });
+  win.webContents.setWindowOpenHandler(({ url }) => { if (/^pixiv:\/\//i.test(url || '')) onDeepLink(url); return { action: 'deny' }; });
   win.webContents.on('did-fail-load', (e, errorCode, desc, url) => {
     if (/^pixiv:\/\//i.test(url || '')) onDeepLink(url);
   });
@@ -234,4 +241,4 @@ function pixivLogin(userData, opts = {}) {
   });
 }
 
-module.exports = { pixivLogin, pixivState, pixivLogout, saveAuth, authFile, gdlCfgFile, pkce, extractCode, pixivCookiesFrom, exchangeToken, installPixivProtocol };
+module.exports = { pixivLogin, pixivState, pixivLogout, saveAuth, authFile, gdlCfgFile, pkce, extractCode, pixivCookiesFrom, exchangeToken, installPixivProtocol, isAllowedLoginUrl };

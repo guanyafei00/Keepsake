@@ -1,55 +1,111 @@
-// JSON 安全持久化（
-//  - atomicWrite: tmp + rename 原子替换，写一半断电不再产生半截文件
-//  - readJson: 类型校验；损坏文件改名 .bad-<ts> 隔离现场，绝不静默覆盖
+// JSON 安全持久化（1.8 持久化失败显形与备份恢复）
+//  - atomicWrite: tmp + fsync + rename 原子替换；替换前把上一代复制为 <file>.bak
+//  - readJson/readJsonEx: 区分 ENOENT（首次启动，静默 fallback）/ 解析或类型损坏
+//    （隔离 .bad-<ts> 并尝试 .bak 恢复）/ 权限等 IO 错误（绝不隔离原文件，显形 error）
 //
-// 外部加固：Windows 下 rename 目标被杀软/读取器瞬时占用时，
-// 旧版直接退化为 copyFileSync——目标文件在拷贝期间存在半截窗口。
-// 现在改为：① rename 短重试（真实 sleep，等瞬时锁释放）② copy 到第二 tmp 后再 rename
-// （最终切换仍原子）③ 全部失败才退化为直接 copy（内容完整但不原子，与旧版行为一致）。
+// Windows 下 rename 目标被杀软/读取器瞬时占用时：rename 短重试 → copy 到第二 tmp
+// 再 rename（最终切换仍原子）→ 全部失败才退化直接 copy。
 const fs = require('fs');
+const path = require('path');
 
-// 同步上下文里的真实 sleep（主线程不能用 setTimeout 等待）；不可用时退化为忙等
 function sleepSync(ms) {
   try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); return; } catch (e) {}
   const end = Date.now() + ms;
   while (Date.now() < end) { /* spin */ }
 }
 
+function fsyncFile(file) {
+  let fd = null;
+  try { fd = fs.openSync(file, 'r'); fs.fsyncSync(fd); } catch (e) { /* 部分 FS 不支持，best effort */ }
+  finally { if (fd !== null) { try { fs.closeSync(fd); } catch (e) {} } }
+}
+function fsyncDir(dir) {
+  let fd = null;
+  try { fd = fs.openSync(dir, 'r'); fs.fsyncSync(fd); } catch (e) { /* Windows 目录 fsync 常不支持 */ }
+  finally { if (fd !== null) { try { fs.closeSync(fd); } catch (e) {} } }
+}
+
 function atomicWrite(file, data) {
   const tmp = file + '.tmp';
   fs.writeFileSync(tmp, data);
+  fsyncFile(tmp);
+  // 上一代备份：仅当现有文件是合法 JSON 时复制（损坏的现有文件不覆盖好备份；
+  // 非 JSON 用途也走此路时 parse 失败即跳过备份，不影响主写）
+  try {
+    const cur = fs.readFileSync(file, 'utf-8');
+    if (cur) { JSON.parse(cur); fs.copyFileSync(file, file + '.bak'); fsyncFile(file + '.bak'); }
+  } catch (e) { /* 无现有文件/现有已损坏：保留旧 .bak 不动 */ }
   let lastErr = null;
   for (let i = 0; i < 3; i++) {
-    try { fs.renameSync(tmp, file); return; } catch (e) { lastErr = e; if (i < 2) sleepSync(40 * (i + 1)); }
+    try { fs.renameSync(tmp, file); fsyncDir(path.dirname(file)); return { ok: true }; }
+    catch (e) { lastErr = e; if (i < 2) sleepSync(40 * (i + 1)); }
   }
   try {
-    // 第二 tmp：拷贝完整内容，再 rename 完成原子切换（copy 本身不原子，但 rename 是）
     const tmp2 = file + '.tmp2';
     fs.copyFileSync(tmp, tmp2);
+    fsyncFile(tmp2);
     for (let i = 0; i < 3; i++) {
-      try { fs.renameSync(tmp2, file); try { fs.unlinkSync(tmp); } catch (e2) {} return; }
+      try { fs.renameSync(tmp2, file); try { fs.unlinkSync(tmp); } catch (e2) {} fsyncDir(path.dirname(file)); return { ok: true }; }
       catch (e) { lastErr = e; if (i < 2) sleepSync(40 * (i + 1)); }
     }
-    // 终极兜底：直接 copy（内容已确认完整写完 tmp 再拷出，半截风险窗口极小）
     fs.copyFileSync(tmp2, file);
+    fsyncFile(file);
     try { fs.unlinkSync(tmp2); } catch (e2) {}
     try { fs.unlinkSync(tmp); } catch (e2) {}
+    return { ok: true };
   } catch (e) {
     throw lastErr || e;
   }
 }
 
-function readJson(file, fallback, validate) {
+// 返回 { value, error, recovered, quarantined }；error 为 null 表示干净读取/首次启动
+function readJsonEx(file, fallback, validate) {
+  const fb = () => (typeof fallback === 'function' ? fallback() : fallback);
+  let raw;
   try {
-    const v = JSON.parse(fs.readFileSync(file, 'utf-8'));
-    if (validate && !validate(v)) throw new Error('type check failed');
-    return v;
+    raw = fs.readFileSync(file, 'utf-8');
   } catch (e) {
+    if (e && e.code === 'ENOENT') return { value: fb(), error: null, recovered: false, quarantined: null };
+    // 权限/IO 瞬时失败：不隔离、不清空，显形给调用方（数据仍在原地）
+    return { value: fb(), error: e, recovered: false, quarantined: null };
+  }
+  try {
+    const v = JSON.parse(raw);
+    if (validate && !validate(v)) throw new Error('type check failed');
+    return { value: v, error: null, recovered: false, quarantined: null };
+  } catch (e) {
+    let quarantined = null;
+    try { quarantined = file + '.bad-' + Date.now(); fs.renameSync(file, quarantined); } catch (e2) { quarantined = null; }
     try {
-      if (fs.existsSync(file)) fs.renameSync(file, file + '.bad-' + Date.now());
-    } catch (e2) {}
-    return typeof fallback === 'function' ? fallback() : fallback;
+      const bakRaw = fs.readFileSync(file + '.bak', 'utf-8');
+      const bak = JSON.parse(bakRaw);
+      if (!validate || validate(bak)) {
+        try { atomicWrite(file, bakRaw); } catch (e2) { /* 恢复落盘失败不掩盖已恢复的值 */ }
+        return { value: bak, error: e, recovered: true, quarantined };
+      }
+    } catch (e2) { /* 无可用备份 */ }
+    return { value: fb(), error: e, recovered: false, quarantined };
   }
 }
 
-module.exports = { atomicWrite, readJson };
+function readJson(file, fallback, validate) {
+  const r = readJsonEx(file, fallback, validate);
+  if (r.error) console.warn('[jsonfile] read fail:', file, r.error.message, r.recovered ? '(recovered from .bak)' : '');
+  readJson.lastError = r.error || null;
+  readJson.lastRecovered = !!r.recovered;
+  return r.value;
+}
+readJson.lastError = null;
+readJson.lastRecovered = false;
+
+// 写 JSON 并返回结构化结果（不抛）：{ ok, error?, reason? }
+function writeJson(file, value, pretty) {
+  try {
+    atomicWrite(file, JSON.stringify(value, null, pretty ? 2 : undefined));
+    return { ok: true };
+  } catch (e) {
+    return { ok: false, error: e, reason: e && e.message };
+  }
+}
+
+module.exports = { atomicWrite, readJson, readJsonEx, writeJson };
