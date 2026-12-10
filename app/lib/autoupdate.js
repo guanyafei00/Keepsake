@@ -208,7 +208,7 @@ const ENGINE_ALLOW = {
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/bili-probe-macos(-x64|-arm64)?$/
   ],
   'ffmpeg.exe': [
-    /^https:\/\/www\.gyan\.dev\/ffmpeg\/builds\/ffmpeg-[^\/]+\.zip$/,
+    /^https:\/\/www\.gyan\.dev\/ffmpeg\/builds\/(packages\/)?ffmpeg-[^\/]+\.zip$/,
     /^https:\/\/github\.com\/BtbN\/FFmpeg-Builds\/releases\/download\/[^\/]+\/ffmpeg-[^\/]+win64[^\/]*\.zip$/
   ]
 };

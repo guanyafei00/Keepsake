@@ -56,9 +56,15 @@ function validateStableEntry(key, entry) {
   if (!autoupdate.validateEngineUrl(spec.engine, entry.url, 'stable')) throw new Error('stable 条目 URL 不在 allowlist，拒绝: ' + entry.url);
   return { version: entry.version, url: entry.url, sha256: String(entry.sha256).toLowerCase(), asset: spec.asset };
 }
-// win ffmpeg pin（1.2）：无可信版本+哈希前 fail-closed（null=拒绝滚动 zip）；
-// 生成侧把 pin 好的 {version,url,sha256(zip),exeSha256} 填入或走签名 engine-stable 的 ffmpeg-win64 条目。
-const FFMPEG_WIN_PIN = null;
+// win ffmpeg pin（1.2）：gyan.dev 9.1 essentials 固定版本包（非滚动 zip）。
+// 哈希三源核对（2026-12-10）：gyan.dev 官方 .zip.sha256、GyanD/codexffmpeg 9.1 Release 资产 digest、
+// 本地实下载 zip 与内含 ffmpeg.exe 分别算哈希，三者一致。升级 pin 时三源重核并同步改四字段。
+const FFMPEG_WIN_PIN = {
+  version: '9.1',
+  url: 'https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip',
+  sha256: 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd',
+  exeSha256: 'ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07',
+};
 
 async function dlOnce(url, dest, onProgress, opts = {}) {
   const fetchImpl = opts.fetchImpl || fetch;
