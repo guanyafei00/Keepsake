@@ -201,7 +201,7 @@ function collect(paths) {
 //   extra = 包内订阅的 group/intervalMin/userPaused/autoTranscribe（调用方自行恢复）；
 //   increment = 增量状态（known/lastSeen/goneSeen/goneEvents/账本/计数，backup 已钳制类型，A3 新参，旧调用方忽略）；
 // 返回摘要（含 out.sourceIndex 供调用方经 source.restoreAll 落盘）。全程逐条防御：单个坏元素只记 errors，绝不中断整体
-async function apply(bundle, { settingsSetter, subsAdd, subsUrls, subsMerge }) {
+async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls, subsMerge } = {}) {
   if (!bundle || !['Keepsake', 'DGO'].includes(bundle.app) || !bundle.bundleVersion) return { ok: false, reason: '不是有效的 Keepsake 迁移包（兼容旧版 DGO 包）' };
   const out = { settingsApplied: 0, subsAdded: 0, subsSkipped: 0, subsMerged: 0, errors: [] };
   // 1) 设置覆盖合并（只动白名单键；aiKey 双闸剔除——旧包/篡改包带进来的密文或明文一律不落盘）
@@ -241,6 +241,16 @@ async function apply(bundle, { settingsSetter, subsAdd, subsUrls, subsMerge }) {
     try {
       if (!sub || typeof sub !== 'object' || Array.isArray(sub)) { out.errors.push('订阅条目格式非法，已跳过'); continue; }
       const url = String(sub.url || '').trim();
+      if (sub.kind === 'weread' && sub.mpId && typeof subsAddWeread === 'function') {
+        const extra0 = {};
+        if (sub.autoTranscribe !== undefined) extra0.autoTranscribe = !!sub.autoTranscribe;
+        if (typeof sub.group === 'string') extra0.group = sub.group.slice(0, 20);
+        if (sub.userPaused !== undefined) extra0.userPaused = !!sub.userPaused;
+        const rw = subsAddWeread(sub, extra0, extractIncrement(sub));
+        if (rw && rw.ok) out.subsAdded++; else if (rw && /已在订阅/.test(rw.reason || '')) out.subsSkipped++;
+        else out.errors.push((sub.name || '公众号') + ': ' + ((rw && rw.reason) || '添加失败').slice(0, 60));
+        continue;
+      }
       if (!url) { out.errors.push(String(sub.name || '（无名订阅）') + ': URL 为空，已跳过'); continue; }
       if (existing.has(url)) {
         // 1.4 已有订阅合并增量状态（subsMerge 回调），不再直接跳过丢连续性

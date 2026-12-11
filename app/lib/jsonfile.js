@@ -25,7 +25,12 @@ function fsyncDir(dir) {
   finally { if (fd !== null) { try { fs.closeSync(fd); } catch (e) {} } }
 }
 
-function atomicWrite(file, data) {
+const _degraded = new Set();   // 读 IO 错误的文件：禁止覆盖，防 fallback 空值放大成数据丢失
+function isDegraded(file) { return _degraded.has(path.resolve(file)); }
+function atomicWrite(file, data, opts) {
+  if (!(opts && opts.force) && isDegraded(file)) {
+    const e = new Error('数据文件读取失败已进入只读保护，拒绝覆盖: ' + file); e.code = 'KS_DEGRADED'; throw e;
+  }
   const tmp = file + '.tmp';
   fs.writeFileSync(tmp, data);
   fsyncFile(tmp);
@@ -65,13 +70,15 @@ function readJsonEx(file, fallback, validate) {
   try {
     raw = fs.readFileSync(file, 'utf-8');
   } catch (e) {
-    if (e && e.code === 'ENOENT') return { value: fb(), error: null, recovered: false, quarantined: null };
-    // 权限/IO 瞬时失败：不隔离、不清空，显形给调用方（数据仍在原地）
+    if (e && e.code === 'ENOENT') { _degraded.delete(path.resolve(file)); return { value: fb(), error: null, recovered: false, quarantined: null }; }
+    // 权限/IO 瞬时失败：不隔离、不清空，显形给调用方（数据仍在原地）；标记 degraded 禁止后续保存覆盖
+    _degraded.add(path.resolve(file));
     return { value: fb(), error: e, recovered: false, quarantined: null };
   }
   try {
     const v = JSON.parse(raw);
     if (validate && !validate(v)) throw new Error('type check failed');
+    _degraded.delete(path.resolve(file));
     return { value: v, error: null, recovered: false, quarantined: null };
   } catch (e) {
     let quarantined = null;
@@ -80,7 +87,7 @@ function readJsonEx(file, fallback, validate) {
       const bakRaw = fs.readFileSync(file + '.bak', 'utf-8');
       const bak = JSON.parse(bakRaw);
       if (!validate || validate(bak)) {
-        try { atomicWrite(file, bakRaw); } catch (e2) { /* 恢复落盘失败不掩盖已恢复的值 */ }
+        try { atomicWrite(file, bakRaw, { force: true }); _degraded.delete(path.resolve(file)); } catch (e2) { /* 恢复落盘失败不掩盖已恢复的值 */ }
         return { value: bak, error: e, recovered: true, quarantined };
       }
     } catch (e2) { /* 无可用备份 */ }
@@ -108,4 +115,4 @@ function writeJson(file, value, pretty) {
   }
 }
 
-module.exports = { atomicWrite, readJson, readJsonEx, writeJson };
+module.exports = { atomicWrite, readJson, readJsonEx, writeJson, isDegraded };
