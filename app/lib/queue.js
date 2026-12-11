@@ -14,6 +14,7 @@ const { atomicWrite, readJson } = require('./jsonfile');
 const { ytDlpProxyArgs, gdlProxyArgs } = require('./proxyargs');   // 带凭据代理不进 argv（P3）
 const procreg = require('./procregistry');   // 退出只杀登记 PID（P2）
 const { createResolver } = require('./engine_paths');   // P1-10 统一 pick 优先级（engines 优先、随包回退）
+const netguard = require('./netguard');   // 复审 P1：直链下载每跳 SSRF 闸（协议/host/DNS/钉 IP）
 const _resolver = createResolver();
 
 let BIN = path.join(__dirname, '..', 'resources', 'bin');
@@ -1111,16 +1112,17 @@ class DownloadQueue {
   // onOk/onErr 均为一次性守卫：res 与 req 的 error 可能双触发（连接中断时双方都报错），
   // 不守卫会导致图组路径 next(i+1) 双跑（同一 fp 双写流有损坏风险）与 badN 虚计
   _downloadDirectStream(url, destPath, headers, it, seq, cbs) {
-    const http = require('http');
-    const https = require('https');
     let settled = false;   // 本条流的成败单次触发守卫
     const okOnce = () => { if (settled) return; settled = true; cbs.onOk(); };
     const errOnce = (msg) => { if (settled) return; settled = true; cbs.onErr(msg); };
-    const doReq = (u, redirects) => {
+    // 复审 P1：每跳（含首跳与每次重定向）都过 netguard.guardedMediaGet——
+    // 协议/host/DNS 解析全校验 + 钉已校验 IP，302 到内网或 DNS 重绑定在连接前拒。
+    const doReq = async (u, redirects) => {
       if (redirects > 5) return errOnce('CDN 重定向次数过多');
-      const mod = u.startsWith('https') ? https : http;
       let failQuarantineRef = null;
-      const req = mod.get(u, { headers }, res => {
+      let req;
+      try {
+        req = await netguard.guardedMediaGet(u, { headers }, res => {
         if (seq !== it._runSeq || it.status === 'canceled' || it.status === 'ignored' || it._removed) { res.resume(); return; }
         if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
           res.resume();
@@ -1185,7 +1187,10 @@ class DownloadQueue {
           } catch (e) { quarantine(); return errOnce('落位失败: ' + e.message); }
           okOnce();
         });
-      });
+        });
+      } catch (e) { return errOnce(e && e.message || String(e)); }
+      // DNS 校验期间被取消/作废：连接已发出也立即掐断，不落盘（响应回调另有同款守卫）
+      if (seq !== it._runSeq || it.status === 'canceled' || it.status === 'ignored' || it._removed) { try { req.destroy(); } catch (e) {} return; }
       req.on('error', e => {
         if (failQuarantineRef) failQuarantineRef('网络请求失败: ' + e.message);
         else errOnce('网络请求失败: ' + e.message);

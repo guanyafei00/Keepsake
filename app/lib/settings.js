@@ -4,7 +4,7 @@
 // 旧明文启动时一次性迁移加密并 scrub .bak 明文残留。aiKey 沿用旧语义（内存即密文）。
 const fs = require('fs');
 const path = require('path');
-const { atomicWrite, readJson } = require('./jsonfile');
+const { atomicWrite, readJson, stripBom } = require('./jsonfile');
 const secure = require('./secure');
 
 function isHttpsOrLocalhost(u) {
@@ -52,7 +52,7 @@ function saveDisk() { atomicWrite(FILE, JSON.stringify(diskCopy(), null, 2)); }
 function scrubBak() {
   const bak = FILE + '.bak';
   let bj;
-  try { bj = JSON.parse(fs.readFileSync(bak, 'utf-8')); } catch (e) { return; }
+  try { bj = JSON.parse(stripBom(fs.readFileSync(bak, 'utf-8'))); } catch (e) { return; }   // 复审 P2：BOM 使 scrub 失效——解析前剥 BOM（同 jsonfile 口径）
   if (!bj || typeof bj !== 'object') return;
   let dirty = false;
   const scrub = (obj, key) => {
@@ -156,6 +156,11 @@ function configure({ file, defaultOutDir }) {
 
 function get() { return { ...data }; }
 function set(patch) {
+  // 复审 P2：保存失败回滚完整状态（data + 保留密文 + 解密错误显形），
+  // 快照须在任何全局 mutation（删保留密文等）之前取，否则回滚后密文被砖/复活。
+  const _before = JSON.parse(JSON.stringify(data));
+  const _beforeCipher = { ..._preservedCipher };
+  const _beforeErrors = _secretErrors.map(e => ({ ...e }));
   const p = { ...(patch || {}) };
   // minFreeMB 写入前归一化（负数/非数字归 0＝关闭检测；与 configure 启动路径同规则）
   if (p.minFreeMB !== undefined) p.minFreeMB = Math.max(0, Math.floor(Number(p.minFreeMB) || 0));
@@ -187,20 +192,40 @@ function set(patch) {
     if (p.ui.opacitySolid !== undefined) p.ui.opacitySolid = !!p.ui.opacitySolid;
   }
   if (p.notifyRemote !== undefined) {
-    const nr = { ...(data.notifyRemote || {}), ...((p.notifyRemote && typeof p.notifyRemote === 'object') ? p.notifyRemote : {}) };
-    if (nr.webhookUrl && !isHttpsOrLocalhost(nr.webhookUrl)) nr.webhookUrl = '';
+    const rawNr = (p.notifyRemote && typeof p.notifyRemote === 'object') ? p.notifyRemote : {};
+    const nr = { ...(data.notifyRemote || {}), ...rawNr };
+    // 复审 P2 密钥空串语义（token/webhook 输入不回显明文）：''/未传 = 未改动，
+    // 保留内存现值与解不开的保留密文；null = 显式清空（删保留密文，重启不复活）；
+    // 非空新值 = 替换保留密文。proxy 输入有回显，'' 即用户显式清空（见下）。
+    if (rawNr.token === null) nr.token = '';
+    else if (!rawNr.token) nr.token = (data.notifyRemote && data.notifyRemote.token) || '';
+    if (rawNr.webhookUrl === null) nr.webhookUrl = '';
+    else if (!rawNr.webhookUrl) nr.webhookUrl = (data.notifyRemote && data.notifyRemote.webhookUrl) || '';
+    if (nr.webhookUrl && !isHttpsOrLocalhost(nr.webhookUrl)) {
+      // 新填的非法 webhook 不砖保留密文/现值：按未改动处理
+      nr.webhookUrl = (data.notifyRemote && data.notifyRemote.webhookUrl) || '';
+      if (rawNr.webhookUrl) rawNr.webhookUrl = '';
+    }
     p.notifyRemote = nr;
+    p._rawNotifyRemote = rawNr;
   }
-  // 用户填了新密钥值 → 替换解不开的保留密文（空值不清保留密文，防保存动作把密文砖掉）
-  if (p.proxy) delete _preservedCipher.proxy;
+  const dropSecretError = label => { _secretErrors = _secretErrors.filter(e => e.field !== label); };
+  if ('proxy' in p) {
+    if (p.proxy === undefined) delete p.proxy;   // 未传语义，不动现值/保留密文
+    else if (p.proxy === null || p.proxy === '') { p.proxy = ''; delete _preservedCipher.proxy; dropSecretError('proxy'); }
+    else if (p.proxy) { delete _preservedCipher.proxy; dropSecretError('proxy'); }
+  }
   if (p.notifyRemote) {
-    if (p.notifyRemote.token) delete _preservedCipher['notifyRemote.token'];
-    if (p.notifyRemote.webhookUrl) delete _preservedCipher['notifyRemote.webhookUrl'];
+    const rawNr = p._rawNotifyRemote || {}; delete p._rawNotifyRemote;
+    if (rawNr.token === null || rawNr.token) { delete _preservedCipher['notifyRemote.token']; dropSecretError('notifyRemote.token'); }
+    if (rawNr.webhookUrl === null || rawNr.webhookUrl) { delete _preservedCipher['notifyRemote.webhookUrl']; dropSecretError('notifyRemote.webhookUrl'); }
   }
-  const _before = JSON.parse(JSON.stringify(data));   // 保存失败回滚内存态，防内存/磁盘分叉
   Object.assign(data, p);
   let _saveError = null;
-  try { saveDisk(); scrubBak(); } catch (e) { _saveError = e; data = _before; console.warn('[settings] save fail:', e.message); }
+  try { saveDisk(); scrubBak(); } catch (e) {
+    _saveError = e; data = _before; _preservedCipher = _beforeCipher; _secretErrors = _beforeErrors;
+    console.warn('[settings] save fail:', e.message);
+  }
   return { ...get(), _saveOk: !_saveError, _saveError: _saveError ? _saveError.message : null };
 }
 // 目录校验：存在/可创建/可写

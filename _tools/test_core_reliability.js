@@ -92,7 +92,16 @@ test('3.5 磁盘双卷接口 diskStatus', () => {
   assert.deepStrictEqual(st.map(s => s.label).sort(), ['outDir', 'userData']);
   assert.ok(st.every(s => typeof s.low === 'boolean'));
 });
-test('3.5 direct 相对重定向 + .part 校验原子落位', async () => {
+// 复审 P1：直链下载每跳过 SSRF 闸后，127.0.0.1 本机 server 会被正确拒绝——
+// 本组只测重定向/.part 落位逻辑，注入假传输层绕过闸（闸本身由 test_reaudit_batch1 覆盖，
+// 生产代码无此后门：patch 只存在于本测试进程）。
+const netguard = require('../app/lib/netguard.js');
+const _realGuardedGet = netguard.guardedMediaGet;
+function withFakeTransport(fn) {
+  netguard.guardedMediaGet = async (url, opts, cb) => http.get(url, { headers: (opts && opts.headers) || {} }, cb);
+  return Promise.resolve().then(fn).finally(() => { netguard.guardedMediaGet = _realGuardedGet; });
+}
+test('3.5 direct 相对重定向 + .part 校验原子落位', async () => withFakeTransport(async () => {
   const srv = http.createServer((req, res) => {
     if (req.url === '/start') { res.writeHead(302, { location: '/file.bin' }); return res.end(); }
     res.writeHead(200, { 'content-length': 5 }); res.end('hello');
@@ -108,8 +117,8 @@ test('3.5 direct 相对重定向 + .part 校验原子落位', async () => {
     assert.strictEqual(fs.readFileSync(dest, 'utf8'), 'hello');
     assert.ok(!fs.existsSync(dest + '.part'));
   } finally { srv.close(); }
-});
-test('3.5 direct 长度不符隔离半截文件不落位', async () => {
+}));
+test('3.5 direct 长度不符隔离半截文件不落位', async () => withFakeTransport(async () => {
   const srv = http.createServer((req, res) => {
     res.writeHead(200, { 'content-length': 100 }); res.write('short'); setTimeout(() => res.socket.destroy(), 50);
   });
@@ -125,7 +134,7 @@ test('3.5 direct 长度不符隔离半截文件不落位', async () => {
     assert.ok(!fs.existsSync(dest), '半截不得占最终路径');
     assert.ok(fs.readdirSync(d).some(n => n.includes('.incomplete')), '半截隔离显形');
   } finally { srv.close(); }
-});
+}));
 
 // ---------- 1.8 jsonfile/store 持久化 ----------
 const jsonfile = require('../app/lib/jsonfile.js');

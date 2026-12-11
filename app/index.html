@@ -1988,11 +1988,13 @@
         <div class="row" id="nrTokenRow">
           <label>SendKey/Token</label>
           <input type="text" id="nrTokenInput" placeholder="Server酱填 SendKey，PushPlus 填 token" style="flex:1;max-width:340px;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
-          <span class="note">本机加密存储（同 AI 密钥机制），不会明文落盘</span>
+          <button type="button" class="btn-mini" id="nrTokenClearBtn" style="display:none" onclick="saveNotifyRemote({clearToken:true})">清除已存 Token</button>
+          <span class="note">本机加密存储（同 AI 密钥机制），不会明文落盘；留空保存不改动已存 Token</span>
         </div>
         <div class="row" id="nrWebhookRow" style="display:none">
           <label>Webhook URL</label>
           <input type="text" id="nrWebhookInput" placeholder="https://… 接收 POST JSON（title/content 字段）" style="flex:1;max-width:420px;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
+          <button type="button" class="btn-mini" id="nrWebhookClearBtn" style="display:none" onclick="saveNotifyRemote({clearWebhook:true})">清除已存 Webhook</button>
         </div>
         <div class="row">
           <label>推送事件</label>
@@ -3512,7 +3514,9 @@ async function loadSettings() {
     $('nrEnableChk').checked = !!nr.enable;
     $('nrChannelSel').value = nr.channel || 'serverchan';
     $('nrWebhookInput').value = nr.webhookUrl || '';
-    $('nrTokenInput').placeholder = nr.channel === 'pushplus' ? 'PushPlus token（pushplus.plus 申请）' : 'Server酱 SendKey（sct.ftqq.com 申请）';
+    $('nrTokenInput').placeholder = nr.hasToken ? '已存 Token（留空不改动，填新值替换）' : (nr.channel === 'pushplus' ? 'PushPlus token（pushplus.plus 申请）' : 'Server酱 SendKey（sct.ftqq.com 申请）');
+    if ($('nrTokenClearBtn')) $('nrTokenClearBtn').style.display = nr.hasToken ? '' : 'none';
+    if ($('nrWebhookClearBtn')) $('nrWebhookClearBtn').style.display = nr.hasWebhook ? '' : 'none';
     const ev = nr.events || {};
     $('nrEvGone').checked = ev.gone !== false;
     $('nrEvSubNew').checked = ev.subNew !== false;
@@ -3970,17 +3974,27 @@ function nrChannelUi() {
   $('nrWebhookRow').style.display = ch === 'webhook' ? '' : 'none';
   $('nrTokenInput').placeholder = ch === 'pushplus' ? 'PushPlus token（pushplus.plus 申请）' : 'Server酱 SendKey（sct.ftqq.com 申请）';
 }
-async function saveNotifyRemote() {
-  const r = await window.keepsake.settingsSetNotifyRemote({
+async function saveNotifyRemote(clear) {
+  // 复审 P2：未改动的密钥不传（token 不回显、webhook 掩码回显，空串曾被误当清空）；
+  // 只有填了新值才传 token/webhookUrl，只有显式点清除按钮才传 clearToken/clearWebhook。
+  const cfg = {
     enable: $('nrEnableChk').checked,
     channel: $('nrChannelSel').value,
-    token: $('nrTokenInput').value.trim(),   // 空串=保留已存密文，不覆盖
-    webhookUrl: $('nrWebhookInput').value.trim(),
     events: { gone: $('nrEvGone').checked, subNew: $('nrEvSubNew').checked, queueDone: $('nrEvQueueDone').checked, subPaused: $('nrEvSubPaused').checked },
-  });
+  };
+  const _tok = $('nrTokenInput').value.trim();
+  if (_tok) cfg.token = _tok;
+  const _hook = $('nrWebhookInput').value.trim();
+  if (_hook && !_hook.includes('…')) cfg.webhookUrl = _hook;
+  if (clear && clear.clearToken) cfg.clearToken = true;
+  if (clear && clear.clearWebhook) cfg.clearWebhook = true;
+  const r = await window.keepsake.settingsSetNotifyRemote(cfg);
   if (!r || r.ok === false) return toast('保存失败——检查磁盘空间与权限后重试');
-  toast($('nrEnableChk').checked ? '手机推送已开启 ✓（配置后点「发送测试推送」验证）' : '手机推送已关闭');
+  toast(clear && clear.clearToken ? '已存 Token 已清除' : clear && clear.clearWebhook ? '已存 Webhook 已清除'
+    : $('nrEnableChk').checked ? '手机推送已开启 ✓（配置后点「发送测试推送」验证）' : '手机推送已关闭');
   $('nrTokenInput').value = '';   // 密文不回显，清输入防误认为明文未存
+  if (clear && clear.clearToken && $('nrTokenClearBtn')) $('nrTokenClearBtn').style.display = 'none';
+  if (clear && clear.clearWebhook) { $('nrWebhookInput').value = ''; if ($('nrWebhookClearBtn')) $('nrWebhookClearBtn').style.display = 'none'; }
 }
 async function testNotifyPush() {
   await saveNotifyRemote();

@@ -100,7 +100,7 @@ function cleanNameCorpus(name) {
 const cbzLib = require('./lib/cbz');   // #37 CBZ 漫画册打包（媒体库一键成册 library:makeCbz 用）
 const { TolerantDecoder } = require('./lib/dec');   // #46⑤ 引擎输出 UTF-8 优先、GBK 回退容错解码
 const articleLib = require('./lib/article');   // 文章引擎（M-A2/A3）：公众号/知乎/B站专栏等网页文章归档 + 删帖复查
-const { atomicWrite } = require('./lib/jsonfile');   // 迁移包导出防半截文件
+const { atomicWrite, stripBom } = require('./lib/jsonfile');   // 迁移包导出防半截文件；stripBom 供 .bak 明文核查（复审 P2）
 
 const CHECK_INTERVAL_MS = 10 * 60 * 1000;   // 每站 10 分钟增量检查
 const RULES_INTERVAL_MS = 6 * 3600 * 1000;  // 远程风控规则 6 小时拉一轮
@@ -420,7 +420,7 @@ app.whenReady().then(() => {
   );
   try {   // .bak 只在确认含明文密钥时删，不每启动无条件删（保留正常备份恢复价值）
     const _bak = path.join(userData, 'settings.json.bak');
-    const _bj = JSON.parse(fs.readFileSync(_bak, 'utf-8'));
+    const _bj = JSON.parse(stripBom(fs.readFileSync(_bak, 'utf-8')));   // 复审 P2：BOM .bak 也要能查出明文密钥
     const _plainKey = _bj.aiKey && !String(_bj.aiKey).startsWith('enc:v1:');
     const _plainProxy = _bj.proxy && !String(_bj.proxy).startsWith('enc:v1:') && /:\/\/[^/@]+:[^/@]+@/.test(String(_bj.proxy));
     const _nr = _bj.notifyRemote || {};
@@ -1338,8 +1338,10 @@ app.whenReady().then(() => {
     const next = {
       enable: !!cfg.enable,
       channel: ['serverchan', 'pushplus', 'webhook'].includes(cfg.channel) ? cfg.channel : cur.channel || 'serverchan',
-      token: typeof cfg.token === 'string' && cfg.token ? cfg.token.trim() : (typeof cfg.token === 'string' && !cfg.token ? '' : cur.token || ''),
-      webhookUrl: (typeof cfg.webhookUrl === 'string' && !cfg.webhookUrl.includes('…')) ? cfg.webhookUrl.trim() : (cur.webhookUrl || ''),
+      // 复审 P2：token 输入不回显——空串/未传=未改动保留现值（及 settings 保留密文），
+      // 只有显式 clearToken 才传 null 真正清空；webhook 同理（掩码/空串保留，clearWebhook 清空）
+      token: cfg.clearToken ? null : (typeof cfg.token === 'string' && cfg.token.trim() ? cfg.token.trim() : (cur.token || '')),
+      webhookUrl: cfg.clearWebhook ? null : ((typeof cfg.webhookUrl === 'string' && cfg.webhookUrl.trim() && !cfg.webhookUrl.includes('…')) ? cfg.webhookUrl.trim() : (cur.webhookUrl || '')),
       events: { ...(cur.events || {}) },
     };
     for (const k of ['gone', 'subNew', 'queueDone', 'subPaused']) if (cfg.events && cfg.events[k] !== undefined) next.events[k] = !!cfg.events[k];
