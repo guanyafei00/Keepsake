@@ -108,9 +108,10 @@ function set(patch) {
     if (nr.webhookUrl && !isHttpsOrLocalhost(nr.webhookUrl)) nr.webhookUrl = '';
     p.notifyRemote = nr;
   }
+  const _before = JSON.parse(JSON.stringify(data));   // 保存失败回滚内存态，防内存/磁盘分叉
   Object.assign(data, p);
   let _saveError = null;
-  try { atomicWrite(FILE, JSON.stringify(data, null, 2)); } catch (e) { _saveError = e; console.warn('[settings] save fail:', e.message); }
+  try { atomicWrite(FILE, JSON.stringify(data, null, 2)); } catch (e) { _saveError = e; data = _before; console.warn('[settings] save fail:', e.message); }
   return { ...get(), _saveOk: !_saveError, _saveError: _saveError ? _saveError.message : null };
 }
 // 目录校验：存在/可创建/可写

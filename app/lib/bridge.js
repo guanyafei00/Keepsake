@@ -154,10 +154,9 @@ async function handle(req, res) {
   if (req.method === 'POST' && urlPath === '/identity') {
     const idKey = 'identity|' + (origin || '') + '|' + (req.socket && req.socket.remoteAddress || '');
     if (pairRateLimited(idKey)) return done(429, { ok: false, error: '请求过频' });
-    pairFail(idKey);
     const body = await readBody(req);
     const nonce = body && String(body.nonce || '');
-    if (!/^[0-9a-f]{16,128}$/i.test(nonce)) return done(400, { ok: false, error: 'nonce 格式错误' });
+    if (!/^[0-9a-f]{16,128}$/i.test(nonce)) { pairFail(idKey); return done(400, { ok: false, error: 'nonce 格式错误' }); }
     migrateLegacy();
     const proofs = [];
     for (const d of devices().filter(x => x.origin && origin && x.origin === origin)) {
@@ -166,6 +165,7 @@ async function handle(req, res) {
         if (plain) proofs.push({ deviceId: d.id, proof: crypto.createHmac('sha256', plain).update('keepsake-bridge-v2:' + _port + ':' + (origin || '') + ':' + nonce).digest('hex') });
       } catch (e) {}
     }
+    if (!proofs.length) pairFail(idKey);   // 限速只计失败/无 proof，合法扩展自愈不被锁
     return done(200, { ok: true, app: 'keepsake-bridge', port: _port, proofs });
   }
 

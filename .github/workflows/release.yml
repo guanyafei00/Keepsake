@@ -36,7 +36,7 @@ jobs:
         working-directory: app
         run: npm test
       - name: Release precheck (tag/notes/lockfile/平台矩阵)
-        run: node _tools/lint_release_notes.js --self && node _tools/check_release.js --tag "${{ github.ref_name }}" --notes "docs/release-notes/${{ github.ref_name }}.md"
+        run: node _tools/lint_release_notes.js "docs/release-notes/${{ github.ref_name }}.md" && node _tools/check_release.js --tag "${{ github.ref_name }}" --notes "docs/release-notes/${{ github.ref_name }}.md"
 
   build-win:
     runs-on: windows-latest

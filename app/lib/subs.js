@@ -614,6 +614,7 @@ function update(id, patch) {
   const s = get(id);
   if (!s) return { ok: false, reason: '订阅不存在' };
   if (!patch || typeof patch !== 'object') return { ok: false, reason: '无效的更新内容' };
+  const _before = JSON.parse(JSON.stringify(s));   // 保存失败回滚内存态
   let renamed = null;
   for (const k of UPDATABLE) {
     if (patch[k] === undefined) continue;
@@ -622,7 +623,7 @@ function update(id, patch) {
     else if (k === 'name') {
       // 手动改名（用户反馈：订阅 N 挂着难看还没法改）。空名/全空白拒绝，不静默吞
       const n = String(patch[k] || '').trim().slice(0, 40);
-      if (!n) return { ok: false, reason: '订阅名称不能为空' };
+      if (!n) { Object.assign(s, _before); return { ok: false, reason: '订阅名称不能为空' }; }
       if (n !== s.name) { s.name = n; s._auto = false; renamed = n; }   // 用户起名后自动认领永不再覆盖
     }
     else if (k === 'intervalMin') {
@@ -642,7 +643,7 @@ function update(id, patch) {
       s[k] = normMaxBackfill(patch[k]);
     }
   }
-  const sv = save(); if (!sv.ok) return { ok: false, reason: '保存失败: ' + sv.reason };
+  const sv = save(); if (!sv.ok) { for (const k of Object.keys(s)) delete s[k]; Object.assign(s, _before); return { ok: false, reason: '保存失败: ' + sv.reason }; }
   return { ok: true, renamed, sub: { ...s, known: undefined } };
 }
 

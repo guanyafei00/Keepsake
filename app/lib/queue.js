@@ -249,6 +249,12 @@ class DownloadQueue {
     // 句柄泄漏进 IPC 序列化（spawn 子进程对象/大数组跨进程传递是事故隐患）
     for (const it of this.items.values()) {
       if (it.url === u && ['queued', 'downloading', 'held'].includes(it.status)) {
+        // duplicate 合并订阅记账：活跃任务成功后须替后来者 markKnown，否则该条目下轮重复/漏记
+        if (meta._subId && Array.isArray(meta._knownIds) && meta._knownIds.length) {
+          if (!it._subId) { it._subId = meta._subId; it._knownIds = [...meta._knownIds]; }
+          else if (it._subId === meta._subId) it._knownIds = [...new Set([...(it._knownIds || []), ...meta._knownIds])];
+          else { it._knownExtra = it._knownExtra || []; const ex = it._knownExtra.find(x => x.subId === meta._subId); if (ex) ex.ids = [...new Set([...ex.ids, ...meta._knownIds])]; else it._knownExtra.push({ subId: meta._subId, ids: [...meta._knownIds] }); }
+        }
         return {
           id: it.id, url: it.url, engine: it.engine, status: it.status,
           progress: it.progress, title: it.title, uploader: it.uploader,
@@ -269,6 +275,7 @@ class DownloadQueue {
       _subs: !!meta._subs, _audio: !!meta._audio, _transcribe: !!meta._transcribe,
       _subId: meta._subId || null,   // 订阅来源任务：改名后标题同步用
       _knownIds: Array.isArray(meta._knownIds) ? meta._knownIds : null,   // 下载成功后回写订阅 known
+      _knownExtra: Array.isArray(meta._knownExtra) ? meta._knownExtra : null,   // duplicate 合并的其他订阅记账
       _pageUrl: meta._pageUrl || null,   // direct 任务页面 URL（重启恢复重新解析，不用过期直链）
       _directPayload: meta._directPayload || null,   // #32 受控浏览器/一键归档预填充载荷（免嗅探直落；快照/落盘时剔除）
     };
