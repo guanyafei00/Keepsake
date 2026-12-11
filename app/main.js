@@ -77,7 +77,10 @@ const urlnorm = require('./lib/urlnorm');   // 功能① D4：订阅主页去重
 const bridge = require('./lib/bridge');   // 功能① D1：浏览器插件回环 HTTP 桥（默认关）
 const srtLib = require('./lib/srt');
 const backup = require('./lib/backup');
-const { isAppIndexUrl, settingsDto: _settingsDto, cmpVer: _cmpVer } = require('./lib/main_helpers');
+const { isAppIndexUrl, settingsDto: _settingsDto, cmpVer: _cmpVer, insideDir, isOpenableMediaFile } = require('./lib/main_helpers');
+const { guardAllRemoteSessions } = require('./lib/session_guard');   // P1-1 远程 partition 权限全拒
+const netguard = require('./lib/netguard');   // P1-2/P3 媒体直链与封面 SSRF 闸
+const procreg = require('./lib/procregistry');   // P2 退出只杀登记 PID
 const textindex = require('./lib/textindex');
 // 元数据语料回填 S1：这些站点的媒体文件名常含真实标题（B站/YouTube/小红书），无正文时退用文件名建索引。
 // twitter/X 不在列——文件名是纯数字推文 ID，无语料价值（其正文走 S2 的 note.md）。
@@ -316,6 +319,7 @@ function createWindow() {
   try { win.webContents.on('will-frame-navigate', (e) => { if (!isAppIndexUrl(e.url, _appIndex)) e.preventDefault(); }); } catch(e) {}
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   try { win.webContents.session.setPermissionRequestHandler((_wc,_perm,cb)=>cb(false)); } catch(e) {}
+  try { win.webContents.session.setPermissionCheckHandler(()=>false); } catch(e) {}
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   // 右键菜单（Electron 默认无）：输入框/可编辑区提供 剪切/复制/粘贴/全选（用户反馈：粘贴栏不支持右键粘贴）
   win.webContents.on('context-menu', (e, params) => {
@@ -377,6 +381,9 @@ app.on('second-instance', () => { if (win && !win.isDestroyed()) { if (win.isMin
 
 app.whenReady().then(() => {
   const userData = app.getPath('userData');
+  // P1-1：全部远程 partition（受控窗/登录窗/隐藏抓取窗）先上权限拒绝闸，再建任何窗口；
+  // 各窗口创建点另有 denySessionPermissions 双保险（新 partition 漏登记时仍有闸）
+  try { guardAllRemoteSessions(require('electron').session); } catch (e) {}
   pixivauth.installPixivProtocol();   // pixiv:// 内部协议 handler（注册privileged见文件顶部注释）
 
   // 改名迁移 v2：DGO → Keepsake（2026-10-20 品牌改名）。除配置文件外连 asr-models/engines
@@ -643,7 +650,7 @@ app.whenReady().then(() => {
       const esc = srt.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
       const ff = path.join(binDir(), exe('ffmpeg'));
       if (!fs.existsSync(ff)) return reject(new Error('ffmpeg 未就绪'));
-      const child = spawn(ff, ['-y', '-i', videoPath, '-vf', `subtitles='${esc}'`, '-c:v', 'libx264', '-crf', '20', '-preset', 'fast', '-c:a', 'copy', out], { windowsHide: true });
+      const child = procreg.register(spawn(ff, ['-y', '-i', videoPath, '-vf', `subtitles='${esc}'`, '-c:v', 'libx264', '-crf', '20', '-preset', 'fast', '-c:a', 'copy', out], { windowsHide: true }));
       let err = '';
       child.stderr.on('data', d => { err += d; });
       child.on('error', e => reject(e));
@@ -778,7 +785,7 @@ app.whenReady().then(() => {
       try {
         if (!fs.existsSync(_SNAP_FFMPEG)) return resolve(null);
         const { spawn } = require('child_process');
-        const p = spawn(_SNAP_FFMPEG, ['-i', file], { windowsHide: true });
+        const p = procreg.register(spawn(_SNAP_FFMPEG, ['-i', file], { windowsHide: true }));
         let err = '';
         p.stderr.on('data', d => { err += d; });
         let done = false;
@@ -802,7 +809,7 @@ app.whenReady().then(() => {
         const out = path.join(tdir, require('crypto').createHash('md5').update(file).digest('hex').slice(0, 16) + '.jpg');
         if (fs.existsSync(out)) return resolve(out);   // 幂等：同文件重复归档不重抽
         const { spawn } = require('child_process');
-        const p = spawn(_SNAP_FFMPEG, ['-y', '-ss', '1', '-i', file, '-frames:v', '1', '-q:v', '4', out], { windowsHide: true });
+        const p = procreg.register(spawn(_SNAP_FFMPEG, ['-y', '-ss', '1', '-i', file, '-frames:v', '1', '-q:v', '4', out], { windowsHide: true }));
         let done = false;
         const fin = () => { if (!done) { done = true; resolve(fs.existsSync(out) ? out : null); } };
         p.on('close', fin);
@@ -1050,25 +1057,21 @@ app.whenReady().then(() => {
   ipcMain.handle('engine:probe', async () => runEngine(binDir()));
 
   // 手动导入引擎（下载兜底：自动源全挂时，用户从官方页手动下载后本地安装）
+  // 审查第二批 P2：引擎枚举（只许五件、落点写死）、zip 仅 win ffmpeg 且过 pin 哈希、
+  // keepSource 不删用户原文件、回传 sha256/pin 命中如实明示
   ipcMain.handle('engine:pickLocal', async (e, { engine }) => {
-    const name = String(engine || '').replace(/[^a-zA-Z0-9._-]/g, '');
-    if (!name) return { ok: false, reason: '引擎名不合法' };
+    const spec = enginesBoot.localEngineSpec(engine);
+    if (!spec) return { ok: false, reason: '引擎不在枚举内（只许 ' + enginesBoot.LOCAL_ENGINE_BASES.join(' / ') + '）' };
     const r = await dialog.showOpenDialog(win, {
-      title: '选择引擎文件（' + name + '；ffmpeg 可选官方 zip 包）',
-      filters: [{ name: '引擎文件', extensions: ['exe', 'zip'] }],
+      title: '选择引擎文件（' + spec.file + (spec.zipOk ? '；ffmpeg 可选官方 zip 包' : '') + '）',
+      filters: [{ name: '引擎文件', extensions: spec.zipOk ? ['exe', 'zip'] : ['exe', '*'] }],
       properties: ['openFile'],
     });
     if (r.canceled || !r.filePaths[0]) return { ok: false, reason: '已取消' };
-    const src = r.filePaths[0];
-    const dest = path.join(binDir(), name);
     try {
-      if (/\.zip$/i.test(src)) {
-        await enginesBoot.winExpand(src, binDir());
-        if (!fs.existsSync(dest)) return { ok: false, reason: 'zip 内未找到 ' + name };
-      } else {
-        fs.copyFileSync(src, dest);
-      }
-      return { ok: true, dest };
+      const out = await enginesBoot.installLocalEngine({ engine, src: r.filePaths[0], destDir: binDir() });
+      if (out.ok) log.info('engine', `本地导入 ${spec.file} sha256=${String(out.sha256 || '').slice(0, 12)}… pin=${out.pinMatch === null ? 'n/a' : out.pinMatch}`);
+      return out;
     } catch (e2) { return { ok: false, reason: String(e2.message || e2) }; }
   });
 
@@ -1552,39 +1555,9 @@ app.whenReady().then(() => {
   // 识别 / 队列
   // 封面图拉取转 dataURL（#41 确认卡片）：CSP img-src 只许 self/data:，远程图必须在主进程转 base64。
   // 5s 超时 + 2MB 上限 + 重定向跳数 ≤6（与 subs.js fetchFeed 同守卫），失败抛错由调用方降级为无图卡片——绝不阻塞确认卡片弹出
-  function fetchCoverDataUrl(url, redirects = 0) {
-    try { const u = new URL(String(url)); const h = u.hostname.toLowerCase();
-      if (!['http:', 'https:'].includes(u.protocol) || h === 'localhost' || /^127\.|^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\.|^169\.254\.|^0\.|^\[?::1\]?$/.test(h)) return Promise.reject(new Error('封面地址为内网/非法，已拒绝'));
-    } catch (e) { return Promise.reject(e); }
-    return new Promise((resolve, reject) => {
-      if (redirects > 6) return reject(new Error('封面重定向次数过多'));
-      const mod = String(url).startsWith('https') ? require('https') : require('http');
-      const req = mod.get(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0 Safari/537.36' } }, res => {
-        if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
-          res.resume();
-          const next = new URL(res.headers.location, url).href;
-          fetchCoverDataUrl(next, redirects + 1).then(resolve, reject);   // 跟随重定向（CDN 缩略图常 302），跳数受限防循环
-          return;
-        }
-        if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
-        const chunks = [];
-        let size = 0;
-        res.on('data', c => {
-          size += c.length;
-          if (size > 2 * 1024 * 1024) { req.destroy(new Error('封面过大')); return; }
-          chunks.push(c);
-        });
-        res.on('error', reject);
-        res.on('end', () => {
-          const ct = String(res.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
-          if (ct && !/^image\//i.test(ct)) { res.resume(); return reject(new Error('封面响应非图片: ' + ct)); }   // 非 image/* 拒收（HTML 错误页不再伪装成 jpeg）
-          resolve('data:' + (ct || 'image/jpeg') + ';base64,' + Buffer.concat(chunks).toString('base64'));
-        });
-      });
-      req.on('error', reject);
-      req.setTimeout(5000, () => req.destroy(new Error('封面拉取超时')));
-    });
-  }
+  // P3 SSRF：netguard 逐跳校验协议/host/DNS（IPv4-mapped IPv6、DNS 解析内网全拒）
+  // + 连接钉住已校验 IP 防重绑定；5s/2MB/重定向≤6/image-only 在 netguard 内
+  const fetchCoverDataUrl = url => netguard.fetchPublicImageDataUrl(url);
   ipcMain.handle('link:identify', async (e, url, timeoutMs) => identify.identify(url, timeoutMs));
   // #41 确认卡片数据组装 + 封面拉取：identify() 原始结果 → confirmCard() 纯函数 → 封面转 dataURL
   // （CSP img-src 只许 self/data:，远程封面必须在主进程转 base64，拉取失败降级为无图卡片）
@@ -1678,13 +1651,14 @@ app.whenReady().then(() => {
   // 受控窗口浮条一键归档：载荷直接入队（跳过二次嗅探）
   ipcMain.handle('queue:addDirect', (e, { payload } = {}) => {
     const p0 = payload || {};
+    // P1-2：与受控窗 dispatch 同闸——https 公网才放行（http 公网升 https、内网拒）
     const p = { site: String(p0.site || 'other').slice(0, 40), kind: p0.kind === 'images' ? 'images' : 'video',
-      directUrl: typeof p0.directUrl === 'string' ? p0.directUrl : null,
-      directUrls: Array.isArray(p0.directUrls) ? p0.directUrls.filter(u => typeof u === 'string' && /^https?:\/\//i.test(u)).slice(0, 200) : null,
+      directUrl: typeof p0.directUrl === 'string' ? netguard.normalizeMediaUrl(p0.directUrl) : null,
+      directUrls: Array.isArray(p0.directUrls) ? p0.directUrls.map(u => netguard.normalizeMediaUrl(u)).filter(Boolean).slice(0, 200) : null,
       title: String(p0.title || '').slice(0, 200), uploader: String(p0.uploader || '').slice(0, 100),
       vid: String(p0.vid || '').slice(0, 100), noteUrl: typeof p0.noteUrl === 'string' ? p0.noteUrl : null };
     const url = p.directUrl || (Array.isArray(p.directUrls) && p.directUrls[0]) || '';
-    if (!url || !/^https?:\/\//i.test(url)) return { ok: false, reason: 'payload 缺少有效媒体直链' };
+    if (!url) return { ok: false, reason: 'payload 缺少有效媒体直链（须 https 公网地址）' };
     const item = queue.add(url, { engine: 'direct', title: p.title || url, uploader: p.uploader || null, _directPayload: p });
     return { ok: !!item, id: item && item.id };
   });
@@ -1793,10 +1767,10 @@ app.whenReady().then(() => {
       // yt-dlp 的 --cookies FILE 语义是「读入并 dump cookie jar 进 FILE」：把浏览器登录态合并导出到现有 cookies.txt。
       // 注意：不能用 --simulate（其语义是「不向磁盘写任何东西」，会连同 cookie jar 一起禁止落盘，功能悄悄变 no-op）；
       // 仅用 --skip-download（不下载媒体但允许写入相关文件，含 cookie jar），确保登录态真正导出。
-      const child = spawn(path.join(binDir(), exe('yt-dlp')), [
+      const child = procreg.register(spawn(path.join(binDir(), exe('yt-dlp')), [
         '--cookies-from-browser', b, '--cookies', target,
         '--no-warnings', '--skip-download', 'https://www.bilibili.com/',
-      ], { windowsHide: true });
+      ], { windowsHide: true }));
       let err = '';
       const dec = new TolerantDecoder();   // #46⑤ yt-dlp 输出容错解码（中文环境报错可能吐 GBK）
       child.stderr.on('data', d => { err += dec.decode(d, { stream: true }); });
@@ -1977,7 +1951,7 @@ app.whenReady().then(() => {
             const ss = dur ? Math.max(1, Math.floor(dur * (i + 0.5) / 4)) : 1 + i * 10;
             await new Promise(res => {
               const { spawn } = require('child_process');
-              const p = spawn(_SNAP_FFMPEG, ['-y', '-ss', String(ss), '-i', filePath, '-frames:v', '1', '-q:v', '4', out], { windowsHide: true });
+              const p = procreg.register(spawn(_SNAP_FFMPEG, ['-y', '-ss', String(ss), '-i', filePath, '-frames:v', '1', '-q:v', '4', out], { windowsHide: true }));
               let fin = false; const done = () => { if (!fin) { fin = true; res(); } };
               p.on('close', done); p.on('error', done);
               setTimeout(done, 15000);
@@ -2045,27 +2019,20 @@ app.whenReady().then(() => {
     } catch (e) { log.warn('textindex', '索引更新失败: ' + e.message); }
     return r;
   });
-  // 路径必须落在下载目录内（startsWith 前缀匹配可被 downloads-evil 同前缀路径绕过，改 path.relative）
-  // 目录本身也放行（rel === ''）：订阅卡片的「打开下载文件夹」用
+  // 路径必须落在下载目录内（审查第二批 P3）：insideDir 对最深已存在祖先取 realpath
+  // 再拼剩余段，符号链接/联接点逃逸与「目标不存在回落词法校验」双堵；目录本身放行
   function insideOutDir(p) {
-    try { const rp = fs.realpathSync(p); const ro = fs.realpathSync(settings.get().outDir); const rel0 = path.relative(ro, rp); if (rel0.startsWith('..') || path.isAbsolute(rel0)) return null; } catch(e) {}
-    const outDir = path.resolve(settings.get().outDir).toLowerCase();
-    const resolved = path.resolve(String(p || ''));
-    const rel = path.relative(outDir, resolved.toLowerCase());
-    return (rel === '' || (rel && !rel.startsWith('..') && !path.isAbsolute(rel))) ? resolved : null;
+    return insideDir(p, settings.get().outDir);
   }
-  // 允许打开的目录范围扩展（#18）：除下载目录外，再放行 userData 下的安全子目录（engines / asr-models），
-  // 供「打开引擎目录 / 模型目录」用。path.relative 规范化，防 ../ 越界与符号链接逃逸。
+  // 允许打开的目录范围扩展（#18）：除下载目录外，再放行 userData 下的安全子目录
+  // （engines / asr-models），供「打开引擎目录 / 模型目录」用。同走 insideDir realpath 闸。
   function insideAllowedDir(p) {
     const out = insideOutDir(p);
     if (out) return out;
     const ud = app.getPath('userData');
-    const resolved = path.resolve(String(p || ''));          // 返回保持原始大小写（mac/linux 路径大小写敏感）
-    const resolvedLower = resolved.toLowerCase();
     for (const sub of ['engines', 'asr-models']) {
-      const root = path.resolve(ud, sub).toLowerCase();
-      const rel = path.relative(root, resolvedLower);         // 比较统一小写，防 ../ 越界与符号链接逃逸
-      if (rel === '' || (rel && !rel.startsWith('..') && !path.isAbsolute(rel))) return resolved;
+      const hit = insideDir(p, path.join(ud, sub));
+      if (hit) return hit;
     }
     return null;
   }
@@ -2081,7 +2048,7 @@ app.whenReady().then(() => {
       const imgN = cbzLib.countImagesInDir(dir);
       if (imgN < cbzLib.CBZ_MIN_IMAGES) return { ok: false, reason: `该目录图片不足 ${cbzLib.CBZ_MIN_IMAGES} 张（当前 ${imgN}），未成册` };
       // 元数据：标题=目录名；Series/Writer 取路径里的 UP 主段（{站点}/{UP主}/…）；来源 URL 取来源索引
-      const relSegs = path.relative(path.resolve(settings.get().outDir), dir).split(path.sep).filter(Boolean);
+      const relSegs = path.relative(insideOutDir(settings.get().outDir) || path.resolve(settings.get().outDir), dir).split(path.sep).filter(Boolean);
       const uploader = relSegs.length >= 2 ? relSegs[1] : null;
       const src = source.get(resolved) || source.get(dir) || null;
       const r = await cbzLib.makeCbzFromDir(dir, {
@@ -2098,22 +2065,11 @@ app.whenReady().then(() => {
     } catch (err) { return { ok: false, reason: String(err.message || err).slice(0, 200) }; }
   });
 
-  // 退出双保险（#19）：清掉可能残留的引擎子进程（队列 killRunning 之外再兜底一层，防退出后进程树孤儿）
+  // 退出双保险（#19，审查第二批 P2）：只杀登记表里的自家引擎 PID 进程树。
+  // 旧实现按镜像名全系统杀（taskkill /IM / pkill -f），会误杀用户其他
+  // yt-dlp/ffmpeg/whisper；登记点覆盖 queue/subs/identify/asr 与本文件 ffmpeg/yt-dlp spawn。
   function killEngineSubprocesses() {
-    const cp = require('child_process');
-    // taskkill 绝对路径优先（PATH 被精简/继承异常时裸名会 ENOENT），找不到再回落裸名让系统 PATH 找
-    const tkAbs = path.join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32', 'taskkill.exe');
-    const tk = fs.existsSync(tkAbs) ? tkAbs : 'taskkill';
-    if (process.platform === 'win32') {
-      // Windows 侧按镜像名匹配：asr.js 实际 spawn 的是 whisper-cli.exe（L152），故同时匹配 whisper.exe（老命名兼容）
-      const p = cp.spawn(tk, ['/F', '/T', '/IM', 'yt-dlp.exe', '/IM', 'gallery-dl.exe', '/IM', 'ffmpeg.exe', '/IM', 'whisper.exe', '/IM', 'whisper-cli.exe'],
-        { windowsHide: true, stdio: 'ignore' });
-      // 关键：spawn 的 ENOENT 走异步 error 事件，不挂监听会冒成主进程未捕获异常→Electron 崩溃弹框
-      p.on('error', () => {});
-    } else {
-      const p = cp.spawn('pkill', ['-f', 'yt-dlp|gallery-dl|ffmpeg|whisper'], { stdio: 'ignore' });
-      p.on('error', () => {});
-    }
+    procreg.killAllRegistered();
   }
   // 改名迁移通用函数（#27）：把 legacyName 目录下的 files（逐文件拷贝，断点续迁）/ dirs（同盘改名）搬入 userData。
   // 关键加固：仅当所有拷贝/改名都成功才写 doneMark 并封存旧目录——否则不写标记，下次启动自动重试，
@@ -2211,7 +2167,8 @@ app.whenReady().then(() => {
     let st = null;
     try { st = fs.statSync(resolved); } catch { return { ok: false, reason: '文件不存在' }; }
     if (!st.isFile()) return { ok: false, reason: '不是文件' };
-    if (/\.(exe|bat|cmd|ps1|vbs|js|jse|wsf|msi|dll|com|scr|sh|app|dmg|pkg)$/i.test(resolved)) return { ok: false, reason: '可执行文件不直接打开，请用「打开文件夹」定位' };
+    // P2 媒体扩展名白名单（黑名单可被 .lnk/.hta/.jar 等绕过）；非媒体走「打开文件夹」定位
+    if (!isOpenableMediaFile(resolved)) return { ok: false, reason: '只直接打开音视频/图片/漫画册文件，其他类型请用「打开文件夹」定位' };
     return shell.openPath(resolved).then(err => err ? { ok: false, reason: err } : { ok: true });
   });
 
@@ -2600,36 +2557,47 @@ app.whenReady().then(() => {
   ];
   function subFolderCandidates(s) {
     const base = settings.get().outDir;
+    // P2 路径穿越：name/handle/kind 拼路径前剥分隔符（存量恶意名/导入名兜底，
+    // 写入侧 subs.sanitizeSubName 已清洗，这里是第二道）
+    const seg = v => subs.sanitizeSubName(v);
     if (s.kind === 'x') {
       // twitter 提取器的目录名 = 作者 name（观察=handle）；显示名/命名都可能是别的，逐个候选
-      return [path.join(base, 'twitter', s.handle || ''), path.join(base, 'twitter', s.name || ''), path.join(base, 'twitter')];
+      return [path.join(base, 'twitter', seg(s.handle)), path.join(base, 'twitter', seg(s.name)), path.join(base, 'twitter')];
     }
     if (s.kind === 'gdl') {
       const cat = (GDL_CATEGORY.find(([re]) => re.test(s.url)) || [null, null])[1];
-      return [cat ? path.join(base, cat, s.name || '') : '', cat ? path.join(base, cat) : ''];
+      return [cat ? path.join(base, cat, seg(s.name)) : '', cat ? path.join(base, cat) : ''];
     }
-    return [path.join(base, s.kind, s.name || '')];
+    return [path.join(base, seg(s.kind) || 'other', seg(s.name))];
   }
   ipcMain.handle('subs:openFolder', (e, { id }) => {
     const s = subs.get(id);
     if (!s) return { ok: false, reason: '订阅不存在' };
-    const hit = subFolderCandidates(s).find(d => d && fs.existsSync(d));
-    const target = hit || settings.get().outDir;   // 全没命中退回下载根目录，至少不是错误的文件夹
+    // P2：候选必须 insideOutDir（realpath 闸）且是目录——订阅名穿越到 exe 等文件不再打开
+    const hit = subFolderCandidates(s)
+      .map(d => d && insideOutDir(d))
+      .find(d => { if (!d) return false; try { return fs.statSync(d).isDirectory(); } catch (e2) { return false; } });
+    const target = hit || insideOutDir(settings.get().outDir) || settings.get().outDir;   // 全没命中退回下载根目录
     return shell.openPath(target).then(err => err ? { ok: false, reason: err } : { ok: true });
   });
   // 「源头已删除」明细 → 对应本地文件：gallery-dl 用动态 id 命名图片、BV 号在视频文件名里，按 id 搜订阅目录
   // 抽成共用函数：UI 角标查询与删帖清单导出（CSV）同源，避免两套逻辑漂移
   const goneFilesOf = (s) => {
     if (!s || !(s.gone || []).length) return {};
-    const roots = [...new Set(subFolderCandidates(s).filter(d => d && fs.existsSync(d) && fs.statSync(d).isDirectory()))];
+    // P2：根目录限下载目录内（insideOutDir realpath 闸），遍历不跟符号链接、
+    // 文件逐个复核在目录内——订阅名/链接都不能把遍历带到目录外
+    const roots = [...new Set(subFolderCandidates(s)
+      .map(d => d && insideOutDir(d))
+      .filter(d => { if (!d) return false; try { return fs.statSync(d).isDirectory(); } catch (e) { return false; } }))];
     const files = [];
     const walk = (dir, depth) => {
       if (depth > 3 || files.length > 2000) return;
       let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
       for (const ent of ents) {
+        if (ent.isSymbolicLink()) continue;
         const full = path.join(dir, ent.name);
         if (ent.isDirectory()) walk(full, depth + 1);
-        else if (ent.isFile()) files.push(full);
+        else if (ent.isFile() && insideOutDir(full)) files.push(full);
       }
     };
     roots.forEach(d => walk(d, 0));
@@ -3094,7 +3062,8 @@ app.whenReady().then(() => {
     const outDir = path.resolve(settings.get().outDir);
     const target = insideOutDir(path.join(outDir, segs[0], segs[1]));
     if (!target) return { ok: false, reason: '路径越界' };
-    const rel = path.relative(outDir, target);
+    // target 已 realpath 规范化，rel 须对规范化根算（下载目录本身是链接时不误拒）
+    const rel = path.relative(insideOutDir(outDir) || outDir, target);
     if (!rel || rel.split(path.sep).length !== 2) return { ok: false, reason: '分组路径异常，拒绝删除' };
     if (!fs.existsSync(target)) return { ok: false, reason: '文件夹不存在（可能已被删除，刷新即可）' };
     try {

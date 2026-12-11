@@ -16,6 +16,7 @@
 //      /web/mp/articles?bookId=&offset= 仅作风控放行时的历史增强（当前必现 -2041，静默回退）。
 //      微信读书网页端搜不到公众号（scope/type 六种组合全返回出版书 type:0），按昵称搜索这条路不存在。
 const { BrowserWindow, session } = require('electron');
+const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
 const https = require('https');
 const zlib = require('zlib');
 const path = require('path');
@@ -463,6 +464,7 @@ function openLoginWindow() {
       return finish({ ok: false, reason: '登录窗口创建失败: ' + String(e && e.message || e).slice(0, 80) });
     }
     _loginWin = win;
+    denySessionPermissions(win.webContents.session);
     // 导航限制：只许微信读书域名（尾锚 $|[/?#] 防 weread.qq.com.evil.com 同前缀伪造域绕过）；window.open 显式 deny（不重蹈 embed_browser QA 覆辙）
     win.webContents.on('will-navigate', (e, url) => { if (!/^https:\/\/([a-z0-9-]+\.)*weread\.qq\.com($|[/?#])/i.test(url)) e.preventDefault(); });
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

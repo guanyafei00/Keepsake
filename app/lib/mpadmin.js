@@ -16,6 +16,7 @@
 const https = require('https');
 const path = require('path');
 const { atomicWrite, readJson } = require('./jsonfile');
+const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
 
 function electron() { return require('electron'); }   // 惰性：纯函数可 Node 单测
 
@@ -237,6 +238,7 @@ function probeToken(timeoutMs = 15000) {
         webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true },
       });
     } catch (e) { return finish(null); }
+    denySessionPermissions(win.webContents.session);
     const check = () => {
       try {
         const t = extractToken(win.webContents.getURL());
@@ -377,6 +379,7 @@ function openLoginWindow() {
       return finish({ ok: false, reason: '登录窗口创建失败: ' + String(e && e.message || e).slice(0, 80) });
     }
     _loginWin = win;
+    denySessionPermissions(win.webContents.session);
     // 导航限制：只许微信公众平台域名（尾锚防同前缀伪造域）；window.open 显式 deny
     win.webContents.on('will-navigate', (e, url) => { if (!/^https:\/\/([a-z0-9-]+\.)*(mp\.weixin\.qq\.com|weixin\.qq\.com)($|[/?#])/i.test(url)) e.preventDefault(); });
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

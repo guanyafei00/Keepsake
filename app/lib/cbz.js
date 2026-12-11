@@ -8,6 +8,7 @@
 // zip 条目 ./01.jpg / ComicInfo.xml（第二个 -C 相对第一个 chdir，必须用绝对路径）。
 
 const { spawn } = require('child_process');
+const procreg = require('./procregistry');   // 退出只杀登记 PID（P2）
 const path = require('path');
 const fs = require('fs');
 const os = require('os');
@@ -115,7 +116,7 @@ async function makeCbzFromDir(dir, meta = {}, opts = {}) {
         ? path.join(process.env.SystemRoot || 'C:/Windows', 'System32', 'tar.exe')
         : '/usr/bin/tar';
       await new Promise((resolve, reject) => {
-        const child = spawn(tarExe, args, { windowsHide: process.platform === 'win32' });
+        const child = procreg.register(spawn(tarExe, args, { windowsHide: process.platform === 'win32' }));
         let err = '';
         // 看门狗：10 分钟超时杀进程防永久挂死。定时器必须及时清除——挂着会让 node 进程
         // 活到超时点（打包失败/进程早退场景下 main 进程退出被无故拖住）

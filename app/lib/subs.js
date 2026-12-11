@@ -117,6 +117,20 @@ const { atomicWrite, readJson } = require('./jsonfile');
 const { TolerantDecoder } = require('./dec');   // #46⑤ 引擎输出 UTF-8 优先、GBK 回退容错解码
 const { isFeedUrl } = require('./identify');   // feed 链接识别（单一事实源，与 identify.js 共用同一套模式）
 const { cookieBrowserWarning } = require('./browsercookies');   // 浏览器登录态预警（Windows 文件锁根因见该文件头注释）
+const { ytDlpProxyArgs, gdlProxyArgs } = require('./proxyargs');   // 带凭据代理不进 argv（P3）
+const procreg = require('./procregistry');   // 退出只杀登记 PID（P2）
+
+// 订阅名清洗（审查第二批 P2 路径穿越）：名字会被拼进下载子目录路径（openFolder/
+// goneFilesOf），恶意 RSS 标题/导入名如 ..\..\evil.exe 可越界。剥路径分隔符与控制符、
+// 去首尾点/空格（Windows 尾随点等价），纯点名归空由调用方兜底。
+function sanitizeSubName(name) {
+  return String(name || '')
+    .replace(/[\\/\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[.\s]+|[.\s]+$/g, '')
+    .slice(0, 40)
+    .replace(/[.\s]+$/g, '');
+}
 
 let COOKIE = null;
 let BIN = null;
@@ -160,6 +174,11 @@ function configure({ binDir, cookiePath, file }) {
   // checked=0 的从未成功检查，仍待首检建基线。
   for (const s of subs) {
     if (s.baselined === undefined) { s.baselined = (Number(s.checked) || 0) > 0; migrated = true; }
+  }
+  // 存量订阅名路径穿越清洗（P2）：旧数据/导入包里的分隔符名就地剥掉并落盘
+  for (const s of subs) {
+    const clean = sanitizeSubName(s.name);
+    if (clean && clean !== s.name) { s.name = clean; migrated = true; }
   }
   if (migrated) save();
   // 生成/刷新 gallery-dl 配置文件（随 subs.json 同目录）
@@ -484,7 +503,7 @@ function addWeread({ mpId, biz, url, name } = {}) {
   const sub = {
     id: newSubId(), kind: 'weread',
     mpId: String(mpId), biz: biz || null, url: url || null,
-    name: String(name || '').trim().slice(0, 40) || auto || ('公众号 ' + (subs.length + 1)),
+    name: sanitizeSubName(name) || auto || ('公众号 ' + (subs.length + 1)),
     _auto: !!auto,
     lastCheck: 0, lastNew: 0, known: [], checked: 0, baselined: false,
     autoBackfill: false, group: '',
@@ -505,7 +524,7 @@ function add(url, name, maxBackfill) {
   const sub = {
     id: newSubId(), url: c.url || url.trim(),
     kind: c.kind, uid: c.uid || null, handle: c.handle || null,
-    name: name || auto || ('订阅 ' + (subs.length + 1)),
+    name: sanitizeSubName(name) || auto || ('订阅 ' + (subs.length + 1)),
     _auto: !!auto,                    // 自动兜底名标记：adoptName 见到就替换（区别于用户手起的名）
     lastCheck: 0, lastNew: 0, known: [], checked: 0, baselined: false,
     autoBackfill: false,   // 是否回溯历史由添加后的确认弹窗决定（用户拒绝必须生效，不许 10 分钟后偷跑）
@@ -552,7 +571,8 @@ function adoptName(id, n) {
   const s = get(id);
   if (!s) return;
   if ((s.name || '').startsWith('订阅 ') || s._auto) {
-    s.name = String(n).slice(0, 40); s._auto = false; save();   // 真名落定，清自动名标记
+    const clean = sanitizeSubName(n); if (!clean) return;
+    s.name = clean; s._auto = false; save();   // 真名落定，清自动名标记
     if (_onName) { try { _onName(id, s.name); } catch (e) {} }
   }
 }
@@ -574,11 +594,11 @@ function gdlName(url) {
   return new Promise(resolve => {
     const args = [...gdlBaseArgs(), '-K', '--range', '1-1'];
     args.push(...cookieArgs());
-    if (PROXY) args.push('--proxy', PROXY);
+    args.push(...gdlProxyArgs(PROXY, COOKIE ? path.dirname(COOKIE) : null));
     args.push(url);
     // #46⑤ gallery-dl -K 输出容错解码（中文环境旁路输出可能吐 GBK）
     const dec = new TolerantDecoder();
-    const child = spawn(path.join(BIN, exe('gallery-dl')), args, { windowsHide: true });
+    const child = procreg.register(spawn(path.join(BIN, exe('gallery-dl')), args, { windowsHide: true }));
     let buf = Buffer.alloc(0);
     const timer = setTimeout(() => child.kill('SIGKILL'), 60000);
     child.stdout.on('data', d => { buf = Buffer.concat([buf, d]); });
@@ -644,7 +664,7 @@ function update(id, patch) {
     else if (k === 'group') s[k] = String(patch[k] || '').trim().slice(0, 20);
     else if (k === 'name') {
       // 手动改名（用户反馈：订阅 N 挂着难看还没法改）。空名/全空白拒绝，不静默吞
-      const n = String(patch[k] || '').trim().slice(0, 40);
+      const n = sanitizeSubName(patch[k]);
       if (!n) { Object.assign(s, _before); return { ok: false, reason: '订阅名称不能为空' }; }
       if (n !== s.name) { s.name = n; s._auto = false; renamed = n; }   // 用户起名后自动认领永不再覆盖
     }
@@ -720,7 +740,7 @@ function fetchBiliDynamic(uid, pages = 1) {
     args.push(String(pages));
     // 探针内部已 reconfigure UTF-8 输出
     const dec = new TextDecoder('utf-8');
-    const child = spawn(path.join(BIN, exe('bili-probe')), args, { windowsHide: true });
+    const child = procreg.register(spawn(path.join(BIN, exe('bili-probe')), args, { windowsHide: true }));
     let out = '', err = '';
     // 全量翻页可能几百页（每页 1.5s 间隔+请求耗时），给足 15 分钟
     const timer = setTimeout(() => child.kill('SIGKILL'), pages === 'all' ? 15 * 60000 : (pages > 1 ? 120000 : 40000));
@@ -870,12 +890,12 @@ function fetchViaYtDlp(url, maxItems = 5) {
     else if (fs.existsSync(COOKIE)) args.push('--cookies', COOKIE);
     // B站 线路/CDN 手动选线（#15）：bilibili URL 透传 --extractor-args "bilibili:cdn=<线路>"（前向兼容钩子）
     if (BILI_LINE && /bilibili\.com/i.test(url)) args.push('--extractor-args', 'bilibili:cdn=' + BILI_LINE);
-    if (PROXY) args.push('--proxy', PROXY);
+    args.push(...ytDlpProxyArgs(PROXY, COOKIE ? path.dirname(COOKIE) : null));
     args.push(url);
     // 编码：yt-dlp 已强制 --encoding utf-8，但 ffmpeg/OS 层中文报错可能吐 GBK → TolerantDecoder（#46⑤）；
     // 全量/大量条目清单超时放宽（X 时间线 200 条约需数分钟）
     const dec = new TolerantDecoder();
-    const child = spawn(path.join(BIN, exe('yt-dlp')), args, { windowsHide: true });
+    const child = procreg.register(spawn(path.join(BIN, exe('yt-dlp')), args, { windowsHide: true }));
     let buf = Buffer.alloc(0), err = '';
     const timer = setTimeout(() => child.kill('SIGKILL'),
       maxItems === 0 ? 10 * 60000 : (maxItems > 20 ? 5 * 60000 : 60000));
@@ -902,10 +922,10 @@ function fetchViaGdl(url, maxItems = 20) {
   return new Promise((resolve, reject) => {
     const args = [...gdlBaseArgs(), '--simulate', '--range', `1-${maxItems}`];
     args.push(...cookieArgs());
-    if (PROXY) args.push('--proxy', PROXY);
+    args.push(...gdlProxyArgs(PROXY, COOKIE ? path.dirname(COOKIE) : null));
     args.push(url);
     const dec = new TolerantDecoder();   // 配置文件已强制 gallery-dl 输出 UTF-8；GBK 回退保险（#46⑤）
-    const child = spawn(path.join(BIN, exe('gallery-dl')), args, { windowsHide: true });
+    const child = procreg.register(spawn(path.join(BIN, exe('gallery-dl')), args, { windowsHide: true }));
     let buf = Buffer.alloc(0), err = '';
     const timer = setTimeout(() => child.kill('SIGKILL'), maxItems > 20 ? 5 * 60000 : 120000);
     child.stdout.on('data', d => { buf = Buffer.concat([buf, d]); });
@@ -1045,9 +1065,9 @@ async function checkSub(sub, onNew) {
     sub.baselined = true;   // 空清单基线也算建完：之后新内容一律走增量
     // 基线：只记录不下载；YouTube 用频道名，B 站由 card API 异步补，x/gdl 由元数据猜名
     sub.known = items.map(it => it.id);
-    if (sub.kind === 'rss' && items.feedTitle) { sub.name = String(items.feedTitle).slice(0, 40); sub._auto = false; }   // RSS：feed 频道标题认领订阅名
-    else if (sub.kind === 'bili-collection' && items.playlistTitle) { sub.name = items.playlistTitle.replace(/^合集·/, ''); sub._auto = false; }
-    else if (items.channel) { sub.name = items.channel; sub._auto = false; }
+    if (sub.kind === 'rss' && items.feedTitle) { const _n = sanitizeSubName(items.feedTitle); if (_n) { sub.name = _n; sub._auto = false; } }   // RSS：feed 频道标题认领订阅名（剥分隔符防穿越）
+    else if (sub.kind === 'bili-collection' && items.playlistTitle) { const _n = sanitizeSubName(String(items.playlistTitle).replace(/^合集·/, '')); if (_n) { sub.name = _n; sub._auto = false; } }
+    else if (items.channel) { const _n = sanitizeSubName(items.channel); if (_n) { sub.name = _n; sub._auto = false; } }
     else if (sub.kind === 'gdl' || sub.kind === 'x') guessName(sub.id);   // 加订阅时没名字的（如当时缺 cookie），检查通了再补一次
   } else {
     let recorded = 0, skippedLatest = 0;
@@ -1146,4 +1166,4 @@ function itemUrl(sub, it) {
   return null;
 }
 
-module.exports = { configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError };
+module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError };

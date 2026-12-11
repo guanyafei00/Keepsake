@@ -11,6 +11,8 @@ const { cookieBrowserWarning } = require('./browsercookies');   // 浏览器登�
 const { TolerantDecoder } = require('./dec');   // #46⑤ 引擎输出 UTF-8 优先、GBK 回退容错解码
 const { normalize: urlNorm } = require('./urlnorm');   // 忽略名单用保守归一化口径（与订阅去重同源）
 const { atomicWrite, readJson } = require('./jsonfile');
+const { ytDlpProxyArgs, gdlProxyArgs } = require('./proxyargs');   // 带凭据代理不进 argv（P3）
+const procreg = require('./procregistry');   // 退出只杀登记 PID（P2）
 
 let BIN = path.join(__dirname, '..', 'resources', 'bin');
 let ENGINES = null;   // 可写引擎目录（userData/engines）：自更新落这里；spawn 时优先取新版
@@ -143,17 +145,7 @@ function isRateLimitError(text) {
 function killTree(child) {
   if (!child) return;
   try { if (child.exitCode !== null) return; } catch (e) {}
-  if (process.platform === 'win32' && child.pid) {
-    try {
-      const tkAbs = path.join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32', 'taskkill.exe');
-      const tk = fs.existsSync(tkAbs) ? tkAbs : 'taskkill';
-      const p = spawn(tk, ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
-      // ENOENT 走异步 error 事件，同步 try/catch 捕不到；挂监听后回落下面的 child.kill
-      p.on('error', () => { try { child.kill('SIGKILL'); } catch (e) {} });
-      p.unref();
-      return;
-    } catch (e) {}
-  }
+  if (child.pid && procreg.killTreePid(child.pid)) return;
   try { child.kill('SIGKILL'); } catch (e) {}
 }
 
@@ -657,7 +649,7 @@ class DownloadQueue {
     // 的中文报错仍可能吐 GBK 字节 → TolerantDecoder：UTF-8 严格优先，非法序列整流回退 GBK（#46⑤）
     const decOut = new TolerantDecoder();
     const decErr = new TolerantDecoder();
-    const child = spawn(args.exe, args.args, { windowsHide: true });
+    const child = procreg.register(spawn(args.exe, args.args, { windowsHide: true }));
     it._child = child;
 
     // #70① 下载中每 30 秒查一次磁盘：写满前主动挂起（杀进程树防半截文件），空间恢复后在 wakeHeld 回队
@@ -763,7 +755,7 @@ class DownloadQueue {
           '--mtime',
           '--print', 'after_move:filepath',
         ];
-        if (PROXY) argsIj.push('--proxy', PROXY);
+        argsIj.push(...ytDlpProxyArgs(PROXY, COOKIE ? path.dirname(COOKIE) : null));
         if (RATE_LIMIT > 0) argsIj.push('--limit-rate', Math.floor(RATE_LIMIT / (1024 * 1024)) + 'M');
         argsIj.push('-P', OUTDIR, '--load-info-json', it._infoJson);
         return { exe: ytdlp, args: argsIj };
@@ -791,7 +783,7 @@ class DownloadQueue {
       if (st.sleep > 0) args.push('--sleep-interval', String(st.sleep), '--sleep-requests', String(Math.max(1, st.sleep)));
       // 下载限速（设置页可调，0=不限）；--limit-rate 接受 4.2M 这类后缀
       if (RATE_LIMIT > 0) args.push('--limit-rate', Math.floor(RATE_LIMIT / (1024 * 1024)) + 'M');
-      if (PROXY) args.push('--proxy', PROXY);   // YouTube 等被墙站点走用户代理
+      args.push(...ytDlpProxyArgs(PROXY, COOKIE ? path.dirname(COOKIE) : null));   // YouTube 等被墙站点走用户代理（带凭据走配置文件不进 argv）
       args.push(...cookieArgs());
       // B站 线路/CDN 手动选线（#15）：选中非自动时透传 --extractor-args "bilibili:cdn=<线路>"。
       // 当前 yt-dlp(2026.08.19) 的 bilibili 提取器未注册 cdn extractor-arg，属前向兼容钩子——
@@ -808,7 +800,7 @@ class DownloadQueue {
       if (/twitter\.com|x\.com/i.test(it.url)) args.push('--write-metadata');
       if (st.sleep > 0) args.push('--sleep', String(st.sleep));
       if (it._range) args.push('--range', it._range);
-      if (PROXY) args.push('--proxy', PROXY);
+      args.push(...gdlProxyArgs(PROXY, COOKIE ? path.dirname(COOKIE) : null));
       args.push(...cookieArgs());
       args.push(it.url);
       return { exe: gdl, args };

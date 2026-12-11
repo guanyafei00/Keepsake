@@ -6,6 +6,7 @@
 // 失败语义：被跳登录页抛 e.ksExpired（main 短路不计 failStreak，同 xhsExpired 模式）。
 'use strict';
 const { BrowserWindow } = require('electron');
+const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const PARTITION = 'persist:kuaishou';
@@ -19,6 +20,7 @@ function _hiddenWindow() {
     show: false, width: 480, height: 900,
     webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
+  denySessionPermissions(win.webContents.session);
   win.webContents.setUserAgent(UA);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('dom-ready', () => { win.webContents.executeJavaScript(HOOK_JS, true).catch(() => {}); });

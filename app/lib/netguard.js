@@ -1,0 +1,157 @@
+// 出站 URL 安全闸（审查第二批 P1-2/P3）：媒体直链与封面拉取共用。
+// 目标：只许公网 https（媒体直链 http 自动升 https 保 UX），内网/回环/链路本地/
+// IPv4-mapped IPv6/DNS 解析到内网一律拒绝——页面数据（__INITIAL_STATE__ 等）可被污染，
+// 直链 host 不能无条件信任。
+const net = require('net');
+const dns = require('dns');
+
+// IPv4 是否非公网（私网/回环/链路本地/CGNAT/文档/基准/保留/组播/广播）
+function isPrivateIPv4(ip) {
+  const p = String(ip).split('.').map(Number);
+  if (p.length !== 4 || p.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return true;   // 解析不了按危险处理
+  const [a, b] = p;
+  if (a === 0 || a === 10 || a === 127) return true;
+  if (a === 100 && b >= 64 && b <= 127) return true;          // CGNAT 100.64/10
+  if (a === 169 && b === 254) return true;                    // 链路本地（含云元数据 169.254.169.254）
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && (b === 168 || b === 0 || b === 2)) return true;   // 私网 / 192.0.0/24 / TEST-NET-1
+  if (a === 198 && (b === 51 || b === 18 || b === 19)) return true;   // TEST-NET-2 / 基准 198.18/15
+  if (a === 203 && b === 0) return true;                       // TEST-NET-3 203.0.113/24（整段保守拒）
+  if (a >= 224) return true;                                   // 组播+保留+广播
+  return false;
+}
+
+// IPv6 展开为 8 组 16bit；非法返回 null。支持 :: 压缩与尾部 IPv4 点分。
+function expandIPv6(ip) {
+  let s = String(ip || '').trim().toLowerCase().replace(/^\[|\]$/g, '');
+  const zone = s.indexOf('%');
+  if (zone >= 0) s = s.slice(0, zone);                        // zone id 不改变地址归属判定
+  const v4 = /(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  if (v4) {
+    if (!net.isIPv4(v4[1])) return null;
+    const p = v4[1].split('.').map(Number);
+    s = s.slice(0, v4.index) + ((p[0] << 8) | p[1]).toString(16) + ':' + ((p[2] << 8) | p[3]).toString(16);
+  }
+  const halves = s.split('::');
+  if (halves.length > 2) return null;
+  const parse = part => part === '' ? [] : part.split(':').map(g => /^[0-9a-f]{1,4}$/.test(g) ? parseInt(g, 16) : NaN);
+  let groups;
+  if (halves.length === 2) {
+    const l = parse(halves[0]), r = parse(halves[1]);
+    if (l.length + r.length > 7) return null;
+    groups = [...l, ...Array(8 - l.length - r.length).fill(0), ...r];
+  } else {
+    groups = parse(s);
+    if (groups.length !== 8) return null;
+  }
+  if (groups.some(g => !Number.isInteger(g) || g < 0 || g > 0xffff)) return null;
+  return groups;
+}
+
+function isPrivateIPv6(ip) {
+  const g = expandIPv6(ip);
+  if (!g) return true;
+  const v4Of = () => [g[6] >> 8, g[6] & 255, g[7] >> 8, g[7] & 255].join('.');
+  // IPv4-mapped ::ffff:a.b.c.d 与 IPv4-compatible ::a.b.c.d（含 ::1/:: 本体走 v4 判定）
+  if (g.slice(0, 5).every(x => x === 0) && (g[5] === 0xffff || g[5] === 0)) return isPrivateIPv4(v4Of());
+  if ((g[0] & 0xffc0) === 0xfe80) return true;                // fe80::/10 链路本地
+  if ((g[0] & 0xfe00) === 0xfc00) return true;                // fc00::/7 ULA
+  if ((g[0] & 0xff00) === 0xff00) return true;                // 组播
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return true;        // 文档段
+  if (g[0] === 0x0100 && (g[1] & 0xffc0) === 0) return true;  // 100::/64 丢弃段（近似）
+  return false;
+}
+
+// host（URL.hostname 形态，IPv6 带方括号）是否内网/本地名
+function isPrivateHost(hostname) {
+  let h = String(hostname || '').trim().toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
+  if (!h) return true;
+  if (h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal') || h.endsWith('.home.arpa')) return true;
+  if (net.isIPv4(h)) return isPrivateIPv4(h);
+  if (net.isIPv6(h)) return isPrivateIPv6(h);
+  if (h.includes(':')) return true;                           // 形似 IPv6 却解析不了
+  return false;
+}
+
+// 媒体直链规范化：https 公网才放行；http 公网升 https（CDN 直链常见 http 形态，
+// 升 https 保归档 UX，内网 http 不给升格机会直接拒）。非法返回 null。
+function normalizeMediaUrl(url) {
+  let u;
+  try { u = new URL(String(url || '')); } catch (e) { return null; }
+  if (u.protocol !== 'https:' && u.protocol !== 'http:') return null;
+  if (u.username || u.password) return null;                  // 直链不该带 userinfo（伪造 host 经典手法）
+  if (isPrivateHost(u.hostname)) return null;
+  u.protocol = 'https:';
+  return u.href;
+}
+
+// DNS 校验：host 解析出的全部地址必须公网；返回地址表供连接钉住（防校验后重绑定）。
+// IP 字面量直接判定不查 DNS。lookupImpl 可注入（单测）。
+async function resolvePublicHost(hostname, lookupImpl) {
+  const h = String(hostname || '').replace(/^\[|\]$/g, '');
+  if (isPrivateHost(h)) throw new Error('地址为内网/本地，已拒绝: ' + h);
+  if (net.isIP(h)) return [{ address: h, family: net.isIPv6(h) ? 6 : 4 }];
+  const lookup = lookupImpl || ((host, opts) => dns.promises.lookup(host, opts));
+  const addrs = await lookup(h, { all: true, verbatim: true });
+  const list = (Array.isArray(addrs) ? addrs : [addrs]).filter(a => a && a.address);
+  if (!list.length) throw new Error('DNS 无解析结果: ' + h);
+  for (const a of list) {
+    const priv = net.isIPv6(a.address) ? isPrivateIPv6(a.address) : isPrivateIPv4(a.address);
+    if (priv) throw new Error('域名解析到内网地址，已拒绝: ' + h);
+  }
+  return list;
+}
+
+// 封面拉取转 dataURL：逐跳校验（协议/host/DNS）+ 连接钉住已校验 IP（custom lookup），
+// 5s 超时 + 2MB 上限 + 重定向 ≤6 + 只收 image/*。失败抛错，调用方降级无图。
+async function fetchPublicImageDataUrl(url, opts = {}, redirects = 0) {
+  if (redirects > 6) throw new Error('封面重定向次数过多');
+  const u = new URL(String(url));
+  if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('封面协议非法');
+  if (u.username || u.password) throw new Error('封面地址带 userinfo，已拒绝');
+  const addrs = await resolvePublicHost(u.hostname, opts.lookupImpl);
+  const mod = u.protocol === 'https:' ? require('https') : require('http');
+  const getImpl = opts.getImpl || mod.get.bind(mod);
+  return new Promise((resolve, reject) => {
+    // 钉住已校验地址：Node 连接时不再二次解析，DNS 重绑定窗口关闭（SNI/证书仍按 hostname）
+    const pinnedLookup = (hostname, o, cb) => {
+      if (typeof o === 'function') { cb = o; o = {}; }
+      if (o && o.all) return cb(null, addrs);
+      const want = o && o.family ? addrs.find(a => a.family === o.family) : addrs[0];
+      const pick = want || addrs[0];
+      cb(null, pick.address, pick.family);
+    };
+    let req;
+    try {
+      req = getImpl(u.href, {
+        headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0 Safari/537.36' },
+        lookup: pinnedLookup,
+      }, res => {
+        if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+          res.resume();
+          const next = new URL(res.headers.location, u.href).href;
+          fetchPublicImageDataUrl(next, opts, redirects + 1).then(resolve, reject);   // 每跳重新全校验
+          return;
+        }
+        if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
+        const chunks = [];
+        let size = 0;
+        res.on('data', c => {
+          size += c.length;
+          if (size > 2 * 1024 * 1024) { req.destroy(new Error('封面过大')); return; }
+          chunks.push(c);
+        });
+        res.on('error', reject);
+        res.on('end', () => {
+          const ct = String(res.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+          if (ct && !/^image\//i.test(ct)) return reject(new Error('封面响应非图片: ' + ct));
+          resolve('data:' + (ct || 'image/jpeg') + ';base64,' + Buffer.concat(chunks).toString('base64'));
+        });
+      });
+    } catch (e) { return reject(e); }
+    req.on('error', reject);
+    if (req.setTimeout) req.setTimeout(5000, () => req.destroy(new Error('封面拉取超时')));
+  });
+}
+
+module.exports = { isPrivateIPv4, isPrivateIPv6, expandIPv6, isPrivateHost, normalizeMediaUrl, resolvePublicHost, fetchPublicImageDataUrl };

@@ -206,7 +206,7 @@ function winExpand(zipPath, destDir, opts = {}) {
         if (opts.exeSha256 && sha256File(part) !== String(opts.exeSha256).toLowerCase()) throw new Error('ffmpeg.exe sha256 与 pin 不符，已丢弃');
         const fd = fs.openSync(part, 'r'); fs.fsyncSync(fd); fs.closeSync(fd);
         fs.renameSync(part, path.join(destDir, 'ffmpeg.exe'));
-        try { if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath); } catch (e) {}
+        if (!opts.keepSource) { try { if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath); } catch (e) {} }   // keepSource：用户自选的原 zip 绝不删（P2）
         cleanup();
         res();
       } catch (e) { cleanup(); rej(e); }
@@ -442,9 +442,56 @@ async function ensureEngines(binDir, onProgress) {
   return out;
 }
 
+// ---- 本地手动导入（engine:pickLocal，审查第二批 P2）----
+// 引擎枚举：只许这五件，落点写死（whisper 在 whisper/ 子目录）；旧实现任意文件名
+// 都能写进 binDir、选 zip 还恒装 ffmpeg 并删用户原文件、无哈希。
+const LOCAL_ENGINE_BASES = ['yt-dlp', 'gallery-dl', 'ffmpeg', 'bili-probe', 'whisper-cli'];
+function localEngineSpec(name, platform = process.platform) {
+  const base = String(name || '').trim().split(/[\\/]/).pop().toLowerCase().replace(/\.exe$/, '');   // 双分隔符都剥（win 路径在 mac 上也认）
+  if (!LOCAL_ENGINE_BASES.includes(base)) return null;
+  const win = platform === 'win32';
+  const file = win ? base + '.exe' : base;
+  return {
+    base, file,
+    destRel: base === 'whisper-cli' ? path.join('whisper', file) : file,
+    zipOk: win && base === 'ffmpeg',   // 只有 win ffmpeg 官方 zip 包走解压+pin 校验
+  };
+}
+// 安装用户自选引擎文件：zip 仅 ffmpeg（pin 哈希硬闸 + keepSource 不删原包）；
+// 二进制原样复制（.part 原子落盘），回 sha256 与 pin 命中情况供 UI/日志明示。
+// 手动导入的信任锚是用户亲自选文件，故非 pin 版本不硬拒——但哈希如实回传不装哑巴。
+async function installLocalEngine({ engine, src, destDir, platform = process.platform }) {
+  const spec = localEngineSpec(engine, platform);
+  if (!spec) return { ok: false, reason: '引擎不在枚举内（只许 ' + LOCAL_ENGINE_BASES.join(' / ') + '）' };
+  if (!src || !fs.existsSync(src)) return { ok: false, reason: '所选文件不存在' };
+  const dest = path.join(destDir, spec.destRel);
+  if (path.resolve(src) === path.resolve(dest)) return { ok: false, reason: '所选文件已在引擎目录内，无需重复安装' };
+  fs.mkdirSync(path.dirname(dest), { recursive: true });
+  if (/\.zip$/i.test(src)) {
+    if (!spec.zipOk) return { ok: false, reason: 'zip 包仅支持 Windows 的 ffmpeg 官方包；其他引擎请选择二进制文件本身' };
+    await winExpand(src, destDir, { exeSha256: FFMPEG_WIN_PIN.exeSha256, keepSource: true });
+    if (!fs.existsSync(dest)) return { ok: false, reason: 'zip 内未找到 ' + spec.file };
+    return { ok: true, dest, sha256: FFMPEG_WIN_PIN.exeSha256, pinMatch: true };
+  }
+  const part = dest + '.part';
+  try {
+    fs.copyFileSync(src, part);
+    if (platform !== 'win32') { try { fs.chmodSync(part, 0o755); } catch (e) {} }
+    fs.renameSync(part, dest);
+  } catch (e) {
+    try { fs.unlinkSync(part); } catch (e2) {}
+    throw e;
+  }
+  const sha256 = sha256File(dest);
+  const pinMatch = spec.base === 'ffmpeg' && platform === 'win32' ? sha256 === FFMPEG_WIN_PIN.exeSha256
+    : spec.base === 'gallery-dl' ? Object.values(GDL_PIN).includes(sha256)
+    : null;
+  return { ok: true, dest, sha256, pinMatch };
+}
+
 function manifestExpect(m, arch, prefix) {
   const ent = m && m[arch];
   if (ent && ent.asset === prefix + arch && ent.sha256 && m.version) return { sha: ent.sha256, ver: m.version, asset: ent.asset };
   return null;
 }
-module.exports = { ensureEngines, manifestExpect, winExpand, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, _dl: dl, _dlOnce: dlOnce };
+module.exports = { ensureEngines, manifestExpect, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, _dl: dl, _dlOnce: dlOnce };
