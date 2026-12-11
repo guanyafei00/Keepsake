@@ -9,7 +9,8 @@ const path = require('path');
 function exe(n) { return process.platform === 'win32' ? n + '.exe' : n; }
 const fs = require('fs');
 const https = require('https');
-const urlMod = require('url');   // 注意：勿用变量名 url——downloadModel 里的下载地址字符串曾遮蔽此模块，302 重定向时 url.resolve 必炸
+const urlMod = require('url');
+const subtitles = require('./subtitles');   // 注意：勿用变量名 url——downloadModel 里的下载地址字符串曾遮蔽此模块，302 重定向时 url.resolve 必炸
 
 let BIN = null;          // bin 目录（win 随包 whisper/whisper-cli.exe + ffmpeg.exe；mac 首启下载到 engines/whisper/whisper-cli）
 
@@ -179,10 +180,11 @@ async function cancelDownload(id) {
   return true;
 }
 
-// 字幕优先：同名 .srt 已存在（官方字幕或既有转写产物）时自动转写应跳过，省 CPU。
-// 手动转写走 force，不受此限（用户明确要求重转）。
+// 字幕优先：已有任意字幕（官方语言后缀 .zh-Hans.srt/.en.srt、转写产物 .srt、双语产物）时
+// 自动转写应跳过，省 CPU。手动转写走 force，不受此限（用户明确要求重转）。
 function subtitlePath(mediaPath) { return String(mediaPath).replace(/\.[^.]+$/, '') + '.srt'; }
-function hasSubtitle(mediaPath) { try { return fs.existsSync(subtitlePath(mediaPath)); } catch (e) { return false; } }
+function hasSubtitle(mediaPath) { return subtitles.hasSubtitle(mediaPath); }
+function findSubtitle(mediaPath) { return subtitles.findSubtitle(mediaPath); }
 function shouldSkipAutoTranscribe(mediaPath, opts = {}) { return !opts.force && hasSubtitle(mediaPath); }
 
 // 转写超时按媒体时长估算：max(30 分钟, 时长×2)，上限 4 小时；时长未知回退 30 分钟。
@@ -372,4 +374,4 @@ function transcribe(mediaPath, opts = {}) {
   });
 }
 
-module.exports = { configure, MODELS, MIRRORS, setMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady };
+module.exports = { configure, MODELS, MIRRORS, setMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady };

@@ -5,6 +5,7 @@
 const fs = require('fs');
 const path = require('path');
 const { atomicWrite, readJson } = require('./jsonfile');
+const subtitles = require('./subtitles');
 
 let FILE = null;
 // docs/index 必须是 null 原型对象——普通对象的原型链上有 constructor/toString/hasOwnProperty，
@@ -44,7 +45,14 @@ function reindex(entries) {
   let indexed = 0, skipped = 0, removed = 0;
   const want = new Set();
   for (const e of (entries || [])) {
-    const src = e.src || (e.path.replace(/\.[^.\\/]+$/, '') + '.txt');
+    // 文稿源：同名 .txt 转写稿优先；无则认字幕（官方语言后缀/原始 .srt，中文优先），
+    // 使只有官方字幕的视频也能进全文检索与 MCP library_query。
+    let src = e.src;
+    if (!src) {
+      const txt = e.path.replace(/\.[^.\\/]+$/, '') + '.txt';
+      if (fs.existsSync(txt)) src = txt;
+      else { const sub = subtitles.findSubtitle(e.path); src = sub ? sub.path : txt; }
+    }
     const key = e.key || src;
     want.add(key);
     // 正文优先：同名 .txt/.srt/... 存在就用正文。都不存在时，S1 文件名语料兜底。
