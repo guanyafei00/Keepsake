@@ -250,8 +250,9 @@ function platformEngines(platform) {
     : platform === 'win32' ? ['gallery-dl', 'ffmpeg'] : [];
 }
 function engineFilePath(binDir, n, platform) {
-  // whisper 落点与 asr.js 约定一致：bin/whisper/whisper-cli；其余引擎平铺 binDir
-  return n === 'whisper' ? path.join(binDir, 'whisper', 'whisper-cli')
+  // whisper 落点与 asr.js 约定一致：bin/whisper/whisper-cli(.exe)；其余引擎平铺 binDir
+  // （复审第二批 P2：win 此前漏 .exe，自愈/缺失判定查的是不存在的无后缀路径）
+  return n === 'whisper' ? path.join(binDir, 'whisper', platform === 'win32' ? 'whisper-cli.exe' : 'whisper-cli')
     : path.join(binDir, platform === 'win32' ? n + '.exe' : n);
 }
 // 单引擎缺失判定四连：①文件不存在 ②空/过小（中断残骸）③无执行位（非 win）
@@ -272,6 +273,37 @@ async function needEngines(binDir, platform) {
     if (await engineMissing(binDir, n, platform)) need.push(n);
   }
   return need;
+}
+
+// 复审第二批 P2：坏引擎副本永久遮蔽随包好版。engine_paths 优先 userData/engines，
+// 手动导入选错文件/更新损坏后 yt-dlp/bili-probe/whisper（win 随包件，不在
+// platformEngines 下载名单内）永不自愈，只能手删 userData。现 boot 对全部五件
+// 已存在的 userData 副本做探测：跑不动且随包目录有好版 → 把坏副本隔离改名
+// （.bad-<ts>，不删用户文件可找回），pick 随即回退随包好版；无随包好版时
+// gallery-dl/ffmpeg（win）与 mac 五件走 needEngines 重下，win 的 yt-dlp/
+// bili-probe/whisper 无下载源——同样隔离坏副本并报错显形（手动导入/引擎更新
+// 可恢复），不再让坏文件冒充就绪。返回 { healed:[], broken:[] }。
+const ALL_ENGINES = ['yt-dlp', 'gallery-dl', 'ffmpeg', 'bili-probe', 'whisper'];
+async function healBadCopies(binDir, bundledDir, platform = process.platform) {
+  const healed = [], broken = [];
+  if (!binDir) return { healed, broken };
+  const redownloadable = new Set(platformEngines(platform));
+  await Promise.all(ALL_ENGINES.map(async n => {
+    const p = engineFilePath(binDir, n, platform);
+    if (!fs.existsSync(p)) return;
+    if (!(await engineMissing(binDir, n, platform))) return;   // 好副本不动
+    const bundledOk = bundledDir && path.resolve(bundledDir) !== path.resolve(binDir)
+      && fs.existsSync(engineFilePath(bundledDir, n, platform))
+      && !(await engineMissing(bundledDir, n, platform));
+    if (!bundledOk && redownloadable.has(n)) return;   // 交 needEngines 重下覆盖
+    try {
+      let bad = p + '.bad-' + Date.now();
+      if (fs.existsSync(bad)) bad += '-' + Math.random().toString(36).slice(2, 6);
+      fs.renameSync(p, bad);
+      (bundledOk ? healed : broken).push(n);
+    } catch (e) { broken.push(n); }
+  }));
+  return { healed, broken };
 }
 
 // P1-10 升级迁移：旧版 win 把首启下载的 gallery-dl/ffmpeg 落在安装目录，升级重装即清掉。
@@ -298,22 +330,33 @@ function migrateBundledEngines({ fromDir, toDir, platform = process.platform } =
   return moved;
 }
 
-async function ensureEngines(binDir, onProgress) {
+async function ensureEngines(binDir, onProgress, opts = {}) {
   // onProgress(engine, received, total)：boot 下载进度透传给 UI（2026-12-09 统一进度条）
   // binDir 语义（P1-10）：调用方必须传可写落点 userData/engines（win/mac 一致），
   // 不再传安装目录——装到 Program Files 时安装目录只读，首启下载必失败
   fs.mkdirSync(binDir, { recursive: true });
   // 只清陈旧 .part（>1h，崩溃残骸）；新鲜 .part 可能是并发更新/导入正在写的暂存（P2 互斥外围）
   try { for (const f of fs.readdirSync(binDir)) { const fp = path.join(binDir, f); if (f.endsWith('.part') && Date.now() - fs.statSync(fp).mtimeMs > 3600000) fs.unlinkSync(fp); } } catch (e) {}
-  const out = { ok: true, installed: [] };
+  const out = { ok: true, installed: [], healed: [] };
   const isWin = process.platform === 'win32';
   const isMac = process.platform === 'darwin';
   if (!isWin && !isMac) return { skip: true };
   const exeName = n => isWin ? n + '.exe' : n;
   const probeArgs = PROBE_ARGS;
   const enginePath = n => engineFilePath(binDir, n, process.platform);
+  // 复审第二批 P2：先自愈全部引擎的坏 userData 副本（隔离+随包回退），再判下载缺失
+  const heal = await healBadCopies(binDir, opts.bundledDir || null, process.platform);
+  out.healed = heal.healed;
+  for (const n of heal.broken) { out.ok = false; out[n] = '本地副本损坏已隔离，且无随包好版可回退——请在设置页「从本地文件安装」重新导入或更新引擎'; }
   const need = await needEngines(binDir, process.platform);
-  if (!need.length) return { ok: true, fresh: false };
+  if (!need.length) {
+    if (heal.broken.length) {
+      const r = { ok: false, healed: heal.healed };
+      for (const n of heal.broken) r[n] = '本地副本损坏已隔离，且无随包好版可回退——请在设置页「从本地文件安装」重新导入或更新引擎';
+      return r;
+    }
+    return { ok: true, fresh: false, healed: heal.healed };
+  }
 
   for (const n of need) {
     // P2 per-engine 互斥：与引擎更新/手动导入/另一轮 ensureEngines 串行同一引擎，
@@ -507,7 +550,7 @@ function installLocalEngine(args) {
   // P2 per-engine 互斥：与更新/首启下载共用同一把锁，防 .part 暂存互踩
   return withEngineLock(args && args.engine, () => installLocalEngineInner(args));
 }
-async function installLocalEngineInner({ engine, src, destDir, platform = process.platform }) {
+async function installLocalEngineInner({ engine, src, destDir, platform = process.platform, probeImpl }) {
   const spec = localEngineSpec(engine, platform);
   if (!spec) return { ok: false, reason: '引擎不在枚举内（只许 ' + LOCAL_ENGINE_BASES.join(' / ') + '）' };
   if (!src || !fs.existsSync(src)) return { ok: false, reason: '所选文件不存在' };
@@ -520,10 +563,26 @@ async function installLocalEngineInner({ engine, src, destDir, platform = proces
     if (!fs.existsSync(dest)) return { ok: false, reason: 'zip 内未找到 ' + spec.file };
     return { ok: true, dest, sha256: FFMPEG_WIN_PIN.exeSha256, pinMatch: true };
   }
+  // 复审第二批 P2：导入先探测校验再覆盖——旧实现无探测直接 rename 覆盖，
+  // 选错文件（错架构/文本/别的程序）即永久遮蔽随包好版。现复制到 .part 后
+  // 先过大小闸（与 engineMissing 同口径 <512KB 判坏）+ quickProbe 真跑一遍
+  // （--version/--help），全过才 rename 覆盖；失败删 .part、现有引擎原样保留。
   const part = dest + '.part';
   try {
     fs.copyFileSync(src, part);
     if (platform !== 'win32') { try { fs.chmodSync(part, 0o755); } catch (e) {} }
+    let size = 0;
+    try { size = fs.statSync(part).size; } catch (e) {}
+    if (size < 1024 * 512) {
+      try { fs.unlinkSync(part); } catch (e) {}
+      return { ok: false, reason: '所选文件过小（' + size + ' 字节），不像完整的 ' + spec.base + ' 引擎，未覆盖现有引擎' };
+    }
+    const probeArgs = PROBE_ARGS[spec.base === 'whisper-cli' ? 'whisper' : spec.base] || ['--version'];
+    const probe = probeImpl || (p => quickProbe(p, probeArgs, 30000));
+    if (!(await probe(part))) {
+      try { fs.unlinkSync(part); } catch (e) {}
+      return { ok: false, reason: '所选文件无法运行（探测 ' + probeArgs.join(' ') + ' 失败，可能是选错文件或架构不符），未覆盖现有引擎' };
+    }
     fs.renameSync(part, dest);
   } catch (e) {
     try { fs.unlinkSync(part); } catch (e2) {}
@@ -541,4 +600,4 @@ function manifestExpect(m, arch, prefix) {
   if (ent && ent.asset === prefix + arch && ent.sha256 && m.version) return { sha: ent.sha256, ver: m.version, asset: ent.asset };
   return null;
 }
-module.exports = { ensureEngines, manifestExpect, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, _needEngines: needEngines, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce };
+module.exports = { ensureEngines, manifestExpect, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce };

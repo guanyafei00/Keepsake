@@ -159,6 +159,20 @@ function planBackfillItems(items, { mpId, knownIds, queuedUrls } = {}) {
   return out;
 }
 
+// cap 窗口（纯函数，复审第二批 P2）：scanned 只计真正新扫过的条目。
+// 旧语义 cap 截断页不推进 begin、续跑重扫整页且 scanned 重复计已扫前缀，
+// 提高 cap 也被重复计数吃掉、被截断篇目永远补不齐。现以 pageOffset 记
+// 当前页内已处理条数（随断点持久化），续跑只取 offset 之后的新条目：
+// 返回 { items: 本轮新条目, nextOffset, pageDone: 本页是否扫完, truncated: 是否被 cap 截断 }
+function capWindow(items, pageOffset, remainCap) {
+  const list = Array.isArray(items) ? items : [];
+  const offset = Math.min(Math.max(0, Math.floor(Number(pageOffset) || 0)), list.length);
+  const remain = remainCap === Infinity ? Infinity : Math.max(0, Math.floor(Number(remainCap) || 0));
+  const slice = remain === Infinity ? list.slice(offset) : list.slice(offset, offset + remain);
+  const nextOffset = offset + slice.length;
+  return { items: slice, nextOffset, pageDone: nextOffset >= list.length, truncated: nextOffset < list.length };
+}
+
 // ---- 节流闸（纯逻辑，可注入时钟单测；同 weread 模式）----
 function createThrottleGate(minGapMs = MIN_GAP_MS, now = () => Date.now()) {
   let chain = Promise.resolve();
@@ -419,7 +433,7 @@ module.exports = {
   configure, mpState, logout, openLoginWindow, closeLoginWindow, probeToken, searchBiz, fetchHistoryPage,
   // 纯函数（离线单测）
   classifyBaseResp, parseSearchBiz, pickCandidate, parsePublishPage, normalizeArticle,
-  linkToken, knownIdFor, planBackfillItems, createThrottleGate, createDailyQuota, extractToken, dayKey,
+  linkToken, knownIdFor, planBackfillItems, capWindow, createThrottleGate, createDailyQuota, extractToken, dayKey,
   // 常量
   PARTITION, ENDPOINTS, PAGE_COUNT, MIN_GAP_MS, DAILY_API_CAP, SEARCH_CLOSED_REASON, EXPIRED_REASON, RISK_REASON,
 };

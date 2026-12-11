@@ -87,7 +87,9 @@ async function walk(dir, base, out, ctx) {
   // 渲染层据此给小红书笔记的图片条目也挂 ✨（否则 AI 按钮只挂视频，笔记图组没入口）。
   const textNames = new Set(entries.filter(e => e.isFile() && /\.(md|txt|srt)$/i.test(e.name)).map(e => e.name.toLowerCase()));
   for (const ent of entries) {
-    if (ctx.files >= ctx.maxFiles) return;
+    // 复审第二批 P2：循环内达上限同样标 incomplete——旧实现静默 return，
+    // 上层拿残缺清单做全量对账会误摘没扫到的文稿索引
+    if (ctx.files >= ctx.maxFiles) { ctx.incomplete = true; return; }
     const full = path.join(dir, ent.name);
     if (ent.isSymbolicLink()) continue;   // junction/symlink：防目录循环与越界扫描
     if (ent.isDirectory()) {
@@ -134,6 +136,8 @@ async function scan() {
   const files = [];
   const ctx = { files: 0, depth: 0, maxFiles: 50000, maxDepth: 12, incomplete: false, errors: 0 };
   await walk(OUTDIR, OUTDIR, files, ctx);
+  // 恰好达上限也无法证明扫全（上限外可能还有文件）→ 一律 incomplete，不摘索引
+  if (ctx.files >= ctx.maxFiles) ctx.incomplete = true;
 
   const map = new Map(); // key: site|uploader
   for (const f of files) {
@@ -185,4 +189,4 @@ async function scan() {
   };
 }
 
-module.exports = { configure, scan, fmtSize };
+module.exports = { configure, scan, fmtSize, _walk: walk };   // _walk 供上限标记单测（小 maxFiles 注入）

@@ -143,6 +143,7 @@ function extractIncrement(sub) {
   const checked = cleanInt(sub.checked, 0, 1e6);
   if (checked !== undefined) inc.checked = checked;
   if (typeof sub.baselined === 'boolean') inc.baselined = sub.baselined;   // P1-6 基线标记随迁移包走
+  if (sub.baselinePending === true) inc.baselinePending = true;   // 复审第二批 P2：残缺清单待基线状态随包走
   const lastCheck = cleanInt(sub.lastCheck, 0, Date.now() + 86400000);
   if (lastCheck !== undefined) inc.lastCheck = lastCheck;
   return Object.keys(inc).length ? inc : null;
@@ -302,7 +303,7 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
   else if (patch.proxy && String(patch.proxy).startsWith('enc:v1:')) { delete patch.proxy; out.errors.push('proxy: 密文不随迁移包迁移，已忽略——请在新机器重填代理'); }
   else if (patch.proxy) patch.proxy = stripProxyCreds(patch.proxy);
   if (Object.keys(patch).length) {
-    const sr = settingsSetter(patch);
+    const sr = await settingsSetter(patch);   // 复审第二批 P2：导入热生效含 bridge 启停等异步 apply，等其完成再报结果
     // P2：settings 保存失败中止导入——旧实现忽略失败继续重映射索引，索引与设置分叉
     if (sr && (sr._saveOk === false || sr.ok === false)) {
       return { ok: false, reason: '设置保存失败，导入已中止（订阅与索引未动）: ' + (sr._saveError || sr.reason || '未知'), ...out, settingsApplied: 0 };
@@ -330,7 +331,7 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
     if (sub.intervalMin !== undefined && [0, 10, 30, 60].includes(Number(sub.intervalMin))) extra.intervalMin = Number(sub.intervalMin);
     if (sub.userPaused !== undefined) extra.userPaused = !!sub.userPaused;
     if (typeof sub.mpFakeid === 'string' && sub.mpFakeid.length <= 100) extra.mpFakeid = sub.mpFakeid;
-    for (const k of ['mpBackfillBegin', 'mpBackfillTotal', 'mpBackfillAdded', 'mpBackfillSkipped', 'mpBackfillScanned']) {
+    for (const k of ['mpBackfillBegin', 'mpBackfillTotal', 'mpBackfillAdded', 'mpBackfillSkipped', 'mpBackfillScanned', 'mpBackfillPageOffset']) {
       const n = cleanInt(sub[k], 0, 1000000); if (n !== undefined) extra[k] = n;
     }
     if (sub.mpBackfillDone !== undefined) extra.mpBackfillDone = !!sub.mpBackfillDone;

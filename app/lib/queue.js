@@ -219,43 +219,78 @@ const RETRYABLE_STATUSES = ['error', 'held', 'canceled', 'done', 'partial', 'int
 // P1-5 gdl range 漂移对账（纯函数）：range 是位置序号，检查到执行间作者发新帖会整体错位，
 // 下载到的实物与入队时记的 knownIds（simulate 文件名）对不上。落账前按文件名核对，
 // 只把真下到的 id 记 known，未命中的下轮检查仍是 fresh、按新序号重入队自愈。
-// 归一化口径：simulate 路径与落盘路径目录不同（-d OUTDIR）、--windows-filenames 会清洗
-// 非法字符，故只比 basename 的字母数字骨架 + 扩展名（jpeg→jpg），标点/空格/清洗差异全抹掉。
+// 复审第二批 P2 归一化收紧：旧口径只留 basename 字母数字骨架，同名/仅标点或大小写
+// 不同的条目会互相冒认、一并记 known 永久漏下。现只抹真正无区分度的差异：
+// 目录前缀（-d OUTDIR 不同）、Windows 非法字符清洗（<>:"|?* 与控制符→_，与
+// --windows-filenames 同口径）、扩展名大小写与 jpeg→jpg、尾随点/空格；
+// 标点、空格、大小写一律保留。另加歧义闸：basename 键在候选 id 间不唯一时
+// 必须靠父目录段消歧，消不了就不记（宁可下轮重下，不可永久漏下）。
 function normFileKey(p) {
   const base = String(p || '').replace(/\\/g, '/').split('/').pop() || '';
   const m = /^(.*)\.([a-z0-9]{2,5})$/i.exec(base);
-  const stem = (m ? m[1] : base).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  const stem = (m ? m[1] : base).normalize('NFC')
+    .replace(/[<>:"|?*\u0000-\u001f]/g, '_')
+    .replace(/[. ]+$/, '');
   let ext = m ? m[2].toLowerCase() : '';
   if (ext === 'jpeg') ext = 'jpg';
   return stem ? stem + '.' + ext : '';
 }
+// 父目录段 + basename 键：同名文件靠作者/站点目录消歧；无父段返回 ''（不参与全键匹配）
+function normPathKey(p) {
+  const parts = String(p || '').replace(/\\/g, '/').split('/').filter(Boolean);
+  if (parts.length < 2) return '';
+  const parent = parts[parts.length - 2].normalize('NFC').replace(/[<>:"|?*\u0000-\u001f]/g, '_').replace(/[. ]+$/, '');
+  const base = normFileKey(p);
+  return parent && base ? parent + '/' + base : '';
+}
 function reconcileKnownIds(knownIds, outputFiles, producedIds) {
-  const ids = Array.isArray(knownIds) ? knownIds : [];
+  const ids = [...new Set(Array.isArray(knownIds) ? knownIds : [])];
   const outs = (Array.isArray(outputFiles) ? outputFiles : []).filter(Boolean);
   const produced = new Set(Array.isArray(producedIds) ? producedIds : []);
   // 无产出记录却 done（全被跳过且未打印/捕获缺失）：无据不记 known——未命中条目下轮
   // 检查仍 fresh、按新序号重入队，届时 gallery-dl 会打印已存在跳过行（# 路径）被捕获记账。
   // 旧语义全记会在序号漂移时把没下到的条目永久吞掉（残留子情形，本批消除）。
   if (!outs.length && !produced.size) return [];
-  const keys = new Set(outs.map(normFileKey).filter(Boolean));
-  return ids.filter(id => produced.has(id) || keys.has(normFileKey(id)));
+  const baseKeys = new Set(outs.map(normFileKey).filter(Boolean));
+  const pathKeys = new Set(outs.map(normPathKey).filter(Boolean));
+  const keyCount = new Map();
+  for (const id of ids) { const k = normFileKey(id); if (k) keyCount.set(k, (keyCount.get(k) || 0) + 1); }
+  return ids.filter(id => {
+    const bk = normFileKey(id);
+    if (!bk) return false;
+    const unique = keyCount.get(bk) === 1;
+    // producedIds 是产出时逐行对账的结果：键唯一才可信；歧义键的旧记录同样不认
+    if (produced.has(id) && unique) return true;
+    const pk = normPathKey(id);
+    if (pk && pathKeys.has(pk)) return true;   // 父目录消歧命中（同名不同作者）
+    return unique && baseKeys.has(bk);
+  });
 }
 // 产出文件 → 条目 id 映射记录：gdl 打印产出行时即与任务 knownIds（含 duplicate 合并的
 // _knownExtra）按归一化文件名对账，命中记 _producedIds + _outputMap，随任务快照落盘，
-// 重启/重试后对账仍有据，不依赖 _files 捕获是否完整。
+// 重启/重试后对账仍有据，不依赖 _files 捕获是否完整。歧义（多个候选同键且父目录
+// 消不了）不记任何一条——记错一条就是永久漏下另一条。
 function recordProduced(it, file) {
   if (!it || !file) return;
   const key = normFileKey(file);
   if (!key) return;
-  const cand = [...(Array.isArray(it._knownIds) ? it._knownIds : []),
-    ...(Array.isArray(it._knownExtra) ? it._knownExtra.flatMap(x => (x && Array.isArray(x.ids)) ? x.ids : []) : [])];
-  for (const id of cand) {
-    if (normFileKey(id) !== key) continue;
-    if (!Array.isArray(it._producedIds)) it._producedIds = [];
-    if (!it._producedIds.includes(id)) it._producedIds.push(id);
-    if (!it._outputMap || typeof it._outputMap !== 'object') it._outputMap = {};
-    it._outputMap[id] = file;
-  }
+  const cand = [...new Set([...(Array.isArray(it._knownIds) ? it._knownIds : []),
+    ...(Array.isArray(it._knownExtra) ? it._knownExtra.flatMap(x => (x && Array.isArray(x.ids)) ? x.ids : []) : [])])];
+  const keyCount = new Map();
+  for (const id of cand) { const k = normFileKey(id); if (k) keyCount.set(k, (keyCount.get(k) || 0) + 1); }
+  const filePathKey = normPathKey(file);
+  const matches = cand.filter(id => {
+    if (normFileKey(id) !== key) return false;
+    const pk = normPathKey(id);
+    if (pk && filePathKey && pk === filePathKey) return true;
+    return keyCount.get(key) === 1;
+  });
+  if (matches.length !== 1) return;
+  const id = matches[0];
+  if (!Array.isArray(it._producedIds)) it._producedIds = [];
+  if (!it._producedIds.includes(id)) it._producedIds.push(id);
+  if (!it._outputMap || typeof it._outputMap !== 'object') it._outputMap = {};
+  it._outputMap[id] = file;
 }
 // P1-4 去重键：同 URL 但引擎/range/分P/音频/字幕任一不同 = 不同下载意图，
 // 不得合并记账（旧 range 下完会把新文件 id 记 known 永久漏下），须各建任务。
@@ -631,6 +666,10 @@ class DownloadQueue {
       it.status = 'error';
       it._done = true;   // 看门狗终态同样走幂等守卫
       it.error = '下载长时间无响应（看门狗已自动中止并重试 ' + WATCHDOG_MAX_RETRIES + ' 次仍失败）：' + wdReason + '。请检查网络或站点是否可用，稍后可点 ⟳ 手动重试';
+      // 复审第二批 P2：看门狗终态同样落账已产出条目（main 对账记 known），防整批陪跑
+      if (this.onDone && ((Array.isArray(it._files) && it._files.length) || (Array.isArray(it._producedIds) && it._producedIds.length))) {
+        try { this.onDone(it); } catch (e) { console.warn('[queue] onDone hook fail:', e.message); }
+      }
       this.tick(); this.push();
     }
   }
@@ -654,7 +693,7 @@ class DownloadQueue {
     const seq = (it._runSeq = (it._runSeq || 0) + 1);
     it._done = false;   // 新一轮 run 重置幂等守卫（重试/磁盘挂起重跑都算新 run）
     it._transcribed = false; it._summarized = false;   // P1-8：防重复标记随新 run 清零，本轮 done 后 main 写回本体
-    it.status = 'downloading'; if (!it._watchdogRetry) { try { strategy.recordCheck(it.url); } catch(e) {} } it._watchdogRetry = false; // 看门狗重试不重复计预算
+    it.status = 'downloading'; it._watchdogRetry = false; // 复审第二批 P2：每日预算只计订阅检查/回溯清单请求（main checkAllSubs/recordCheck），下载任务不占检查预算——回溯入队 100 个任务曾把当日订阅检查全挡掉
     it._startedAt = Date.now();   // 看门狗：总时长基准（恢复的重试任务重新计时）
     it._lastOutput = Date.now();  // 看门狗：无输出判定基准
     it._probing = true;           // B 级探测阶段文案：还没拿到真实进度时任务卡显示「正在读取视频信息」（_runDirectDownload 入口清除）
@@ -674,7 +713,12 @@ class DownloadQueue {
         // 归档文本化 S2：X 推文 metadata json → note.md（在 onDone/来源索引前写，失败不阻塞）
         try { this._writeXNoteMd(it); } catch (e) { console.warn('[queue] X note hook fail:', e.message); }
       }
-      if (isOk && this.onDone) {
+      // 复审第二批 P2：部分失败（error/held 但已有产出）同样回调落账——main 只把
+      // 对账命中的已产出条目记 known，失败条目不记、下轮检查单独 fresh 重入队，
+      // 不再整批陪跑无限循环。无产出的失败不回调（无账可落）。
+      const hasProduced = (Array.isArray(it._files) && it._files.length > 0)
+        || (Array.isArray(it._producedIds) && it._producedIds.length > 0);
+      if ((isOk || hasProduced) && this.onDone) {
         try { this.onDone(it); } catch (e) { console.warn('[queue] onDone hook fail:', e.message); }   // 来源索引（媒体库溯源用）
       }
       if (status === 'done' && AUTO_CBZ) {   // partial 不打包漫画册（不完整图集，补齐后重试成功时触发）
@@ -751,10 +795,22 @@ class DownloadQueue {
         // Cookie 文件锁错误优先翻译成人话（translateCookieError 已附带原文）；风控/限流标记照旧叠加
         const base = translateCookieError(it.error) || it.error || ('引擎退出 code=' + code);
         const msg = (rate ? '[风控/限流] ' : '') + base;
-        done(breakerNow ? 'held' : 'error', {
-          error: msg.slice(0, 300),
-          level: st.level
-        });
+        // 复审第二批 P2：range 一条 404 曾让全批 error、已产出条目每轮重复入队。
+        // 有产出且未触发熔断 → partial 终态：已产出记 known（onDone 对账），
+        // 未产出条目下轮检查单独 fresh 重入队；error 文案显形失败原因。
+        // 熔断中保持 held 等冷却自动重试（产出同样已落账，不重复记）。
+        const producedN = (Array.isArray(it._files) ? it._files.length : 0);
+        if (!breakerNow && producedN > 0) {
+          done('partial', {
+            error: (msg + '（已产出 ' + producedN + ' 个文件已入库记账，未完成条目将在下轮订阅检查时单独重试）').slice(0, 300),
+            level: st.level, fileCount: producedN,
+          });
+        } else {
+          done(breakerNow ? 'held' : 'error', {
+            error: msg.slice(0, 300),
+            level: st.level
+          });
+        }
       }
     });
   }

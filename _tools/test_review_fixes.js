@@ -52,7 +52,7 @@ const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'app/main.js'), 'utf-
 assert(mainSrc.includes('const blocked = []'), 'drainBackfills blocked list');
 assert(mainSrc.includes('blocked.push(id); continue'), 'blocked collected, not pushed back in loop');
 assert(mainSrc.includes('fs.existsSync(s) && !fs.existsSync(d)'), 'legacy migrate never overwrites');
-assert(mainSrc.includes("if (it.status === 'done')"), 'partial does not markKnown');
+assert(mainSrc.includes("['done', 'partial', 'error', 'held'].includes(it.status)"), 'partial 只对账记已产出 known（复审第二批 P2）');
 assert(mainSrc.includes('source.remapOutDir(_oldOutDir, p.outDir)'), 'import remaps with old outDir');
 assert(mainSrc.includes('_plainKey || _plainProxy'), 'bak deleted only with plaintext secrets');
 const bridgeSrc = fs.readFileSync(path.join(__dirname, '..', 'app/lib/bridge.js'), 'utf-8');

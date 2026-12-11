@@ -3575,7 +3575,7 @@ async function doExport() {
 async function doImport() {
   const r = await window.keepsake.settingsImport();
   if (!r.ok) { if (r.reason !== '已取消') toast('导入失败：' + (r.reason || '') + '——确认是本应用导出的 JSON 文件'); return; }
-  toast(`导入完成 ✓ 设置 ${r.settingsApplied} 项 · 订阅 +${r.subsAdded}${r.subsMerged ? ` · 合并增量 ${r.subsMerged}` : ''}${r.subsSkipped ? `（跳过已有 ${r.subsSkipped}）` : ''}${r.errors && r.errors.length ? ` · ${r.errors.length} 条失败` : ''}`);
+  toast(`导入完成 ✓ 设置 ${r.settingsApplied} 项 · 订阅 +${r.subsAdded}${r.subsMerged ? ` · 合并增量 ${r.subsMerged}` : ''}${r.subsSkipped ? `（跳过已有 ${r.subsSkipped}）` : ''}${r.errors && r.errors.length ? ` · ${r.errors.length} 条失败` : ''}${r.needRestart && r.needRestart.length ? ` · 需重启生效：${r.needRestart.join('、')}` : ''}`);
   loadSettings();
   // P2：导入后订阅与媒体库缓存失效——旧实现只刷设置，订阅页/媒体库仍是旧数据
   try { await loadSubs(); } catch (e) {}

@@ -276,8 +276,12 @@ function restoreIncrement(id, patch) {
   }
   if (patch.goneAt && typeof patch.goneAt === 'object') s.goneAt = { ...(s.goneAt || {}), ...patch.goneAt };
   if (patch.checked !== undefined) s.checked = Math.max(s.checked || 0, Number(patch.checked) || 0);
-  // P1-6：导入包已建基线（baselined 或 checked>0）→ 本地同样视为已基线，空 known 不吞首批
-  if (patch.baselined === true || (Number(patch.checked) || 0) > 0) s.baselined = true;
+  // P1-6：导入包已建基线 → 本地同样视为已基线，空 known 不吞首批。
+  // 复审第二批 P2：baselined=false 是「首检清单残缺、基线未建」的显式标记，
+  // 即使 checked>0 也不得翻成已基线（否则残缺清单外的旧内容整批当新内容下载）；
+  // 只有旧包无 baselined 字段时才用 checked>0 兜底推断。
+  if (patch.baselined === true || (patch.baselined === undefined && (Number(patch.checked) || 0) > 0)) s.baselined = true;
+  else if (!s.baselined && (patch.baselinePending === true || (patch.baselined === false && (Number(patch.checked) || 0) > 0))) s.baselinePending = true;
   if (patch.lastCheck !== undefined) s.lastCheck = Math.max(s.lastCheck || 0, Number(patch.lastCheck) || 0);
   if (patch.sourceDeleted !== undefined) s.goneCountFloor = Math.max(s.goneCountFloor || 0, Number(patch.sourceDeleted) || 0);
   deriveGoneState(s);
@@ -1082,16 +1086,24 @@ async function checkSub(sub, onNew) {
   // 合集按时间正序追加，新内容在尾部 → 取尾部 100，否则合集变长会误报「源头删帖」；
   // RSS 无 gone 判定，不维护 lastSeen（省内存，也避免误用）
   const seenIds = items.map(it => it.id);
+  // 复审第二批 P2：清单不完整（引擎 partial/限流残缺，或 judgeGone 判定部分返回）
+  const partialList = !!items.partial || !!judgment.blocked;
   // 1.6 部分返回轮不覆盖 lastSeen 基线（否则下一轮基线被残缺窗口污染）
-  if (!judgment.blocked && sub.kind !== 'rss' && sub.kind !== 'weread') sub.lastSeen = (sub.kind === 'bili-collection' ? seenIds.slice(-100) : seenIds.slice(0, 100));
+  if (!partialList && sub.kind !== 'rss' && sub.kind !== 'weread') sub.lastSeen = (sub.kind === 'bili-collection' ? seenIds.slice(-100) : seenIds.slice(0, 100));
 
   // 基线判定（P1-6）：只认 baselined 标记。旧条件含 !known.length——订阅时作者 0 帖
   // 首检基线 known=[]，下轮首批新帖仍命中基线被全记 known 不下载，永久漏。
-  // checked===0 兜底未迁移对象（检查失败不递增 checked，首次成功仍是基线防轰炸）。
-  if (!sub.baselined && (sub.checked === 0 || !(sub.known || []).length)) {
-    sub.baselined = true;   // 空清单基线也算建完：之后新内容一律走增量
+  // 复审第二批 P2：首检清单残缺（partial/限流只拿到前几条）不得建基线——旧实现
+  // 照常置 baselined，下轮完整清单里残缺部分之外的旧内容整批当新内容下载。
+  // 残缺轮只把已见条目并入 known（不下载、不置 baselined），下轮拿到完整清单
+  // 再建基线；待基线状态用 baselinePending 显式标记，与「存量对象 known 非空
+  // 且 checked>0 但 baselined 漏标」（应走增量）区分开。
+  if (!sub.baselined && (sub.checked === 0 || !(sub.known || []).length || sub.baselinePending)) {
+    if (partialList) sub.baselinePending = true;
+    else { sub.baselined = true; delete sub.baselinePending; }   // 空清单（完整）基线也算建完：之后新内容一律走增量
     // 基线：只记录不下载；YouTube 用频道名，B 站由 card API 异步补，x/gdl 由元数据猜名
-    sub.known = items.map(it => it.id);
+    sub.known = [...new Set([...(sub.known || []), ...items.map(it => it.id)])];
+    sub.lastNew = 0; sub.lastSkippedLatest = 0;
     if (sub.kind === 'rss' && items.feedTitle) { const _n = sanitizeSubName(items.feedTitle); if (_n) { sub.name = _n; sub._auto = false; } }   // RSS：feed 频道标题认领订阅名（剥分隔符防穿越）
     else if (sub.kind === 'bili-collection' && items.playlistTitle) { const _n = sanitizeSubName(String(items.playlistTitle).replace(/^合集·/, '')); if (_n) { sub.name = _n; sub._auto = false; } }
     else if (items.channel) { const _n = sanitizeSubName(items.channel); if (_n) { sub.name = _n; sub._auto = false; } }
@@ -1123,12 +1135,14 @@ async function checkSub(sub, onNew) {
   }
   if (sub.observe && fresh.length) recordObserveFresh(sub.id, fresh.length);
   sub.lastCheck = Date.now();
-  sub.baselined = true;   // P1-6：任一成功检查后基线即成立（增量路径同样落标记，防存量对象漏标）
+  // 复审第二批 P2：残缺清单轮不置 baselined（基线分支已处理完整清单；增量路径
+  // 本就 baselined=true）。旧无条件置位会让 partial 首检冒充基线建成。
+  if (!partialList && !sub.baselinePending) sub.baselined = true;
   sub.checked++;
   // A1：派生量从 append-only 账本得出——确认过的删除不随后续轮次消失
   deriveGoneState(sub);   // 账本派生（含 retracted 撤销）
   save();
-  return { ok: true, fresh: fresh.length, total: items.length, gone: gone.length, skippedLatest: sub.lastSkippedLatest || 0, warning: cbWarn || undefined, items: items.map(i => ({ id: i.id, type: i.type })) };
+  return { ok: true, fresh: fresh.length, total: items.length, gone: gone.length, skippedLatest: sub.lastSkippedLatest || 0, warning: cbWarn || undefined, partial: partialList || undefined, baselined: !!sub.baselined, items: items.map(i => ({ id: i.id, type: i.type })) };
 }
 
 // 回溯下载（用户需求「订阅后立即下载」）：拉全部动态并逐条回调，不管 known——
