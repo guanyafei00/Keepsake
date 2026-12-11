@@ -194,7 +194,7 @@ const script = (p, code) => {
     const out2 = [], ctx2 = { files: 0, depth: 0, maxFiles: 50000, maxDepth: 12, incomplete: false, errors: 0 };
     await lib._walk(path.join(tmp, 'lib'), path.join(tmp, 'lib'), out2, ctx2);
     assert.strictEqual(ctx2.incomplete, false, '未达上限 complete');
-    assert.ok(read('app/lib/library.js').includes('if (ctx.files >= ctx.maxFiles) ctx.incomplete = true;'), 'scan 恰达上限也标 incomplete');
+    assert.ok(read('app/lib/library.js').includes("ctx.truncatedBy = ctx.truncatedBy || 'files'"), 'scan 恰达上限也标 incomplete（复审第三批区分 truncatedBy）');
   });
 
   console.log('----\nreaudit_batch2: ' + pass + ' PASS');

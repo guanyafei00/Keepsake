@@ -320,6 +320,7 @@ function setObserve(id, { until, now } = {}) {
   const s = get(id);
   if (!s) return { ok: false, reason: '订阅不存在' };
   const t = now || Date.now();
+  if (!s.observe) { s.observeSeenIds = []; s.observeFreshCount = 0; }   // 新观察期重新计数
   s.observe = true;
   s.observeSince = s.observeSince || t;
   if (until) s.observeUntil = until;
@@ -328,10 +329,21 @@ function setObserve(id, { until, now } = {}) {
   save();
   return { ok: true, observeUntil: s.observeUntil };
 }
-function recordObserveFresh(id, count, now) {
+function recordObserveFresh(id, countOrIds, now) {
   const s = get(id);
   if (!s || !s.observe) return { ok: false };
-  s.observeFreshCount = (s.observeFreshCount || 0) + Math.max(0, Number(count) || 0);
+  // 复审第三批 P3 observe 计数逐轮虚增：观察档不入队也不记 known，同一批
+  // fresh 每轮检查都再出现，旧实现按 fresh.length 逐轮累加（3 条新内容
+  // 三轮后报 9 条）。现按条目 id 去重记账：observeSeenIds 记本观察期已
+  // 见过的 fresh id，计数=去重后总数。旧调用传数字时维持累加语义兼容。
+  if (Array.isArray(countOrIds)) {
+    const seen = new Set(Array.isArray(s.observeSeenIds) ? s.observeSeenIds : []);
+    for (const x of countOrIds) if (x !== undefined && x !== null && x !== '') seen.add(String(x));
+    s.observeSeenIds = [...seen].slice(-5000);
+    s.observeFreshCount = s.observeSeenIds.length;
+  } else {
+    s.observeFreshCount = (s.observeFreshCount || 0) + Math.max(0, Number(countOrIds) || 0);
+  }
   s.observeLastSeenAt = now || Date.now();
   save();
   return { ok: true, observeFreshCount: s.observeFreshCount };
@@ -339,7 +351,7 @@ function recordObserveFresh(id, count, now) {
 function approveObserve(id) {
   const s = get(id);
   if (!s) return { ok: false, reason: '订阅不存在' };
-  s.observe = false; s.observeUntil = 0; s.observeFreshCount = 0; s.observeSince = 0;
+  s.observe = false; s.observeUntil = 0; s.observeFreshCount = 0; s.observeSince = 0; s.observeSeenIds = [];
   save();
   return { ok: true };
 }
@@ -348,7 +360,7 @@ function expireObserve(now) {
   const cleared = [];
   for (const s of subs) {
     if (s.observe && (!s.observeUntil || t >= s.observeUntil)) {   // P2：无到期时间的存量 observe 一并解除，不永久卡档
-      s.observe = false; s.observeUntil = 0; s.observeFreshCount = 0; s.observeSince = 0;
+      s.observe = false; s.observeUntil = 0; s.observeFreshCount = 0; s.observeSince = 0; s.observeSeenIds = [];
       cleared.push(s.id);
     }
   }
@@ -686,7 +698,7 @@ function update(id, patch) {
       s.observe = !!patch[k];
       // P2：导入 observe 曾无 observeUntil 永久卡观察档——开启时无未来到期即重置到次日零点，关闭即清
       if (s.observe) { if (!s.observeUntil || s.observeUntil <= Date.now()) { const d = new Date(); d.setHours(24, 0, 0, 0); s.observeUntil = d.getTime(); } if (!s.observeSince) s.observeSince = Date.now(); }
-      else { s.observeUntil = 0; s.observeSince = 0; s.observeFreshCount = 0; }
+      else { s.observeUntil = 0; s.observeSince = 0; s.observeFreshCount = 0; s.observeSeenIds = []; }
     }
     else if (k === 'userPaused' || k === 'autoTranscribe' || k === 'autoSubs') s[k] = !!patch[k];
     else if (k === 'group') s[k] = String(patch[k] || '').trim().slice(0, 20);
@@ -1133,7 +1145,7 @@ async function checkSub(sub, onNew) {
     sub.lastNew = recorded;
     sub.lastSkippedLatest = skippedLatest;   // UI 展示「本轮因只下最新 N 条跳过 K 条」；0/undefined=未启用或无跳过
   }
-  if (sub.observe && fresh.length) recordObserveFresh(sub.id, fresh.length);
+  if (sub.observe && fresh.length) recordObserveFresh(sub.id, fresh.map(i => i.id));   // 按 id 去重，逐轮不虚增
   sub.lastCheck = Date.now();
   // 复审第二批 P2：残缺清单轮不置 baselined（基线分支已处理完整清单；增量路径
   // 本就 baselined=true）。旧无条件置位会让 partial 首检冒充基线建成。

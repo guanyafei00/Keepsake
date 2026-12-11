@@ -103,8 +103,24 @@ function readJsonEx(file, fallback, validate) {
     _degraded.delete(path.resolve(file));
     return { value: v, error: null, recovered: false, quarantined: null };
   } catch (e) {
+    // 复审第三批 P3 陈旧 .bak 复活：正常上一代 .bak 与主文件在同一次
+    // atomicWrite 内先后落盘，mtime 应几乎相等。若 .bak 明显旧于主文件
+    // （主文件被其他路径多次改写、.bak 早已不是上一代），拿它恢复等于
+    // 用陈旧数据覆盖新数据（已清除的密钥/已删订阅复活）。此时拒绝自动
+    // 恢复：隔离损坏主文件、标记 degraded 阻止后续保存覆盖现场，
+    // .bak 与 .bad 都保留供人工找回，错误显形给调用方。
+    let mainMtime = null, bakMtime = null;
+    try { mainMtime = fs.statSync(file).mtimeMs; } catch (e2) {}
+    try { bakMtime = fs.statSync(file + '.bak').mtimeMs; } catch (e2) {}
+    const staleBak = mainMtime !== null && bakMtime !== null && bakMtime < mainMtime - 5 * 60 * 1000;
     let quarantined = null;
     try { quarantined = file + '.bad-' + Date.now(); fs.renameSync(file, quarantined); } catch (e2) { quarantined = null; }
+    if (staleBak) {
+      _degraded.add(path.resolve(file));
+      const err = new Error('数据文件损坏且备份明显陈旧（.bak 不是上一代），已拒绝用旧备份覆盖新数据；损坏文件与备份均已保留待人工恢复: ' + file);
+      err.code = 'KS_STALE_BAK';
+      return { value: fb(), error: err, recovered: false, quarantined, staleBak: true };
+    }
     try {
       const bakRaw = fs.readFileSync(file + '.bak', 'utf-8');
       const bak = JSON.parse(stripBom(bakRaw));

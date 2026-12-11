@@ -39,6 +39,24 @@ function configure({ file }) {
     const clean = arr.filter(x => typeof x === 'string');
     if (clean.length) data.index[k] = clean; else delete data.index[k];
   }
+  // 复审第三批 P3 清洗后不一致不自愈：条目级清洗只删坏条目，docs 与 index
+  // 互指不一致残留——①index 指向已删 doc（search 返回幽灵结果）；
+  // ②doc 在但其 token 条目被清洗掉（reindex 见 mtime 未变跳过，永远搜不到）。
+  // 自愈：剔除指向不存在 doc 的引用；有正文 token 数却无任何 index 引用的
+  // doc 摘除（下轮 reindex 重新索引）；清洗/自愈有改动即落盘，不等下次增量。
+  let healed = false;
+  const referenced = new Set();
+  for (const k of Object.keys(data.index)) {
+    const clean = data.index[k].filter(p => data.docs[p]);
+    if (clean.length !== data.index[k].length) healed = true;
+    if (clean.length) { data.index[k] = clean; for (const p of clean) referenced.add(p); }
+    else delete data.index[k];
+  }
+  for (const p of Object.keys(data.docs)) {
+    const d = data.docs[p];
+    if (!referenced.has(p) && d && Number(d.tokens) > 0) { delete data.docs[p]; healed = true; }
+  }
+  if (healed && FILE) { try { atomicWrite(FILE, JSON.stringify(data)); } catch (e) { console.warn('[textindex] 自愈落盘失败:', e.message); } }
 }
 
 // 分词：中英文混排通用。中文 → 相邻 2 字组（覆盖绝大多数短语查询）；英文/数字 → 小写词（≥2 字符）。
@@ -153,7 +171,7 @@ function search(q, limit = 30) {
     if (!candidates.size) return [];
   }
   const qlower = query.toLowerCase();
-  const results = [...candidates].map(p => {
+  const results = [...candidates].filter(p => data.docs[p]).map(p => {   // 幽灵引用不返回（自愈兜底）
     const d = data.docs[p] || {};
     return { path: p, title: d.title || path.basename(p), up: d.up || '', hits: tokens.length, snippet: '', kind: d.kind || 'text' };
   });
