@@ -7,6 +7,7 @@
 'use strict';
 const { BrowserWindow } = require('electron');
 const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
+const { loadWithTimeout } = require('./load_timeout');   // P2 loadURL 总超时（timeout 选项被 Electron 忽略）
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const PARTITION = 'persist:kuaishou';
@@ -123,7 +124,7 @@ async function fetchProfile(uid, opts = {}) {
   const win = _hiddenWindow();
   try {
     const wc = win.webContents;
-    await wc.loadURL('https://www.kuaishou.com/profile/' + uid, { timeout: 30000 }).catch(() => {});
+    await loadWithTimeout(wc, 'https://www.kuaishou.com/profile/' + uid, 30000);
     await delay(2500);
     _assertLoggedIn(wc);
     await wc.executeJavaScript(HOOK_JS, true).catch(() => {});

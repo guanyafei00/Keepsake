@@ -297,6 +297,34 @@ function createTranscribeQueue(run, onChange) {
   };
 }
 
+// P2：转写产物隔离安装。whisper 先写临时区（tmpBase），成功后才安装到媒体同目录；
+// 覆盖已有字幕（官方/手动）前先备份为 <文件>.bak-<时间戳>，绝不无备份覆盖；
+// 失败/超时只清临时产物，已有字幕原样不动（部分字幕不得冒充完整）。
+function cleanupPartialOutputs(tmpBase) {
+  for (const ext of ['.srt', '.txt']) { try { fs.unlinkSync(tmpBase + ext); } catch (e) {} }
+}
+function installTranscribeOutputs(tmpBase, base) {
+  const backups = [];
+  const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
+  for (const ext of ['.srt', '.txt']) {
+    const src = tmpBase + ext, dest = base + ext;
+    if (!fs.existsSync(src)) continue;
+    if (fs.existsSync(dest)) {
+      let same = false;
+      try { same = fs.readFileSync(dest).equals(fs.readFileSync(src)); } catch (e) {}
+      if (!same) {
+        let bak = dest + '.bak-' + stamp, i = 1;
+        while (fs.existsSync(bak)) bak = dest + '.bak-' + stamp + '-' + (++i);
+        fs.copyFileSync(dest, bak);
+        backups.push(bak);
+      }
+    }
+    fs.copyFileSync(src, dest);
+    try { fs.unlinkSync(src); } catch (e) {}
+  }
+  return backups;
+}
+
 // 转写：媒体文件 → 16k wav → whisper-cli → 同目录 SRT + TXT
 // onProgress(pct) 来自 whisper-cli 的 -pp 进度输出
 function transcribe(mediaPath, opts = {}) {
@@ -330,7 +358,8 @@ function transcribe(mediaPath, opts = {}) {
       }
       const timeoutMs = transcribeTimeoutMs(await durationP);
       // 2) whisper-cli 转写（-pp 进度；-osrt -otxt 双输出到媒体同目录）
-      const args = ['-m', mp, '-f', wav, '-l', opts.language || 'auto', '-pp', '-osrt', '-otxt', '-of', base];
+      const tmpBase = path.join(MODELS_DIR, 'tmp-asr-' + Date.now() + '-' + Math.random().toString(36).slice(2, 8));
+      const args = ['-m', mp, '-f', wav, '-l', opts.language || 'auto', '-pp', '-osrt', '-otxt', '-of', tmpBase];   // P2：先写临时区，成功才安装（见 installTranscribeOutputs）
       if (opts.language && opts.language !== 'auto') args.push('--prompt', '以下是普通话的句子。');   // 中文提示提升断句
       if (opts.onPhase) { try { opts.onPhase('whisper'); } catch (e) {} }   // whisper 阶段：开始有百分比进度
       const child = procreg.register(spawn(cli, args, { windowsHide: true }));
@@ -340,6 +369,7 @@ function transcribe(mediaPath, opts = {}) {
       const wTimer = setTimeout(() => {
         try { child.kill('SIGKILL'); } catch (e) {}
         try { fs.unlinkSync(wav); } catch (e) {}
+        cleanupPartialOutputs(tmpBase);   // P2：超时部分字幕隔离清理，不冒充完整
         reject(new Error(`转写超时（${Math.round(timeoutMs / 60000)} 分钟未完成，文件过长或 CPU 过载）`));
       }, timeoutMs);
       const onProg = pct => { if (pct > lastPct && opts.onProgress) { lastPct = pct; opts.onProgress(pct); } };
@@ -364,15 +394,19 @@ function transcribe(mediaPath, opts = {}) {
       });
       // whisper.cpp -pp writes carriage-return progress updates to stderr on bundled builds.
       child.stderr.on('data', d => { err += d; readProgress(d, 'stderr'); });
-      child.on('error', () => { clearTimeout(wTimer); try { fs.unlinkSync(wav); } catch (e) {} reject(new Error('whisper-cli 启动失败')); });
+      child.on('error', () => { clearTimeout(wTimer); try { fs.unlinkSync(wav); } catch (e) {} cleanupPartialOutputs(tmpBase); reject(new Error('whisper-cli 启动失败')); });
       child.on('close', wcode => {
         clearTimeout(wTimer);
         try { fs.unlinkSync(wav); } catch (e) {}
-        if (wcode !== 0) return reject(new Error('转写失败 code=' + wcode + ': ' + (err.split('\n').find(l => l.includes('error')) || err).slice(0, 150)));
+        if (wcode !== 0) { cleanupPartialOutputs(tmpBase); return reject(new Error('转写失败 code=' + wcode + ': ' + (err.split('\n').find(l => l.includes('error')) || err).slice(0, 150))); }
+        let backups = [];
+        try { backups = installTranscribeOutputs(tmpBase, base); }
+        catch (e) { cleanupPartialOutputs(tmpBase); return reject(new Error('转写产物安装失败: ' + e.message)); }
         onProg(100);
         resolve({
           srt: fs.existsSync(base + '.srt') ? base + '.srt' : null,
           txt: fs.existsSync(base + '.txt') ? base + '.txt' : null,
+          backups,
           model: modelId
         });
       });
@@ -380,4 +414,4 @@ function transcribe(mediaPath, opts = {}) {
   });
 }
 
-module.exports = { configure, MODELS, MIRRORS, setMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady };
+module.exports = { configure, MODELS, MIRRORS, setMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs };

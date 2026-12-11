@@ -108,6 +108,7 @@ function probe(url, { electron, note, statsDir } = {}) {
       let pageDone = false;
       const deadline = Date.now() + PAGE_TIMEOUT;
       let blocked = 0;
+      const seenHook = new Set();   // P2：轮询每 700ms 重看同一批 hook items——去重计数，同一条被拦壳不得重复累加止损
 
       const timer = setInterval(async () => {
         if (settled || pageDone) { clearInterval(timer); return; }
@@ -136,11 +137,17 @@ function probe(url, { electron, note, statsDir } = {}) {
         // judge：只认本视频的详情请求（页面还会请求推荐视频的详情）
         for (const it of hook.items) {
           if (!it || !it.body) continue;
+          const hookKey = String(it.url || '') + '|' + String(it.body).length + '|' + String(it.body).slice(0, 200);
+          if (seenHook.has(hookKey)) continue;   // P2 去重：同一响应只判一次
+          seenHook.add(hookKey);
           if (!String(it.url).includes('aweme_id=' + id) && !String(it.body).includes('"' + id + '"')) continue;
           if (dy.usableDetail(it.body)) {
-            clearInterval(timer); pageDone = true;
             let detail;
             try { detail = JSON.parse(it.body); } catch (e) { continue; }
+            // P2：校验 aweme_id 与目标一致——推荐流详情 body 里也可能含目标 id 字样（张冠李戴）
+            const gotId = detail && detail.aweme_detail && String(detail.aweme_detail.aweme_id || '');
+            if (detail.aweme_detail && gotId && gotId !== String(id)) continue;
+            clearInterval(timer); pageDone = true;
             if (!detail.aweme_detail) return finish({ ok: false, gone: true, id, error: '作品不可见（已被发布者删除或设为私密）' }, 'gone');
             return finish({ ok: true, id, detail: detail.aweme_detail, pageUrl });
           }

@@ -2825,27 +2825,28 @@ function recordAsrEvent(d, state) {
 window.keepsake.onAsrProgress(d => {
   recordAsrEvent(d,'running');asrStates[d.filePath].pct=d.pct;
   window._asrTransProg[d.filePath] = d.pct;
-  if (document.getElementById('page-lib').classList.contains('on')) loadLibrary(true);
+  // P2：进度 tick 只局部渲染（状态文案读 asrStates），不全盘重扫+骨架闪烁；done 才合并重扫
+  if (document.getElementById('page-lib').classList.contains('on')) renderLibrary();
   if (document.getElementById('page-tasks').classList.contains('on')) render();
   if (document.getElementById('page-trans').classList.contains('on')) renderTrans();
 });
 window.keepsake.onAsrPhase(d => {
   recordAsrEvent(d,(d.phase === 'whisper') ? 'running' : 'preparing');   // ffmpeg='preparing'（不确定态）；whisper='running'（有百分比）
   if (d.phase === 'ffmpeg') { asrStates[d.filePath].pct = null; delete window._asrTransProg[d.filePath]; }
-  if (document.getElementById('page-lib').classList.contains('on')) loadLibrary(true);
+  if (document.getElementById('page-lib').classList.contains('on')) renderLibrary();   // P2 同上：局部渲染
   if (document.getElementById('page-tasks').classList.contains('on')) render();
   if (document.getElementById('page-trans').classList.contains('on')) renderTrans();
 });
 window.keepsake.onAsrDone(d => {
   recordAsrEvent(d,'done');
   if (!d.skipped) toast('转写完成 ✓ 文稿已更新');   // 已有官方字幕跳过转写时不打扰
-  if (document.getElementById('page-lib').classList.contains('on')) loadLibrary(true);
+  libDirty = true; scheduleLibRefresh();   // P2：done 经合并通道重扫（新文稿入索引），不绕过合并
   if (document.getElementById('page-trans').classList.contains('on')) renderTrans();
 });
 window.keepsake.onAsrError(d => {
   recordAsrEvent(d,'error');asrStates[d.filePath].reason=d.reason;
   toast('转写失败：' + (d.reason || '').slice(0, 80) + '——可在设置里换模型后重试');
-  if (document.getElementById('page-lib').classList.contains('on')) loadLibrary(true);
+  if (document.getElementById('page-lib').classList.contains('on')) renderLibrary();   // P2：失败无新文件，局部渲染即可
   if (document.getElementById('page-trans').classList.contains('on')) renderTrans();
 });
 
@@ -3392,10 +3393,24 @@ function renderP2() {
       `<button class="btn-dl" id="btnAdd" data-testid="task-add-btn" onclick="addUrls()">＋ 加入队列</button></div>`;
   }
   // lib 页不渲染 KPI 卡组：已收藏数/占用已在页内工具行（l-sum），重复信息只添乱（设计图主视图也无 KPI）
-  // kpiHost 每 15s 重建：保留正在输入的粘贴内容
-  const prevUrls = ($('urls') || {}).value || '';
-  host.innerHTML = html;
-  if (prevUrls) { const u = $('urls'); if (u) u.value = prevUrls; }
+  // P2：html diff 守卫——内容未变不重建（15s 定时器/队列推送曾周期重建粘贴框丢焦点选区）；
+  // 内容真变时重建并恢复粘贴内容+焦点+选区
+  if (host.dataset.kpihtml !== html) {
+    const prevEl = $('urls');
+    const prevUrls = (prevEl || {}).value || '';
+    const hadFocus = !!prevEl && document.activeElement === prevEl;
+    const selStart = hadFocus ? prevEl.selectionStart : null;
+    const selEnd = hadFocus ? prevEl.selectionEnd : null;
+    host.innerHTML = html;
+    host.dataset.kpihtml = html;
+    if (prevUrls || hadFocus) {
+      const u = $('urls');
+      if (u) {
+        if (prevUrls) u.value = prevUrls;
+        if (hadFocus) { u.focus(); try { u.setSelectionRange(selStart, selEnd); } catch (e) {} }
+      }
+    }
+  }
   if (page === 'tasks') bindUrlsProbe();   // textarea 在 kpiHost 内重建后重挂探测
   // 媒体库轻量表格化（斑马纹，保留展开逻辑）
   const ll = $('libList'); if (ll) ll.classList.add('listify');
@@ -3542,12 +3557,16 @@ async function doExport() {
   const r = await window.keepsake.settingsExport({ includeSourceIndex });
   if (!r.ok) { if (r.reason !== '已取消') toast('导出失败：' + r.reason + '——检查目标文件夹权限'); return; }
   toast(`迁移包已导出 ✓（${r.counts.subs} 个订阅，${r.counts.settings} 项设置）— 不含 AI Key，但含订阅与路径信息，请妥善保管`);
+  if (r.warning) toast('⚠ ' + r.warning);   // P2：导出超限警告显形
 }
 async function doImport() {
   const r = await window.keepsake.settingsImport();
   if (!r.ok) { if (r.reason !== '已取消') toast('导入失败：' + (r.reason || '') + '——确认是本应用导出的 JSON 文件'); return; }
-  toast(`导入完成 ✓ 设置 ${r.settingsApplied} 项 · 订阅 +${r.subsAdded}${r.subsSkipped ? `（跳过已有 ${r.subsSkipped}）` : ''}${r.errors && r.errors.length ? ` · ${r.errors.length} 条失败` : ''}`);
+  toast(`导入完成 ✓ 设置 ${r.settingsApplied} 项 · 订阅 +${r.subsAdded}${r.subsMerged ? ` · 合并增量 ${r.subsMerged}` : ''}${r.subsSkipped ? `（跳过已有 ${r.subsSkipped}）` : ''}${r.errors && r.errors.length ? ` · ${r.errors.length} 条失败` : ''}`);
   loadSettings();
+  // P2：导入后订阅与媒体库缓存失效——旧实现只刷设置，订阅页/媒体库仍是旧数据
+  try { await loadSubs(); } catch (e) {}
+  libDirty = true; scheduleLibRefresh();
 }
 async function saveUpdateUrl() {
   await window.keepsake.setUpdateUrl($('updateUrlInput').value.trim());
@@ -3965,6 +3984,8 @@ async function pickOutDir() {
   if (!r.ok) { if (r.reason !== '已取消') toast('更改失败：' + r.reason); return; }
   $('outDirInput').value = r.outDir;
   toast('下载目录已更新 ✓ 新任务将保存到新位置');
+  // P2：换目录后媒体库缓存失效重扫（订阅清单不变，无需 loadSubs）
+  libDirty = true; scheduleLibRefresh();
 }
 
 // ===== Cookie 管理 =====
@@ -5560,7 +5581,9 @@ function jobStatus(f) {
 }
 window.keepsake.onLibJob(d => {
   jobStates[d.filePath] = { state: d.state, note: d.note };
-  if (document.getElementById('page-lib').classList.contains('on')) loadLibrary(true);
+  // P2：running 只局部渲染状态文案；done/error 才经 scheduleLibRefresh 合并重扫
+  if (d.state === 'running') { if (document.getElementById('page-lib').classList.contains('on')) renderLibrary(); }
+  else { libDirty = true; scheduleLibRefresh(); }
 });
 function translateFile(p) {
   window.keepsake.srtTranslate(p).then(r => { if (r && !r.ok) toast(r.reason); else if (r && r.ok) toast('已加入双语字幕队列（串行处理，可继续浏览）'); });

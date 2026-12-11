@@ -1412,7 +1412,7 @@ app.whenReady().then(() => {
       if (!bundle.ok) return bundle;
       atomicWrite(r.filePath, JSON.stringify(bundle.bundle, null, 2));   // tmp+rename，磁盘满不再留半截 JSON
       log.info('backup', `导出迁移包 → ${r.filePath}（${bundle.counts.subs} 个订阅）`);
-      return { ok: true, file: r.filePath, counts: bundle.counts };
+      return { ok: true, file: r.filePath, counts: bundle.counts, bundleBytes: bundle.bundleBytes, ...(bundle.warning ? { warning: bundle.warning } : {}) };   // P2：超限警告透传渲染层
     } catch (e) { return { ok: false, reason: e.message }; }
   });
   ipcMain.handle('settings:import', async () => {
@@ -1422,8 +1422,8 @@ app.whenReady().then(() => {
         filters: [{ name: 'Keepsake 迁移包', extensions: ['json'] }],
       });
       if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, reason: '已取消' };
-      const MAX_IMPORT_BYTES = 20 * 1024 * 1024;
-      if (fs.statSync(r.filePaths[0]).size > MAX_IMPORT_BYTES) return { ok: false, reason: '迁移包超过 20MB 上限，已拒绝' };
+      const MAX_IMPORT_BYTES = backup.MAX_BUNDLE_BYTES;   // P2：与 parseBundle/导出警告同一上限（旧 20MB vs 50MB 自家包被自家拒）
+      if (fs.statSync(r.filePaths[0]).size > MAX_IMPORT_BYTES) return { ok: false, reason: '迁移包超过 ' + Math.round(MAX_IMPORT_BYTES / 1048576) + 'MB 上限，已拒绝' };
       const _pb = backup.parseBundle(fs.readFileSync(r.filePaths[0], 'utf-8')); if (!_pb.ok) return { ok:false, reason:_pb.reason }; const bundle = _pb.bundle;
       // 导入前明示影响面（覆盖设置项数 / 订阅数 / AI 密钥），用户确认才执行
       const bs = (bundle && bundle.settings) || {};
@@ -1452,7 +1452,9 @@ app.whenReady().then(() => {
           }
           if (p.aiUrl !== undefined && p.aiUrl !== settings.get().aiUrl) p.aiKey = ''; // 接口变更清空本机 Key，防改道带 Key
           const _oldOutDir = settings.get().outDir;   // 换目录前保存旧值，供存量索引重映射
-          settings.set(p);
+          const _sr = settings.set(p);
+          // P2：保存失败立即中止——不做 ai 重配/目录切换/索引重映射，apply 据此整体中止导入
+          if (_sr && _sr._saveOk === false) return _sr;
           if (p.aiUrl !== undefined || p.aiKey !== undefined || p.aiModel !== undefined) {
             const c = settings.get(); ai.configure({ url: c.aiUrl, key: secure.decryptSecret(c.aiKey), model: c.aiModel });
           }
@@ -1468,6 +1470,7 @@ app.whenReady().then(() => {
             library.configure({ outDir: p.outDir, sourceGet: pp => source.get(pp) });
             try { if (_oldOutDir && _oldOutDir !== p.outDir) source.remapOutDir(_oldOutDir, p.outDir); } catch(e) {}
           }
+          return _sr;
         },
         subsAdd: (url, name, extra, increment) => {
           const a = subs.add(url, name);
@@ -1480,7 +1483,32 @@ app.whenReady().then(() => {
           if (a.ok && increment) subs.restoreIncrement(a.sub.id, increment);
           return a; // 导入不逐条立即检查，统一走巡检调度与预算
         },
-        subsAddWeread: (sub, extra, increment) => { const a = subs.addWeread({ mpId: sub.mpId, biz: sub.biz, url: sub.url || null, name: sub.name }); if (a.ok && extra) subs.update(a.sub.id, extra); if (a.ok && increment) subs.restoreIncrement(a.sub.id, increment); return a; },
+        subsAddWeread: (sub, extra, increment) => {
+          const applyMp = target => {   // P2：mp 回溯断点/fakeid 随包恢复（update 白名单不管这些字段，直写后 save）
+            if (!extra) return;
+            let dirty = false;
+            for (const k of ['mpFakeid', 'mpBackfillBegin', 'mpBackfillTotal', 'mpBackfillAdded', 'mpBackfillSkipped', 'mpBackfillScanned', 'mpBackfillDone']) {
+              if (extra[k] !== undefined) { target[k] = extra[k]; dirty = true; }
+            }
+            if (dirty) { try { subs.save(); } catch (e) {} }
+          };
+          const a = subs.addWeread({ mpId: sub.mpId, biz: sub.biz, url: sub.url || null, name: sub.name });
+          if (a.ok) {
+            if (extra) subs.update(a.sub.id, extra);
+            const real = subs.get(a.sub.id); if (real) applyMp(real);
+            if (increment) subs.restoreIncrement(a.sub.id, increment);
+            return a;
+          }
+          // P2：已有公众号合并增量+属性（旧实现直接跳过，known/账本连续性丢失）
+          const ex = subs.list().find(x => x.kind === 'weread' && String(x.mpId) === String(sub.mpId));
+          if (ex) {
+            if (extra) subs.update(ex.id, extra);
+            const real = subs.get(ex.id); if (real) applyMp(real);
+            const mr = increment ? subs.restoreIncrement(ex.id, increment) : { ok: true };
+            return { ok: false, merged: !!(mr && mr.ok), reason: mr && mr.ok ? '已在订阅中，增量已合并' : (mr && mr.reason) };
+          }
+          return a;
+        },
         subsUrls: subs.list().map(su => su.url), subsMerge: (url, inc) => { const ex = subs.findByUrl(url); return ex ? subs.restoreIncrement(ex.id, inc) : false; },
       });
       if (out.ok) {
@@ -1605,11 +1633,12 @@ app.whenReady().then(() => {
     }
     return { added, duplicates, invalid };
   });
-  ipcMain.handle('queue:cancel', (e, { id }) => queue.cancel(id));
+  // P2：cancel/ignore/prioritize 统一 {ok,reason}（旧返回布尔，渲染层按 {ok} 判断失败也报成功）
+  ipcMain.handle('queue:cancel', (e, { id }) => queue.cancel(id) ? { ok: true } : { ok: false, reason: '任务不存在或已结束，无法取消' });
   ipcMain.handle('queue:retry', (e, { id }) => queue.retryEx ? queue.retryEx(id) : { ok: !!queue.retry(id) });
   // 忽略/插队/优雅停止（借鉴 Tube Archivist 队列交互，clean-room）
-  ipcMain.handle('queue:ignore', (e, { id }) => queue.ignore(id));
-  ipcMain.handle('queue:prioritize', (e, { id }) => queue.prioritize(id));
+  ipcMain.handle('queue:ignore', (e, { id }) => queue.ignore(id) ? { ok: true } : { ok: false, reason: '任务不存在或已忽略' });
+  ipcMain.handle('queue:prioritize', (e, { id }) => queue.prioritize(id) ? { ok: true } : { ok: false, reason: '只有排队中的任务可以插队' });
   ipcMain.handle('queue:gracefulStop', (e, { on }) => queue.setGracefulStop(!!on));
   ipcMain.handle('queue:gracefulState', () => !!queue.stopNew);
   ipcMain.handle('queue:ignoredList', () => queue.ignoredList());
@@ -2791,7 +2820,12 @@ app.whenReady().then(() => {
           if (st.total && st.begin >= st.total) break;
           continue;
         }
-        const plan = mpadmin.planBackfillItems(page.items, {
+        // P2：cap 入队前截断——单页多篇曾整页突破 maxBackfill；截断时不推进 begin，
+        // 提高 cap 后重扫本页靠 known/活跃队列去重续跑，不漏篇
+        const remainCap = cap - st.scanned;
+        const pageItems = page.items.slice(0, Math.max(0, remainCap));
+        const capTruncated = pageItems.length < page.items.length;
+        const plan = mpadmin.planBackfillItems(pageItems, {
           mpId: real.mpId, knownIds: real.known || [],
           queuedUrls: [...queue.items.values()].filter(x => ['queued', 'downloading', 'held'].includes(x.status)).map(x => x.url),   // 只认活跃任务：error/canceled/done 旧任务不得永久挡住重入队
         });
@@ -2805,8 +2839,8 @@ app.whenReady().then(() => {
           });
           if (t && t.duplicate) st.skipped++; else st.added++;
         }
-        st.scanned += page.items.length;
-        st.begin += Math.max(page.rawCount || 0, 1);   // begin 是发布单元偏移（多图文一页多篇，按 rawCount 推进防漏页）
+        st.scanned += pageItems.length;
+        if (!capTruncated) st.begin += Math.max(page.rawCount || 0, 1);   // begin 是发布单元偏移（多图文一页多篇，按 rawCount 推进防漏页）；cap 截断不推进，续跑重扫本页
         // rawCount 是 publish_list 条数；begin 按发布单元推进，与社区实现一致（待实测校准）
         mpBackfillPersist(real, st);
         mpBackfillProgress(real.id);

@@ -103,9 +103,17 @@ function normalizeArticle(a) {
 function parsePublishPage(json) {
   const cls = classifyBaseResp(json);
   if (!cls.ok) return { ok: false, kind: cls.kind, reason: cls.kind === 'risk' ? RISK_REASON : cls.kind === 'expired' ? EXPIRED_REASON : `拉取文章列表失败（ret=${cls.ret}${cls.errmsg ? ' ' + cls.errmsg : ''}）`, items: [], total: 0 };
-  const page = maybeJson(json && (json.publish_page || json.publishPage)) || json || {};
+  const rawPage = json && (json.publish_page || json.publishPage);
+  const page = maybeJson(rawPage) || json || {};
+  // P2：形态不符判 error，不得误标完成——publish_page 在但解析不出/无任何已知列表字段 = 接口改版信号
+  const hasListField = ['publish_list', 'publishList', 'app_msg_list', 'list'].some(k => page[k] !== undefined);
+  if ((rawPage !== undefined && rawPage !== null && !maybeJson(rawPage)) || !hasListField) {
+    return { ok: false, kind: 'parse', reason: '公众号文章列表响应形态异常（接口可能已改版），回溯已中止，未标记完成', items: [], total: 0 };
+  }
   let rawList = page.publish_list || page.publishList || page.app_msg_list || page.list || [];
-  if (!Array.isArray(rawList)) rawList = [];
+  if (!Array.isArray(rawList)) {
+    return { ok: false, kind: 'parse', reason: '公众号文章列表响应形态异常（列表字段非数组），回溯已中止，未标记完成', items: [], total: 0 };
+  }
   const items = [];
   for (const entry of rawList) {
     const info = maybeJson(entry && (entry.publish_info || entry.publishInfo)) || entry || {};
@@ -114,6 +122,10 @@ function parsePublishPage(json) {
     else { const n = normalizeArticle(info); if (n) items.push(n); }
   }
   const total = Number(page.total_count || page.totalCount || page.total || 0) || 0;
+  // P2：有原始条目/总数却解析出 0 篇 = 形态不符（全删条目仍有 aid/link 可解析，不在此列）
+  if (!items.length && (rawList.length > 0 || total > 0)) {
+    return { ok: false, kind: 'parse', reason: '公众号文章列表解析为空但响应非空（接口可能已改版），回溯已中止，未标记完成', items: [], total };
+  }
   return { ok: true, items, total, rawCount: rawList.length };
 }
 

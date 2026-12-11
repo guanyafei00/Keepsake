@@ -143,6 +143,33 @@ function gdlBaseArgs() {
 function isRateLimitError(text) {
   return /\b(412|429)\b|-352|rate.?limit|Too Many Requests|Waiting for \d+ (minutes|seconds)|Precondition Failed|请求过于频繁/i.test(text || '');
 }
+// P2：只有风控类失败喂熔断。删帖/404/私密/付费/格式不支持是内容问题，
+// 喂熔断会把整站打进冷却、连坐正常任务。403/captcha/验证/风控/限流才算风控信号。
+function isRiskError(text) {
+  const t = String(text || '');
+  if (/\b404\b|not found|deleted|removed|private|unavailable|gone|已删除|不存在|私密|下架|付费|unsupported|no video formats|无法解析|未取得媒体直链/i.test(t) && !isRateLimitError(t)) return false;
+  return isRateLimitError(t) || /\b403\b|forbidden|captcha|风控|验证|拦截|blocked|too many|频控|账号异常|登录.*失效|cookie.*(失效|过期)|sign in|login required/i.test(t);
+}
+// 同大小文件内容比对（sha256 分块读，防大文件整读进内存）；读失败按不同处理（走后缀保留）
+function sameFileHash(a, b) {
+  try {
+    const crypto = require('crypto');
+    const hashOf = f => {
+      const h = crypto.createHash('sha256');
+      const fd = fs.openSync(f, 'r');
+      try { const buf = Buffer.alloc(1024 * 1024); let n; while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) h.update(buf.subarray(0, n)); }
+      finally { fs.closeSync(fd); }
+      return h.digest('hex');
+    };
+    return hashOf(a) === hashOf(b);
+  } catch (e) { return false; }
+}
+// 失败统一处置：风控才 reportFailure 喂熔断；非风控直接 error（不 held）
+function feedBreaker(url, msg) {
+  if (!isRiskError(msg)) return { fed: false, level: strategy.forUrl(url).level, breakered: strategy.isBreakered(url) };
+  const st = strategy.reportFailure(url, isRateLimitError(msg));
+  return { fed: true, level: st.level, breakered: strategy.isBreakered(url) };
+}
 
 // Windows 下引擎会再 spawn 子进程（yt-dlp→ffmpeg 合并）；只 kill 父进程会留孤儿
 // 继续写同一文件。taskkill /T 连整棵进程树一起杀，失败回落 SIGKILL
@@ -527,7 +554,7 @@ class DownloadQueue {
       const next = this.order.map(i => this.items.get(i))
         // 同 URL 串行：异参任务（不同 range/音频）可并存排队，但不得同时跑——
         // gallery-dl/yt-dlp 写同一批路径并发会互相踩文件。held 同样占位（恢复后先跑它）。
-        .find(it => it.status === 'queued' && !strategy.isBreakered(it.url) && !strategy.budgetExceeded(it.url)
+        .find(it => it.status === 'queued' && !strategy.isBreakered(it.url)   // P2：每日预算只计/只挡订阅检查，不挡已入队下载（回溯几百任务曾被挂到次日）
           && !this.order.some(i => { const o = this.items.get(i); return o !== it && o.url === it.url && (o.status === 'downloading' || o.status === 'held'); }));
       if (!next) break;
       if (diskLow()) { next.status = 'held'; next._diskHeld = true; next.error = '磁盘空间不足，已暂停——清理空间后自动继续'; continue; }
@@ -538,7 +565,7 @@ class DownloadQueue {
     const hasHeld = this.order.some(i => this.items.get(i).status === 'held');
     const queuedOnBreaker = !hasHeld && this.order.some(i => {
       const it = this.items.get(i);
-      return it.status === 'queued' && (strategy.isBreakered(it.url) || strategy.budgetExceeded(it.url));
+      return it.status === 'queued' && strategy.isBreakered(it.url);   // P2：预算不再卡下载，定时回查只看熔断
     });
     if ((hasHeld || queuedOnBreaker) && !this._heldTimer) {
       this._heldTimer = setTimeout(() => { this._heldTimer = null; this.wakeHeld(); this.tick(); this.push(); }, 30 * 1000);
@@ -570,7 +597,7 @@ class DownloadQueue {
       it.status = 'queued';
       it.error = null;
       it.progress = 0;
-      it._watchdogRetry = true;   // 经 tick 排队：熔断/预算/优雅停止照常生效，不再直跑绕过
+      it._watchdogRetry = true;   // 经 tick 排队：熔断/优雅停止（预算只挡检查）照常生效，不再直跑绕过
       this.tick();
       this.push();
     } else {
@@ -692,8 +719,8 @@ class DownloadQueue {
         done('done', { progress: 100, filePath: it.filePath });
       } else {
         const rate = isRateLimitError(it.error);
-        const st = strategy.reportFailure(it.url, rate);
-        const breakerNow = strategy.isBreakered(it.url);
+        const st = feedBreaker(it.url, it.error);   // P2：非风控失败（删帖/404）不喂熔断
+        const breakerNow = st.fed && strategy.isBreakered(it.url);
         // Cookie 文件锁错误优先翻译成人话（translateCookieError 已附带原文）；风控/限流标记照旧叠加
         const base = translateCookieError(it.error) || it.error || ('引擎退出 code=' + code);
         const msg = (rate ? '[风控/限流] ' : '') + base;
@@ -846,8 +873,8 @@ class DownloadQueue {
       clearDiskTimer();
       if (it._directReq) { try { it._directReq.destroy(); } catch (e) {} it._directReq = null; }
       if (seq !== it._runSeq || !it._wasActive || it.status === 'canceled') return;
-      const st = strategy.reportFailure(it.url, false);
-      done(strategy.isBreakered(it.url) ? 'held' : 'error', { error: String(msg).slice(0, 300), level: st.level, errCode: errCodeOf(msg) });
+      const st = feedBreaker(it.url, msg);   // P2：同 spawn 路径，非风控不喂熔断
+      done(st.fed && strategy.isBreakered(it.url) ? 'held' : 'error', { error: String(msg).slice(0, 300), level: st.level, errCode: errCodeOf(msg) });
     };
 
     // 免嗅探直落：载荷里已有截获直链/图组，直接进入下载（载荷时效签名是现取的，绝不复用旧值）
@@ -1123,7 +1150,9 @@ class DownloadQueue {
             let finalPath = destPath;
             if (fs.existsSync(destPath)) {
               const cur = fs.statSync(destPath).size;
-              if (cur === got) { fs.unlinkSync(partPath); }
+              // P2：同大小 ≠ 同内容（源头换图/换视频同字节数）——比哈希，同内容才丢弃新下载，
+              // 内容不同走 (2) 后缀保留两版，绝不静默保留旧版
+              if (cur === got && sameFileHash(destPath, partPath)) { fs.unlinkSync(partPath); }
               else { const ext = path.extname(destPath); const base = destPath.slice(0, destPath.length - ext.length); let i = 1; while (fs.existsSync(finalPath)) finalPath = base + ' (' + (++i) + ')' + ext; fs.renameSync(partPath, finalPath); }
             } else fs.renameSync(partPath, finalPath);
             it._directFinalPath = finalPath;
@@ -1208,8 +1237,8 @@ class DownloadQueue {
       if (kind === 'deleted' || kind === 'paywall' || kind === 'select') {
         return done('error', { error: String(msg).slice(0, 300) });
       }
-      const st = strategy.reportFailure(it.url, false);
-      done(strategy.isBreakered(it.url) ? 'held' : 'error', { error: String(msg).slice(0, 300), level: st.level });
+      const st = feedBreaker(it.url, msg);   // P2：同上
+      done(st.fed && strategy.isBreakered(it.url) ? 'held' : 'error', { error: String(msg).slice(0, 300), level: st.level });
     };
 
     article.fetchArticle({
@@ -1305,4 +1334,4 @@ function engineState() {
   return { ready: missing.length === 0, missing };
 }
 
-module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, reconcileKnownIds, normFileKey, sameDownloadIntent };   // isRateLimitError：#46③ 词边界单测用
+module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, reconcileKnownIds, normFileKey, sameDownloadIntent, isRiskError, sameFileHash };   // isRateLimitError：#46③ 词边界单测用
