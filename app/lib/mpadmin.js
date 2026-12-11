@@ -122,8 +122,10 @@ function parsePublishPage(json) {
     else { const n = normalizeArticle(info); if (n) items.push(n); }
   }
   const total = Number(page.total_count || page.totalCount || page.total || 0) || 0;
-  // P2：有原始条目/总数却解析出 0 篇 = 形态不符（全删条目仍有 aid/link 可解析，不在此列）
-  if (!items.length && (rawList.length > 0 || total > 0)) {
+  // P2：有原始条目却解析出 0 篇 = 形态不符（全删条目仍有 aid/link 可解析，不在此列）。
+  // 空 rawList 是真末页信号（begin 越过末尾时接口回空列表、total_count 仍报总数），
+  // 按末页 ok 返回——旧实现 total>0 即判 parse 错，回溯永远走不到完成判定。
+  if (!items.length && rawList.length > 0) {
     return { ok: false, kind: 'parse', reason: '公众号文章列表解析为空但响应非空（接口可能已改版），回溯已中止，未标记完成', items: [], total };
   }
   return { ok: true, items, total, rawCount: rawList.length };

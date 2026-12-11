@@ -100,7 +100,7 @@ function cleanNameCorpus(name) {
 const cbzLib = require('./lib/cbz');   // #37 CBZ 漫画册打包（媒体库一键成册 library:makeCbz 用）
 const { TolerantDecoder } = require('./lib/dec');   // #46⑤ 引擎输出 UTF-8 优先、GBK 回退容错解码
 const articleLib = require('./lib/article');   // 文章引擎（M-A2/A3）：公众号/知乎/B站专栏等网页文章归档 + 删帖复查
-const { atomicWrite, stripBom } = require('./lib/jsonfile');   // 迁移包导出防半截文件；stripBom 供 .bak 明文核查（复审 P2）
+const { atomicWrite, stripBom, degradedFiles, recoverDegraded } = require('./lib/jsonfile');   // 迁移包导出防半截文件；stripBom 供 .bak 明文核查（复审 P2）
 
 const CHECK_INTERVAL_MS = 10 * 60 * 1000;   // 每站 10 分钟增量检查
 const RULES_INTERVAL_MS = 6 * 3600 * 1000;  // 远程风控规则 6 小时拉一轮
@@ -1319,7 +1319,12 @@ app.whenReady().then(() => {
     return { ok: true };
   });
   // 更新源配置（只许写 updateUrl 字段，防 renderer 被攻破时改其它配置）
-  ipcMain.handle('settings:setUpdateUrl', (e, { url }) => { settings.set({ updateUrl: String(url || '').trim() }); return { ok: true }; });
+  ipcMain.handle('settings:setUpdateUrl', (e, { url }) => {
+    const u = String(url || '').trim();
+    // P2：updateUrl 只收 https（http 仅 localhost），与迁移包导入同口径；空串=清空回预置源
+    if (u && !settings.isHttpsOrLocalhost(u)) return { ok: false, reason: '更新源须为 https 地址（http 仅限 localhost），未保存' };
+    settings.set({ updateUrl: u }); return { ok: true };
+  });
   ipcMain.handle('settings:setEngineAuto', (e, { on }) => { settings.set({ engineAutoUpdate: !!on }); return { ok: true }; });
   // 开机自启动（用户反馈）：settings.autoStart → 系统 login item。
   // dev 下 process.execPath 是 electron.exe，注册了也没意义 → 只记设置不注册（诚实返回）
@@ -1440,7 +1445,7 @@ app.whenReady().then(() => {
         filters: [{ name: 'Keepsake 迁移包', extensions: ['json'] }],
       });
       if (r.canceled || !r.filePath) return { ok: false, reason: '已取消' };
-      const bundle = backup.collect({ flushBefore: () => { try { source.flush(); } catch (e) {} }, includeSourceIndex: opts.includeSourceIndex !== false, settingsFile: path.join(app.getPath('userData'), 'settings.json'), subsFile: path.join(app.getPath('userData'), 'subs.json'), sourceIndexFile: path.join(app.getPath('userData'), 'source-index.json'), manifestFile: path.join(app.getPath('userData'), 'archive-manifest.json') });
+      const bundle = backup.collect({ liveSettings: settings.get(), flushBefore: () => { try { source.flush(); } catch (e) {} }, includeSourceIndex: opts.includeSourceIndex !== false, settingsFile: path.join(app.getPath('userData'), 'settings.json'), subsFile: path.join(app.getPath('userData'), 'subs.json'), sourceIndexFile: path.join(app.getPath('userData'), 'source-index.json'), manifestFile: path.join(app.getPath('userData'), 'archive-manifest.json') });
       if (!bundle.ok) return bundle;
       atomicWrite(r.filePath, backup.serializeBundle(bundle.bundle));   // 与 collect 体积估算同一序列化口径   // tmp+rename，磁盘满不再留半截 JSON
       log.info('backup', `导出迁移包 → ${r.filePath}（${bundle.counts.subs} 个订阅）`);
@@ -1467,7 +1472,10 @@ app.whenReady().then(() => {
         message: `将覆盖 ${pendingKeys.length} 项设置${pendingKeys.includes('aiUrl') || pendingKeys.includes('aiKey') ? '（含 AI 接口地址/密钥）' : ''}，并合并 ${pendingSubs} 个订阅。`,
         detail: '订阅增量状态与删帖记录随包恢复；AI Key 不随包迁移（请重填）；包内可能含订阅清单、本地路径、归档标题与原文案，请勿分享给他人。'
         + (bs.aiUrl ? `\nAI 接口：${settings.get().aiUrl || '(未设置)'} → ${bs.aiUrl}（变更后将清空本机 AI Key）` : '')
-        + (bs.outDir ? `\n下载目录：${settings.get().outDir} → ${bs.outDir}（仅接受已存在目录）` : ''),
+        + (bs.outDir ? `\n下载目录：${settings.get().outDir} → ${bs.outDir}（仅接受已存在目录）` : '')
+        // P2：敏感设置逐项披露新旧值（代理/更新源/bridge/mcp/自启/剪贴板/Cookie 浏览器），确认才覆盖
+        + (() => { const pv = backup.sensitiveImportPreview(bs, settings.get());
+            return pv.length ? '\n\n敏感设置将被覆盖（当前 → 导入后）：\n' + pv.map(x => `· ${x.label}：${x.from} → ${x.to}`).join('\n') : ''; })(),
         buttons: ['取消', '导入'],
         defaultId: 0, cancelId: 0, noLink: true,
       });
@@ -1769,6 +1777,19 @@ app.whenReady().then(() => {
 
   // ===== 设置 =====
   ipcMain.handle('settings:get', () => settingsDto());
+  // P2 degraded 处置入口：逐个尝试恢复只读保护的数据文件（主文件可读/恢复 .bak，
+  // 现场另存 .bad），全部成功后重启重新加载——重启前写保护保持，退出刷盘不会
+  // 把 fallback 空值覆盖刚恢复的数据。任一失败不重启、如实回报原因。
+  ipcMain.handle('settings:recoverDegraded', async () => {
+    const list = degradedFiles();
+    if (!list.length) return { ok: true, results: [], reason: '无只读保护中的数据文件' };
+    const results = list.map(x => ({ file: x.file, ...recoverDegraded(x.file) }));
+    const failed = results.filter(r => !r.ok);
+    if (failed.length) return { ok: false, results, reason: failed.map(r => r.reason).join('；') };
+    log.warn('boot', 'degraded 数据文件已恢复（' + results.map(r => r.action).join(',') + '），重启重新加载');
+    setTimeout(() => { try { app.relaunch(); } catch (e) {} app.quit(); }, 800);
+    return { ok: true, restarting: true, results };
+  });
   ipcMain.handle('settings:pickDir', async () => {
     // 不绑主窗口（窗口可能处于托盘隐藏状态导致对话框弹不出），用顶层对话框
     if (win && !win.isDestroyed()) { win.show(); win.focus(); }
@@ -2858,6 +2879,7 @@ app.whenReady().then(() => {
       skipped: real.mpBackfillDone ? 0 : (real.mpBackfillSkipped || 0),
       scanned: real.mpBackfillDone ? 0 : (real.mpBackfillScanned || 0),
       pageOffset: real.mpBackfillDone ? 0 : (real.mpBackfillPageOffset || 0),
+      reachedEnd: false,   // P2 显式末页标志：空页/短页/total 到顶的 break 才置位，完成判定以此为准
     };
     if (real.mpBackfillDone) { real.mpBackfillDone = false; }
     _mpBackfills.set(real.id, st);
@@ -2882,10 +2904,10 @@ app.whenReady().then(() => {
         if (page.total) st.total = page.total;
         if (!page.items.length) {
           // 整页无可解析条目（全删/形态异常）：按 rawCount 推进防断点卡死同页；rawCount=0 才是真末页
-          if (!(page.rawCount > 0)) break;
+          if (!(page.rawCount > 0)) { st.reachedEnd = true; break; }   // 空页=末页（total 未到顶也算扫完，防永不完成）
           st.begin += page.rawCount; st.pageOffset = 0;
           mpBackfillPersist(real, st); mpBackfillProgress(real.id);
-          if (st.total && st.begin >= st.total) break;
+          if (st.total && st.begin >= st.total) { st.reachedEnd = true; break; }
           continue;
         }
         // P2：cap 入队前截断——单页多篇曾整页突破 maxBackfill。
@@ -2916,11 +2938,11 @@ app.whenReady().then(() => {
         // rawCount 是 publish_list 条数；begin 按发布单元推进，与社区实现一致（待实测校准）
         mpBackfillPersist(real, st);
         mpBackfillProgress(real.id);
-        if (st.total && st.begin >= st.total) break;
-        if ((page.rawCount || 0) < mpadmin.PAGE_COUNT && !page.total) break;   // 无 total 时短页即末页
+        if (st.total && st.begin >= st.total) { st.reachedEnd = true; break; }
+        if ((page.rawCount || 0) < mpadmin.PAGE_COUNT && !page.total) { st.reachedEnd = true; break; }   // 无 total 时短页即末页
       }
       // cap 截停不算完成，断点保留可续；恰好扫到末页且 cap 用满也算完成（旧条件 scanned<cap 恒假永不完成）
-      const finished = !st.paused && !st.pageOffset && ((st.total && st.begin >= st.total) || (st.scanned < cap && !st.total));
+      const finished = !st.paused && !st.pageOffset && (st.reachedEnd || (st.total && st.begin >= st.total) || (st.scanned < cap && !st.total));
       if (finished) { real.mpBackfillDone = true; real.mpBackfillBegin = 0; real.mpBackfillPageOffset = 0; try { subs.save(); } catch (e) {} }
       return { ok: true, paused: st.paused, finished, ...mpBackfillSnapshot(real.id) };
     } finally {

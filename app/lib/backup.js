@@ -214,13 +214,21 @@ function safeRp(rp) {
   return !rp.split(/[\\/]/).includes('..');
 }
 
-// 导出：paths = { settingsFile, subsFile, sourceIndexFile? }；返回 { ok, bundle, counts } 或 { ok:false, reason }
+// 导出：paths = { settingsFile, subsFile, sourceIndexFile?, liveSettings? }；
+// 返回 { ok, bundle, counts } 或 { ok:false, reason }
+// P2：liveSettings = 内存态设置（proxy/notifyRemote 为明文）。settings.json
+// 落盘态 proxy 是 enc:v1: 密文，旧实现只读磁盘 → stripProxyCreds 把密文剥成
+// 空串，迁移包 proxy 恒空、换机静默丢代理。现内存明文覆盖磁盘态后再 strip
+// （凭据仍剥除不随包）；无 liveSettings 时磁盘密文剥空必须 warning 明示。
 function collect(paths) {
   try {
     if (typeof paths.flushBefore === 'function') { try { paths.flushBefore(); } catch (e) {} }
     let settings = {};
     try { settings = JSON.parse(stripBom(fs.readFileSync(paths.settingsFile, 'utf-8'))); }
     catch (e) { if (!e || e.code !== 'ENOENT') throw new Error('设置文件读取失败: ' + e.message); }
+    const diskProxyCipher = typeof settings.proxy === 'string' && settings.proxy.startsWith('enc:v1:');
+    const live = (typeof paths.liveSettings === 'function' ? paths.liveSettings() : paths.liveSettings);
+    if (live && typeof live === 'object' && !Array.isArray(live)) settings = { ...settings, ...live };
     // 3.2 导出读失败如实报错，不静默导空（ENOENT=尚无数据可空，损坏/权限=报错）
     const readOptional = (file, label) => {
       try { return JSON.parse(stripBom(fs.readFileSync(file, 'utf-8'))); }
@@ -262,6 +270,11 @@ function collect(paths) {
     // 被自家导入拒绝。按实际导出序列化口径估算（serializeBundle 单一来源）。
     const bundleBytes = Buffer.byteLength(serializeBundle(bundle), 'utf8');
     const warnings = [];
+    if (diskProxyCipher && !(live && typeof live.proxy === 'string' && live.proxy && !live.proxy.startsWith('enc:v1:')))
+      warnings.push('代理在磁盘上是加密存储、本次导出未拿到内存明文，迁移包内 proxy 为空——换机后请到设置页重填代理');
+    else if (typeof settings.proxy === 'string' && settings.proxy) {
+      try { const pu = new URL(settings.proxy); if (pu.username || pu.password) warnings.push('代理地址已随包迁移，但代理账号密码不随包（安全剥除）——换机后请补填代理凭据'); } catch (e) {}
+    }
     if (bundleBytes > MAX_BUNDLE_BYTES)
       warnings.push('迁移包体积 ' + Math.round(bundleBytes / 1048576) + 'MB 超过导入上限 ' + Math.round(MAX_BUNDLE_BYTES / 1048576) + 'MB，导入时将被拒绝——建议导出时不含来源索引，或先清理订阅增量账本');
     const subsSkippedInvalid = subs.length - bundle.subs.length;
@@ -296,6 +309,16 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
       okUrl = u.protocol === 'https:' || (u.protocol === 'http:' && ['localhost', '127.0.0.1', '::1'].includes(u.hostname));
     } catch (e) {}
     if (!okUrl) { delete patch.aiUrl; out.errors.push('aiUrl: 非 https（http 仅限 localhost），已拒绝导入该项'); }
+  }
+  // P2：updateUrl 同 aiUrl 口径只收 https（http 仅 localhost）——迁移包不得把
+  // 更新源改道到明文/恶意服务器（更新包虽有签名闸，改道本身即供应链风险面）
+  if (patch.updateUrl !== undefined) {
+    let okUrl = false;
+    try {
+      const u = new URL(String(patch.updateUrl));
+      okUrl = u.protocol === 'https:' || (u.protocol === 'http:' && ['localhost', '127.0.0.1', '::1'].includes(u.hostname));
+    } catch (e) {}
+    if (!okUrl) { delete patch.updateUrl; out.errors.push('updateUrl: 非 https（http 仅限 localhost），已拒绝导入该项'); }
   }
   for (const k of ['minFreeMB', 'maxConcurrent', 'rateLimitMB', 'backfillParallel', 'bridgePort']) {
     if (patch[k] !== undefined && !Number.isFinite(Number(patch[k]))) { delete patch[k]; out.errors.push(k + ': 类型非法，已跳过'); }
@@ -429,4 +452,29 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
   return { ok: true, ...out };
 }
 
-module.exports = { collect, apply, buildBundle, serializeBundle, parseBundle, cleanSourceIndex, cleanUrl, safeRp, extractIncrement, cleanSettingsForBundle, stripProxyCreds, cleanNotifyRemote, SETTINGS_KEYS, NO_MIGRATE_KEYS, MAX_BUNDLE_BYTES };
+// P2 导入确认披露：敏感设置（改道/开服务/读登录态类）逐项列新旧值，
+// 确认框明示后才执行——旧确认框只报项数，恶意/误导迁移包可静默开
+// bridge/mcp、改代理与更新源、开自启与剪贴板监听。proxy 只露剥凭据后
+// 的地址（密文只标已设置），绝不把凭据打进确认框/日志。
+const SENSITIVE_IMPORT_KEYS = [
+  ['proxy', '代理'], ['updateUrl', '更新源'], ['bridgeOn', '浏览器桥 bridge'],
+  ['mcpOn', 'MCP 服务'], ['autoStart', '开机自启'], ['clipboardWatch', '剪贴板监听'],
+  ['cookieBrowser', 'Cookie 浏览器'],
+];
+function fmtSensitiveValue(k, v) {
+  if (v === undefined || v === null || v === '') return '(未设置)';
+  if (k === 'proxy') return String(v).startsWith('enc:v1:') ? '(已设置，加密存储)' : stripProxyCreds(String(v));
+  if (typeof v === 'boolean') return v ? '开' : '关';
+  return String(v).slice(0, 200);
+}
+function sensitiveImportPreview(bundleSettings, currentSettings) {
+  const bs = bundleSettings || {}, cur = currentSettings || {};
+  const lines = [];
+  for (const [k, label] of SENSITIVE_IMPORT_KEYS) {
+    if (bs[k] === undefined || bs[k] === null || bs[k] === '') continue;   // 包内未带=不覆盖，不披露
+    lines.push({ key: k, label, from: fmtSensitiveValue(k, cur[k]), to: fmtSensitiveValue(k, bs[k]) });
+  }
+  return lines;
+}
+
+module.exports = { collect, apply, buildBundle, serializeBundle, parseBundle, cleanSourceIndex, cleanUrl, safeRp, extractIncrement, cleanSettingsForBundle, stripProxyCreds, cleanNotifyRemote, sensitiveImportPreview, SENSITIVE_IMPORT_KEYS, SETTINGS_KEYS, NO_MIGRATE_KEYS, MAX_BUNDLE_BYTES };

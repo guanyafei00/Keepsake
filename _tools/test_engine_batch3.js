@@ -229,7 +229,8 @@ const big = (dir, name, fill = 'x') => {
         assert.strictEqual(checkouts, noPersist, name + ' checkout 全 persist-credentials:false');
         assert.ok(/^permissions:\n  contents: read/m.test(src), name + ' 顶层只读');
       }
-      assert.ok(/^concurrency:\n  group: gallery-dl-mac-assets/m.test(gal), 'mac 资产并发锁');
+      assert.ok(/^ {4}concurrency:\n {6}group: gallery-dl-mac-assets/m.test(gal), 'mac 资产 job 级并发锁');
+      assert.ok(!/^concurrency:/m.test(gal), '顶层 concurrency 已删（与 job 级同组自等待死锁）');
       assert.ok(gal.indexOf('gh release upload') < gal.indexOf('-X DELETE'), '禁预删除（先上传后删 legacy）');
       assert.ok(/gh release download/.test(gal) && /manifest sha256 cross-check/.test(gal), '上传后回下载校验');
       assert.ok(/GALLERY_DL_COMMIT: '[0-9a-f]{40}'/.test(gal) && /WHISPER_COMMIT: '[0-9a-f]{40}'/.test(gal), '上游 commit pin');

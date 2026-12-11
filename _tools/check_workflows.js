@@ -39,6 +39,19 @@ for (const f of fs.readdirSync(wfDir).filter(f => /\.ya?ml$/.test(f))) {
   const topPerm = /^permissions:\s*\n((?: {2}\S.*\n?)+)/m.exec(src);
   if (!topPerm) fails.push(`${f}: 缺顶层 permissions（默认权限过宽）`);
   else if (/contents:\s*write/.test(topPerm[1])) fails.push(`${f}: 顶层 permissions 含 contents:write，应按 job 收窄`);
+  // P1 并发死锁：顶层 concurrency 组与任一 job 级组同名 → run 占顶层组、
+  // job 等同一组自等待，永久 queued。两层组名不得相同（只留一层或改名）。
+  const concGroup = (indent) => {
+    const re = new RegExp('^' + indent + 'concurrency:\\s*\\n' + indent + '  group:\\s*(.+?)\\s*$', 'm');
+    const m = re.exec(src);
+    return m ? m[1] : null;
+  };
+  const topGroup = concGroup('');
+  if (topGroup) {
+    const jobGroups = [...src.matchAll(/^ {4}concurrency:\s*\n {6}group:\s*(.+?)\s*$/gm)].map(m => m[1]);
+    if (jobGroups.includes(topGroup))
+      fails.push(`${f}: 顶层与 job 层 concurrency 组名相同（${topGroup}），自等待死锁——只留一层`);
+  }
 }
 
 // release.yml 结构：test job 前置、构建 needs test、仅 publish job 发 release
@@ -75,7 +88,10 @@ if (/ls-remote/.test(gal)) fails.push('gallery-dl-mac.yml: 仍用 ls-remote 浮�
 if (!/binary-manifest|BINARIES\.md|manifest.*license|许可证/.test(gal))
   fails.push('gallery-dl-mac.yml: manifest 未含许可证/构建方式字段（4.4 二进制 manifest）');
 // CI P2：并发锁 + 原子替换（禁预删除）+ 上传后校验 + 上游 commit 断言 + 哈希锁定文件
-if (!/^concurrency:/m.test(gal)) fails.push('gallery-dl-mac.yml: 缺 concurrency 并发锁（定时/手动/发布三路可同时替换资产）');
+// P1：并发锁只留 job 级（顶层同组死锁，见上方通用断言）；job 级组名按 tag 分组不得退化
+if (/^concurrency:/m.test(gal)) fails.push('gallery-dl-mac.yml: 顶层 concurrency 应删除（与 job 级同组死锁，只留 job 级）');
+if (!/^ {4}concurrency:\s*\n {6}group: gallery-dl-mac-assets-/m.test(gal))
+  fails.push('gallery-dl-mac.yml: 缺 job 级 concurrency 并发锁（定时/手动/发布三路可同时替换资产）');
 const uploadIdx = gal.indexOf('gh release upload');
 const deleteIdx = gal.indexOf('-X DELETE');
 if (deleteIdx !== -1 && uploadIdx !== -1 && deleteIdx < uploadIdx)
