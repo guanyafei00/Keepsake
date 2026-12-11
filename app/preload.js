@@ -185,6 +185,15 @@ contextBridge.exposeInMainWorld('keepsake', {
   wereadSearch: (keyword) => ipcRenderer.invoke('weread:search', { keyword }),   // 搜索公众号候选 [{mpId,title}]
   wereadAdd: (p) => ipcRenderer.invoke('weread:add', p || {}),         // 添加公众号订阅（{mpId,url,name} 二选一路径）
   wereadClearExpired: () => ipcRenderer.invoke('weread:clearExpired'), // 手动确认已重新登录：清失效标记并立即补检
+  // ===== 公众号历史回溯（公众平台后台路线）=====
+  mpadminState: () => ipcRenderer.invoke('mpadmin:state'),
+  mpadminLogin: () => ipcRenderer.invoke('mpadmin:login'),
+  mpadminLogout: () => ipcRenderer.invoke('mpadmin:logout'),
+  mpadminBackfill: (id) => ipcRenderer.invoke('mpadmin:backfill', { id }),
+  mpadminBackfillPause: (id, paused) => ipcRenderer.invoke('mpadmin:backfillPause', { id, paused }),
+  mpadminBackfillState: (id) => ipcRenderer.invoke('mpadmin:backfillState', { id }),
+  onMpBackfillProgress: (cb) => evBind('mpadmin:progress', cb),
+  offMpBackfillProgress: (cb) => evUnbind('mpadmin:progress', cb),
   onChannelsEvent: (cb) => evBind('channels:event', cb),
   offChannelsEvent: (cb) => evUnbind('channels:event', cb),
   onXhsEvent: (cb) => evBind('xhs:event', cb),

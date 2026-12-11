@@ -54,6 +54,7 @@ const autoupdate = require('./lib/autoupdate');
 const store = require('./lib/store');
 const subs = require('./lib/subs');
 const weread = require('./lib/weread');   // M-A5 公众号追更（微信读书接口路线，内部封装不对外宣传）
+const mpadmin = require('./lib/mpadmin'); // 公众号历史回溯（公众平台后台路线，用户自有公众号扫码登录）
 const xhs = require('./lib/xhs');   // B 落地小红书主页订阅：受控会话隐藏窗口抓清单/解析笔记媒体
 const mcp = require('./lib/mcp');   // 功能② MCP 工具治理 + C6 页化审计读取纯函数
 const notify = require('./lib/notify');   // 2026-12-04 通知渠道增强：远程推送出口（Server酱/PushPlus/Webhook）
@@ -455,6 +456,7 @@ app.whenReady().then(() => {
   setBiliLine(settings.get().biliLine);
   subs.setBiliLine(settings.get().biliLine);
   weread.configure({ userData });   // M-A5：weread-state.json（昵称/续期时间/失效标记）落在 userData
+  mpadmin.configure({ userData });  // mpadmin-state.json（昵称/失效/频控/日配额计数）落在 userData，token 只驻内存
   subs.setWereadFetcher(weread.fetchForSub);   // 注入式依赖：subs 不硬依赖 weread（保持离线可测）
   // ★★#5+#40 剪贴板监听：复制到链接时自动填入任务输入框。安全边界（机制借鉴 RipMe，clean-room）：
   // 只读文本 + 只填输入框，绝不自动入队——入队必须用户点「加入队列」确认。
@@ -2712,6 +2714,125 @@ app.whenReady().then(() => {
     weread.clearExpired();
     checkAllSubs().catch(() => {});
     return { ok: true };
+  });
+  // ===== 公众号历史回溯（mpadmin:*）：公众平台后台路线，与 weread 增量互补 =====
+  // 回溯运行态（内存）：subId -> { paused, begin, total, added, skipped, scanned, running }
+  // 断点续传：begin/added/skipped/scanned 持久化到订阅字段 mpBackfill*，暂停/重启后从 begin 继续；
+  // 已归档条目靠 known 比对跳过（planBackfillItems），重复回溯安全。
+  const _mpBackfills = new Map();
+  function mpBackfillSnapshot(id) {
+    const st = _mpBackfills.get(id);
+    const real = subs.get(id);
+    return {
+      running: !!(st && st.running), paused: !!(st && st.paused),
+      begin: st ? st.begin : (real && real.mpBackfillBegin) || 0,
+      total: st ? st.total : (real && real.mpBackfillTotal) || 0,
+      added: st ? st.added : (real && real.mpBackfillAdded) || 0,
+      skipped: st ? st.skipped : (real && real.mpBackfillSkipped) || 0,
+      done: !!(real && real.mpBackfillDone),
+    };
+  }
+  function mpBackfillProgress(id) {
+    if (win && !win.isDestroyed()) win.webContents.send('mpadmin:progress', { id, ...mpBackfillSnapshot(id) });
+  }
+  function mpBackfillPersist(real, st) {
+    real.mpBackfillBegin = st.begin; real.mpBackfillTotal = st.total;
+    real.mpBackfillAdded = st.added; real.mpBackfillSkipped = st.skipped;
+    try { subs.save(); } catch (e) {}
+  }
+  async function runMpBackfill(real) {
+    const existing = _mpBackfills.get(real.id);
+    if (existing && existing.running) return { ok: false, reason: '该公众号正在回溯中' };
+    const st = {
+      running: true, paused: false,
+      begin: real.mpBackfillDone ? 0 : (real.mpBackfillBegin || 0),
+      total: real.mpBackfillTotal || 0,
+      added: real.mpBackfillDone ? 0 : (real.mpBackfillAdded || 0),
+      skipped: real.mpBackfillDone ? 0 : (real.mpBackfillSkipped || 0),
+      scanned: 0,
+    };
+    if (real.mpBackfillDone) { real.mpBackfillDone = false; }
+    _mpBackfills.set(real.id, st);
+    mpBackfillProgress(real.id);
+    try {
+      // ① 定位目标号：缓存 fakeid 优先；否则按订阅名 searchbiz 精确匹配，搜不到明确报错（关闭搜索）
+      if (!real.mpFakeid) {
+        if (real._auto || /^公众号 ·/.test(real.name || '')) return { ok: false, kind: 'search-closed', reason: '订阅名称尚未认领为公众号昵称，无法在后台定位该号。等一轮增量检查拿到真名后再回溯，或把订阅改名为公众号昵称' };
+        const sr = await mpadmin.searchBiz(real.name);
+        if (!sr.ok) return { ok: false, kind: sr.kind, reason: sr.reason };
+        const cand = mpadmin.pickCandidate(sr.candidates, real.name);
+        if (!cand) return { ok: false, kind: 'search-closed', reason: mpadmin.SEARCH_CLOSED_REASON };
+        real.mpFakeid = cand.fakeid;
+        try { subs.save(); } catch (e) {}
+      }
+      // ② 分页拉历史：节流/配额/熔断在 mpadmin 层；每页 known 比对后逐篇入 article 队列
+      const cap = real.maxBackfill > 0 ? real.maxBackfill : Infinity;
+      while (!st.paused) {
+        const page = await mpadmin.fetchHistoryPage(real.mpFakeid, st.begin);
+        if (!page.ok) return { ok: false, kind: page.kind, reason: page.reason, ...mpBackfillSnapshot(real.id) };
+        if (page.total) st.total = page.total;
+        if (!page.items.length) break;
+        const plan = mpadmin.planBackfillItems(page.items, {
+          mpId: real.mpId, knownIds: real.known || [],
+          queuedUrls: [...queue.items.values()].map(x => x.url),
+        });
+        if (plan.deletedKnown.length) subs.recordGone(real.id, plan.deletedKnown);   // 源头已删且本地已存：删帖账本记账
+        st.skipped += plan.skippedKnown + plan.skippedQueued;
+        for (const { item, knownId } of plan.enqueue) {
+          if (st.scanned + st.added >= cap) break;
+          const t = queue.add(item.link, {
+            engine: 'article',
+            title: `[公众号回溯] ${real.name} · ${(item.title || '文章').slice(0, 40)}`,
+            _subId: real.id, _knownIds: knownId ? [knownId] : [],
+          });
+          if (t && t.duplicate) st.skipped++; else st.added++;
+        }
+        st.scanned += page.items.length;
+        st.begin += Math.max(page.rawCount || 0, 1);   // begin 是发布单元偏移（多图文一页多篇，按 rawCount 推进防漏页）
+        // rawCount 是 publish_list 条数；begin 按发布单元推进，与社区实现一致（待实测校准）
+        mpBackfillPersist(real, st);
+        mpBackfillProgress(real.id);
+        if (st.total && st.begin >= st.total) break;
+        if (st.scanned >= cap) break;
+        if ((page.rawCount || 0) < mpadmin.PAGE_COUNT && !page.total) break;   // 无 total 时短页即末页
+      }
+      const finished = !st.paused && (!st.total || st.begin >= st.total || st.scanned >= cap);
+      if (finished) { real.mpBackfillDone = true; real.mpBackfillBegin = 0; try { subs.save(); } catch (e) {} }
+      return { ok: true, paused: st.paused, finished, ...mpBackfillSnapshot(real.id) };
+    } finally {
+      st.running = false;
+      mpBackfillPersist(real, st);
+      mpBackfillProgress(real.id);
+      if (win && !win.isDestroyed()) { win.webContents.send('queue:snapshot', queue.snapshot()); win.webContents.send('subs:changed', subs.list()); }
+    }
+  }
+  ipcMain.handle('mpadmin:state', async () => {
+    const g = _wereadGate(); if (g) return { ...g, loggedIn: false, expired: false };
+    return mpadmin.mpState();
+  });
+  ipcMain.handle('mpadmin:login', async () => {
+    const g = _wereadGate(); if (g) return g;
+    return mpadmin.openLoginWindow();
+  });
+  ipcMain.handle('mpadmin:logout', async () => {
+    const g = _wereadGate(); if (g) return g;
+    return mpadmin.logout();
+  });
+  ipcMain.handle('mpadmin:backfillState', (e, { id }) => mpBackfillSnapshot(String(id || '')));
+  ipcMain.handle('mpadmin:backfillPause', (e, { id, paused }) => {
+    const st = _mpBackfills.get(String(id || ''));
+    if (st) st.paused = !!paused;
+    mpBackfillProgress(String(id || ''));
+    return { ok: true, ...mpBackfillSnapshot(String(id || '')) };
+  });
+  ipcMain.handle('mpadmin:backfill', async (e, { id }) => {
+    const g = _wereadGate(); if (g) return g;
+    const real = subs.get(String(id || ''));
+    if (!real) return { ok: false, reason: '订阅不存在' };
+    if (real.kind !== 'weread') return { ok: false, reason: '历史回溯仅适用于公众号订阅' };
+    const ms = await mpadmin.mpState();
+    if (!ms.loggedIn || ms.expired) return { ok: false, kind: 'need-login', reason: '尚未登录公众平台后台：点「扫码登录公众平台」用自己的公众号扫码一次' };
+    return runMpBackfill(real);
   });
   // 回溯下载（手动 ⤓ 与「新订阅自动全量」共用）：拉订阅源全部媒体逐条入队（队列内已有同 URL 的自动跳过）
   // 用户反馈「回溯只能一个一个来」：旧实现 FIFO 要等整个下载队列全空才跑下一个回溯——
