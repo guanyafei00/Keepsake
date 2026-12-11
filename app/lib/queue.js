@@ -495,7 +495,7 @@ class DownloadQueue {
     const hasHeld = this.order.some(i => this.items.get(i).status === 'held');
     const queuedOnBreaker = !hasHeld && this.order.some(i => {
       const it = this.items.get(i);
-      return it.status === 'queued' && strategy.isBreakered(it.url);
+      return it.status === 'queued' && (strategy.isBreakered(it.url) || strategy.budgetExceeded(it.url));
     });
     if ((hasHeld || queuedOnBreaker) && !this._heldTimer) {
       this._heldTimer = setTimeout(() => { this._heldTimer = null; this.wakeHeld(); this.tick(); this.push(); }, 30 * 1000);

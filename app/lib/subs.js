@@ -932,7 +932,7 @@ async function checkSub(sub, onNew) {
     items = await fetchViaGdl(sub.url, 20);
   }
   else if (sub.kind === 'gdl') items = await fetchViaGdl(sub.url, 20);
-  else if (sub.kind === 'youtube') items = await fetchViaYtDlp(sub.url);
+  else if (sub.kind === 'youtube') items = await fetchViaYtDlp(sub.url, 25);
   // RSS/Atom：HTTP 直拉 XML（公开内容，不需要浏览器窗口/cookie），解析后与 known 比对增量
   else if (sub.kind === 'rss') items = await fetchFeedItems(sub.url);
   // M-A5 公众号：读书接口拉最近文章列表（60s 节流闸内串行；失效拋 e.wereadExpired 由 main 短路不计 failStreak）
