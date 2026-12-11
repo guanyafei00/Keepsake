@@ -10,7 +10,7 @@ README、Release Notes 与发布预检（`_tools/check_release.js`）以本矩�
 | 下载引擎 gallery-dl | 首启下载（官方源+SHA-256） | 首启下载（Keepsake CI 双架构构建+manifest 校验） | 首启下载（Keepsake CI 双架构构建+manifest 校验） |
 | FFmpeg | 首启下载 | 首启下载（双架构静态构建+manifest 校验） | 首启下载（双架构静态构建+manifest 校验） |
 | B 站检查探针 bili-probe | 随包分发 | 首启下载（Keepsake CI 构建+manifest 校验） | 首启下载（Keepsake CI 构建+manifest 校验） |
-| 本地转写（whisper.cpp） | 支持（随包 whisper-cli，模型另行下载） | 支持（首启下载 Keepsake CI 双架构构建+manifest 校验，模型另行下载） | 支持（首启下载 Keepsake CI 双架构构建+manifest 校验，模型另行下载） |
+| 本地转写（whisper.cpp） | 支持（随包 whisper-cli，模型另行下载） | 支持（首启下载 Keepsake CI 构建+manifest 校验，纯 CPU，模型另行下载） | 支持（首启下载 Keepsake CI 构建+manifest 校验，Metal 加速，模型另行下载） |
 | 自动更新 | 支持（签名清单） | 支持（签名清单，mac 清单） | 支持（签名清单，mac 清单） |
 | MCP（`--mcp` stdio） | 支持 | 支持 | 支持 |
 | 浏览器扩展桥 | 支持 | 支持 | 支持 |
@@ -19,6 +19,7 @@ README、Release Notes 与发布预检（`_tools/check_release.js`）以本矩�
 
 macOS 安装包不含 whisper-cli，首启由 engines_boot 从 Keepsake Release 下载
 CI 自建双架构版（whisper-macos-x64/-arm64 + whisper-mac.json，manifest + SHA-256
-硬闸，落 `engines/whisper/whisper-cli`）。构建为纯 CPU 静态版（关 Metal，
-无 GPU 环境可跑；Apple Silicon 不吃 Metal 加速）。引擎未就绪时入口保留，
+硬闸，落 `engines/whisper/whisper-cli`）。构建为静态版：Apple Silicon（arm64）
+开 Metal 加速且着色器库内嵌单文件（无外部 .metallib 依赖），Intel（x64）纯 CPU。
+引擎未就绪时入口保留，
 界面提示下载中/失败可重启重试，不出现点击才报缺失的路径。
