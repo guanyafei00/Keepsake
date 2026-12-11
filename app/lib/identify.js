@@ -117,7 +117,7 @@ function probe(url, timeoutMs = 30000) {
     args.push(url.trim());
     let out = '';
     const dec = new TolerantDecoder();   // yt-dlp 已强制 --encoding utf-8；GBK 回退保险（#46⑤）
-    const child = spawn(path.join(BIN, 'yt-dlp.exe'), args, { windowsHide: true });
+    const child = spawn(path.join(BIN, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp'), args, { windowsHide: true });
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
     child.stdout.on('data', d => { out += dec.decode(d, { stream: true }); });
     child.on('error', e => { clearTimeout(timer); resolve({ engine: 'yt-dlp', ok: false, reason: String(e) }); });

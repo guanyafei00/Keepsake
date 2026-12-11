@@ -217,7 +217,10 @@ const DEV_URL_RE = /yt-dlp-master-builds|gallery-dl-dev|engine-dev/i;
 function validateEngineUrl(engine, url, channel) {
   const allowRe = ENGINE_ALLOW[engine];
   if (!allowRe) return false;
-  const u = String(url || '');
+  let u = String(url || '');
+  try { const parsed = new URL(u); if (parsed.search || parsed.hash || parsed.username) return false;
+    if (parsed.pathname.split('/').some(seg => { try { return ['..', '.'].includes(decodeURIComponent(seg)) || /%2f|%5c/i.test(seg); } catch (e) { return true; } })) return false;
+    u = parsed.href; } catch (e) { return false; }
   if (!allowRe.some(re => re.test(u))) return false;
   if (channel === 'stable' && DEV_URL_RE.test(u)) return false;
   return true;
@@ -588,7 +591,7 @@ async function updateEngine(engine, url, onProgress, expectSha, opts = {}) {
   const sumsUrl = sumsUrlFor(engine, url);
   let expect = null;
   if (sumsUrl) {
-    const sumsText = await getTextMirrored(sumsUrl).catch(() => null);
+    const sumsText = await getText(sumsUrl).catch(() => null);   // SUMS 只许直连官方，防与二进制同源镜像投喂
     // SUMS 行名按下载资产名（mac 的 yt-dlp 二进制在官方 SUMS 里叫 yt-dlp_macos）
     expect = sumsText ? parseEngineSha(sumsText, IS_MAC && engine === 'yt-dlp' ? 'yt-dlp_macos' : engine) : null;
     if (!expect) {
@@ -604,7 +607,7 @@ async function updateEngine(engine, url, onProgress, expectSha, opts = {}) {
     }
     hashChecked = true;
   }
-  if (!hashChecked && expectSha) {
+  if (expectSha) {   // 清单 sha 与 SUMS 双检，不互相覆盖
     const got = await sha256File(tmp);
     if (got !== String(expectSha).toLowerCase()) {
       try { fs.unlinkSync(tmp); } catch (e) {}
@@ -645,7 +648,7 @@ async function updateEngine(engine, url, onProgress, expectSha, opts = {}) {
     }
   }
   const probe = await probeEngine(engine);
-  if (!probe.version && IS_MAC && fs.existsSync(bak)) {
+  if (!probe.version && fs.existsSync(bak)) {
     // 探测失败但旧版还在：回滚到旧版，别让用户机器上躺一个坏引擎（旧版至少占住文件位）
     try { fs.copyFileSync(bak, exe); fs.chmodSync(exe, 0o755); } catch (e) {}
     return { engine, newVersion: null, probeError: probe.error, rolledBack: true, hashChecked, installDir: BIN };

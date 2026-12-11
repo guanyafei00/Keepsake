@@ -211,7 +211,8 @@ function collect(userData, opts = {}) {
           report.collected.push(f.plain);
           continue;
         }
-        if (_writeEnc(userData, f.enc, text)) report.collected.push(f.plain);
+        if (_writeEnc(userData, f.enc, text) && _readEnc(userData, f.enc).text === text) report.collected.push(f.plain);
+        else report.errors.push({ file: f.plain, reason: '加密收编失败，已保留临时明文' });
       } else if (fs.existsSync(encPath)) {
         // 临时文件被删：仅当密文可解密（正常删除语义）才同步删密文；
         // 解不开的密文上面已 continue 保留
@@ -239,8 +240,8 @@ function scrubMigratedBak(dir) {
   try {
     for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
       if (!ent.isDirectory() || !ent.name.endsWith('.migrated-bak')) continue;
-      for (const f of FILES) {
-        const p = path.join(dir, ent.name, f.plain);
+      for (const name of [...FILES.map(f => f.plain), 'settings.json', 'settings.json.bak']) {
+        const p = path.join(dir, ent.name, name);
         try { if (fs.existsSync(p)) { fs.unlinkSync(p); removed.push(p); } } catch (e) {}
       }
     }
@@ -249,8 +250,10 @@ function scrubMigratedBak(dir) {
 }
 
 function collectAndClean(userData) {
-  try { collect(userData); } catch (e) {}
-  try { fs.rmSync(tempDir(userData), { recursive: true, force: true }); } catch (e) {}
+  let report = { collected: [], errors: [] };
+  try { report = collect(userData); } catch (e) { report.errors.push({ file: '*', reason: String(e.message || e) }); }
+  if (!report.errors.length) { try { fs.rmSync(tempDir(userData), { recursive: true, force: true }); } catch (e) {} }
+  return report;
 }
 
 module.exports = { configureProvider, migrateAndEnsure, collect, collectAndClean, collectRootPlaintext,

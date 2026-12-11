@@ -139,6 +139,7 @@ function probe(url, { electron, note, statsDir } = {}) {
             clearInterval(timer); pageDone = true;
             let detail;
             try { detail = JSON.parse(it.body); } catch (e) { continue; }
+            if (!detail.aweme_detail) return finish({ ok: false, gone: true, id, error: '作品不可见（已被发布者删除或设为私密）' }, 'gone');
             return finish({ ok: true, id, detail: detail.aweme_detail, pageUrl });
           }
           // 被拦壳（Argus）：计数，够数本页止损重开

@@ -158,7 +158,10 @@ function safeRp(rp) {
 // 导出：paths = { settingsFile, subsFile, sourceIndexFile? }；返回 { ok, bundle, counts } 或 { ok:false, reason }
 function collect(paths) {
   try {
-    const settings = JSON.parse(fs.readFileSync(paths.settingsFile, 'utf-8'));
+    if (typeof paths.flushBefore === 'function') { try { paths.flushBefore(); } catch (e) {} }
+    let settings = {};
+    try { settings = JSON.parse(fs.readFileSync(paths.settingsFile, 'utf-8')); }
+    catch (e) { if (!e || e.code !== 'ENOENT') throw new Error('设置文件读取失败: ' + e.message); }
     // 3.2 导出读失败如实报错，不静默导空（ENOENT=尚无数据可空，损坏/权限=报错）
     const readOptional = (file, label) => {
       try { return JSON.parse(fs.readFileSync(file, 'utf-8')); }
@@ -201,8 +204,8 @@ function collect(paths) {
 //   extra = 包内订阅的 group/intervalMin/userPaused/autoTranscribe（调用方自行恢复）；
 //   increment = 增量状态（known/lastSeen/goneSeen/goneEvents/账本/计数，backup 已钳制类型，A3 新参，旧调用方忽略）；
 // 返回摘要（含 out.sourceIndex 供调用方经 source.restoreAll 落盘）。全程逐条防御：单个坏元素只记 errors，绝不中断整体
-async function apply(bundle, { settingsSetter, subsAdd, subsUrls, subsMerge }) {
-  if (!bundle || !['Keepsake', 'DGO'].includes(bundle.app) || !bundle.bundleVersion) return { ok: false, reason: '不是有效的 Keepsake 迁移包（兼容旧版 DGO 包）' };
+async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls, subsMerge } = {}) {
+  if (!bundle || !['Keepsake', 'DGO'].includes(bundle.app) || ![1, 2, 3].includes(Number(bundle.bundleVersion))) return { ok: false, reason: '不是有效的 Keepsake 迁移包（兼容旧版 DGO 包）' };
   const out = { settingsApplied: 0, subsAdded: 0, subsSkipped: 0, subsMerged: 0, errors: [] };
   // 1) 设置覆盖合并（只动白名单键；aiKey 双闸剔除——旧包/篡改包带进来的密文或明文一律不落盘）
   const s = bundle.settings || {};
@@ -226,7 +229,9 @@ async function apply(bundle, { settingsSetter, subsAdd, subsUrls, subsMerge }) {
   for (const k of ['minFreeMB', 'maxConcurrent', 'rateLimitMB']) {
     if (patch[k] !== undefined && !Number.isFinite(Number(patch[k]))) { delete patch[k]; out.errors.push(k + ': 类型非法，已跳过'); }
   }
-  for (const k of ['notifyDone']) if (patch[k] !== undefined) patch[k] = !!patch[k];
+  for (const k of ['notifyDone', 'autoCbz', 'autoSubtitle', 'clipboardWatch', 'wereadEnabled', 'autoStart', 'autoSummary', 'mcpOn', 'bridgeOn', 'engineAutoUpdate']) if (patch[k] !== undefined) patch[k] = !!patch[k];
+  for (const k of ['cookieBrowser', 'biliLine', 'notifyMode', 'aiModel', 'updateUrl']) if (patch[k] !== undefined && typeof patch[k] !== 'string') { delete patch[k]; out.errors.push(k + ': 类型非法，已跳过'); }
+  if (patch.proxy !== undefined && typeof patch.proxy !== 'string') delete patch.proxy;
   if (Object.keys(patch).length) { settingsSetter(patch); out.settingsApplied = Object.keys(patch).length; }
   // 2) 订阅按 URL 合并（URL 已存在的跳过；导入包里的 URL 必须能被当前版本分类，失败的记 errors 不中断）
   // subs 非数组按空清单处理并报错
@@ -240,7 +245,18 @@ async function apply(bundle, { settingsSetter, subsAdd, subsUrls, subsMerge }) {
   for (const sub of subsIn) {
     try {
       if (!sub || typeof sub !== 'object' || Array.isArray(sub)) { out.errors.push('订阅条目格式非法，已跳过'); continue; }
-      const url = String(sub.url || '').trim();
+      const url = String(sub.url || '').trim().slice(0, 2048);
+      if (typeof sub.name === 'string') sub.name = sub.name.slice(0, 100);
+      if (sub.kind === 'weread' && sub.mpId && typeof subsAddWeread === 'function') {
+        const extra0 = {};
+        if (sub.autoTranscribe !== undefined) extra0.autoTranscribe = !!sub.autoTranscribe;
+        if (typeof sub.group === 'string') extra0.group = sub.group.slice(0, 20);
+        if (sub.userPaused !== undefined) extra0.userPaused = !!sub.userPaused;
+        const rw = subsAddWeread(sub, extra0, extractIncrement(sub));
+        if (rw && rw.ok) out.subsAdded++; else if (rw && /已在订阅/.test(rw.reason || '')) out.subsSkipped++;
+        else out.errors.push((sub.name || '公众号') + ': ' + ((rw && rw.reason) || '添加失败').slice(0, 60));
+        continue;
+      }
       if (!url) { out.errors.push(String(sub.name || '（无名订阅）') + ': URL 为空，已跳过'); continue; }
       if (existing.has(url)) {
         // 1.4 已有订阅合并增量状态（subsMerge 回调），不再直接跳过丢连续性
@@ -281,7 +297,7 @@ async function apply(bundle, { settingsSetter, subsAdd, subsUrls, subsMerge }) {
       if (!m || typeof m !== 'object' || typeof m.url !== 'string' || !Array.isArray(m.files)) continue;
       const url = cleanUrl(m.url);
       if (!url) continue;
-      clean[id] = { archiveId: typeof m.archiveId === 'string' && m.archiveId.length <= 2048 ? m.archiveId : id, url, via: m.via === 'sub' ? 'sub' : 'task', subId: typeof m.subId === 'string' ? m.subId.slice(0, 100) : null, title: typeof m.title === 'string' ? m.title.slice(0, 300) : '', capturedAt: Number(m.capturedAt) || 0, expectedKnown: m.expectedFiles ? true : !!m.expectedKnown, expectedFiles: Number(m.expectedFiles) || null, actualFiles: Number(m.actualFiles) || 0, files: m.files.filter(f => f && typeof f === 'object' && safeRp(f.rp)).slice(0, 5000).map(f => ({ rp: f.rp, size: Number(f.size) || null, verifiedAt: Number(f.verifiedAt) || null, sha256: typeof f.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(f.sha256) ? f.sha256 : null })) };
+      clean[id] = { archiveId: typeof m.archiveId === 'string' && m.archiveId.length <= 2048 ? m.archiveId : id, url, via: m.via === 'sub' ? 'sub' : 'task', subId: typeof m.subId === 'string' ? m.subId.slice(0, 100) : null, title: typeof m.title === 'string' ? m.title.slice(0, 300) : '', capturedAt: Math.min(Math.max(Number(m.capturedAt) || 0, 0), Date.now() + 86400000), expectedKnown: m.expectedFiles ? true : !!m.expectedKnown, expectedFiles: Math.min(Math.max(Number(m.expectedFiles) || 0, 0), 100000) || null, actualFiles: Math.min(Math.max(Number(m.actualFiles) || 0, 0), 100000), files: m.files.filter(f => f && typeof f === 'object' && safeRp(f.rp)) /* 绝对 rp 无法安全相对化：计入 errors */.slice(0, 5000).map(f => ({ rp: f.rp, size: Math.min(Math.max(Number(f.size) || 0, 0), 1e13) || null, verifiedAt: Math.min(Math.max(Number(f.verifiedAt) || 0, 0), Date.now() + 86400000) || null, sha256: typeof f.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(f.sha256) ? f.sha256 : null })) };
     }
     if (Object.keys(clean).length) out.sourceManifest = clean;
   }

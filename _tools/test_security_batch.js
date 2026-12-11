@@ -147,7 +147,7 @@ const mode = p => fs.statSync(p).mode & 0o777;
     const nonce = crypto.randomBytes(16).toString('hex');
     const r = await req('POST', '/identity', { body: { nonce }, origin: O1 });
     assert.strictEqual(r.code, 200, JSON.stringify(r));
-    const expect = crypto.createHmac('sha256', key1).update('keepsake-bridge-v1:' + nonce).digest('hex');
+    const expect = crypto.createHmac('sha256', key1).update('keepsake-bridge-v2:' + r.json.port + ':' + O1 + ':' + nonce).digest('hex');
     assert.ok((r.json.proofs || []).some(p => p.proof === expect), 'proof 不匹配');
     assert.ok(!JSON.stringify(r.json).includes(key1));
   });

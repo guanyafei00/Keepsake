@@ -10,6 +10,7 @@ on:
 jobs:
   unit:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -27,6 +28,7 @@ jobs:
   e2e-smoke:
     # 2.3：至少一个目标平台 runner 跑启动冒烟（五工作区切换/设置重启保留/隔离 userData）
     runs-on: windows-latest
+    timeout-minutes: 60
     needs: unit
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

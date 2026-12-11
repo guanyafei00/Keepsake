@@ -71,7 +71,7 @@ async function toolLibraryQuery(userData, a) {
   const r = await lib.scan();
   const kw = String(a.kw || '').toLowerCase();
   const site = String(a.site || '').toLowerCase();
-  const limit = Math.min(Number(a.limit) || 20, 100);
+  const limit = Math.max(1, Math.min(Number(a.limit) || 20, 100));
   let docs = null;
   if (kw) {
     const ti = require('./textindex');
@@ -94,7 +94,7 @@ function toolSubsList(userData) {
   const subs = readJsonSafe(path.join(userData, 'subs.json')) || [];
   const now = Date.now();
   return { count: subs.length, subs: subs.map(s => ({
-    id: s.id, name: s.name, kind: s.kind, url: s.url || null,
+    id: s.id, name: s.name, kind: s.kind, url: s.url ? (() => { try { const u = new URL(s.url); return u.origin + u.pathname; } catch (e) { return null; } })() : null,
     paused: !!(s.userPaused || s.paused), failStreak: s.failStreak || 0,
     knownCount: (s.known || []).length, sourceDeleted: s.sourceDeleted || 0,
     lastCheck: s.lastCheck ? new Date(s.lastCheck).toISOString() : null,

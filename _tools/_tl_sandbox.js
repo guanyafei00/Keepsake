@@ -10,7 +10,7 @@ function taskTimeline(t) {
   const st = ['wait', 'wait', 'wait', 'wait', 'wait'];
   const prog = t.progress || 0;
   const asr = t._transcribe ? STUB.asrStates[t.filePath] : null;
-  if (t.status === 'done') {
+  if (t.status === 'done' || t.status === 'partial') {
     st[0] = st[1] = st[2] = st[3] = 'done';
     if (t._transcribe) st[4] = asr ? (asr.state === 'done' ? 'done' : (asr.state === 'error' ? 'fail' : 'now')) : 'now';
     else st[4] = 'skip';

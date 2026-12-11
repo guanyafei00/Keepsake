@@ -145,7 +145,7 @@ let win = null;
 // 3.1 IPC sender 纵深防御：只接受主窗口主 frame
 const _ipcHandle = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, fn) => _ipcHandle(channel, (e, ...args) => {
-  if (!win || win.isDestroyed() || e.sender !== win.webContents || (e.senderFrame && e.senderFrame !== win.webContents.mainFrame)) return { ok: false, reason: 'IPC sender rejected' };
+  if (!win || win.isDestroyed() || e.sender !== win.webContents || (e.senderFrame && e.senderFrame !== win.webContents.mainFrame) || (e.senderFrame && e.senderFrame.url && !isAppIndexUrl(e.senderFrame.url, require('path').join(__dirname, 'index.html')))) return { ok: false, reason: 'IPC sender rejected' };
   return fn(e, ...args);
 });
 function settingsDto() { return settings.publicGet ? settings.publicGet() : _settingsDto(settings.get()); }
@@ -310,8 +310,9 @@ function createWindow() {
     setTimeout(() => { console.error('[capture] watchdog 90s 强制退出'); app.exit(1); }, 90000);
   }
   // 导航锁（渲染层失守也不许导航去外站——preload 不在外部页面重新注入，IPC 暴露面收住
-  win.webContents.on('will-navigate', (e, url) => { if (!isAppIndexUrl(url)) e.preventDefault(); });
-  try { win.webContents.on('will-frame-navigate', (e) => { if (!isAppIndexUrl(e.url)) e.preventDefault(); }); } catch(e) {}
+  const _appIndex = require('path').join(__dirname, 'index.html');
+  win.webContents.on('will-navigate', (e, url) => { if (!isAppIndexUrl(url, _appIndex)) e.preventDefault(); });
+  try { win.webContents.on('will-frame-navigate', (e) => { if (!isAppIndexUrl(e.url, _appIndex)) e.preventDefault(); }); } catch(e) {}
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   try { win.webContents.session.setPermissionRequestHandler((_wc,_perm,cb)=>cb(false)); } catch(e) {}
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -377,19 +378,19 @@ app.whenReady().then(() => {
   const userData = app.getPath('userData');
   pixivauth.installPixivProtocol();   // pixiv:// 内部协议 handler（注册privileged见文件顶部注释）
 
-  // 改名迁移：Fetchie → Keepsake（2026-10-20 品牌改名前的历史数据一次性搬入）
-  // 逐文件断点续迁 + 全成功后写标记 + 旧目录改名封存（内含明文 cookies.txt，凭证不散落）
-  try {
-    migrateLegacyDir('Fetchie', path.join(userData, '.fetchie-migrate-done'),
-      ['settings.json', 'cookies.txt', 'tasks.json', 'subs.json', 'site-state.json', 'remote-rules.json'], ['asr-models']);
-  } catch (e) { console.log('[migrate] 迁移失败(不影响启动):', e.message); }
-
   // 改名迁移 v2：DGO → Keepsake（2026-10-20 品牌改名）。除配置文件外连 asr-models/engines
   // （同盘 rename 瞬间完成，引擎免重新下载）与 Local Storage（下载选项偏好）一并迁移
   try {
     migrateLegacyDir('DGO', path.join(userData, '.keepsake-migrate-done'),
       ['settings.json', 'cookies.txt', 'tasks.json', 'subs.json', 'site-state.json', 'remote-rules.json', 'pixiv-auth.json'],
       ['asr-models', 'engines', 'Local Storage']);
+  } catch (e) { console.log('[migrate] 迁移失败(不影响启动):', e.message); }
+
+  // 改名迁移：Fetchie → Keepsake（2026-10-20 品牌改名前的历史数据一次性搬入）
+  // 逐文件断点续迁 + 全成功后写标记 + 旧目录改名封存（内含明文 cookies.txt，凭证不散落）
+  try {
+    migrateLegacyDir('Fetchie', path.join(userData, '.fetchie-migrate-done'),
+      ['settings.json', 'cookies.txt', 'tasks.json', 'subs.json', 'site-state.json', 'remote-rules.json'], ['asr-models']);
   } catch (e) { console.log('[migrate] 迁移失败(不影响启动):', e.message); }
 
   // 默认下载目录：系统「视频」文件夹下的 Keepsake（藏 AppData 用户找不到文件）。
@@ -403,8 +404,16 @@ app.whenReady().then(() => {
     () => settings.get().aiKey,
     (enc) => settings.set({ aiKey: enc })
   );
+  try {   // .bak 只在确认含明文密钥时删，不每启动无条件删（保留正常备份恢复价值）
+    const _bak = path.join(userData, 'settings.json.bak');
+    const _bj = JSON.parse(fs.readFileSync(_bak, 'utf-8'));
+    const _plainKey = _bj.aiKey && !String(_bj.aiKey).startsWith('enc:v1:');
+    const _plainProxy = /:\/\/[^/@]+:[^/@]+@/.test(String(_bj.proxy || ''));
+    if (_plainKey || _plainProxy) fs.unlinkSync(_bak);
+  } catch (e) {}
   const sc = settings.get();
-  ai.configure({ url: sc.aiUrl, key: secure.decryptSecret(sc.aiKey), model: sc.aiModel });   // BYOK：OpenAI 兼容接口
+  let _aiKey = ''; try { _aiKey = secure.decryptSecret(sc.aiKey); } catch (e) { console.warn('[boot] aiKey 解密失败，按空 Key 启动:', e.message); }
+  ai.configure({ url: sc.aiUrl, key: _aiKey, model: sc.aiModel });   // BYOK：OpenAI 兼容接口
   const outDir = settings.get().outDir;   // 下载目录：settings.json 可覆盖默认 userData/downloads
   fs.mkdirSync(outDir, { recursive: true });
 
@@ -504,7 +513,7 @@ app.whenReady().then(() => {
   library.configure({ outDir, sourceGet: p => source.get(p) });
   textindex.configure({ file: path.join(userData, 'text-index.json') });   // #70③：文稿全文检索索引
   source.configure({ file: path.join(userData, 'source-index.json'), manifestFile: path.join(userData, 'archive-manifest.json'), outDir });
-  try { source.onSaveError(r => log.warn('source', '保存失败: ' + (r.reason || ''))); subs.onSaveError(r => log.warn('subs', '保存失败: ' + (r.reason || ''))); strategy.onSaveError(r => log.warn('strategy', '保存失败: ' + (r.reason || ''))); } catch(e) {}   // 来源索引+归档清单（A2）持久化（此前从未接线：重启清零导致手动下载判定全丢、订阅角标消失）
+  try { source.onSaveError(r => log.warn('source', '保存失败: ' + (r.reason || ''))); subs.onSaveError(r => { log.warn('subs', '保存失败: ' + (r.reason || '')); toastMsg('订阅保存失败：' + (r.reason || '')); }); strategy.onSaveError(r => log.warn('strategy', '保存失败: ' + (r.reason || ''))); } catch(e) {}   // 来源索引+归档清单（A2）持久化（此前从未接线：重启清零导致手动下载判定全丢、订阅角标消失）
   asr.configure({
     binDir: binDir(), modelsDir: path.join(userData, 'asr-models'),
     onPersist: patch => settings.set(patch)   // 默认模型持久化到 settings.json
@@ -814,6 +823,10 @@ app.whenReady().then(() => {
   // 来源索引：任务完成 → 记录产出文件 ↔ 来源链接/订阅标记（媒体库溯源用；老文件无记录，UI 不显示徽标）
   // 注意：必须挂在 queue 创建之后——先前误放创建前，queue 为 null，whenReady 直接炸掉窗口都出不来（实测翻车 2026-10-10）
   queue.onDone = it => {
+    if (it.status === 'done') {   // partial 不全量记 known：无法区分成功条目时靠重试补齐，记了会永久漏
+      if (it._subId && Array.isArray(it._knownIds)) { try { subs.markKnown(it._subId, it._knownIds); } catch (e) {} }
+      if (Array.isArray(it._knownExtra)) for (const ex of it._knownExtra) { try { subs.markKnown(ex.subId, ex.ids); } catch (e) {} }
+    }
     const files = (Array.isArray(it._files) && it._files.length) ? it._files : (it.filePath ? [it.filePath] : []);
     if (!files.length) return;
     source.record(files, { url: it.url, via: it._subId ? 'sub' : 'task', subId: it._subId || null, title: it.title });   // via 按 _subId 判定（_subs 是字幕选项，此前误用导致订阅内容混进手动添加视图）
@@ -916,7 +929,7 @@ app.whenReady().then(() => {
     if (raw.status === 'downloading') { raw.status = 'queued'; raw.error = '应用退出中断，已自动重排'; raw.progress = 0; restoredN++; }
     if (raw.status === 'held') raw.status = 'queued';
     if (raw.status === 'queued') {
-      const item = queue.add(raw.url, { engine: raw.engine, title: raw.title, _range: raw._range, _subs: raw._subs, _audio: raw._audio, _transcribe: raw._transcribe, _subId: raw._subId });
+      const item = queue.add(raw._pageUrl || raw.url, { engine: raw.engine, title: raw.title, _range: raw._range, _subs: raw._subs, _audio: raw._audio, _transcribe: raw._transcribe, _subId: raw._subId, _knownIds: raw._knownIds, _knownExtra: raw._knownExtra, _pageUrl: raw._pageUrl });
       item.filePath = raw.filePath; item.fileCount = raw.fileCount;
       restoredN++;   // 未完成续跑（用户反馈）：排队任务也计入恢复数
     } else {
@@ -1096,7 +1109,7 @@ app.whenReady().then(() => {
       let highestSeen = null; try { highestSeen = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'),'update-highest.json'),'utf-8')).version; } catch(e) {}
       const ar = updateSign.checkAntiRollback(j, { currentVersion: app.getVersion(), highestSeen });
       if (!ar.ok) { _verifiedUpdate = null; return { ok: false, reason: ar.reason }; }
-      try { fs.writeFileSync(path.join(app.getPath('userData'),'update-highest.json'), JSON.stringify({ version: ar.highestSeen })); } catch(e) {}
+      try { atomicWrite(path.join(app.getPath('userData'),'update-highest.json'), JSON.stringify({ version: ar.highestSeen })); } catch(e) { log.warn('update', 'highestSeen 落盘失败: ' + e.message); }
     }
     _verifiedUpdate = hasUpdate ? { version: remote, url: j.url || '', sha256: j.sha256 || '' } : null;
     return { ok: true, hasUpdate, version: remote, current: app.getVersion(), url: j.url || '', notes: j.notes || '', page: j.page || '', sha256: j.sha256 || '' };
@@ -1245,7 +1258,7 @@ app.whenReady().then(() => {
       enable: !!cfg.enable,
       channel: ['serverchan', 'pushplus', 'webhook'].includes(cfg.channel) ? cfg.channel : cur.channel || 'serverchan',
       token: typeof cfg.token === 'string' && cfg.token ? secure.encryptSecret(cfg.token.trim()) : (typeof cfg.token === 'string' && !cfg.token ? '' : cur.token || ''),
-      webhookUrl: typeof cfg.webhookUrl === 'string' ? cfg.webhookUrl.trim() : (cur.webhookUrl || ''),
+      webhookUrl: (typeof cfg.webhookUrl === 'string' && !cfg.webhookUrl.includes('…')) ? cfg.webhookUrl.trim() : (cur.webhookUrl || ''),
       events: { ...(cur.events || {}) },
     };
     for (const k of ['gone', 'subNew', 'queueDone', 'subPaused']) if (cfg.events && cfg.events[k] !== undefined) next.events[k] = !!cfg.events[k];
@@ -1330,7 +1343,7 @@ app.whenReady().then(() => {
         filters: [{ name: 'Keepsake 迁移包', extensions: ['json'] }],
       });
       if (r.canceled || !r.filePath) return { ok: false, reason: '已取消' };
-      const bundle = backup.collect({ includeSourceIndex: opts.includeSourceIndex !== false, settingsFile: path.join(app.getPath('userData'), 'settings.json'), subsFile: path.join(app.getPath('userData'), 'subs.json'), sourceIndexFile: path.join(app.getPath('userData'), 'source-index.json'), manifestFile: path.join(app.getPath('userData'), 'archive-manifest.json') });
+      const bundle = backup.collect({ flushBefore: () => { try { source.flush(); } catch (e) {} }, includeSourceIndex: opts.includeSourceIndex !== false, settingsFile: path.join(app.getPath('userData'), 'settings.json'), subsFile: path.join(app.getPath('userData'), 'subs.json'), sourceIndexFile: path.join(app.getPath('userData'), 'source-index.json'), manifestFile: path.join(app.getPath('userData'), 'archive-manifest.json') });
       if (!bundle.ok) return bundle;
       atomicWrite(r.filePath, JSON.stringify(bundle.bundle, null, 2));   // tmp+rename，磁盘满不再留半截 JSON
       log.info('backup', `导出迁移包 → ${r.filePath}（${bundle.counts.subs} 个订阅）`);
@@ -1373,6 +1386,7 @@ app.whenReady().then(() => {
             else { const v = settings.validateDir(p.outDir); if (!v.ok) { delete p.outDir; droppedOutDir = true; setterErrors.push('outDir: 目录不可写（' + v.reason + '），已保留当前下载目录'); } }
           }
           if (p.aiUrl !== undefined && p.aiUrl !== settings.get().aiUrl) p.aiKey = ''; // 接口变更清空本机 Key，防改道带 Key
+          const _oldOutDir = settings.get().outDir;   // 换目录前保存旧值，供存量索引重映射
           settings.set(p);
           if (p.aiUrl !== undefined || p.aiKey !== undefined || p.aiModel !== undefined) {
             const c = settings.get(); ai.configure({ url: c.aiUrl, key: secure.decryptSecret(c.aiKey), model: c.aiModel });
@@ -1387,7 +1401,7 @@ app.whenReady().then(() => {
           if (p.outDir !== undefined) {
             configure({ outDir: p.outDir });
             library.configure({ outDir: p.outDir, sourceGet: pp => source.get(pp) });
-            try { source.configure({ outDir: p.outDir }); } catch(e) {}
+            try { if (_oldOutDir && _oldOutDir !== p.outDir) source.remapOutDir(_oldOutDir, p.outDir); } catch(e) {}
           }
         },
         subsAdd: (url, name, extra, increment) => {
@@ -1401,13 +1415,14 @@ app.whenReady().then(() => {
           if (a.ok && increment) subs.restoreIncrement(a.sub.id, increment);
           return a; // 导入不逐条立即检查，统一走巡检调度与预算
         },
+        subsAddWeread: (sub, extra, increment) => { const a = subs.addWeread({ mpId: sub.mpId, biz: sub.biz, url: sub.url || null, name: sub.name }); if (a.ok && extra) subs.update(a.sub.id, extra); if (a.ok && increment) subs.restoreIncrement(a.sub.id, increment); return a; },
         subsUrls: subs.list().map(su => su.url), subsMerge: (url, inc) => { const ex = subs.findByUrl(url); return ex ? subs.restoreIncrement(ex.id, inc) : false; },
       });
       if (out.ok) {
         if (droppedOutDir) out.settingsApplied = Math.max(0, out.settingsApplied - 1);   // 被剔除的键不计入成功数
         if (setterErrors.length) out.errors.push(...setterErrors);
         // A3：来源索引随包恢复（本机已有键保留，只补缺失）——换机后来源对照不断
-        if (out.sourceIndex) { try { const n = source.restoreAll(out.sourceIndex); if (n) log.info('backup', `来源索引恢复 ${n} 条`); } catch (e) { out.errors.push('来源索引恢复失败: ' + e.message); } }
+        if (out.sourceIndex) { try { const n = source.restoreAll(out.sourceIndex, { remapFrom: bs.outDir || null, remapTo: settings.get().outDir }); if (n) log.info('backup', `来源索引恢复 ${n} 条`); } catch (e) { out.errors.push('来源索引恢复失败: ' + e.message); } }
         if (out.sourceManifest) { try { const m = source.restoreManifests(out.sourceManifest); if (m) log.info('backup', `归档清单恢复 ${m} 个档案（A2）`); } catch (e) { out.errors.push('归档清单恢复失败: ' + e.message); } }
         log.info('backup', `导入迁移包：设置 ${out.settingsApplied} 项，订阅 +${out.subsAdded}（跳过 ${out.subsSkipped}）`);
       }
@@ -1484,13 +1499,16 @@ app.whenReady().then(() => {
   // 封面图拉取转 dataURL（#41 确认卡片）：CSP img-src 只许 self/data:，远程图必须在主进程转 base64。
   // 5s 超时 + 2MB 上限 + 重定向跳数 ≤6（与 subs.js fetchFeed 同守卫），失败抛错由调用方降级为无图卡片——绝不阻塞确认卡片弹出
   function fetchCoverDataUrl(url, redirects = 0) {
+    try { const u = new URL(String(url)); const h = u.hostname.toLowerCase();
+      if (!['http:', 'https:'].includes(u.protocol) || h === 'localhost' || /^127\.|^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\.|^169\.254\.|^0\.|^\[?::1\]?$/.test(h)) return Promise.reject(new Error('封面地址为内网/非法，已拒绝'));
+    } catch (e) { return Promise.reject(e); }
     return new Promise((resolve, reject) => {
       if (redirects > 6) return reject(new Error('封面重定向次数过多'));
       const mod = String(url).startsWith('https') ? require('https') : require('http');
       const req = mod.get(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0 Safari/537.36' } }, res => {
         if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
           res.resume();
-          const next = new URL(url, res.headers.location).href;
+          const next = new URL(res.headers.location, url).href;
           fetchCoverDataUrl(next, redirects + 1).then(resolve, reject);   // 跟随重定向（CDN 缩略图常 302），跳数受限防循环
           return;
         }
@@ -1605,9 +1623,14 @@ app.whenReady().then(() => {
   });
   // 受控窗口浮条一键归档：载荷直接入队（跳过二次嗅探）
   ipcMain.handle('queue:addDirect', (e, { payload } = {}) => {
-    const p = payload || {};
+    const p0 = payload || {};
+    const p = { site: String(p0.site || 'other').slice(0, 40), kind: p0.kind === 'images' ? 'images' : 'video',
+      directUrl: typeof p0.directUrl === 'string' ? p0.directUrl : null,
+      directUrls: Array.isArray(p0.directUrls) ? p0.directUrls.filter(u => typeof u === 'string' && /^https?:\/\//i.test(u)).slice(0, 200) : null,
+      title: String(p0.title || '').slice(0, 200), uploader: String(p0.uploader || '').slice(0, 100),
+      vid: String(p0.vid || '').slice(0, 100), noteUrl: typeof p0.noteUrl === 'string' ? p0.noteUrl : null };
     const url = p.directUrl || (Array.isArray(p.directUrls) && p.directUrls[0]) || '';
-    if (!url) return { ok: false, reason: 'payload 缺少媒体直链' };
+    if (!url || !/^https?:\/\//i.test(url)) return { ok: false, reason: 'payload 缺少有效媒体直链' };
     const item = queue.add(url, { engine: 'direct', title: p.title || url, uploader: p.uploader || null, _directPayload: p });
     return { ok: !!item, id: item && item.id };
   });
@@ -1624,16 +1647,18 @@ app.whenReady().then(() => {
     const dir = r.filePaths[0];
     const v = settings.validateDir(dir);
     if (!v.ok) return { ok: false, reason: '目录不可写：' + v.reason };
-    const s = settings.set({ outDir: dir });
+    const _oldDir = settings.get().outDir; const s = settings.set({ outDir: dir }); if (s._saveOk === false) return { ok: false, reason: '保存失败: ' + s._saveError };
     // 即时切换新任务的输出目录（运行中任务沿用开始时的目录）。
     // 注意：必须调模块级 configure（支持 outDir/proxy/minFreeMB 热更新），不能调实例 queue.configure/reconfigure——DownloadQueue 没有实例方法
     configure({ outDir: dir });
-    library.configure({ outDir: dir, sourceGet: p => source.get(p) }); try { source.configure({ outDir: dir }); } catch(e) {}
+    library.configure({ outDir: dir, sourceGet: p => source.get(p) }); try { source.remapOutDir(_oldDir, dir); } catch(e) {}
     return { ok: true, outDir: s.outDir };
   });
   // 网络代理（YouTube 等被墙站点必需）：即时生效于探针/下载引擎/订阅检查
   ipcMain.handle('settings:setProxy', (e, { proxy }) => {
-    const p = String(proxy || '').trim();
+    let p = String(proxy || '').trim();
+    try { const nu = new URL(p), ou = new URL(settings.get().proxy || '');
+      if (p && !nu.username && ou.username && nu.host === ou.host) { nu.username = ou.username; nu.password = ou.password; p = nu.toString(); } } catch (e) {}
     if (p && !/^https?:\/\/\S+|^socks5:\/\/\S+/i.test(p)) return { ok: false, reason: '格式示例：http://127.0.0.1:7890 或 socks5://127.0.0.1:7890' };
     settings.set({ proxy: p });
     configure({ proxy: p });
@@ -1747,6 +1772,7 @@ app.whenReady().then(() => {
     return r;
   });
   ipcMain.handle('pixiv:state', () => pixivauth.pixivState(userData));
+  ipcMain.handle('pixiv:logout', async () => { const r = pixivauth.pixivLogout ? pixivauth.pixivLogout(userData) : { ok: false }; try { cred.deleteCredential(userData, 'pixiv-auth.json'); } catch (e) {} try { const ses = require('electron').session.fromPartition('persist:pixiv'); await ses.clearStorageData(); } catch (e) {} return r && r.ok !== false ? { ok: true } : r; });
 
   // ===== MCP 设置与配置片段（功能②）=====
   ipcMain.handle('settings:setMcp', (e, { on }) => { settings.set({ mcpOn: !!on }); return { ok: true, on: !!on }; });
@@ -1754,7 +1780,7 @@ app.whenReady().then(() => {
   ipcMain.handle('mcp:conf', () => {
     const exePath = process.execPath;   // 打包态=Keepsake.exe；开发态=electron.exe（配置里带 env KEEPSAKE_MCP=1）
     const conf = JSON.stringify({ mcpServers: { keepsake: { command: exePath, args: [], env: { KEEPSAKE_MCP: '1' } } } }, null, 2);
-    return { conf, exePath, mcpOn: !!settings.get().mcpOn };
+    return { conf, exePath, mcpOn: !!settings.get().mcpOn, triggerCheck: (settings.get().mcpTools || {}).trigger_check !== false };
   });
   // C6 降级版（2026-12-01 主理人拍板）：设置卡「最近调用」读审计日志尾部。
   // 页化等 AI 总结解锁（U1/U2/U3）落地、调用暴增再立项——现阶段几张行就够。
@@ -1880,7 +1906,7 @@ app.whenReady().then(() => {
   // ===== 发给 AI（2026-11-29 功能⑤，借鉴 Captae share_video 思路 clean-room）：文字稿/原文案/关键帧组装进剪贴板 =====
   ipcMain.handle('ai:pack', async (e, { filePath }) => {
     try {
-      if (!filePath || !fs.existsSync(filePath)) return { ok: false, reason: '文件不存在' };
+      filePath = insideOutDir(filePath); if (!filePath || !fs.existsSync(filePath)) return { ok: false, reason: '只允许处理下载目录内的文件' };
       const name = path.basename(filePath);
       const stem = name.replace(/\.[^.]+$/, '');
       const isVid = /\.(mp4|mkv|webm|mov|avi|flv)$/i.test(name);
@@ -2044,8 +2070,9 @@ app.whenReady().then(() => {
     let ok = true;
     for (const f of files) {
       const s = path.join(legacy, f), d = path.join(userData, f);
-      if (fs.existsSync(s) && !fs.existsSync(d)) {
-        try { fs.copyFileSync(s, d); } catch (e) { console.warn('[migrate] copy fail:', f, e.message); ok = false; }
+      if (fs.existsSync(s) && !fs.existsSync(d)) {   // 目标已存在一律不覆盖现行数据（半拷贝靠 tmp+rename+校验防，不靠覆盖）；DGO 先迁=新代优先
+        try { const tmp = d + '.migtmp'; fs.copyFileSync(s, tmp); if (fs.statSync(tmp).size !== fs.statSync(s).size) throw new Error('size mismatch'); if (f.endsWith('.json')) JSON.parse(fs.readFileSync(tmp, 'utf-8')); fs.renameSync(tmp, d); }
+        catch (e) { console.warn('[migrate] copy fail:', f, e.message); ok = false; }
       }
     }
     for (const dir of dirs) {
@@ -2067,7 +2094,8 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('ai:saveConfig', (e, cfg) => {
     const _k = String(cfg.key || '').trim();
-    settings.set({ aiUrl: String(cfg.url || '').trim(), ...( _k ? { aiKey: secure.encryptSecret(_k) } : {}), aiModel: String(cfg.model || '').trim() });
+    const _newUrl = String(cfg.url || '').trim(); const _urlChanged = _newUrl !== (settings.get().aiUrl || '');
+    settings.set({ aiUrl: _newUrl, ...(_k ? { aiKey: secure.encryptSecret(_k) } : (_urlChanged ? { aiKey: '' } : {})), aiModel: String(cfg.model || '').trim() });
     const c = settings.get();
     ai.configure({ url: c.aiUrl, key: secure.decryptSecret(c.aiKey), model: c.aiModel });
     return { ok: true, ready: ai.ready() };
@@ -2103,7 +2131,7 @@ app.whenReady().then(() => {
     const ALLOW_HOSTS = ['bilibili.com', 'x.com', 'twitter.com', 'youtube.com', 'pixiv.net', 'weibo.com',
       'danbooru.donmai.us', 'gelbooru.com', 'yande.re', 'konachan.com', 'konachan.net', 'artstation.com',
       'deviantart.com', 'imgur.com', 'flickr.com', 'tumblr.com', 'reddit.com', 'tiktok.com', 'instagram.com',
-      'github.com', 'gist.github.com'];   // github.com：更新弹窗「去 GitHub 下载」用
+      'github.com', 'gist.github.com', 'xiaohongshu.com', 'xhslink.com', 'douyin.com', 'iesdouyin.com', 'kuaishou.com', 'zhihu.com', 'weixin.qq.com', 'mp.weixin.qq.com', 'channels.weixin.qq.com'];   // github.com：更新弹窗「去 GitHub 下载」用
     const host = u.hostname.toLowerCase();
     const ok = ALLOW_HOSTS.some(h => host === h || host.endsWith('.' + h)) || /^pinterest\.\w+$/.test(host);
     if (!ok) return { ok: false, reason: '非白名单链接' };
@@ -2128,6 +2156,7 @@ app.whenReady().then(() => {
     let st = null;
     try { st = fs.statSync(resolved); } catch { return { ok: false, reason: '文件不存在' }; }
     if (!st.isFile()) return { ok: false, reason: '不是文件' };
+    if (/\.(exe|bat|cmd|ps1|vbs|js|jse|wsf|msi|dll|com|scr|sh|app|dmg|pkg)$/i.test(resolved)) return { ok: false, reason: '可执行文件不直接打开，请用「打开文件夹」定位' };
     return shell.openPath(resolved).then(err => err ? { ok: false, reason: err } : { ok: true });
   });
 
@@ -2155,7 +2184,7 @@ app.whenReady().then(() => {
   };
   // B 落地小红书：解析单条笔记页 → 媒体直链（图组/视频）→ direct 引擎入队（与受控窗口「📥 归档」同一 payload 形态）。
   // 解析失败/队列去重命中返回 false（不记 known，下轮重查防吞）；成功 true。
-  async function enqueueXhsNote(noteUrl, title, sub) {
+  async function enqueueXhsNote(noteUrl, title, sub, knownId) {
     let meta = null;
     try { meta = await xhs.resolveNote(noteUrl); } catch (e) { return false; }
     // 归档文本化 T1：正文全文/时间/原文链接随 payload 落到 note.md（订阅路径 meta 来自 resolveNote）
@@ -2167,7 +2196,7 @@ app.whenReady().then(() => {
         ? { ...base, kind: 'images', directUrl: null, directUrls: meta.imageUrls } : null;
     if (!payload) return false;
     const first = payload.directUrl || payload.directUrls[0];
-    const t = queue.add(first, { engine: 'direct', title, uploader: payload.uploader, _directPayload: payload, _subId: sub.id });
+    const t = queue.add(first, { engine: 'direct', title, uploader: payload.uploader, _directPayload: payload, _subId: sub.id, _knownIds: knownId ? [knownId] : null, _pageUrl: noteUrl });
     if (t && t.duplicate) return false;
     return true;
   }
@@ -2278,16 +2307,16 @@ app.whenReady().then(() => {
           if ((real.name || '').startsWith('订阅 ') || real._auto) { try { await subs.refreshName(real.id); } catch (e) {} }
           const gdlSeqs = [];   // gallery-dl 型订阅：新内容只有序号没有独立 URL，先收集再合并连续段
           const r = await subs.checkSub(real, (s, it) => {
-            if (it.type === 'text') return;   // 纯文字动态无媒体，只记录不入队
+            if (it.type === 'text') return 'skip';   // 纯文字动态无媒体，只记录不入队
             // R4 观察档：发现新增不入队（返回 false 不记 known，下轮仍算 fresh；用户「批准执行」后自然入队）
             if (real.observe) { real.observeFreshCount = (real.observeFreshCount || 0) + 1; real.observeLastSeenAt = Date.now(); subs.save(); return false; }
-            if (!kwMatch(real, it.text)) return;   // 关键词不匹配：记 known 但不入队
-            if (it.type === 'gdl') { gdlSeqs.push(it.seq); return; }
+            if (!kwMatch(real, it.text)) return 'skip';   // 关键词不匹配：记 known 但不入队
+            if (it.type === 'gdl') { gdlSeqs.push({ seq: it.seq, id: it.id }); return true; }
             // RSS feed 条目：按链接分流引擎（文章/视频/图站各自走对），不硬塞 article
             if (it.type === 'feed') {
               const url2 = subs.itemUrl(s, it);
               if (!url2) return;
-              const t2 = queue.add(url2, { engine: engineForFeedItem(url2), title: `[订阅] ${s.name} · ${(it.text || '新文章').slice(0, 40)}`, _subId: s.id, _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
+              const t2 = queue.add(url2, { engine: engineForFeedItem(url2), title: `[订阅] ${s.name} · ${(it.text || '新文章').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
               if (t2 && t2.duplicate) return false;   // 同 URL 已在队列：不记 known，下轮重查防吞
               return true;
             }
@@ -2295,34 +2324,35 @@ app.whenReady().then(() => {
             if (s.kind === 'xhs-user') {
               const url2 = subs.itemUrl(s, it);
               if (!url2) return false;
-              return enqueueXhsNote(url2, `[订阅] ${s.name} · ${xhsDate(it)}${(it.text || '新笔记').slice(0, 40)}`, s);
+              return enqueueXhsNote(url2, `[订阅] ${s.name} · ${xhsDate(it)}${(it.text || '新笔记').slice(0, 40)}`, s, it.id);
             }
             // 快手新作品：单作品页直接入队——classify 命中 DIRECT_PATTERNS 走 direct 引擎（directprobe 快手分支现成），无需预解析
             if (s.kind === 'kuaishou-user') {
               const url2 = subs.itemUrl(s, it);
               if (!url2) return false;
-              const t3 = queue.add(url2, { title: `[订阅] ${s.name} · ${(it.text || '新作品').slice(0, 40)}`, _subId: s.id, _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
+              const t3 = queue.add(url2, { title: `[订阅] ${s.name} · ${(it.text || '新作品').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
               if (t3 && t3.duplicate) return false;   // 同 URL 已在队列：不记 known，下轮重查防吞
               return true;
             }
             // 知乎/B站专栏新文章：type=article，链接走 article 引擎（identify 已判 zhihu /p/、question/answer、bilibili read/cv）
             const engine = it.type === 'video' ? 'yt-dlp' : (it.type === 'article' ? 'article' : 'gallery-dl');
             // #70④ 自动转写 / U1b 抓官方字幕：订阅开关透传到队列标记（下载完自动转写；yt-dlp 抓平台字幕）
-            const t = queue.add(subs.itemUrl(s, it), { engine, title: `[订阅] ${s.name} · ${it.text || it.type}`, _subId: s.id, _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
+            const t = queue.add(subs.itemUrl(s, it), { engine, title: `[订阅] ${s.name} · ${it.text || it.type}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
             if (t && t.duplicate) return false;   // 同 URL 任务已在队列（可能失败/被取消）→ 不记 known，下轮仍算 fresh 重查，防增量被永久吞掉
             return true;
           });
           // gdl 新内容：连续序号合并成 range 段（如 1,2,3,7 → 1-3 与 7 两段），gallery-dl 按段拉取
           if (gdlSeqs.length) {
-            gdlSeqs.sort((a, b) => a - b);
+            gdlSeqs.sort((x, y) => x.seq - y.seq);
             const runs = [];
             for (const q of gdlSeqs) {
               const last = runs[runs.length - 1];
-              if (last && q === last[1] + 1) last[1] = q; else runs.push([q, q]);
+              if (last && q.seq === last[1] + 1) { last[1] = q.seq; last[2].push(q.id); } else runs.push([q.seq, q.seq, [q.id]]);
             }
-            for (const [a, b] of runs) {
-              queue.add(real.url, { engine: 'gallery-dl', _range: a === b ? String(a) : `${a}-${b}`,
-                title: `[订阅] ${real.name} · 新内容 #${a}${b !== a ? '-' + b : ''}`, _subId: real.id, _transcribe: !!real.autoTranscribe });
+            for (const [a, b, ids] of runs) {
+              const gt = queue.add(real.url, { engine: 'gallery-dl', _range: a === b ? String(a) : `${a}-${b}`,
+                title: `[订阅] ${real.name} · 新内容 #${a}${b !== a ? '-' + b : ''}`, _subId: real.id, _knownIds: ids, _transcribe: !!real.autoTranscribe });
+              if (gt && gt.duplicate) { /* 已有活跃任务：不记 known，下轮重查 */ }
             }
           }
           real.failStreak = 0;
@@ -2706,13 +2736,14 @@ app.whenReady().then(() => {
     return { ok: true, added, skipped, total: r.total, media: r.media };
   }
   async function drainBackfills() {
+    const blocked = [];   // 本轮被挡 id：循环结束后放回，本轮不再处理，防同步死循环
     while (_pendingBackfills.length && _runningBackfills < MAX_BACKFILL_PARALLEL()) {
       const id = _pendingBackfills.shift();
       const real = subs.get(id);
       if (!real) continue;
       delete real._pendingBackfill;
       if (win && !win.isDestroyed()) win.webContents.send('subs:changed', subs.list());
-      if (real.userPaused || real.paused || real.observe || strategy.isBreakered(real.url) || strategy.budgetExceeded(real.url, real.kind)) { real._pendingBackfill = true; try{subs.save();}catch(e){} continue; }
+      if (real.userPaused || real.paused || real.observe || strategy.isBreakered(real.url) || strategy.budgetExceeded(real.url, real.kind)) { real._pendingBackfill = true; try{subs.save();}catch(e){} if (!blocked.includes(id)) blocked.push(id); continue; }
       _runningBackfills++;
       (async () => {
         try { toastMsg('开始回溯：' + real.name + '（并发 ' + _runningBackfills + '/' + MAX_BACKFILL_PARALLEL() + '）'); await _runBackfillNow(real); }
@@ -2720,6 +2751,7 @@ app.whenReady().then(() => {
         finally { _runningBackfills--; drainBackfills(); }   // 腾出位子给排队的回溯
       })();
     }
+    if (blocked.length) { for (const id of blocked) if (!_pendingBackfills.includes(id)) _pendingBackfills.push(id); setTimeout(() => drainBackfills(), 60000); }
   }
   async function runBackfill(real) {
     // R3：回溯吃熔断+每日回溯预算（双倍权重）——熔断触发时回溯立即挂起而非继续（§3.3-③）
@@ -2852,7 +2884,7 @@ app.whenReady().then(() => {
   ipcMain.handle('lib:trash', async (e, { filePath }) => {
     const resolved = insideOutDir(filePath);
     if (!resolved) return { ok: false, reason: '只允许删除下载目录内的文件' };
-    if (!fs.existsSync(resolved)) return { ok: false, reason: '文件不存在（可能已被删除，刷新即可）' };
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) return { ok: false, reason: '只允许删除单个文件（整组删除走分组入口）' };
     try {
       await shell.trashItem(resolved);   // 回收站失败（如文件被占用）要给出明确反馈，不能静默吞掉
     } catch (err) {
