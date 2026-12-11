@@ -30,7 +30,7 @@ macOS 安装包不含任何引擎二进制（yt-dlp/gallery-dl/ffmpeg/bili-probe
 | ffmpeg-macos-x64 / arm64 | mac Intel / Apple Silicon | GPL-3.0 | eugeneware/ffmpeg-static 静态构建原样转发，manifest SHA-256 校验；源码 https://github.com/FFmpeg/FFmpeg |
 | yt-dlp | mac | The Unlicense | 官方发布；源码 https://github.com/yt-dlp/yt-dlp |
 | bili-probe-macos-x64 / arm64 | mac Intel / Apple Silicon | MIT（Keepsake） | Keepsake CI 自本仓库 `app/tools/bili_probe.py` 构建，manifest SHA-256 校验 |
-| whisper-macos-x64 / arm64 | mac Intel / Apple Silicon | MIT，© The ggml authors | Keepsake CI 自 whisper.cpp 官方锁定 tag 构建（纯 CPU 静态版），Release 资产 + manifest SHA-256 校验；源码 https://github.com/ggml-org/whisper.cpp |
+| whisper-macos-x64 / arm64 | mac Intel / Apple Silicon | MIT，© The ggml authors | Keepsake CI 自 whisper.cpp 官方锁定 tag 构建（静态版；arm64 Metal 加速、x64 纯 CPU），Release 资产 + manifest SHA-256 校验；源码 https://github.com/ggml-org/whisper.cpp |
 | Whisper 模型（用户自选下载） | Win / mac | MIT（模型权重，ggerganov/whisper.cpp） | HuggingFace / 镜像，用户主动触发下载 |
 
 ## Release 资产

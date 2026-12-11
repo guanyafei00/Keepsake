@@ -140,4 +140,10 @@ const idxSrc = fs.readFileSync(path.join(__dirname, '..', 'app/index.html'), 'ut
 assert(!idxSrc.includes('macOS 暂不支持本地转写') && !idxSrc.includes('mac-asr-note'), 'mac asr entry open');
 const wfSrc = fs.readFileSync(path.join(__dirname, '..', '.github/workflows/gallery-dl-mac.yml'), 'utf-8');
 assert(wfSrc.includes('WHISPER_VERSION') && wfSrc.includes('whisper-mac.json') && wfSrc.includes('dist/whisper-macos-x64'), 'CI builds whisper assets');
+// arm64 Metal 加速 / x64 纯 CPU：METAL 变量按架构分流且着色器库内嵌，otool 硬闸正反断言都在
+assert(wfSrc.includes('if [ "$ARCH" = "arm64" ]; then METAL=ON; else METAL=OFF; fi'), 'metal per-arch switch');
+assert(wfSrc.includes('-DGGML_METAL="$METAL"') && wfSrc.includes('-DGGML_METAL_EMBED_LIBRARY="$METAL"'), 'metal + embed library options');
+assert(!wfSrc.includes('-DGGML_METAL=OFF'), 'no hardcoded metal off');
+assert(wfSrc.includes("grep -q 'Metal.framework'") && wfSrc.includes('whisper x64 unexpectedly links Metal'), 'otool metal gates');
+assert(wfSrc.includes('[arm64 Metal]') && wfSrc.includes('[x64 CPU-only]'), 'manifest build labels per arch');
 console.log('review_fixes mac-whisper: passed');

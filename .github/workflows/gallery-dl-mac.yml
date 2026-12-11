@@ -10,8 +10,8 @@
 #     （2026-12-09 实锤：mac 安装包不带任何二进制且 boot 不装探针，B 站订阅在 Mac 上检查恒 ENOENT
 #     失败→「需关注」误报。PyInstaller 构建 app/tools/bili_probe.py，纯标准库）
 #   - 资产 whisper-macos-x64 / whisper-macos-arm64 + whisper-mac.json → mac 本地转写引擎
-#     （whisper.cpp 官方源码 tag 构建，MIT；纯 CPU 静态链接、关 Metal，无 GPU 环境可跑；
-#     此前 mac 无 whisper-cli，本地转写明确降级——知识库文本源在 Mac 上断链，2026-12-11 补齐）
+#     （whisper.cpp 官方源码 tag 构建，MIT；静态链接，arm64 开 Metal 加速且着色器库内嵌单文件、
+#     x64 纯 CPU；此前 mac 无 whisper-cli，本地转写明确降级——知识库文本源在 Mac 上断链，2026-12-11 补齐）
 # GPL 合规：gallery-dl 为 GPL-3.0，构建自公开源码 tag，源码获取方式随 manifest 的 source 字段明示。
 # 触发：手动 dispatch / 每月 1 日定时 / 发布流水线 workflow_call（4.4 自动挂资产）。版本全部锁定见 env。
 # 注意：每次新 Release 发布后要重跑一次本 workflow（资产挂在 latest Release 上，新 Release 不自动继承）。
@@ -167,21 +167,25 @@ jobs:
           ./dist/ffmpeg-macos-x64 -version | head -1
 
 
-      - name: Build whisper-cli binaries (per-arch, CPU-only static)
+      - name: Build whisper-cli binaries (per-arch static; arm64 Metal, x64 CPU-only)
         run: |
-          # whisper.cpp 官方源码 tag 构建：BUILD_SHARED_LIBS=OFF 静态链接、GGML_METAL=OFF 纯 CPU
-          # （无 GPU/虚拟机可跑，代价是 Apple Silicon 不吃 Metal 加速）；GGML_NATIVE=OFF 防 runner
-          # 指令集漂移（x64 交叉构建尤其）。x64 在 arm runner 上用 clang -arch x86_64 交叉编译，
-          # 产物经 Rosetta 冒烟。部署目标 11.0（Big Sur+，arm64 本就 11.0 起）。
+          # whisper.cpp 官方源码 tag 构建：BUILD_SHARED_LIBS=OFF 静态链接。arm64 开 GGML_METAL=ON
+          # 吃 Apple Silicon GPU 加速，并 GGML_METAL_EMBED_LIBRARY=ON 把着色器库内嵌进二进制
+          # （v1.7.4 ggml/CMakeLists.txt 实有此选项，单文件分发、无外部 default.metallib 依赖）；
+          # x86_64 保持 GGML_METAL=OFF 纯 CPU（Intel 独显/核显 Metal 收益不稳且交叉构建复杂）。
+          # GGML_NATIVE=OFF 防 runner 指令集漂移（x64 交叉构建尤其）。x64 在 arm runner 上用
+          # clang -arch x86_64 交叉编译，产物经 Rosetta 冒烟。部署目标 11.0（Big Sur+，arm64 本就 11.0 起）。
           git clone --depth 1 --branch "${WHISPER_VERSION}" https://github.com/ggml-org/whisper.cpp.git whisper-src
           git -C whisper-src rev-parse HEAD > whisper-commit.txt
           for ARCH in arm64 x86_64; do
+            if [ "$ARCH" = "arm64" ]; then METAL=ON; else METAL=OFF; fi
             cmake -S whisper-src -B "whisper-build-$ARCH" \
               -DCMAKE_BUILD_TYPE=Release \
               -DCMAKE_OSX_ARCHITECTURES="$ARCH" \
               -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
               -DBUILD_SHARED_LIBS=OFF \
-              -DGGML_METAL=OFF \
+              -DGGML_METAL="$METAL" \
+              -DGGML_METAL_EMBED_LIBRARY="$METAL" \
               -DGGML_NATIVE=OFF \
               -DWHISPER_BUILD_TESTS=OFF \
               -DWHISPER_BUILD_EXAMPLES=ON
@@ -196,13 +200,19 @@ jobs:
           echo "whisper arm64 cputype=$A1, x64 cputype=$A2"
           [ "$A1" = "12" ] || { echo "FAIL: whisper arm64 wrong arch"; exit 1; }
           [ "$A2" = "7" ] || { echo "FAIL: whisper x64 wrong arch"; exit 1; }
-          # 静态链接硬闸：除系统库外不许有动态依赖（dlopen 的 ggml 后端同理不许残留）
+          # 静态链接硬闸：除系统库/系统框架外不许有动态依赖（dlopen 的 ggml 后端同理不许残留）；
+          # arm64 的 Metal/Foundation 是 /System/Library/Frameworks 下的系统框架，放行
           for F in dist/whisper-macos-arm64 dist/whisper-macos-x64; do
             echo "== otool -L $F"; otool -L "$F"
             if otool -L "$F" | tail -n +2 | grep -vE '/usr/lib/|/System/Library/' | grep -q .; then
               echo "FAIL: $F has non-system dynamic deps"; exit 1
             fi
           done
+          # Metal 真开硬闸：arm64 必须链接 Metal+Foundation 框架，x64 必须不链接 Metal（防选项被上游改名吞掉）
+          otool -L dist/whisper-macos-arm64 | grep -q 'Metal.framework' || { echo "FAIL: whisper arm64 not linked against Metal"; exit 1; }
+          otool -L dist/whisper-macos-arm64 | grep -q 'Foundation.framework' || { echo "FAIL: whisper arm64 not linked against Foundation"; exit 1; }
+          if otool -L dist/whisper-macos-x64 | grep -q 'Metal.framework'; then echo "FAIL: whisper x64 unexpectedly links Metal"; exit 1; fi
+          # --help 在 whisper_params_parse 里 exit(0)，不初始化 Metal/GPU，runner 无 GPU 也不受影响
           ./dist/whisper-macos-arm64 --help >/dev/null && echo "whisper arm64 --help OK"
           arch -x86_64 ./dist/whisper-macos-x64 --help >/dev/null && echo "whisper x64 --help OK (Rosetta)"
 
@@ -264,8 +274,8 @@ jobs:
               "source": "https://github.com/ggml-org/whisper.cpp/releases/tag/" + whver,
               "commit": whcommit,
               "license": "MIT",
-              "build": "cmake Release static CPU-only (GGML_METAL=OFF, GGML_NATIVE=OFF, deployment target 11.0) built by Keepsake CI from upstream tag",
-              "note": "mac local transcription engine per-arch builds; lands at bin/whisper/whisper-cli via engines_boot",
+              "build": "cmake Release static (arm64: GGML_METAL=ON + GGML_METAL_EMBED_LIBRARY=ON embedded shader library; x64: CPU-only GGML_METAL=OFF; GGML_NATIVE=OFF, deployment target 11.0) built by Keepsake CI from upstream tag",
+              "note": "mac local transcription engine per-arch builds (arm64 Metal-accelerated, x64 CPU-only); lands at bin/whisper/whisper-cli via engines_boot",
           }
           binaries = {"generated": day, "binaries": [
               {"name": "gallery-dl-macos-x64", "version": ver, "source": gdl["source"], "build": gdl["build"], "sha256": sha64, "license": "GPL-3.0"},
@@ -274,8 +284,8 @@ jobs:
               {"name": "ffmpeg-macos-arm64", "version": "6.1.1", "source": ff["source"], "build": ff["build"], "sha256": shaffa, "license": "GPL-3.0"},
               {"name": "bili-probe-macos-x64", "version": bp["version"], "source": bp["source"], "build": bp["build"], "sha256": shabpx, "license": "MIT (Keepsake)"},
               {"name": "bili-probe-macos-arm64", "version": bp["version"], "source": bp["source"], "build": bp["build"], "sha256": shabpa, "license": "MIT (Keepsake)"},
-              {"name": "whisper-macos-x64", "version": whver, "source": wh["source"], "build": wh["build"], "sha256": shawhx, "license": "MIT"},
-              {"name": "whisper-macos-arm64", "version": whver, "source": wh["source"], "build": wh["build"], "sha256": shawha, "license": "MIT"},
+              {"name": "whisper-macos-x64", "version": whver, "source": wh["source"], "build": wh["build"] + " [x64 CPU-only]", "sha256": shawhx, "license": "MIT"},
+              {"name": "whisper-macos-arm64", "version": whver, "source": wh["source"], "build": wh["build"] + " [arm64 Metal]", "sha256": shawha, "license": "MIT"},
           ]}
           with open("dist/binary-manifest.json", "w") as f: json.dump(binaries, f, indent=2)
           with open("dist/gallery-dl-mac.json", "w") as f: json.dump(gdl, f, indent=2)
