@@ -1,11 +1,18 @@
 # 随包二进制 manifest（4.4）
 
-随安装包分发的二进制逐项登记：名称 / 版本 / 来源 / 构建方式 / SHA-256 / 许可证。
+随安装包分发 / 首启下载的二进制逐项登记：名称 / 版本 / 来源 / 构建方式 / SHA-256 / 许可证。
 更新任一二进制时同步更新本表哈希；版本未知项标注待回填，不得留空冒充已知。
+安装包本体不带任何引擎二进制（win/mac 一致，五件套首启下载）。
 mac 引擎资产（gallery-dl/ffmpeg/bili-probe/whisper 双架构）由 CI 生成 `binary-manifest.json`
 随 Release 资产发布，字段与本表一致。
 
-## Windows 随包（app/resources/bin）
+## Windows 首启下载资产（源文件在 app/resources/bin，CI 发布为 Release 资产）
+
+yt-dlp.exe 首启直取 yt-dlp 官方 release（官方 SHA2-256SUMS 校验，不经 Keepsake 转发；
+下表 yt-dlp.exe 行为仓库存量副本登记，仅作旧版迁移来源参考）。
+bili-probe.exe 与 whisper/ 全集由 CI（`_tools/gen_win_engine_manifests.js`）按
+`app/resources/bin-manifest.json` 验哈希后平铺上传 Release，并生成
+`bili-probe-win.json` / `whisper-win.json` manifest 供客户端全集校验。
 
 | 名称 | 版本 | 来源 | 构建方式 | SHA-256 | 许可证 |
 |---|---|---|---|---|---|

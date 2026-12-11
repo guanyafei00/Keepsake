@@ -38,22 +38,44 @@ on:
 # 4.4 版本锁定：升级任一项须改这里并在 PR 说明，禁止浮动取最新
 env:
   GALLERY_DL_VERSION: 'v1.32.22'
+  # 上游 tag→commit 断言（CI P2：tag 可被上游移动，clone 后 HEAD 必须等于期望 commit，
+  # 否则红。2026-12-11 经 git ls-remote 核对：gallery-dl 为 annotated tag，取解引用 commit）
+  GALLERY_DL_COMMIT: 'fcc8fb3118f5ffd80f39fd33df5e4c5b4669ce3f'
   MINIFORGE_VERSION: '26.9.4-2'
   PYTHON_VERSION: '3.12.12'
-  PIP_VERSION: '26.3.1'
-  PYINSTALLER_VERSION: '6.22.3'
   WHISPER_VERSION: 'v1.7.4'
+  WHISPER_COMMIT: '8a9ad7844d6e2a10cddf4b92de4089d7ac2b14a9'
+  # pip/PyInstaller 及传递依赖：.github/requirements/pyinstaller-macos.txt 版本+sha256 哈希锁定
+  # 降级标注：conda 传递依赖（openssl/sqlite 等）未做 explicit-spec 哈希锁定——双架构
+  # （osx-64 交叉/osx-arm64）explicit 规格须分别生成且与 solver 结果强耦合，本批只锁
+  # Miniforge 安装器 sha256 + python 精确版本 + conda-forge 单通道；conda 层漂移靠
+  # 产物 cputype/冒烟/manifest sha256 兜底，后续有条件再补 explicit 锁定。
 
+# 权限按 job 收窄（CI P2）：顶层只读，只有 build-mac 需要写 Release 资产
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-mac:
+    # 并发锁（CI P2 + 复审第三批 P3 + 本批 P1 死锁修复）：按目标 tag 分组——
+    # 旧单一组下 GitHub 只保留一个排队 run，第三个 run 进组会取消排队中的
+    # 发布 run（发布资产静默缺席）。发布流水线带 release_tag 进专属组，
+    # 定时/手动无 tag 进 latest 组，互不取消；同 tag 手动与发布仍同组串行
+    # 防同时替换资产。只留 job 级：顶层与 job 层同组名时 run 先占顶层组、
+    # job 再等同一组，GitHub 判定自等待死锁（job 永久 queued），故顶层块已删；
+    # workflow_call/schedule/dispatch 三路都经此 job 级组串行。
+    concurrency:
+      group: gallery-dl-mac-assets-${{ inputs.release_tag || 'latest' }}
+      cancel-in-progress: false
     runs-on: macos-latest
     timeout-minutes: 60
+    permissions:
+      contents: write
     steps:
       - name: Checkout Keepsake (bili-probe source)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false   # 后续步骤跑第三方构建代码，写凭据不落 .git/config
 
       - name: Pin bili-probe source to latest release tag (schedule)
         if: github.event_name == 'schedule'
@@ -62,7 +84,9 @@ jobs:
         run: |
           TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
           echo "bili-probe source pinned to $TAG"
-          git fetch --depth 1 origin "refs/tags/$TAG:refs/tags/$TAG"
+          # checkout 未持久化凭据：fetch 用本步 env 的 token 做一次性 header，不落盘
+          AUTH=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 | tr -d '\n')
+          git -c http.https://github.com/.extraheader="AUTHORIZATION: basic $AUTH" fetch --depth 1 origin "refs/tags/$TAG:refs/tags/$TAG"
           git checkout "$TAG" -- app/tools/bili_probe.py
       - name: Use pinned gallery-dl version
         id: tag
@@ -80,18 +104,21 @@ jobs:
           curl -fsSL -o miniforge.sh https://github.com/conda-forge/miniforge/releases/download/${MINIFORGE_VERSION}/Miniforge3-MacOSX-arm64.sh
           echo "fb567612b76f4ef46de326f04425dbe381b6afc6a66c545f5043255a5ef34258  miniforge.sh" | shasum -a 256 -c -
           bash miniforge.sh -b -p "$HOME/miniforge"
-          CONDA_SUBDIR=osx-64 "$HOME/miniforge/bin/conda" create -y -p "$PWD/py-x64" python=${PYTHON_VERSION}
+          CONDA_SUBDIR=osx-64 "$HOME/miniforge/bin/conda" create -y --override-channels -c conda-forge -p "$PWD/py-x64" python=${PYTHON_VERSION}
           "$PWD/py-x64/bin/python" -c "import platform; print('python arch:', platform.machine())"
 
       - name: Checkout gallery-dl source
         run: |
           git clone --depth 1 --branch "${{ steps.tag.outputs.tag }}" \
             https://codeberg.org/mikf/gallery-dl.git src
-          git -C src rev-parse HEAD > src-commit.txt
+          ACTUAL=$(git -C src rev-parse HEAD)
+          echo "gallery-dl $GALLERY_DL_VERSION commit: $ACTUAL (expected $GALLERY_DL_COMMIT)"
+          [ "$ACTUAL" = "$GALLERY_DL_COMMIT" ] || { echo "FAIL: gallery-dl tag 已被移动或版本未同步更新 GALLERY_DL_COMMIT"; exit 1; }
+          echo "$ACTUAL" > src-commit.txt
 
       - name: Build x86_64 binary
         run: |
-          ./py-x64/bin/python -m pip install pip==${PIP_VERSION} pyinstaller==${PYINSTALLER_VERSION}
+          ./py-x64/bin/python -m pip install --require-hashes --only-binary :all: -r .github/requirements/pyinstaller-macos.txt
           PYTHONPATH=src ./py-x64/bin/python -m PyInstaller \
             --onefile --clean --noconfirm \
             --collect-all gallery_dl \
@@ -105,8 +132,8 @@ jobs:
 
       - name: Build arm64 binary
         run: |
-          "$HOME/miniforge/bin/conda" create -y -p "$PWD/py-arm" python=${PYTHON_VERSION}
-          ./py-arm/bin/python -m pip install pip==${PIP_VERSION} pyinstaller==${PYINSTALLER_VERSION}
+          "$HOME/miniforge/bin/conda" create -y --override-channels -c conda-forge -p "$PWD/py-arm" python=${PYTHON_VERSION}
+          ./py-arm/bin/python -m pip install --require-hashes --only-binary :all: -r .github/requirements/pyinstaller-macos.txt
           PYTHONPATH=src ./py-arm/bin/python -m PyInstaller \
             --onefile --clean --noconfirm \
             --collect-all gallery_dl \
@@ -121,7 +148,7 @@ jobs:
       - name: Build bili-probe binaries (per-arch)
         run: |
           # B 站检查探针（纯标准库 PyInstaller）：B 站订阅在 Mac 上恒失败的真因——此前 mac 从未提供
-          ./py-x64/bin/python -m pip install pip==${PIP_VERSION} pyinstaller==${PYINSTALLER_VERSION}
+          ./py-x64/bin/python -m pip install --require-hashes --only-binary :all: -r .github/requirements/pyinstaller-macos.txt
           ./py-x64/bin/python -m PyInstaller \
             --onefile --clean --noconfirm \
             --name bili-probe-macos-x64 \
@@ -134,7 +161,7 @@ jobs:
           echo "bili-probe x64 --version: $OUT"
           echo "$OUT" | grep -q '"code": *0' || { echo "FAIL: --version smoke"; exit 1; }
 
-          ./py-arm/bin/python -m pip install pip==${PIP_VERSION} pyinstaller==${PYINSTALLER_VERSION}
+          ./py-arm/bin/python -m pip install --require-hashes --only-binary :all: -r .github/requirements/pyinstaller-macos.txt
           ./py-arm/bin/python -m PyInstaller \
             --onefile --clean --noconfirm \
             --name bili-probe-macos-arm64 \
@@ -176,7 +203,10 @@ jobs:
           # GGML_NATIVE=OFF 防 runner 指令集漂移（x64 交叉构建尤其）。x64 在 arm runner 上用
           # clang -arch x86_64 交叉编译，产物经 Rosetta 冒烟。部署目标 11.0（Big Sur+，arm64 本就 11.0 起）。
           git clone --depth 1 --branch "${WHISPER_VERSION}" https://github.com/ggml-org/whisper.cpp.git whisper-src
-          git -C whisper-src rev-parse HEAD > whisper-commit.txt
+          ACTUAL=$(git -C whisper-src rev-parse HEAD)
+          echo "whisper.cpp $WHISPER_VERSION commit: $ACTUAL (expected $WHISPER_COMMIT)"
+          [ "$ACTUAL" = "$WHISPER_COMMIT" ] || { echo "FAIL: whisper tag 已被移动或版本未同步更新 WHISPER_COMMIT"; exit 1; }
+          echo "$ACTUAL" > whisper-commit.txt
           for ARCH in arm64 x86_64; do
             if [ "$ARCH" = "arm64" ]; then METAL=ON; else METAL=OFF; fi
             cmake -S whisper-src -B "whisper-build-$ARCH" \
@@ -295,23 +325,102 @@ jobs:
           print(json.dumps(gdl, indent=2)); print(json.dumps(ff, indent=2)); print(json.dumps(bp, indent=2)); print(json.dumps(wh, indent=2))
           PYEOF
 
-      - name: Upload to latest Keepsake release (replace stale assets)
+      - name: Upload to latest Keepsake release (replace assets, manifests last)
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          set -euo pipefail
           TAG="${{ inputs.release_tag }}"
           if [ -z "$TAG" ]; then TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName); fi
-          # draft release 用 releases/tags/<tag> 接口查不到（404，2026-12-11 v0.4.0 实锤：
-          # 错误 JSON 被当资产 ID 导致删除报错）。改从 release 列表按 tag_name 找 id，
-          # 列表接口对有权限的 token 包含 draft；ID 只接受纯数字，防错误输出混入。
-          REL_ID=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name==\"$TAG\") | .id" 2>/dev/null | head -1 || true)
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          # 原子化替换（CI P2 + 复审第三批 P3）：gh release upload --clobber
+          # 本质是先删旧资产再上传新资产，上传全程（大二进制数十秒）该资产
+          # 缺席、旧 manifest 指向不存在的二进制——非真原子。现改暂存+改名
+          # 交换：先以 <name>.new-<run_id> 暂存名上传全部新资产（旧资产
+          # 全程可用），再逐个经 API 改名交换（旧→.old-<run_id>、新→正式名、
+          # 删旧），正式名缺席窗口缩到两次改名之间（毫秒级元数据操作）；
+          # manifest 最后交换，任一时刻 manifest 与二进制 sha 对齐或
+          # 客户端 fail-closed 拒装。交换中途失败 .old 资产保留可人工改回。
+          REL_ID=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name==\"$TAG\") | .id" | head -1)
+          case "$REL_ID" in ''|*[!0-9]*) echo "FAIL: 找不到 release $TAG"; exit 1 ;; esac
+          asset_id() {
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$REL_ID/assets?per_page=100" --jq ".[] | select(.name==\"$1\") | .id" | head -1
+          }
+          swap_assets() {
+            mkdir -p stage
+            for F in "$@"; do cp "dist/$F" "stage/$F.new-$GITHUB_RUN_ID"; done
+            gh release upload "$TAG" stage/*.new-"$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --clobber
+            for F in "$@"; do
+              NEW_ID=$(asset_id "$F.new-$GITHUB_RUN_ID")
+              case "$NEW_ID" in ''|*[!0-9]*) echo "FAIL: 暂存资产 $F.new-$GITHUB_RUN_ID 上传后找不到"; exit 1 ;; esac
+              OLD_ID=$(asset_id "$F")
+              case "$OLD_ID" in ''|*[!0-9]*) OLD_ID="" ;; esac
+              if [ -n "$OLD_ID" ]; then
+                gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$OLD_ID" -f name="$F.old-$GITHUB_RUN_ID" >/dev/null
+              fi
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$NEW_ID" -f name="$F" >/dev/null
+              if [ -n "$OLD_ID" ]; then
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$OLD_ID" || echo "旧资产 $F.old-$GITHUB_RUN_ID 删除失败（不阻断，残留无害）"
+              fi
+              echo "swapped $F"
+            done
+            rm -rf stage
+          }
+          swap_assets gallery-dl-macos-x64 gallery-dl-macos-arm64 \
+            ffmpeg-macos-x64 ffmpeg-macos-arm64 \
+            bili-probe-macos-x64 bili-probe-macos-arm64 \
+            whisper-macos-x64 whisper-macos-arm64
+          swap_assets gallery-dl-mac.json ffmpeg-mac.json \
+            bili-probe-mac.json whisper-mac.json binary-manifest.json
+          echo "uploaded to release $TAG"
+
+      - name: Verify uploaded assets (download back + sha256 compare)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # 上传后校验（CI P2）：把资产从 Release 下载回来逐个比 sha256，并校验
+          # manifest 内 sha256 与回下载二进制一致——上传截断/串版当场红，不留给用户端 fail-closed
+          mkdir -p verify
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir verify \
+            --pattern 'gallery-dl-macos-*' --pattern 'ffmpeg-macos-*' \
+            --pattern 'bili-probe-macos-*' --pattern 'whisper-macos-*' \
+            --pattern '*-mac.json' --pattern 'binary-manifest.json' --clobber
+          FAIL=0
+          for F in gallery-dl-macos-x64 gallery-dl-macos-arm64 ffmpeg-macos-x64 ffmpeg-macos-arm64 bili-probe-macos-x64 bili-probe-macos-arm64 whisper-macos-x64 whisper-macos-arm64 gallery-dl-mac.json ffmpeg-mac.json bili-probe-mac.json whisper-mac.json binary-manifest.json; do
+            A=$(shasum -a 256 "dist/$F" | awk '{print $1}')
+            B=$(shasum -a 256 "verify/$F" | awk '{print $1}')
+            if [ "$A" != "$B" ]; then echo "FAIL: $F 上传后校验不一致 dist=$A release=$B"; FAIL=1; else echo "OK: $F $A"; fi
+          done
+          python3 - <<'PYEOF'
+          import hashlib, json, sys
+          pairs = [('gallery-dl-mac.json', 'gallery-dl'), ('ffmpeg-mac.json', 'ffmpeg'),
+                   ('bili-probe-mac.json', 'bili-probe'), ('whisper-mac.json', 'whisper')]
+          bad = []
+          for mf, _ in pairs:
+              m = json.load(open('verify/' + mf))
+              for arch in ('x64', 'arm64'):
+                  ent = m[arch]
+                  h = hashlib.sha256(open('verify/' + ent['asset'], 'rb').read()).hexdigest()
+                  if h != ent['sha256']:
+                      bad.append(f"{mf} {arch} manifest sha256 与资产不一致")
+          if bad:
+              print('FAIL:', '; '.join(bad)); sys.exit(1)
+          print('manifest sha256 cross-check OK')
+          PYEOF
+          [ "$FAIL" = "0" ] || exit 1
+
+      - name: Remove legacy single-arch assets (after verify)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # 旧单资产名（双架构化前）只在新资产上传+校验全过后才删，删失败不阻断（残留无害）
+          REL_ID=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name==\"$TAG\") | .id" 2>/dev/null | head -1 || true)
           case "$REL_ID" in ''|*[!0-9]*) REL_ID="" ;; esac
           if [ -n "$REL_ID" ]; then
-            for A in gallery-dl-macos gallery-dl-macos-x64 gallery-dl-macos-arm64 ffmpeg-macos ffmpeg-macos-x64 ffmpeg-macos-arm64 gallery-dl-mac.json ffmpeg-mac.json bili-probe-macos-x64 bili-probe-macos-arm64 bili-probe-mac.json whisper-macos-x64 whisper-macos-arm64 whisper-mac.json binary-manifest.json; do
-              ID=$(gh api "repos/$GITHUB_REPOSITORY/releases/$REL_ID/assets?per_page=100" --jq ".[] | select(.name==\"$A\") | .id" 2>/dev/null | head -1 || true)
+            for A in gallery-dl-macos ffmpeg-macos; do
+              ID=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$REL_ID/assets?per_page=100" --jq ".[] | select(.name==\"$A\") | .id" 2>/dev/null | head -1 || true)
               case "$ID" in ''|*[!0-9]*) ID="" ;; esac
-              if [ -n "$ID" ]; then gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$ID"; fi
+              if [ -n "$ID" ]; then gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$ID" || echo "legacy asset $A 删除失败（不阻断）"; fi
             done
           fi
-          gh release upload "$TAG" dist/gallery-dl-macos-x64 dist/gallery-dl-macos-arm64 dist/gallery-dl-mac.json dist/ffmpeg-macos-x64 dist/ffmpeg-macos-arm64 dist/ffmpeg-mac.json dist/bili-probe-macos-x64 dist/bili-probe-macos-arm64 dist/bili-probe-mac.json dist/whisper-macos-x64 dist/whisper-macos-arm64 dist/whisper-mac.json dist/binary-manifest.json --repo "$GITHUB_REPOSITORY" --clobber
-          echo "uploaded to release $TAG"

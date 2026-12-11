@@ -7,6 +7,7 @@ const fs = require('fs');
 const https = require('https');
 const crypto = require('crypto');
 const updateSign = require('./update_sign');
+const { withEngineLock } = require('./engine_lock');   // P2 per-engine 互斥（与首启下载/手动导入共用）
 
 let BIN = null;          // 可写引擎目录（userData/engines）：更新落这里（装到 Program Files 时 resources/bin 只读）
 let FALLBACK_BIN = null; // 随包目录（resources/bin）：本地版本探测的回退位
@@ -210,6 +211,16 @@ const ENGINE_ALLOW = {
   'whisper': [   // macOS 转写引擎：Keepsake CI 从 whisper.cpp 官方源码构建（MIT），manifest sha256 硬闸
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/whisper-macos(-x64|-arm64)?$/,
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/whisper-macos(-x64|-arm64)?$/
+  ],
+  // win 首启下载（安装包不带引擎）：bili-probe/whisper 从 Keepsake Release 装，
+  // 资产名枚举写死（whisper 含动态链接 DLL 全集），manifest sha256 硬闸在 engines_boot
+  'bili-probe.exe': [
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/bili-probe\.exe$/,
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/bili-probe\.exe$/
+  ],
+  'whisper-cli.exe': [
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/(whisper-cli\.exe|whisper\.dll|ggml(-base|-cpu-(x64|sse42|haswell|alderlake|cannonlake|cascadelake|icelake|sandybridge|skylakex))?\.dll)$/,
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/(whisper-cli\.exe|whisper\.dll|ggml(-base|-cpu-(x64|sse42|haswell|alderlake|cannonlake|cascadelake|icelake|sandybridge|skylakex))?\.dll)$/
   ],
   'ffmpeg.exe': [
     /^https:\/\/www\.gyan\.dev\/ffmpeg\/builds\/(packages\/)?ffmpeg-[^\/]+\.zip$/,
@@ -559,7 +570,15 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 // 仍失败则留下 .new 并报错，下次点「更新」检测到 30 分钟内暂存的新版会跳过下载直接换。
 // expectSha：dev 构建的可选校验（我们自建的 gallery-dl-dev 在 engine-dev.json 里带哈希）；
 // 官方发布走官方 SHA2-256SUMS，没有官方哈希的引擎该参数为空 → 降级为仅 allowlist+HTTPS
-async function updateEngine(engine, url, onProgress, expectSha, opts = {}) {
+function updateEngine(engine, url, onProgress, expectSha, opts = {}) {
+  // P2 per-engine 互斥：并发更新同一引擎会互踩 .new/.bak（自动更新与手动更新撞车实锤面）
+  return withEngineLock(engine, () => updateEngineInner(engine, url, onProgress, expectSha, opts));
+}
+async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) {
+  const downloadImpl = opts.downloadImpl || download;       // 以下注入点供确定性单测（mock）
+  const probeImpl = opts.probeImpl || probeEngine;
+  const getTextImpl = opts.getTextImpl || getText;
+  const sleepImpl = opts.sleepImpl || sleep;
   if (!validateEngineUrl(engine, url, opts.channel)) throw new Error('update url not allowed');
   // 目标目录必须先建：userData/engines 平时不存在（Windows 引擎装在随包 resources/bin，
   // 只有自更新第一次落 userData）——不建目录 createWriteStream 直接 ENOENT（0.2.5 用户机器实锤，
@@ -575,18 +594,31 @@ async function updateEngine(engine, url, onProgress, expectSha, opts = {}) {
   const exe = path.join(BIN, engine);
   const tmp = exe + '.new';
   const bak = exe + '.bak';
-  // 已暂存的新版（上次下载完但没换成）且够新 → 跳过重复下载，直接进替换
+  const tmpMeta = tmp + '.json';
+  const clearStaged = () => { try { fs.unlinkSync(tmp); } catch (e) {} try { fs.unlinkSync(tmpMeta); } catch (e) {} };
+  // 已暂存的新版（上次下载完但没换成）且够新 → 跳过重复下载，直接进替换。
+  // P3 staged 版本一致：暂存必须带 sidecar 元数据且 url/expectSha 与本次请求一致才复用——
+  // 否则 30 分钟内换通道/换版本更新会把旧暂存当新版装上（哈希闸还会误报校验失败）。
+  // 无元数据的存量暂存一律不复用（宁可重下）。
   let staged = false;
-  try { staged = fs.existsSync(tmp) && Date.now() - fs.statSync(tmp).mtimeMs < 30 * 60000 && fs.statSync(tmp).size > 1_000_000; } catch (e) {}
+  try {
+    const meta = JSON.parse(fs.readFileSync(tmpMeta, 'utf8'));
+    staged = fs.existsSync(tmp) && Date.now() - fs.statSync(tmp).mtimeMs < 30 * 60000
+      && fs.statSync(tmp).size > 1_000_000
+      && meta && meta.url === url
+      && String(meta.expectSha || '').toLowerCase() === String(expectSha || '').toLowerCase();
+  } catch (e) { staged = false; }
   if (!staged) {
-    try { await download(url, tmp, onProgress); }
+    clearStaged();
+    try { await downloadImpl(url, tmp, onProgress); }
     catch (e) {
       // 半截文件必须删：留在盘上会被 30 分钟内的 staged 快路径当成「完整新版」直接换上（损坏引擎）
-      try { fs.unlinkSync(tmp); } catch (e2) {}
+      clearStaged();
       throw e;
     }
     const size = fs.existsSync(tmp) ? fs.statSync(tmp).size : 0;
-    if (size < 1_000_000) { try { fs.unlinkSync(tmp); } catch (e) {} throw new Error('downloaded file too small: ' + size); }
+    if (size < 1_000_000) { clearStaged(); throw new Error('downloaded file too small: ' + size); }
+    try { fs.writeFileSync(tmpMeta, JSON.stringify({ url, expectSha: expectSha || '', at: Date.now() })); } catch (e) {}
   }
   // R1.6 供应链 fail-closed（2026-11-29 收口）：校验和是硬闸不是加分项——
   //   yt-dlp 官方 SUMS 拉不到 = 拒绝安装（不再静默跳过）；无官方 SUMS 的引擎清单必须带 sha256。
@@ -595,18 +627,18 @@ async function updateEngine(engine, url, onProgress, expectSha, opts = {}) {
   const sumsUrl = sumsUrlFor(engine, url);
   let expect = null;
   if (sumsUrl) {
-    const sumsText = await getText(sumsUrl).catch(() => null);   // SUMS 只许直连官方，防与二进制同源镜像投喂
+    const sumsText = await getTextImpl(sumsUrl).catch(() => null);   // SUMS 只许直连官方，防与二进制同源镜像投喂
     // SUMS 行名按下载资产名（mac 的 yt-dlp 二进制在官方 SUMS 里叫 yt-dlp_macos）
     expect = sumsText ? parseEngineSha(sumsText, IS_MAC && engine === 'yt-dlp' ? 'yt-dlp_macos' : engine) : null;
     if (!expect) {
-      try { fs.unlinkSync(tmp); } catch (e) {}
+      clearStaged();
       throw new Error('官方 SHA2-256SUMS 拉取失败——拒绝安装未校验的引擎更新（防供应链劫持），请稍后重试');
     }
   }
   if (expect) {
     const got = await sha256File(tmp);
     if (got !== expect) {
-      try { fs.unlinkSync(tmp); } catch (e) {}
+      clearStaged();
       throw new Error('SHA-256 校验失败（期望 ' + expect.slice(0, 12) + '…，实得 ' + got.slice(0, 12) + '…），已丢弃下载');
     }
     hashChecked = true;
@@ -614,13 +646,13 @@ async function updateEngine(engine, url, onProgress, expectSha, opts = {}) {
   if (expectSha) {   // 清单 sha 与 SUMS 双检，不互相覆盖
     const got = await sha256File(tmp);
     if (got !== String(expectSha).toLowerCase()) {
-      try { fs.unlinkSync(tmp); } catch (e) {}
+      clearStaged();
       throw new Error('SHA-256 校验失败（期望 ' + String(expectSha).slice(0, 12) + '…，实得 ' + got.slice(0, 12) + '…），已丢弃下载');
     }
     hashChecked = true;
   }
   if (!hashChecked) {
-    try { fs.unlinkSync(tmp); } catch (e) {}
+    clearStaged();
     throw new Error('无法获得可信校验和（该引擎无官方 SUMS 且清单缺 sha256）——拒绝安装未校验的引擎，请反馈修复清单');
   }
   // 替换（含占用重试）：unlink 成功但 rename 失败的窗口里必须回滚旧版——
@@ -636,7 +668,7 @@ async function updateEngine(engine, url, onProgress, expectSha, opts = {}) {
     } catch (e) {
       lastErr = e;
       try { if (!fs.existsSync(exe) && fs.existsSync(bak)) fs.copyFileSync(bak, exe); } catch (e2) {}
-      if (i < 11) await sleep(10000);
+      if (i < 11) await sleepImpl(10000);
     }
   }
   if (!swapped) throw new Error('新版已下载，但引擎文件正被下载任务占用——当前任务完成后重试即可直接替换（无需重新下载）' + (lastErr ? '：' + String(lastErr.message || lastErr).slice(0, 60) : ''));
@@ -651,13 +683,21 @@ async function updateEngine(engine, url, onProgress, expectSha, opts = {}) {
       await new Promise(r => { const c = spawn('codesign', ['--force', '-s', '-', exe], { windowsHide: true }); c.on('close', () => r()); c.on('error', () => r()); });
     }
   }
-  const probe = await probeEngine(engine);
+  try { fs.unlinkSync(tmpMeta); } catch (e) {}   // 暂存已消费，元数据不留残骸
+  const probe = await probeImpl(engine);
   if (!probe.version && fs.existsSync(bak)) {
     // 探测失败但旧版还在：回滚到旧版，别让用户机器上躺一个坏引擎（旧版至少占住文件位）
-    try { fs.copyFileSync(bak, exe); fs.chmodSync(exe, 0o755); } catch (e) {}
+    try { fs.copyFileSync(bak, exe); if (process.platform !== 'win32') fs.chmodSync(exe, 0o755); } catch (e) {}
     return { engine, newVersion: null, probeError: probe.error, rolledBack: true, hashChecked, installDir: BIN };
   }
-  return { engine, newVersion: probe.version, probeError: probe.version ? null : probe.error, hashChecked, installDir: BIN };
+  if (!probe.version) {
+    // P2 探测失败且无 .bak（首次更新/旧版在随包目录）：删掉坏新 exe，恢复 pick 的
+    // 随包 fallback——留着它会以 engines 优先权遮蔽随包好版，引擎链整条断且不自愈
+    let removedBad = false;
+    try { fs.unlinkSync(exe); removedBad = true; } catch (e) {}
+    return { engine, newVersion: null, probeError: probe.error, rolledBack: false, removedBad, hashChecked, installDir: BIN };
+  }
+  return { engine, newVersion: probe.version, probeError: null, hashChecked, installDir: BIN };
 }
 
 module.exports = { configure, checkAll, updateEngine, localVersion, probeEngine, cmpVer, isDevVer, getJsonPublic: getJson, downloadPublic: download, sha256File, parseEngineSha, sumsUrlFor, _binName: binName, _allow: ENGINE_ALLOW, _isMac: () => IS_MAC, _archKey: () => ARCH_KEY, _latestGalleryDlMac: latestGalleryDlMac, _latestFfmpegMac: latestFfmpegMac, _normFfVer: normFfVer, validateEngineUrl, getTextPublic: getText };

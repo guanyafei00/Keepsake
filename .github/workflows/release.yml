@@ -11,8 +11,9 @@ on:
   push:
     tags: ['v*']
 
+# 权限按 job 收窄（CI P2）：顶层只读；只有 publish / mac-engines 需要写
 permissions:
-  contents: write
+  contents: read
 
 concurrency:
   group: release-${{ github.ref_name }}
@@ -20,10 +21,14 @@ concurrency:
 
 jobs:
   test:
+    permissions:
+      contents: read
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false   # 后续跑第三方构建代码，写凭据不落 .git/config
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
@@ -39,11 +44,15 @@ jobs:
         run: node _tools/lint_release_notes.js "docs/release-notes/${{ github.ref_name }}.md" && node _tools/check_release.js --tag "${{ github.ref_name }}" --notes "docs/release-notes/${{ github.ref_name }}.md"
 
   build-win:
+    permissions:
+      contents: read
     runs-on: windows-latest
     timeout-minutes: 60
     needs: test
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false   # 后续跑第三方构建代码，写凭据不落 .git/config
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
@@ -57,6 +66,11 @@ jobs:
         run: npx electron-builder --win nsis
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      # Win 引擎不随包：bili-probe.exe/whisper-cli.exe+DLL 与 *-win.json manifest
+      # 作为 Release 资产平铺进 dist（首启下载，manifest sha256 fail-closed；
+      # 源文件在仓库 resources/bin，生成前按 bin-manifest.json 验哈希）
+      - name: Generate win engine assets + manifests
+        run: node _tools/gen_win_engine_manifests.js app/dist
       - name: ASAR content assertion
         shell: pwsh
         run: |
@@ -67,7 +81,11 @@ jobs:
         working-directory: app
         shell: pwsh
         run: |
-          $files = Get-ChildItem dist -Recurse -Include *.exe,*.zip -File
+          # 只扫顶层安装包（CI P2）：递归会把 win-unpacked 里的未发布 exe 收进来，
+          # SHA256SUMS 永远验不过（下载者手里没有那些文件）
+          # 引擎资产 exe（bili-probe/whisper-cli）不进安装包校验文件，哈希在 *-win.json
+          $files = Get-ChildItem -Path dist -File | Where-Object { $_.Extension -in '.exe', '.zip' -and $_.Name -notin 'bili-probe.exe', 'whisper-cli.exe' } | Sort-Object Name
+          if (-not $files) { Write-Error 'dist 顶层无安装包，SHA256SUMS 生成失败'; exit 1 }
           $lines = foreach ($f in $files) {
             $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
             "$h  $($f.Name)"
@@ -81,14 +99,20 @@ jobs:
           name: dist-win
           path: |
             app/dist/*.exe
+            app/dist/*.dll
+            app/dist/*-win.json
             app/dist/SHA256SUMS.txt
 
   build-mac:
+    permissions:
+      contents: read
     runs-on: macos-latest
     timeout-minutes: 60
     needs: test
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false   # 后续跑第三方构建代码，写凭据不落 .git/config
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '22'
@@ -97,7 +121,8 @@ jobs:
       - name: Install dependencies (dmg-license 已锁 optionalDependencies 精确版本)
         working-directory: app
         run: npm ci
-      # universal dmg（Intel+M 一包）；identity null + CSC_IDENTITY_AUTO_DISCOVERY=false
+      # 分架构 dmg（x64=Intel / arm64=Apple Silicon 各一包，单包约 universal 的一半；
+      # 不再出 universal）；identity null + CSC_IDENTITY_AUTO_DISCOVERY=false
       # = ad-hoc 签名不公证（拍板不买 Apple Developer，用户首开右键→打开）
       - name: Build dmg
         working-directory: app
@@ -113,6 +138,9 @@ jobs:
         working-directory: app
         run: |
           cd dist
+          # 双架构 dmg 必须齐全（缺一/多出 universal 直接红，不产残缺校验文件）
+          ls *-x64.dmg *-arm64.dmg >/dev/null
+          test "$(ls *.dmg | wc -l | tr -d ' ')" = "2" || { echo 'FAIL: dmg 应恰好双架构两份'; ls *.dmg; exit 1; }
           shasum -a 256 *.dmg > SHA256SUMS-mac.txt
           cat SHA256SUMS-mac.txt
       - name: Upload artifacts
@@ -126,11 +154,15 @@ jobs:
 
   publish:
     # 单一 publish job：汇总双平台 artifact 建 draft，消除并行 attach 竞态
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 60
     needs: [build-win, build-mac]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false   # 后续跑第三方构建代码，写凭据不落 .git/config
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: dist-all
@@ -139,8 +171,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          STATE=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name==\"$GITHUB_REF_NAME\") | .draft" | head -1)
+          set -euo pipefail
+          # 分页全量查（P3：只看第一页时老 tag 的已发布 release 查不到，守卫假绿）；
+          # API 失败 set -e 直接红（fail-closed），不把「查不到」当「未发布」放行
+          STATE=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name==\"$GITHUB_REF_NAME\") | .draft" | head -1)
           if [ "$STATE" = "false" ]; then echo "FAIL: $GITHUB_REF_NAME 已正式发布，拒绝重跑 publish 把它打回 draft"; exit 1; fi
+          echo "publish guard OK: $GITHUB_REF_NAME state=${STATE:-not-found(draft 将新建)}" 
       - name: Attach to draft release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
@@ -149,6 +185,8 @@ jobs:
           body_path: docs/release-notes/${{ github.ref_name }}.md
           files: |
             dist-all/*.exe
+            dist-all/*.dll
+            dist-all/*-win.json
             dist-all/*.dmg
             dist-all/SHA256SUMS.txt
             dist-all/SHA256SUMS-mac.txt

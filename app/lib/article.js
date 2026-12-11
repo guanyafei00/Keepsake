@@ -23,6 +23,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 function electron() { return require('electron'); }   // 惰性：纯函数可 Node 单测
 const sites = require('./article-sites');
+const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
 const { atomicWrite } = require('./jsonfile');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -108,7 +109,7 @@ function buildExtractJs(rule, url) {
   // 阈值 20 字：只防「彻底提取失败」（预警/通知类短文正文也可能只有几十字，不能误伤）；
   // 删帖/付费墙标记检测在上面先行兜底，走到这里的基本都是真文章
   const rootTextLen = (root.textContent || '').trim().length;
-  if (DELETED_RE.test(bodyText) && (rootVia !== 'rule' || rootTextLen < 20)) return { verdict: 'deleted' };
+  if (DELETED_RE.test(bodyText) && rootTextLen < 200) return { verdict: 'deleted' };   // P2：正文含「内容不存在」等词的长文（讨论删帖/引用提示）不得误判删帖——正文短才判
   if (rootVia !== 'rule' && (rootTextLen < 20 || (PAYWALL_RE.test(bodyText) && rootTextLen < 200))) {
     if (PAYWALL_RE.test(bodyText)) return { verdict: 'paywall' };
     return { verdict: 'select-miss', readErr: readErr, pageTitle: document.title };
@@ -280,13 +281,14 @@ function buildRecheckJs(rule) {
   const q = s => { try { return document.querySelector(s); } catch (e) { return null; } };
   const bodyText = document.body ? document.body.innerText : '';
   const DELETED_RE = ${DELETED_RE.toString()};
-  if (DELETED_RE.test(bodyText)) return { verdict: 'deleted' };
   let text = '';
   let read = null;
   try { if (typeof Readability === 'function') read = new Readability(document.cloneNode(true), { charThreshold: 100 }).parse(); } catch (e) {}
   if (read && read.textContent) text = read.textContent;
   else if (sel && sel.content) { const c = q(sel.content); text = c ? c.innerText : bodyText; }
   else text = bodyText;
+  // P2：同提取路径——删帖标记 + 正文短才判删，长文含标记词不误判
+  if (DELETED_RE.test(bodyText) && String(text || '').trim().length < 200) return { verdict: 'deleted' };
   return { verdict: 'ok', title: (read && read.title) || document.title, text: text };
 })()`;
 }
@@ -306,6 +308,7 @@ function hiddenWindowOptions() {
 function createHiddenWindow() {
   const { BrowserWindow } = electron();
   const win = new BrowserWindow(hiddenWindowOptions());
+  denySessionPermissions(win.webContents.session);   // 一次性内存 partition 同样全拒
   // 页面弹窗/新窗口一律拒绝（防部分站点抓取过程中弹登录窗）
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e, url) => { if (!/^https?:\/\//i.test(url)) e.preventDefault(); });
@@ -536,8 +539,10 @@ async function fetchArticle({ url, outDir, onProgress = () => {}, cancel = null 
     for (const [ph, ref] of swap) { html = html.split(ph).join(ref); md = md.split(ph).join(ref); }
     // 兜底清扫（P1-3）：页内对全部图都打了占位符，但 Node 侧只下载前 MAX_IMAGES 张——
     // 超出部分的 __KS_IMG_n__ 字面量绝不能写进存档（有对应下载记录的用其引用，没有的置空）
-    html = html.replace(/__KS_IMG_\d+__/g, m => swap.get(m) || '');
-    md = md.replace(/__KS_IMG_\d+__/g, m => swap.get(m) || '');
+    const allImgs = data.images || [];
+    const phFallback = m => swap.get(m) || allImgs[Number(m.replace(/\D/g, ''))] || '';   // P2：超 MAX_IMAGES 图回退原 URL，不静默丢图
+    html = html.replace(/__KS_IMG_\d+__/g, phFallback);
+    md = md.replace(/__KS_IMG_\d+__/g, phFallback);
 
     prog(94, '写入文件');
     const hash = textHash(data.text);

@@ -1,7 +1,7 @@
 {
   "name": "keepsake",
   "productName": "Keepsake",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "Keepsake — subscription-style personal media archiver for Windows and macOS",
   "author": "Keepsake",
   "license": "MIT",
@@ -31,12 +31,14 @@
       "fonts/**/*",
       "lib/**/*"
     ],
+    "compression": "maximum",
     "mac": {
       "target": [
         {
           "target": "dmg",
           "arch": [
-            "universal"
+            "x64",
+            "arm64"
           ]
         }
       ],
@@ -67,18 +69,6 @@
       "target": "nsis",
       "icon": "resources/app.ico",
       "extraResources": [
-        {
-          "from": "resources/bin/yt-dlp.exe",
-          "to": "bin/yt-dlp.exe"
-        },
-        {
-          "from": "resources/bin/bili-probe.exe",
-          "to": "bin/bili-probe.exe"
-        },
-        {
-          "from": "resources/bin/whisper",
-          "to": "bin/whisper"
-        },
         {
           "from": "resources/tray.png",
           "to": "tray.png"

@@ -16,6 +16,7 @@
 const https = require('https');
 const path = require('path');
 const { atomicWrite, readJson } = require('./jsonfile');
+const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
 
 function electron() { return require('electron'); }   // 惰性：纯函数可 Node 单测
 
@@ -102,9 +103,17 @@ function normalizeArticle(a) {
 function parsePublishPage(json) {
   const cls = classifyBaseResp(json);
   if (!cls.ok) return { ok: false, kind: cls.kind, reason: cls.kind === 'risk' ? RISK_REASON : cls.kind === 'expired' ? EXPIRED_REASON : `拉取文章列表失败（ret=${cls.ret}${cls.errmsg ? ' ' + cls.errmsg : ''}）`, items: [], total: 0 };
-  const page = maybeJson(json && (json.publish_page || json.publishPage)) || json || {};
+  const rawPage = json && (json.publish_page || json.publishPage);
+  const page = maybeJson(rawPage) || json || {};
+  // P2：形态不符判 error，不得误标完成——publish_page 在但解析不出/无任何已知列表字段 = 接口改版信号
+  const hasListField = ['publish_list', 'publishList', 'app_msg_list', 'list'].some(k => page[k] !== undefined);
+  if ((rawPage !== undefined && rawPage !== null && !maybeJson(rawPage)) || !hasListField) {
+    return { ok: false, kind: 'parse', reason: '公众号文章列表响应形态异常（接口可能已改版），回溯已中止，未标记完成', items: [], total: 0 };
+  }
   let rawList = page.publish_list || page.publishList || page.app_msg_list || page.list || [];
-  if (!Array.isArray(rawList)) rawList = [];
+  if (!Array.isArray(rawList)) {
+    return { ok: false, kind: 'parse', reason: '公众号文章列表响应形态异常（列表字段非数组），回溯已中止，未标记完成', items: [], total: 0 };
+  }
   const items = [];
   for (const entry of rawList) {
     const info = maybeJson(entry && (entry.publish_info || entry.publishInfo)) || entry || {};
@@ -113,6 +122,12 @@ function parsePublishPage(json) {
     else { const n = normalizeArticle(info); if (n) items.push(n); }
   }
   const total = Number(page.total_count || page.totalCount || page.total || 0) || 0;
+  // P2：有原始条目却解析出 0 篇 = 形态不符（全删条目仍有 aid/link 可解析，不在此列）。
+  // 空 rawList 是真末页信号（begin 越过末尾时接口回空列表、total_count 仍报总数），
+  // 按末页 ok 返回——旧实现 total>0 即判 parse 错，回溯永远走不到完成判定。
+  if (!items.length && rawList.length > 0) {
+    return { ok: false, kind: 'parse', reason: '公众号文章列表解析为空但响应非空（接口可能已改版），回溯已中止，未标记完成', items: [], total };
+  }
   return { ok: true, items, total, rawCount: rawList.length };
 }
 
@@ -144,6 +159,20 @@ function planBackfillItems(items, { mpId, knownIds, queuedUrls } = {}) {
     out.enqueue.push({ item, knownId: kid });
   }
   return out;
+}
+
+// cap 窗口（纯函数，复审第二批 P2）：scanned 只计真正新扫过的条目。
+// 旧语义 cap 截断页不推进 begin、续跑重扫整页且 scanned 重复计已扫前缀，
+// 提高 cap 也被重复计数吃掉、被截断篇目永远补不齐。现以 pageOffset 记
+// 当前页内已处理条数（随断点持久化），续跑只取 offset 之后的新条目：
+// 返回 { items: 本轮新条目, nextOffset, pageDone: 本页是否扫完, truncated: 是否被 cap 截断 }
+function capWindow(items, pageOffset, remainCap) {
+  const list = Array.isArray(items) ? items : [];
+  const offset = Math.min(Math.max(0, Math.floor(Number(pageOffset) || 0)), list.length);
+  const remain = remainCap === Infinity ? Infinity : Math.max(0, Math.floor(Number(remainCap) || 0));
+  const slice = remain === Infinity ? list.slice(offset) : list.slice(offset, offset + remain);
+  const nextOffset = offset + slice.length;
+  return { items: slice, nextOffset, pageDone: nextOffset >= list.length, truncated: nextOffset < list.length };
 }
 
 // ---- 节流闸（纯逻辑，可注入时钟单测；同 weread 模式）----
@@ -237,6 +266,7 @@ function probeToken(timeoutMs = 15000) {
         webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true },
       });
     } catch (e) { return finish(null); }
+    denySessionPermissions(win.webContents.session);
     const check = () => {
       try {
         const t = extractToken(win.webContents.getURL());
@@ -377,6 +407,7 @@ function openLoginWindow() {
       return finish({ ok: false, reason: '登录窗口创建失败: ' + String(e && e.message || e).slice(0, 80) });
     }
     _loginWin = win;
+    denySessionPermissions(win.webContents.session);
     // 导航限制：只许微信公众平台域名（尾锚防同前缀伪造域）；window.open 显式 deny
     win.webContents.on('will-navigate', (e, url) => { if (!/^https:\/\/([a-z0-9-]+\.)*(mp\.weixin\.qq\.com|weixin\.qq\.com)($|[/?#])/i.test(url)) e.preventDefault(); });
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -404,7 +435,7 @@ module.exports = {
   configure, mpState, logout, openLoginWindow, closeLoginWindow, probeToken, searchBiz, fetchHistoryPage,
   // 纯函数（离线单测）
   classifyBaseResp, parseSearchBiz, pickCandidate, parsePublishPage, normalizeArticle,
-  linkToken, knownIdFor, planBackfillItems, createThrottleGate, createDailyQuota, extractToken, dayKey,
+  linkToken, knownIdFor, planBackfillItems, capWindow, createThrottleGate, createDailyQuota, extractToken, dayKey,
   // 常量
   PARTITION, ENDPOINTS, PAGE_COUNT, MIN_GAP_MS, DAILY_API_CAP, SEARCH_CLOSED_REASON, EXPIRED_REASON, RISK_REASON,
 };

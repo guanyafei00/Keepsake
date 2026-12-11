@@ -78,14 +78,29 @@ function fmtSize(bytes) {
 // 递归扫描（异步分片让出主线程 + 文件数/深度上限 + 跳过符号链接防循环
 // #22：readdir/stat/readFile 全部走 fs.promises；每 200 个文件 await setImmediate 让出事件循环，IPC 不冻结
 async function walk(dir, base, out, ctx) {
-  if (ctx.files >= ctx.maxFiles || ctx.depth >= ctx.maxDepth) return;
+  // P3 扫描完整性：截断/读失败必须标记 ctx.incomplete——旧实现静默返回残缺清单，
+  // 上层拿残缺结果做 textindex 全量对账会把没扫到的文稿误摘索引。
+  // 复审第三批 P3：深度截断与上限截断区分标记（truncatedBy），且深度达限
+  // 不再无条件误标 incomplete——旧实现进入深层目录即标不完整，哪怕该目录
+  // 为空/只有附属文件（并无媒体被漏扫），上层误以为扫描不完整、索引永不
+  // 全量对账。现先读目录：深度达限时只看有无会被漏掉的媒体/子目录，
+  // 有才标 depth 截断；空目录不标。
+  if (ctx.files >= ctx.maxFiles) { ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'files'; return; }
   let entries;
-  try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+  try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'errors'; ctx.errors = (ctx.errors || 0) + 1; return; }
+  if (ctx.depth >= ctx.maxDepth) {
+    const hasMedia = entries.some(e => !e.isSymbolicLink() && (e.isDirectory()
+      || (e.isFile() && (VIDEO_EXT.has(path.extname(e.name).toLowerCase()) || IMG_EXT.has(path.extname(e.name).toLowerCase())))));
+    if (hasMedia) { ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'depth'; }
+    return;
+  }
   // U2：同目录文本源清单（note.md / 同名 .txt/.srt/.md），零额外 IO——复用这次 readdir 结果。
   // 渲染层据此给小红书笔记的图片条目也挂 ✨（否则 AI 按钮只挂视频，笔记图组没入口）。
   const textNames = new Set(entries.filter(e => e.isFile() && /\.(md|txt|srt)$/i.test(e.name)).map(e => e.name.toLowerCase()));
   for (const ent of entries) {
-    if (ctx.files >= ctx.maxFiles) return;
+    // 复审第二批 P2：循环内达上限同样标 incomplete——旧实现静默 return，
+    // 上层拿残缺清单做全量对账会误摘没扫到的文稿索引
+    if (ctx.files >= ctx.maxFiles) { ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'files'; return; }
     const full = path.join(dir, ent.name);
     if (ent.isSymbolicLink()) continue;   // junction/symlink：防目录循环与越界扫描
     if (ent.isDirectory()) {
@@ -101,7 +116,7 @@ async function walk(dir, base, out, ctx) {
       if (ext === '.part' || ext === '.tmp') continue;
       if (!VIDEO_EXT.has(ext) && !IMG_EXT.has(ext)) continue;
       let st;
-      try { st = await fsp.stat(full); } catch { continue; }
+      try { st = await fsp.stat(full); } catch { ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'errors'; ctx.errors = (ctx.errors || 0) + 1; continue; }
       ctx.files++;
       if (ctx.files % 200 === 0) await new Promise(r => setImmediate(r));   // 每 200 个文件让出主线程，IPC 不冻结
       const rel = path.relative(base, full);
@@ -126,17 +141,22 @@ async function walk(dir, base, out, ctx) {
 
 // 扫描并聚合：rel 第一段=站点、第二段=UP主；不足两段的归入「未分类」（async：IPC 层自动等待）
 async function scan() {
-  if (!OUTDIR) return { groups: [], totalFiles: 0, totalSize: 0, scannedAt: Date.now() };
-  try { await fsp.access(OUTDIR); } catch { return { groups: [], totalFiles: 0, totalSize: 0, scannedAt: Date.now() }; }
+  // complete=false 表示本次扫描不完整（目录不可达/读失败/超上限截断）：调用方不得据此做全量摘除对账
+  if (!OUTDIR) return { groups: [], totalFiles: 0, totalSize: 0, scannedAt: Date.now(), complete: false };
+  try { await fsp.access(OUTDIR); } catch { return { groups: [], totalFiles: 0, totalSize: 0, scannedAt: Date.now(), complete: false }; }
   const files = [];
-  await walk(OUTDIR, OUTDIR, files, { files: 0, depth: 0, maxFiles: 50000, maxDepth: 12 });
+  const ctx = { files: 0, depth: 0, maxFiles: 50000, maxDepth: 12, incomplete: false, errors: 0 };
+  await walk(OUTDIR, OUTDIR, files, ctx);
+  // 恰好达上限也无法证明扫全（上限外可能还有文件）→ 一律 incomplete，不摘索引
+  if (ctx.files >= ctx.maxFiles) { ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'files'; }
 
   const map = new Map(); // key: site|uploader
   for (const f of files) {
     const parts = f.rel.split(path.sep);
     // 规则目录：{站点}/{UP主}/文件；早期版本平铺在根目录的文件统一归入「未分类 / （根目录）」
     const site = parts.length >= 2 ? parts[0] : '未分类';
-    const uploader = parts.length >= 2 ? parts[1] : '（根目录文件）';
+    // P3：两段路径 {站点}/文件 的第二段是文件名不是 UP主——旧实现把每个文件自成一个「UP主」组
+    const uploader = parts.length >= 3 ? parts[1] : (parts.length === 2 ? '（站点根目录文件）' : '（根目录文件）');
     const key = site + '|' + uploader;
     if (!map.has(key)) map.set(key, { site, uploader, files: [], totalSize: 0, lastMtime: 0 });
     const g = map.get(key);
@@ -174,8 +194,11 @@ async function scan() {
     groups,
     totalFiles: groups.reduce((s, g) => s + g.fileCount, 0),
     totalSize: groups.reduce((s, g) => s + g.totalSize, 0),
-    scannedAt: Date.now()
+    scannedAt: Date.now(),
+    complete: !ctx.incomplete,
+    truncatedBy: ctx.truncatedBy || null,   // 'files'|'depth'|'errors'|null：UI 提示扫描不完整的原因
+    scanErrors: ctx.errors
   };
 }
 
-module.exports = { configure, scan, fmtSize };
+module.exports = { configure, scan, fmtSize, _walk: walk };   // _walk 供上限标记单测（小 maxFiles 注入）

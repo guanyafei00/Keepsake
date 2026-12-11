@@ -56,7 +56,7 @@ function judgeGone(sub, items, nowMs, opts = {}) {
   }
   const gs = {};
   for (const id of Object.keys(sub.goneSeen || {})) gs[id] = _normGsEntry(sub.goneSeen[id], nowMs);
-  const partial = items.length < (sub.lastSeen || []).length * 0.6;
+  const partial = !!items.partial || items.length < (sub.lastSeen || []).length * 0.6;   // P2：引擎明示部分失败（gdl code!==0 残缺清单）同样冻结 gone 证据
   if (partial) {
     // 部分返回轮证据冻结：不计数不累加（调用方同时不得覆盖 lastSeen 基线）
     const suspected = {};
@@ -117,9 +117,26 @@ const { atomicWrite, readJson } = require('./jsonfile');
 const { TolerantDecoder } = require('./dec');   // #46⑤ 引擎输出 UTF-8 优先、GBK 回退容错解码
 const { isFeedUrl } = require('./identify');   // feed 链接识别（单一事实源，与 identify.js 共用同一套模式）
 const { cookieBrowserWarning } = require('./browsercookies');   // 浏览器登录态预警（Windows 文件锁根因见该文件头注释）
+const { ytDlpProxyArgs, gdlProxyArgs } = require('./proxyargs');   // 带凭据代理不进 argv（P3）
+const procreg = require('./procregistry');   // 退出只杀登记 PID（P2）
+
+// 订阅名清洗（审查第二批 P2 路径穿越）：名字会被拼进下载子目录路径（openFolder/
+// goneFilesOf），恶意 RSS 标题/导入名如 ..\..\evil.exe 可越界。剥路径分隔符与控制符、
+// 去首尾点/空格（Windows 尾随点等价），纯点名归空由调用方兜底。
+function sanitizeSubName(name) {
+  return String(name || '')
+    .replace(/[\\/\u0000-\u001f\u007f]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/^[.\s]+|[.\s]+$/g, '')
+    .slice(0, 40)
+    .replace(/[.\s]+$/g, '');
+}
 
 let COOKIE = null;
 let BIN = null;
+const { createResolver } = require('./engine_paths');   // P1-10 统一 pick（engines 优先）
+const _resolver = createResolver();
+function pickEngine(name) { return _resolver.pick(name); }
 let FILE = null;
 let PROXY = null;
 let GDL_CFG = null;   // gallery-dl 配置：stdout/stderr 强制 UTF-8（否则韩/日/emoji 被内部替换成字面 '???',环境变量救不回）
@@ -140,8 +157,9 @@ function setKsFetcher(fn) { _ksFetch = typeof fn === 'function' ? fn : null; }
 let _zhihuFetch = null;
 function setZhihuFetcher(fn) { _zhihuFetch = typeof fn === 'function' ? fn : null; }
 
-function configure({ binDir, cookiePath, file }) {
+function configure({ binDir, cookiePath, file, enginesDir }) {
   BIN = binDir; COOKIE = cookiePath; FILE = file;
+  _resolver.configure({ bundledDir: binDir, enginesDir: enginesDir || null });
   subs = readJson(FILE, [], Array.isArray).filter(s => s && typeof s === 'object' && !Array.isArray(s));
   for (const s of subs) { if (!Array.isArray(s.known)) s.known = []; }
   // 小红书订阅检查频率下限迁移（旧数据 intervalMin=0 → 30）：小红书检查走隐藏窗加载页面，
@@ -154,6 +172,17 @@ function configure({ binDir, cookiePath, file }) {
   }
   for (const s of subs) {
     if ((s.kind === 'xhs-user' || s.kind === 'kuaishou-user' || s.kind === 'zhihu-user') && (!Number.isFinite(s.intervalMin) || s.intervalMin < 30)) { s.intervalMin = 30; migrated = true; }
+  }
+  // P1-6 基线标记迁移：存量订阅 checked>0 说明已成功检查过（基线已建，哪怕当时作者
+  // 0 帖 known=[]）→ baselined=true，之后首批新内容走增量下载，不再被空清单基线吞掉。
+  // checked=0 的从未成功检查，仍待首检建基线。
+  for (const s of subs) {
+    if (s.baselined === undefined) { s.baselined = (Number(s.checked) || 0) > 0; migrated = true; }
+  }
+  // 存量订阅名路径穿越清洗（P2）：旧数据/导入包里的分隔符名就地剥掉并落盘
+  for (const s of subs) {
+    const clean = sanitizeSubName(s.name);
+    if (clean && clean !== s.name) { s.name = clean; migrated = true; }
   }
   if (migrated) save();
   // 生成/刷新 gallery-dl 配置文件（随 subs.json 同目录）
@@ -247,11 +276,18 @@ function restoreIncrement(id, patch) {
   }
   if (patch.goneAt && typeof patch.goneAt === 'object') s.goneAt = { ...(s.goneAt || {}), ...patch.goneAt };
   if (patch.checked !== undefined) s.checked = Math.max(s.checked || 0, Number(patch.checked) || 0);
+  // P1-6：导入包已建基线 → 本地同样视为已基线，空 known 不吞首批。
+  // 复审第二批 P2：baselined=false 是「首检清单残缺、基线未建」的显式标记，
+  // 即使 checked>0 也不得翻成已基线（否则残缺清单外的旧内容整批当新内容下载）；
+  // 只有旧包无 baselined 字段时才用 checked>0 兜底推断。
+  if (patch.baselined === true || (patch.baselined === undefined && (Number(patch.checked) || 0) > 0)) s.baselined = true;
+  else if (!s.baselined && (patch.baselinePending === true || (patch.baselined === false && (Number(patch.checked) || 0) > 0))) s.baselinePending = true;
   if (patch.lastCheck !== undefined) s.lastCheck = Math.max(s.lastCheck || 0, Number(patch.lastCheck) || 0);
   if (patch.sourceDeleted !== undefined) s.goneCountFloor = Math.max(s.goneCountFloor || 0, Number(patch.sourceDeleted) || 0);
   deriveGoneState(s);
   const saved = save();
-  return { ok: true, saved: saved.ok, reason: saved.reason };
+  // P2：落盘失败必须报 ok:false——旧实现恒 ok:true，导入摘要谎报增量已恢复
+  return { ok: !!saved.ok, saved: saved.ok, reason: saved.ok ? undefined : ('增量状态保存失败: ' + (saved.reason || '未知')) };
 }
 // 删帖派生状态：账本 append-only（含 retracted 撤销事件），最新事件决定当前状态
 function deriveGoneState(s) {
@@ -284,6 +320,7 @@ function setObserve(id, { until, now } = {}) {
   const s = get(id);
   if (!s) return { ok: false, reason: '订阅不存在' };
   const t = now || Date.now();
+  if (!s.observe) { s.observeSeenIds = []; s.observeFreshCount = 0; }   // 新观察期重新计数
   s.observe = true;
   s.observeSince = s.observeSince || t;
   if (until) s.observeUntil = until;
@@ -292,10 +329,21 @@ function setObserve(id, { until, now } = {}) {
   save();
   return { ok: true, observeUntil: s.observeUntil };
 }
-function recordObserveFresh(id, count, now) {
+function recordObserveFresh(id, countOrIds, now) {
   const s = get(id);
   if (!s || !s.observe) return { ok: false };
-  s.observeFreshCount = (s.observeFreshCount || 0) + Math.max(0, Number(count) || 0);
+  // 复审第三批 P3 observe 计数逐轮虚增：观察档不入队也不记 known，同一批
+  // fresh 每轮检查都再出现，旧实现按 fresh.length 逐轮累加（3 条新内容
+  // 三轮后报 9 条）。现按条目 id 去重记账：observeSeenIds 记本观察期已
+  // 见过的 fresh id，计数=去重后总数。旧调用传数字时维持累加语义兼容。
+  if (Array.isArray(countOrIds)) {
+    const seen = new Set(Array.isArray(s.observeSeenIds) ? s.observeSeenIds : []);
+    for (const x of countOrIds) if (x !== undefined && x !== null && x !== '') seen.add(String(x));
+    s.observeSeenIds = [...seen].slice(-5000);
+    s.observeFreshCount = s.observeSeenIds.length;
+  } else {
+    s.observeFreshCount = (s.observeFreshCount || 0) + Math.max(0, Number(countOrIds) || 0);
+  }
   s.observeLastSeenAt = now || Date.now();
   save();
   return { ok: true, observeFreshCount: s.observeFreshCount };
@@ -303,7 +351,7 @@ function recordObserveFresh(id, count, now) {
 function approveObserve(id) {
   const s = get(id);
   if (!s) return { ok: false, reason: '订阅不存在' };
-  s.observe = false; s.observeUntil = 0; s.observeFreshCount = 0; s.observeSince = 0;
+  s.observe = false; s.observeUntil = 0; s.observeFreshCount = 0; s.observeSince = 0; s.observeSeenIds = [];
   save();
   return { ok: true };
 }
@@ -311,8 +359,8 @@ function expireObserve(now) {
   const t = now || Date.now();
   const cleared = [];
   for (const s of subs) {
-    if (s.observe && s.observeUntil && t >= s.observeUntil) {
-      s.observe = false; s.observeUntil = 0; s.observeFreshCount = 0; s.observeSince = 0;
+    if (s.observe && (!s.observeUntil || t >= s.observeUntil)) {   // P2：无到期时间的存量 observe 一并解除，不永久卡档
+      s.observe = false; s.observeUntil = 0; s.observeFreshCount = 0; s.observeSince = 0; s.observeSeenIds = [];
       cleared.push(s.id);
     }
   }
@@ -323,13 +371,24 @@ function get(id) { return subs.find(s => s.id === id); }
 
 // （cookieHeader 已移除：全项目无调用的死代码，
 
-function getJson(url, headers = {}) {
+function getJson(url, headers = {}, timeoutMs = 15000) {
   return new Promise((resolve, reject) => {
-    https.get(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36', 'Referer': 'https://www.bilibili.com/', ...headers } }, res => {
+    let settled = false;
+    const fail = e => { if (!settled) { settled = true; reject(e); } };
+    const req = https.get(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36', 'Referer': 'https://www.bilibili.com/', ...headers } }, res => {
       let d = '';
-      res.on('data', c => d += c);
-      res.on('end', () => { try { resolve(JSON.parse(d)); } catch (e) { reject(new Error('bad json: ' + d.slice(0, 80))); } });
-    }).on('error', reject);
+      res.on('data', c => { d += c; if (d.length > 5 * 1024 * 1024) { req.destroy(); fail(new Error('响应过大，已中止')); } });
+      res.on('end', () => { if (!settled) { settled = true; try { resolve(JSON.parse(d)); } catch (e) { reject(new Error('bad json: ' + d.slice(0, 80))); } } });
+      res.on('error', fail);
+    });
+    req.on('error', fail);
+    // P2：socket 空闲超时 + 总超时——socket 超时在连接建立前不生效（实测不可达地址挂数分钟），
+    // 总计时器兜底连接阶段，无超时请求不得把整条检查链永久卡死
+    const totalTimer = setTimeout(() => { req.destroy(); fail(new Error('请求超时（' + timeoutMs + 'ms 无响应）')); }, timeoutMs);
+    if (totalTimer.unref) totalTimer.unref();
+    const clearTotal = () => clearTimeout(totalTimer);
+    req.on('error', clearTotal);
+    req.setTimeout(timeoutMs, () => { req.destroy(); fail(new Error('请求超时（' + timeoutMs + 'ms 无响应）')); });
   });
 }
 
@@ -348,7 +407,9 @@ function classify(url) {
   // X/Twitter 用户主页（不含单条推文 status 链接——那是任务队列的事）
   const x = url.match(/^(?:https?:\/\/)?(?:www\.)?(?:twitter|x)\.com\/@?([A-Za-z0-9_]{1,15})\/?(\?.*)?$/i);
   if (x) return { kind: 'x', handle: x[1], url: 'https://x.com/' + x[1] };
-  if (/youtube\.com\/(@|channel\/|c\/)/i.test(url) || /youtube\.com\/.*(\/videos)?$/i.test(url)) return { kind: 'youtube', url };
+  // YouTube 只认频道形态（@handle / channel/UC… / c/名 / user/名，可带 /videos 等 tab 与 query）——
+  // P3：旧第二分支 youtube.com/.* 兜底把 watch?v= 单视频、shorts、playlist 全当频道订阅。
+  if (/^(?:https?:\/\/)?(?:www\.|m\.)?youtube\.com\/(?:@[\w.-]+|channel\/[\w-]+|c\/[\w.-]+|user\/[\w.-]+)(?:\/(?:videos|shorts|streams|playlists|community|about|featured))?\/?(?:[?#].*)?$/i.test(url.trim())) return { kind: 'youtube', url: url.trim() };
   // 小红书用户主页 → 'xhs-user' 订阅（B 落地）：persist:xhs 受控会话隐藏窗口抓 user_posted 清单。
   // 分享链接带的 xsec_token 时效不明 → 归一化裸 URL（登录态分区裸链可达，探针实测）
   const xh = url.match(/xiaohongshu\.com\/user\/profile\/([\w-]+)/i);
@@ -476,9 +537,9 @@ function addWeread({ mpId, biz, url, name } = {}) {
   const sub = {
     id: newSubId(), kind: 'weread',
     mpId: String(mpId), biz: biz || null, url: url || null,
-    name: String(name || '').trim().slice(0, 40) || auto || ('公众号 ' + (subs.length + 1)),
+    name: sanitizeSubName(name) || auto || ('公众号 ' + (subs.length + 1)),
     _auto: !!auto,
-    lastCheck: 0, lastNew: 0, known: [], checked: 0,
+    lastCheck: 0, lastNew: 0, known: [], checked: 0, baselined: false,
     autoBackfill: false, group: '',
     intervalMin: 30,       // 强制下限 30 分钟（读书接口频率红线，设计 §6.1）
     userPaused: false, autoTranscribe: false,
@@ -497,9 +558,9 @@ function add(url, name, maxBackfill) {
   const sub = {
     id: newSubId(), url: c.url || url.trim(),
     kind: c.kind, uid: c.uid || null, handle: c.handle || null,
-    name: name || auto || ('订阅 ' + (subs.length + 1)),
+    name: sanitizeSubName(name) || auto || ('订阅 ' + (subs.length + 1)),
     _auto: !!auto,                    // 自动兜底名标记：adoptName 见到就替换（区别于用户手起的名）
-    lastCheck: 0, lastNew: 0, known: [], checked: 0,
+    lastCheck: 0, lastNew: 0, known: [], checked: 0, baselined: false,
     autoBackfill: false,   // 是否回溯历史由添加后的确认弹窗决定（用户拒绝必须生效，不许 10 分钟后偷跑）
     group: '',             // #70②：分组名（空=未分组）
     intervalMin: (c.kind === 'xhs-user' || c.kind === 'kuaishou-user' || c.kind === 'zhihu-user') ? 30 : 0,   // #70②：检查频率档位（0=跟随全局 10 分钟；可选 10/30/60）。小红书/快手/知乎强制 30 起步：检查走隐藏窗加载页面，高频风控风险高
@@ -544,7 +605,8 @@ function adoptName(id, n) {
   const s = get(id);
   if (!s) return;
   if ((s.name || '').startsWith('订阅 ') || s._auto) {
-    s.name = String(n).slice(0, 40); s._auto = false; save();   // 真名落定，清自动名标记
+    const clean = sanitizeSubName(n); if (!clean) return;
+    s.name = clean; s._auto = false; save();   // 真名落定，清自动名标记
     if (_onName) { try { _onName(id, s.name); } catch (e) {} }
   }
 }
@@ -566,11 +628,11 @@ function gdlName(url) {
   return new Promise(resolve => {
     const args = [...gdlBaseArgs(), '-K', '--range', '1-1'];
     args.push(...cookieArgs());
-    if (PROXY) args.push('--proxy', PROXY);
+    args.push(...gdlProxyArgs(PROXY, COOKIE ? path.dirname(COOKIE) : null));
     args.push(url);
     // #46⑤ gallery-dl -K 输出容错解码（中文环境旁路输出可能吐 GBK）
     const dec = new TolerantDecoder();
-    const child = spawn(path.join(BIN, exe('gallery-dl')), args, { windowsHide: true });
+    const child = procreg.register(spawn(pickEngine(exe('gallery-dl')), args, { windowsHide: true }));
     let buf = Buffer.alloc(0);
     const timer = setTimeout(() => child.kill('SIGKILL'), 60000);
     child.stdout.on('data', d => { buf = Buffer.concat([buf, d]); });
@@ -632,18 +694,24 @@ function update(id, patch) {
   let renamed = null;
   for (const k of UPDATABLE) {
     if (patch[k] === undefined) continue;
-    if (k === 'userPaused' || k === 'autoTranscribe' || k === 'autoSubs' || k === 'observe') s[k] = !!patch[k];
+    if (k === 'observe') {
+      s.observe = !!patch[k];
+      // P2：导入 observe 曾无 observeUntil 永久卡观察档——开启时无未来到期即重置到次日零点，关闭即清
+      if (s.observe) { if (!s.observeUntil || s.observeUntil <= Date.now()) { const d = new Date(); d.setHours(24, 0, 0, 0); s.observeUntil = d.getTime(); } if (!s.observeSince) s.observeSince = Date.now(); }
+      else { s.observeUntil = 0; s.observeSince = 0; s.observeFreshCount = 0; s.observeSeenIds = []; }
+    }
+    else if (k === 'userPaused' || k === 'autoTranscribe' || k === 'autoSubs') s[k] = !!patch[k];
     else if (k === 'group') s[k] = String(patch[k] || '').trim().slice(0, 20);
     else if (k === 'name') {
       // 手动改名（用户反馈：订阅 N 挂着难看还没法改）。空名/全空白拒绝，不静默吞
-      const n = String(patch[k] || '').trim().slice(0, 40);
+      const n = sanitizeSubName(patch[k]);
       if (!n) { Object.assign(s, _before); return { ok: false, reason: '订阅名称不能为空' }; }
       if (n !== s.name) { s.name = n; s._auto = false; renamed = n; }   // 用户起名后自动认领永不再覆盖
     }
     else if (k === 'intervalMin') {
-      if (s.kind === 'weread' || s.kind === 'xhs-user' || s.kind === 'kuaishou-user') {
+      if (s.kind === 'weread' || s.kind === 'xhs-user' || s.kind === 'kuaishou-user' || s.kind === 'zhihu-user') {
         // M-A5：weread 频率白名单收紧为 {30,60}，10 分钟档拒绝（读书接口频率红线）；
-        // 小红书同红线待遇（隐藏窗检查风控风险高，2026-11-19 拍板）
+        // 小红书/快手/知乎同红线待遇（隐藏窗检查风控风险高，2026-11-19 拍板）
         s[k] = [30, 60].includes(Number(patch[k])) ? Number(patch[k]) : s[k];
       } else {
         s[k] = [0, 10, 30, 60].includes(Number(patch[k])) ? Number(patch[k]) : 0;
@@ -712,7 +780,7 @@ function fetchBiliDynamic(uid, pages = 1) {
     args.push(String(pages));
     // 探针内部已 reconfigure UTF-8 输出
     const dec = new TextDecoder('utf-8');
-    const child = spawn(path.join(BIN, exe('bili-probe')), args, { windowsHide: true });
+    const child = procreg.register(spawn(pickEngine(exe('bili-probe')), args, { windowsHide: true }));
     let out = '', err = '';
     // 全量翻页可能几百页（每页 1.5s 间隔+请求耗时），给足 15 分钟
     const timer = setTimeout(() => child.kill('SIGKILL'), pages === 'all' ? 15 * 60000 : (pages > 1 ? 120000 : 40000));
@@ -862,12 +930,12 @@ function fetchViaYtDlp(url, maxItems = 5) {
     else if (fs.existsSync(COOKIE)) args.push('--cookies', COOKIE);
     // B站 线路/CDN 手动选线（#15）：bilibili URL 透传 --extractor-args "bilibili:cdn=<线路>"（前向兼容钩子）
     if (BILI_LINE && /bilibili\.com/i.test(url)) args.push('--extractor-args', 'bilibili:cdn=' + BILI_LINE);
-    if (PROXY) args.push('--proxy', PROXY);
+    args.push(...ytDlpProxyArgs(PROXY, COOKIE ? path.dirname(COOKIE) : null));
     args.push(url);
     // 编码：yt-dlp 已强制 --encoding utf-8，但 ffmpeg/OS 层中文报错可能吐 GBK → TolerantDecoder（#46⑤）；
     // 全量/大量条目清单超时放宽（X 时间线 200 条约需数分钟）
     const dec = new TolerantDecoder();
-    const child = spawn(path.join(BIN, exe('yt-dlp')), args, { windowsHide: true });
+    const child = procreg.register(spawn(pickEngine(exe('yt-dlp')), args, { windowsHide: true }));
     let buf = Buffer.alloc(0), err = '';
     const timer = setTimeout(() => child.kill('SIGKILL'),
       maxItems === 0 ? 10 * 60000 : (maxItems > 20 ? 5 * 60000 : 60000));
@@ -894,10 +962,10 @@ function fetchViaGdl(url, maxItems = 20) {
   return new Promise((resolve, reject) => {
     const args = [...gdlBaseArgs(), '--simulate', '--range', `1-${maxItems}`];
     args.push(...cookieArgs());
-    if (PROXY) args.push('--proxy', PROXY);
+    args.push(...gdlProxyArgs(PROXY, COOKIE ? path.dirname(COOKIE) : null));
     args.push(url);
     const dec = new TolerantDecoder();   // 配置文件已强制 gallery-dl 输出 UTF-8；GBK 回退保险（#46⑤）
-    const child = spawn(path.join(BIN, exe('gallery-dl')), args, { windowsHide: true });
+    const child = procreg.register(spawn(pickEngine(exe('gallery-dl')), args, { windowsHide: true }));
     let buf = Buffer.alloc(0), err = '';
     const timer = setTimeout(() => child.kill('SIGKILL'), maxItems > 20 ? 5 * 60000 : 120000);
     child.stdout.on('data', d => { buf = Buffer.concat([buf, d]); });
@@ -922,6 +990,9 @@ function fetchViaGdl(url, maxItems = 20) {
         // 退出码非 0 且无内容 = 拉取失败，绝不能当「空清单」把存量全判成删帖
         if (code !== 0) return reject(new Error('gallery-dl 退出码 ' + code + '（网络波动或 cookie 失效，下轮重试）'));
       }
+      // P2：有内容但退出码非 0 = 部分失败残缺清单——标 partial，judgeGone 冻结删帖判定
+      // （fresh 仍可入队下载，缺失条目不累加 gone 证据、不覆盖 lastSeen 基线）
+      if (code !== 0) items.partial = true;
       resolve(items);
     });
   });
@@ -1027,16 +1098,27 @@ async function checkSub(sub, onNew) {
   // 合集按时间正序追加，新内容在尾部 → 取尾部 100，否则合集变长会误报「源头删帖」；
   // RSS 无 gone 判定，不维护 lastSeen（省内存，也避免误用）
   const seenIds = items.map(it => it.id);
+  // 复审第二批 P2：清单不完整（引擎 partial/限流残缺，或 judgeGone 判定部分返回）
+  const partialList = !!items.partial || !!judgment.blocked;
   // 1.6 部分返回轮不覆盖 lastSeen 基线（否则下一轮基线被残缺窗口污染）
-  if (!judgment.blocked && sub.kind !== 'rss' && sub.kind !== 'weread') sub.lastSeen = (sub.kind === 'bili-collection' ? seenIds.slice(-100) : seenIds.slice(0, 100));
+  if (!partialList && sub.kind !== 'rss' && sub.kind !== 'weread') sub.lastSeen = (sub.kind === 'bili-collection' ? seenIds.slice(-100) : seenIds.slice(0, 100));
 
-  // 基线判定：首次 或 known 为空（此前全失败空转的订阅，第一次真正拉到清单时也要做基线防轰炸）
-  if (sub.checked === 0 || !(sub.known || []).length) {
+  // 基线判定（P1-6）：只认 baselined 标记。旧条件含 !known.length——订阅时作者 0 帖
+  // 首检基线 known=[]，下轮首批新帖仍命中基线被全记 known 不下载，永久漏。
+  // 复审第二批 P2：首检清单残缺（partial/限流只拿到前几条）不得建基线——旧实现
+  // 照常置 baselined，下轮完整清单里残缺部分之外的旧内容整批当新内容下载。
+  // 残缺轮只把已见条目并入 known（不下载、不置 baselined），下轮拿到完整清单
+  // 再建基线；待基线状态用 baselinePending 显式标记，与「存量对象 known 非空
+  // 且 checked>0 但 baselined 漏标」（应走增量）区分开。
+  if (!sub.baselined && (sub.checked === 0 || !(sub.known || []).length || sub.baselinePending)) {
+    if (partialList) sub.baselinePending = true;
+    else { sub.baselined = true; delete sub.baselinePending; }   // 空清单（完整）基线也算建完：之后新内容一律走增量
     // 基线：只记录不下载；YouTube 用频道名，B 站由 card API 异步补，x/gdl 由元数据猜名
-    sub.known = items.map(it => it.id);
-    if (sub.kind === 'rss' && items.feedTitle) { sub.name = String(items.feedTitle).slice(0, 40); sub._auto = false; }   // RSS：feed 频道标题认领订阅名
-    else if (sub.kind === 'bili-collection' && items.playlistTitle) { sub.name = items.playlistTitle.replace(/^合集·/, ''); sub._auto = false; }
-    else if (items.channel) { sub.name = items.channel; sub._auto = false; }
+    sub.known = [...new Set([...(sub.known || []), ...items.map(it => it.id)])];
+    sub.lastNew = 0; sub.lastSkippedLatest = 0;
+    if (sub.kind === 'rss' && items.feedTitle) { const _n = sanitizeSubName(items.feedTitle); if (_n) { sub.name = _n; sub._auto = false; } }   // RSS：feed 频道标题认领订阅名（剥分隔符防穿越）
+    else if (sub.kind === 'bili-collection' && items.playlistTitle) { const _n = sanitizeSubName(String(items.playlistTitle).replace(/^合集·/, '')); if (_n) { sub.name = _n; sub._auto = false; } }
+    else if (items.channel) { const _n = sanitizeSubName(items.channel); if (_n) { sub.name = _n; sub._auto = false; } }
     else if (sub.kind === 'gdl' || sub.kind === 'x') guessName(sub.id);   // 加订阅时没名字的（如当时缺 cookie），检查通了再补一次
   } else {
     let recorded = 0, skippedLatest = 0;
@@ -1063,13 +1145,16 @@ async function checkSub(sub, onNew) {
     sub.lastNew = recorded;
     sub.lastSkippedLatest = skippedLatest;   // UI 展示「本轮因只下最新 N 条跳过 K 条」；0/undefined=未启用或无跳过
   }
-  if (sub.observe && fresh.length) recordObserveFresh(sub.id, fresh.length);
+  if (sub.observe && fresh.length) recordObserveFresh(sub.id, fresh.map(i => i.id));   // 按 id 去重，逐轮不虚增
   sub.lastCheck = Date.now();
+  // 复审第二批 P2：残缺清单轮不置 baselined（基线分支已处理完整清单；增量路径
+  // 本就 baselined=true）。旧无条件置位会让 partial 首检冒充基线建成。
+  if (!partialList && !sub.baselinePending) sub.baselined = true;
   sub.checked++;
   // A1：派生量从 append-only 账本得出——确认过的删除不随后续轮次消失
   deriveGoneState(sub);   // 账本派生（含 retracted 撤销）
   save();
-  return { ok: true, fresh: fresh.length, total: items.length, gone: gone.length, skippedLatest: sub.lastSkippedLatest || 0, warning: cbWarn || undefined, items: items.map(i => ({ id: i.id, type: i.type })) };
+  return { ok: true, fresh: fresh.length, total: items.length, gone: gone.length, skippedLatest: sub.lastSkippedLatest || 0, warning: cbWarn || undefined, partial: partialList || undefined, baselined: !!sub.baselined, items: items.map(i => ({ id: i.id, type: i.type })) };
 }
 
 // 回溯下载（用户需求「订阅后立即下载」）：拉全部动态并逐条回调，不管 known——
@@ -1134,4 +1219,4 @@ function itemUrl(sub, it) {
   return null;
 }
 
-module.exports = { configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError };
+module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl };
