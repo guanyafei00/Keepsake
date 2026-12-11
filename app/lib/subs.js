@@ -265,6 +265,20 @@ function deriveGoneState(s) {
   s.gone = goneIds.slice(-20);
   return goneIds;
 }
+// 外部确证删帖记账（公众号回溯：后台列表明确标记 is_deleted 且本地已存）：
+// 与 checkSub 证据状态机共用 append-only 账本语义——已记过的不重复记，派生状态随即更新。
+function recordGone(id, ids) {
+  const s = get(id);
+  if (!s || !Array.isArray(ids) || !ids.length) return { ok: false, added: 0 };
+  const ev = s.goneEvents || (s.goneEvents = []);
+  const latestType = gid => { const m = ev.filter(e => e.id === gid); return m.length ? (m[m.length - 1].type || 'gone') : null; };
+  let added = 0;
+  for (const gid of ids) {
+    if (gid && latestType(gid) !== 'gone') { ev.push({ id: gid, at: Date.now(), rounds: GONE_CONFIRM_ROUNDS, type: 'gone' }); added++; }
+  }
+  if (added) { deriveGoneState(s); save(); }
+  return { ok: true, added };
+}
 // 1.5 观察档后端接口：setObserve 记录到期（默认次日零点）/发现数，expireObserve 到期自动清
 function setObserve(id, { until, now } = {}) {
   const s = get(id);
@@ -1120,4 +1134,4 @@ function itemUrl(sub, it) {
   return null;
 }
 
-module.exports = { configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError };
+module.exports = { configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError };

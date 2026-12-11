@@ -4658,7 +4658,8 @@ async function loadWereadState() {
       card.textContent = '公众号追更状态查询失败，可点右侧「扫码登录」重试。';
     } else if (st.loggedIn && !st.expired) {
       card.className = 'hint wr-ok';
-      card.innerHTML = '当前状态：<b style="color:var(--green)">已登录</b>' + (st.nickname ? '（' + esc(st.nickname) + '）' : '') + ' · 每 ≥30 分钟自动检查；<b>该来源只提供最新一篇</b>，历史文章请用下方「批量补文章」。';
+      card.innerHTML = '当前状态：<b style="color:var(--green)">已登录</b>' + (st.nickname ? '（' + esc(st.nickname) + '）' : '') + ' · 每 ≥30 分钟自动检查；<b>该来源只提供最新一篇</b>，历史文章可在订阅抽屉里用「公众号历史回溯」。'
+        + (st.riskAt ? '<br><b style="color:var(--sem-warn)">最近触发了接口频控（-2041）</b>，历史列表暂时受限。恢复方法：① 手机打开微信读书 App → 我 → 设置 → 登录管理，退出旧的网页端登录设备；② 在 App 内正常打开一篇公众号文章；③ 回到这里重新扫码登录换新会话。不要连续重试，会延长冷却。' : '');
       const loginBtn = $('wrLoginBtn'), outBtn = $('wrLogoutBtn');
       if (loginBtn) loginBtn.style.display = 'none';
       if (outBtn) outBtn.style.display = '';
@@ -4726,6 +4727,65 @@ async function wereadClearExpiredFlow() {
   toast('已重试检查');
   loadSubs(); loadWereadState();
 }
+// ===== 公众号历史回溯（公众平台后台路线）=====
+let _mpBackfillPaused = false;
+let _mpGuideSubId = null;   // 当前抽屉公众号 id：进度事件/异步状态只认本号，防串号渲染
+async function loadMpGuideState(subId) {
+  _mpGuideSubId = subId;
+  const el = $('mpGuideState'); if (!el) return;
+  let st = null, bf = null, wr = null;
+  try { st = await window.keepsake.mpadminState(); } catch (e) {}
+  try { wr = await window.keepsake.wereadState(); } catch (e) {}
+  try { bf = await window.keepsake.mpadminBackfillState(subId); } catch (e) {}
+  if (_mpGuideSubId !== subId || $('mpGuideState') !== el) return;   // 抽屉已关闭/切换到别的号
+  el.innerHTML = !st ? '公众平台登录状态查询失败，可点「扫码登录公众平台」重试。'
+    : (st.loggedIn && !st.expired)
+      ? '公众平台状态：<b style="color:var(--green)">已登录</b>' + (st.quota ? ` · 今日接口请求 ${st.quota.used}/${st.quota.cap}` : '')
+      : '公众平台状态：<b style="color:var(--sem-warn)">' + (st.expired ? '登录已过期' : '未登录') + '</b> · 点「扫码登录公众平台」用自己的公众号扫码一次。';
+  if (wr && wr.riskAt) el.innerHTML += '<br><b style="color:var(--sem-warn)">增量追更最近触发接口频控（-2041）</b>。恢复方法：① 手机微信读书 App → 我 → 设置 → 登录管理，退出旧网页端登录设备；② App 内正常打开一篇公众号文章；③ 回到 Keepsake 重新扫码登录。不要连续重试，会延长冷却。';
+  renderMpBackfillProgress(bf);
+}
+function renderMpBackfillProgress(bf) {
+  const el = $('mpGuideProgress'), btn = $('mpPauseBtn');
+  if (!el || !bf) return;
+  _mpBackfillPaused = !!bf.paused;
+  if (btn) { btn.style.display = bf.running ? '' : 'none'; btn.textContent = bf.paused ? '继续回溯' : '暂停回溯'; }
+  el.textContent = bf.running
+    ? `回溯${bf.paused ? '已暂停' : '进行中'}：已扫描到第 ${bf.begin}${bf.total ? ' / ' + bf.total : ''} 条发布，已入队 ${bf.added} 篇，跳过已存 ${bf.skipped} 篇。`
+    : bf.done ? `上次回溯已完成：入队 ${bf.added} 篇，跳过已存 ${bf.skipped} 篇。再点「开始历史回溯」可补拉新发布的历史。`
+    : bf.begin ? `上次回溯停在第 ${bf.begin} 条，点「开始历史回溯」断点续传（已存文章自动跳过）。` : '';
+}
+async function mpAdminLoginFlow(subId) {
+  toast('正在打开公众平台扫码窗口…（用自己的公众号扫码，完成后自动关闭）');
+  let r;
+  try { r = await window.keepsake.mpadminLogin(); } catch (e) { toast('登录失败：' + String(e.message || e).slice(0, 60)); return; }
+  if (r && r.ok) toast('公众平台登录成功 ✓ 可以开始历史回溯');
+  else if (r && /已打开/.test(r.reason || '')) toast('登录窗口已在前面，完成扫码即可');
+  else toast('登录未完成：' + ((r && r.reason) || '窗口已关闭'));
+  loadMpGuideState(subId);
+}
+async function mpBackfillFlow(subId) {
+  if (!confirm('开始回溯这个公众号的全部历史文章？\n\n将用你登录的公众平台账号低频分页拉取，未存过的逐篇加入下载队列；已存的自动跳过，可暂停、断点续传。')) return;
+  toast('正在拉取历史文章清单…');
+  try {
+    const r = await window.keepsake.mpadminBackfill(subId);
+    if (!r.ok) toast('回溯未完成：' + (r.reason || '未知原因'));
+    else if (r.paused) toast(`回溯已暂停：已入队 ${r.added} 篇，再点「开始历史回溯」可断点续传`);
+    else toast(`回溯完成：入队 ${r.added} 篇，跳过已存 ${r.skipped} 篇，按队列限速自动下载`);
+  } catch (e) { toast('回溯失败：' + String(e.message || e).slice(0, 80)); }
+  loadMpGuideState(subId); loadSubs();
+}
+async function mpBackfillPauseFlow(subId) {
+  const r = await window.keepsake.mpadminBackfillPause(subId, !_mpBackfillPaused);
+  renderMpBackfillProgress(r);
+  if (!_mpBackfillPaused) mpBackfillFlowResume(subId);
+}
+async function mpBackfillFlowResume(subId) {
+  // 暂停后继续：同一运行器已退出循环，重新触发即从断点 begin 续传
+  try { const r = await window.keepsake.mpadminBackfill(subId); if (r && !r.ok) toast('回溯未完成：' + (r.reason || '未知原因')); } catch (e) {}
+  loadMpGuideState(subId); loadSubs();
+}
+if (window.keepsake.onMpBackfillProgress) window.keepsake.onMpBackfillProgress(d => { if (d && d.id === _mpGuideSubId) renderMpBackfillProgress(d); });
 // 添加追更：文章链接（含 __biz）走直加路径；按昵称搜索已停用（微信读书没有这个接口），保留候选控件与点击添加。
 // 2026-11 端点校准：bookId 由 __biz 离线算出，不再经搜索定位。
 const WR_NO_SEARCH_HINT = '微信读书不支持按名字搜公众号。粘贴该公众号任意一篇文章链接，点＋即可添加；也可直接粘贴微信文章短链';
@@ -6322,7 +6382,20 @@ function openLibDrawer(key) {
       <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="openSubLink('${escAttr(sub.id)}')">${ico('link',14)} 原链接</button>
       <button type="button" class="btn-mini" style="color:var(--red-strong)" onclick="removeSub('${escAttr(sub.id)}')">${ico('trash',14)} 取消订阅</button>
     </div>
-    <div class="d-ops-hint">${ico('info',13)} 检查频率/暂停/分组/自动转写在「订阅设置」里；来源已删除的内容本地文件不会被动</div>` : '';
+    <div class="d-ops-hint">${ico('info',13)} 检查频率/暂停/分组/自动转写在「订阅设置」里；来源已删除的内容本地文件不会被动</div>
+    ${sub.kind === 'weread' ? `
+    <div id="mpGuideCard" style="margin-top:12px;border:1px solid var(--line);border-left:3px solid var(--acc);border-radius:var(--r-md);padding:10px 12px;line-height:1.7;background:var(--panel)">
+      <div style="font-size:13px;font-weight:600">公众号历史回溯</div>
+      <div style="font-size:12px;color:var(--txt2)">增量追更只能拿到最新文章。想把这个号的<b>历史文章</b>也存下来，需要你有一个<b>自己的公众号</b>（免费注册，个人订阅号即可），扫码登录公众平台后台一次，Keepsake 借后台接口分页拉取历史并逐篇归档。</div>
+      <div style="font-size:12px;color:var(--txt2)">没有公众号也没关系：不回溯也能正常增量追更。理论上存在账号被限制的风险，建议用小号；回溯低频串行、单日有配额护栏，触发频控会自动暂停。</div>
+      <div id="mpGuideState" style="font-size:12px;color:var(--txt2)">正在查询公众平台登录状态…</div>
+      <div class="d-actions" style="margin-top:8px">
+        <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="mpAdminLoginFlow('${escAttr(sub.id)}')">${ico('link',14)} 扫码登录公众平台</button>
+        <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="mpBackfillFlow('${escAttr(sub.id)}')">${ico('dl',14)} 开始历史回溯</button>
+        <button type="button" class="btn-mini" id="mpPauseBtn" style="display:none" onclick="mpBackfillPauseFlow('${escAttr(sub.id)}')">暂停回溯</button>
+      </div>
+      <div id="mpGuideProgress" style="font-size:12px;color:var(--txt2)"></div>
+    </div>` : ''}` : '';
   $('libDrawerBody').innerHTML = `
     <div class="d-head56">
       <span class="sub-avatar" style="background:${subColor(g.uploader)}">${esc(String(g.uploader).trim().slice(0, 1).toUpperCase())}</span>
@@ -6357,6 +6430,7 @@ function openLibDrawer(key) {
   $('libDrawer').classList.add('open');
   $('libDrawerScrim').classList.add('show');
   setTimeout(()=>$('libDrawerClose')?.focus(),60);
+  if (sub && sub.kind === 'weread') loadMpGuideState(sub.id);
 }
 
 // ===== 全局键：Ctrl/Cmd+K 唤起 + Esc 分层关闭（⌘K > 模态 > 抽屉）=====

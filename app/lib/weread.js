@@ -53,7 +53,7 @@ const ARTICLE_PAGE_TIMEOUT_MS = 5000;    // 文章页探针超时（实测正文
 const NO_BIZ_REASON = '这条链接读不到公众号标识。请在微信里打开该公众号任意一篇文章 → 右上角「…」→「复制链接」，再粘贴到这里';
 
 let STATE_FILE = null;
-let state = { nickname: null, lastRenewalAt: 0, expired: false };
+let state = { nickname: null, lastRenewalAt: 0, expired: false, riskAt: 0 };
 
 function configure({ userData }) {
   STATE_FILE = path.join(userData, 'weread-state.json');
@@ -247,6 +247,7 @@ async function wereadState() {
     loggedIn: await hasSkey(),
     nickname: state.nickname || null,
     expired: !!state.expired,
+    riskAt: state.riskAt || 0,   // 最近一次 -2041 频控时间（UI 据此给恢复引导；0=未触发）
     lastRenewalAt: state.lastRenewalAt || 0,   // 兼容旧状态文件；续期端点已下线，此值不再更新
     // 最近一次失效诊断（statusCode/bodyHead/url/at；UI/日志可据此区分「真过期」与「端点异常」）
     lastExpiredDetail: state.lastExpiredDetail || null,
@@ -259,7 +260,7 @@ async function logout() {
     const ses = session.fromPartition(PARTITION);
     await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'cachestorage'] });
   } catch (e) {}
-  state = { nickname: null, lastRenewalAt: 0, expired: false, lastExpiredDetail: null };
+  state = { nickname: null, lastRenewalAt: 0, expired: false, riskAt: 0, lastExpiredDetail: null };
   saveState();
   return { ok: true };
 }
@@ -330,6 +331,7 @@ async function rawGet(url) {
           const code = (j && j.errCode !== undefined && j.errCode !== null) ? Number(j.errCode) : 0;
           // -2041 风控/旧 Cookie：普通失败，人话文案，不判过期也不盲目重试
           if (RISK_CODES.has(code)) {
+            state.riskAt = Date.now(); saveState();   // 频控留痕：UI 给恢复引导（踢旧网页登录→重新扫码），不判过期
             resolve({ ok: false, expired: false, errCode: j.errCode, reason: RISK_REASON + diagSuffix(res.statusCode, d, url) });
             return;
           }
@@ -337,6 +339,7 @@ async function rawGet(url) {
             resolve({ ok: false, expired: false, errCode: j.errCode, reason: '读书接口返回错误码 ' + code + diagSuffix(res.statusCode, d, url) });
             return;
           }
+          if (state.riskAt) { state.riskAt = 0; saveState(); }   // 接口恢复正常即清频控标记
           resolve({ ok: true, errCode: j.errCode, data: j });
         } catch (e) {
           resolve({ ok: false, expired: false, reason: '读书接口返回非 JSON（可能已改版，需校准端点）' + diagSuffix(res.statusCode, d, url) });
@@ -468,7 +471,7 @@ function openLoginWindow() {
         if (!win || win.isDestroyed()) { finish({ ok: false, reason: '登录窗口已关闭' }); return; }
         const cookies = await sessionCookies();
         if (cookies.some(c => c.name === 'wr_vid' && c.value) && cookies.some(c => c.name === 'wr_skey' && c.value)) {
-          state.expired = false;   // 登录成功即复位失效标记（weread:clearExpired 语义内建）
+          state.expired = false; state.riskAt = 0;   // 登录成功即复位失效/频控标记（weread:clearExpired 语义内建）
           state.lastExpiredDetail = null;   // 旧诊断随之作废
           saveState();
           finish({ ok: true });   // m1：先结算成功再关窗——destroy() 同步触发 'closed' 时 finish({ok:false}) 不得抢先
