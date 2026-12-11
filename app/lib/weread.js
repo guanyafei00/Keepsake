@@ -16,6 +16,7 @@
 //      /web/mp/articles?bookId=&offset= 仅作风控放行时的历史增强（当前必现 -2041，静默回退）。
 //      微信读书网页端搜不到公众号（scope/type 六种组合全返回出版书 type:0），按昵称搜索这条路不存在。
 const { BrowserWindow, session } = require('electron');
+const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
 const https = require('https');
 const zlib = require('zlib');
 const path = require('path');
@@ -401,11 +402,15 @@ async function fetchForSub(sub, pages = 1, _get = apiGet) {
     // rawGet 的失败 reason 自带诊断尾巴；注入式依赖/异常路径不带时补上，保证 UI 能定位失败形态
     throw new Error(/（HTTP \d+ \|/.test(baseReason) ? baseReason : baseReason + diagSuffix(0, '', coverUrl));
   }
-  const out = [item];
+  // url 为 null 的条目（token 解析不出）不进清单：进了也入不了队、记不了 known，
+  // 每轮检查重复报新（P2）。过滤后若后续轮次 token 可解析，仍会作为 fresh 正常入队。
+  // cover 条目同样过滤，但 mpName 照常带回；seen 只登记真正入清单的 id，
+  // 让 articles 里同 id 带 url 的版本有机会补上。
+  const out = item.url ? [item] : [];
   // cover 带回公众号真名：挂在返回数组上（不改 fetchForSub 的数组返回契约），subs.checkSub 见到
   // items.mpName 会调 adoptName 认领，卡片显示「数字生命卡兹克」而不是「公众号 · T9_acg...」
   out.mpName = String((coverRes.data && (coverRes.data.name || coverRes.data.nickname)) || '').slice(0, 40) || null;
-  const seen = new Set([item.id]);
+  const seen = new Set(out.map(x => x.id));
 
   // ② 增强：articles 可用时叠加。只有 r.expired 才抛（真失效信号），其余一律静默忽略、不盲翻。
   let offset = 0;
@@ -423,7 +428,7 @@ async function fetchForSub(sub, pages = 1, _get = apiGet) {
     }
     const raw = flattenReviews(r.data);
     for (const it of articleListToFeedItems(r.data)) {
-      if (!seen.has(it.id)) { seen.add(it.id); out.push(it); }
+      if (it.url && !seen.has(it.id)) { seen.add(it.id); out.push(it); }   // url null 过滤，同 cover 口径
     }
     if (!raw.length) break;           // 空页即停
     offset += raw.length;             // 按原始条数推进，被过滤的无效条目不会造成重复拉取
@@ -459,6 +464,7 @@ function openLoginWindow() {
       return finish({ ok: false, reason: '登录窗口创建失败: ' + String(e && e.message || e).slice(0, 80) });
     }
     _loginWin = win;
+    denySessionPermissions(win.webContents.session);
     // 导航限制：只许微信读书域名（尾锚 $|[/?#] 防 weread.qq.com.evil.com 同前缀伪造域绕过）；window.open 显式 deny（不重蹈 embed_browser QA 覆辙）
     win.webContents.on('will-navigate', (e, url) => { if (!/^https:\/\/([a-z0-9-]+\.)*weread\.qq\.com($|[/?#])/i.test(url)) e.preventDefault(); });
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

@@ -1,7 +1,11 @@
 // 应用设置：userData/settings.json（当前仅 outDir，后续可扩展）
+// 密钥字段（proxy 含凭据 URL / notifyRemote.webhookUrl / notifyRemote.token）：
+// 内存态明文（使用处零改动），落盘态 secure.encryptSecret 密文（enc:v1:，同 aiKey 模式）；
+// 旧明文启动时一次性迁移加密并 scrub .bak 明文残留。aiKey 沿用旧语义（内存即密文）。
 const fs = require('fs');
 const path = require('path');
-const { atomicWrite, readJson } = require('./jsonfile');
+const { atomicWrite, readJson, stripBom, degradedFiles } = require('./jsonfile');
+const secure = require('./secure');
 
 function isHttpsOrLocalhost(u) {
   if (!u) return false;
@@ -9,10 +13,80 @@ function isHttpsOrLocalhost(u) {
 }
 let FILE = null;
 let data = {};
+let _secretErrors = [];        // 解密失败显形（字段名+原因，不含密钥本体）
+let _preservedCipher = {};     // 解不开的密文原样保留回写，防保存时被空值覆盖砖掉；用户填新值才替换
+
+function secretErrors() { return [..._secretErrors]; }
+
+// 落盘值 → 内存明文；明文原样（待迁移）；密文解不开 → 内存空 + 保留密文 + 显形，不砖
+function decryptField(label, stored) {
+  if (!stored || typeof stored !== 'string') return stored || '';
+  if (!secure.isEncrypted(stored)) return stored;
+  let plain = '';
+  try { plain = secure.decryptSecret(stored); } catch (e) { plain = ''; }
+  if (!plain) {
+    _preservedCipher[label] = stored;
+    _secretErrors.push({ field: label, reason: '密钥解密失败（可能来自其他机器/用户），已保留密文未覆盖——请到设置页重新填写' });
+    console.warn('[settings] ' + label + ' 解密失败，保留密文待重填');
+    return '';
+  }
+  return plain;
+}
+function encryptField(label, plain) {
+  if (!plain || typeof plain !== 'string') return _preservedCipher[label] || plain || '';
+  return secure.encryptSecret(plain);   // 已是密文时幂等；safeStorage 不可用诚实回落明文（secure 内警告）
+}
+// 内存 data → 落盘副本（密钥字段加密，其余原样）
+function diskCopy() {
+  const out = JSON.parse(JSON.stringify(data));
+  if (out.proxy) out.proxy = encryptField('proxy', out.proxy);
+  else if (_preservedCipher.proxy) out.proxy = _preservedCipher.proxy;
+  if (out.notifyRemote && typeof out.notifyRemote === 'object') {
+    out.notifyRemote.token = encryptField('notifyRemote.token', out.notifyRemote.token);
+    out.notifyRemote.webhookUrl = encryptField('notifyRemote.webhookUrl', out.notifyRemote.webhookUrl);
+  }
+  return out;
+}
+function saveDisk() { atomicWrite(FILE, JSON.stringify(diskCopy(), null, 2)); }
+// .bak 明文残留 scrub：bak 里密钥字段是明文 → 就地加密改写（加密不可用则剥除），不删整份备份
+function scrubBak() {
+  const bak = FILE + '.bak';
+  let bj;
+  try { bj = JSON.parse(stripBom(fs.readFileSync(bak, 'utf-8'))); } catch (e) { return; }   // 复审 P2：BOM 使 scrub 失效——解析前剥 BOM（同 jsonfile 口径）
+  if (!bj || typeof bj !== 'object') return;
+  let dirty = false;
+  const scrub = (obj, key) => {
+    const v = obj && obj[key];
+    if (v && typeof v === 'string' && !secure.isEncrypted(v)) {
+      const enc = secure.encryptSecret(v);
+      obj[key] = enc === v ? '' : enc;   // 加密不可用：剥除明文，不留残留
+      dirty = true;
+    }
+  };
+  scrub(bj, 'proxy'); scrub(bj, 'aiKey');
+  if (bj.notifyRemote && typeof bj.notifyRemote === 'object') { scrub(bj.notifyRemote, 'token'); scrub(bj.notifyRemote, 'webhookUrl'); }
+  if (dirty) {
+    try {
+      const tmp = bak + '.scrub-tmp';
+      fs.writeFileSync(tmp, JSON.stringify(bj, null, 2));
+      fs.renameSync(tmp, bak);
+    } catch (e) { try { fs.unlinkSync(bak + '.scrub-tmp'); } catch (e2) {} }
+  }
+}
 
 function configure({ file, defaultOutDir }) {
   FILE = file;
+  _secretErrors = []; _preservedCipher = {};
   data = readJson(FILE, {}, v => v && typeof v === 'object' && !Array.isArray(v));
+  // 密钥字段解密入内存（须在下方归一化校验之前，如 webhook https 检查看明文）
+  const _hadPlainSecret = [data.proxy, data.notifyRemote && data.notifyRemote.token, data.notifyRemote && data.notifyRemote.webhookUrl]
+    .some(v => v && typeof v === 'string' && !secure.isEncrypted(v));
+  data.proxy = decryptField('proxy', data.proxy);
+  if (data.notifyRemote && typeof data.notifyRemote === 'object') {
+    data.notifyRemote.token = decryptField('notifyRemote.token', data.notifyRemote.token);
+    data.notifyRemote.webhookUrl = decryptField('notifyRemote.webhookUrl', data.notifyRemote.webhookUrl);
+  }
+  configure._hadPlainSecret = _hadPlainSecret;
   if (!data.outDir || typeof data.outDir !== 'string') data.outDir = defaultOutDir;
   // 通知设置默认值（notifyDone=开关，notifyMode=each 单项即通知 / batch 全部完成后统一通知）——坏值归一化
   if (data.notifyDone === undefined) data.notifyDone = true; else data.notifyDone = !!data.notifyDone;
@@ -61,6 +135,8 @@ function configure({ file, defaultOutDir }) {
   // 剪贴板监听（复制链接自动填入输入框；#40 起默认开——主进程已带引擎过滤+24h 去重+焦点门控，
   // 且只填输入框绝不自动入队，打扰风险已收敛）
   if (data.clipboardWatch === undefined) data.clipboardWatch = false; else data.clipboardWatch = !!data.clipboardWatch;   // 3.4 默认关，首次启用由 UI 明示
+  // P2：updateUrl 只收 https（http 仅 localhost）；存量坏值洗空回预置更新源，不带病发请求
+  if (data.updateUrl !== undefined && data.updateUrl !== '' && !isHttpsOrLocalhost(data.updateUrl)) data.updateUrl = '';
   // 公众号追更总开关（M-A5；默认开——仅控制 weread 相关 IPC 与订阅检查入口，不影响其他订阅）
   if (data.wereadEnabled === undefined) data.wereadEnabled = true; else data.wereadEnabled = !!data.wereadEnabled;
   // U6 外观设置（主题 light/dark/auto；强调色 brand/purple/green）
@@ -72,10 +148,21 @@ function configure({ file, defaultOutDir }) {
   data.ui.layout = 'grid';
   if (data.ui.motionReduce !== undefined) data.ui.motionReduce = !!data.ui.motionReduce;   // 减少动效手动兑底（系统偏好读不到时）
   if (data.ui.opacitySolid !== undefined) data.ui.opacitySolid = !!data.ui.opacitySolid;   // 减少透明度：玻璃换实底
+  // 旧明文密钥一次性迁移加密回写 + .bak 明文残留 scrub（atomicWrite 会把旧明文复制进 .bak，
+  // 故迁移写之后必须 scrub；主文件已加密但 .bak 仍明文时同样 scrub）
+  if (configure._hadPlainSecret) {
+    try { saveDisk(); } catch (e) { console.warn('[settings] 明文密钥迁移回写失败:', e.message); }
+  }
+  scrubBak();
 }
 
 function get() { return { ...data }; }
 function set(patch) {
+  // 复审 P2：保存失败回滚完整状态（data + 保留密文 + 解密错误显形），
+  // 快照须在任何全局 mutation（删保留密文等）之前取，否则回滚后密文被砖/复活。
+  const _before = JSON.parse(JSON.stringify(data));
+  const _beforeCipher = { ..._preservedCipher };
+  const _beforeErrors = _secretErrors.map(e => ({ ...e }));
   const p = { ...(patch || {}) };
   // minFreeMB 写入前归一化（负数/非数字归 0＝关闭检测；与 configure 启动路径同规则）
   if (p.minFreeMB !== undefined) p.minFreeMB = Math.max(0, Math.floor(Number(p.minFreeMB) || 0));
@@ -94,6 +181,8 @@ function set(patch) {
   if (p.autoSubtitle !== undefined) p.autoSubtitle = !!p.autoSubtitle;
   if (p.srtKeep !== undefined && !['all', 'bilingual', 'zh', 'original'].includes(p.srtKeep)) p.srtKeep = 'all';
   if (p.clipboardWatch !== undefined) p.clipboardWatch = !!p.clipboardWatch;
+  // P2：updateUrl 写入校验——非 https（localhost 例外）拒绝并保留旧值，不落盘坏源
+  if (p.updateUrl !== undefined && p.updateUrl !== '' && !isHttpsOrLocalhost(p.updateUrl)) p.updateUrl = data.updateUrl || '';
   if (p.wereadEnabled !== undefined) p.wereadEnabled = !!p.wereadEnabled;
   // U6 外观：写路径与 configure 同规则（局部 merge，坏值归一化）
   if (p.ui !== undefined) {
@@ -107,14 +196,40 @@ function set(patch) {
     if (p.ui.opacitySolid !== undefined) p.ui.opacitySolid = !!p.ui.opacitySolid;
   }
   if (p.notifyRemote !== undefined) {
-    const nr = { ...(data.notifyRemote || {}), ...((p.notifyRemote && typeof p.notifyRemote === 'object') ? p.notifyRemote : {}) };
-    if (nr.webhookUrl && !isHttpsOrLocalhost(nr.webhookUrl)) nr.webhookUrl = '';
+    const rawNr = (p.notifyRemote && typeof p.notifyRemote === 'object') ? p.notifyRemote : {};
+    const nr = { ...(data.notifyRemote || {}), ...rawNr };
+    // 复审 P2 密钥空串语义（token/webhook 输入不回显明文）：''/未传 = 未改动，
+    // 保留内存现值与解不开的保留密文；null = 显式清空（删保留密文，重启不复活）；
+    // 非空新值 = 替换保留密文。proxy 输入有回显，'' 即用户显式清空（见下）。
+    if (rawNr.token === null) nr.token = '';
+    else if (!rawNr.token) nr.token = (data.notifyRemote && data.notifyRemote.token) || '';
+    if (rawNr.webhookUrl === null) nr.webhookUrl = '';
+    else if (!rawNr.webhookUrl) nr.webhookUrl = (data.notifyRemote && data.notifyRemote.webhookUrl) || '';
+    if (nr.webhookUrl && !isHttpsOrLocalhost(nr.webhookUrl)) {
+      // 新填的非法 webhook 不砖保留密文/现值：按未改动处理
+      nr.webhookUrl = (data.notifyRemote && data.notifyRemote.webhookUrl) || '';
+      if (rawNr.webhookUrl) rawNr.webhookUrl = '';
+    }
     p.notifyRemote = nr;
+    p._rawNotifyRemote = rawNr;
   }
-  const _before = JSON.parse(JSON.stringify(data));   // 保存失败回滚内存态，防内存/磁盘分叉
+  const dropSecretError = label => { _secretErrors = _secretErrors.filter(e => e.field !== label); };
+  if ('proxy' in p) {
+    if (p.proxy === undefined) delete p.proxy;   // 未传语义，不动现值/保留密文
+    else if (p.proxy === null || p.proxy === '') { p.proxy = ''; delete _preservedCipher.proxy; dropSecretError('proxy'); }
+    else if (p.proxy) { delete _preservedCipher.proxy; dropSecretError('proxy'); }
+  }
+  if (p.notifyRemote) {
+    const rawNr = p._rawNotifyRemote || {}; delete p._rawNotifyRemote;
+    if (rawNr.token === null || rawNr.token) { delete _preservedCipher['notifyRemote.token']; dropSecretError('notifyRemote.token'); }
+    if (rawNr.webhookUrl === null || rawNr.webhookUrl) { delete _preservedCipher['notifyRemote.webhookUrl']; dropSecretError('notifyRemote.webhookUrl'); }
+  }
   Object.assign(data, p);
   let _saveError = null;
-  try { atomicWrite(FILE, JSON.stringify(data, null, 2)); } catch (e) { _saveError = e; data = _before; console.warn('[settings] save fail:', e.message); }
+  try { saveDisk(); scrubBak(); } catch (e) {
+    _saveError = e; data = _before; _preservedCipher = _beforeCipher; _secretErrors = _beforeErrors;
+    console.warn('[settings] save fail:', e.message);
+  }
   return { ...get(), _saveOk: !_saveError, _saveError: _saveError ? _saveError.message : null };
 }
 // 目录校验：存在/可创建/可写
@@ -133,9 +248,15 @@ function publicGet() {
   for (const k of PUBLIC_KEYS) if (data[k] !== undefined) out[k] = data[k];
   if (out.proxy) { try { const u = new URL(out.proxy); if (u.password) { u.password = ''; u.username = ''; out.proxy = u.toString(); out.hasProxyAuth = true; } } catch (e) { out.proxy = ''; } }
   out.hasAiKey = !!data.aiKey;
+  if (_preservedCipher.proxy) out.hasProxyAuth = true;
   const nr = data.notifyRemote || {};
-  out.notifyRemote = { enable: !!nr.enable, channel: nr.channel, webhookUrl: nr.webhookUrl ? (() => { try { return new URL(nr.webhookUrl).origin + '/…'; } catch (e) { return '…'; } })() : '', hasWebhook: !!nr.webhookUrl, events: nr.events || {}, hasToken: !!nr.token };
+  out.notifyRemote = { enable: !!nr.enable, channel: nr.channel, webhookUrl: nr.webhookUrl ? (() => { try { return new URL(nr.webhookUrl).origin + '/…'; } catch (e) { return '…'; } })() : '', hasWebhook: !!nr.webhookUrl || !!_preservedCipher['notifyRemote.webhookUrl'], events: nr.events || {}, hasToken: !!nr.token || !!_preservedCipher['notifyRemote.token'] };
+  if (_secretErrors.length) out.secretErrors = secretErrors();   // 解密失败显形（字段名+原因，无密钥本体）
+  // P2 degraded 死锁显形：数据文件只读保护状态透传设置页横幅（文件名+原因+状态，
+  // 全路径供人工处置定位；均为本机路径，无密钥内容）
+  const _deg = degradedFiles();
+  if (_deg.length) out.degradedFiles = _deg.map(x => ({ name: path.basename(x.file), file: x.file, reason: x.reason, state: x.state, quarantined: x.quarantined }));
   out.bridgePaired = !!(Array.isArray(data.bridgeDevices) && data.bridgeDevices.length) || !!data.bridgeDeviceKey;
   return out;
 }
-module.exports = { configure, get, set, validateDir, publicGet, isHttpsOrLocalhost, PUBLIC_KEYS };
+module.exports = { configure, get, set, validateDir, publicGet, isHttpsOrLocalhost, PUBLIC_KEYS, secretErrors };

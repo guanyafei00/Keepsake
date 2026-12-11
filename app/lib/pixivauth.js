@@ -12,6 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const https = require('https');
 const cred = require('./credfile');
+const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
 
 const LOGIN_URL = 'https://app-api.pixiv.net/web/v1/login';
 const TOKEN_HOST = 'oauth.secure.pixiv.net';
@@ -160,6 +161,7 @@ function openPixivLoginWindow(userData, opts, onDone) {
     width: 420, height: 720, title: 'Pixiv 授权（登录后自动完成）', autoHideMenuBar: true,
     webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
+  denySessionPermissions(win.webContents.session);
   let settled = false;
   let timer = null;
   const finish = (ok, extra = {}) => {

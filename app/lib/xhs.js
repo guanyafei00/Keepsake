@@ -6,6 +6,8 @@
 // 失败语义：登录态失效抛 e.xhsExpired（main 短路不计 failStreak，同公众号 wereadExpired 模式）。
 'use strict';
 function electron() { return require('electron'); }
+const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
+const { loadWithTimeout } = require('./load_timeout');   // P2 loadURL 总超时（timeout 选项被 Electron 忽略）
 
 // 固定正常 Chrome UA：Electron 默认 UA 带 Electron 字样，小红书会风控
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
@@ -25,6 +27,7 @@ function _hiddenWindow() {
     show: false, width: 480, height: 900,
     webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
+  denySessionPermissions(win.webContents.session);
   win.webContents.setUserAgent(UA);
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e, url) => { if (!isAllowedUrl(url)) e.preventDefault(); });
@@ -96,6 +99,37 @@ const SSR_NOTES_JS = `(function(){
   return JSON.stringify({ userFound: !!(st && st.user), notes: out });
 })()`;
 
+// 视频流展平（纯函数，directprobe.parseXhsState 与本模块共用同一口径，P1-9）：
+// 真实结构（2026-11-19 探针实证）：nd.video.media.stream 是按流组号分的对象
+// （EF4/EF5/EF6/EF7，多数为空数组，非空数组内才有 masterUrl/videoBitrate）；
+// 旧结构 media.videoStream 是数组。两字段 × 数组/对象/单对象形态全兼容，
+// 只认带 masterUrl 的条目。页面环境 NOTE_META_JS 内嵌同逻辑（字符串注入无法共享函数）。
+function flattenXhsStreams(media) {
+  const out = [];
+  if (!media || typeof media !== 'object') return out;
+  for (const vs of [media.stream, media.videoStream]) {
+    if (Array.isArray(vs)) { for (const s of vs) if (s && s.masterUrl) out.push(s); }
+    else if (vs && typeof vs === 'object') {
+      for (const k of Object.keys(vs)) {
+        const gr = vs[k];
+        if (Array.isArray(gr)) { for (const s of gr) if (s && s.masterUrl) out.push(s); }
+        else if (gr && gr.masterUrl) out.push(gr);
+      }
+    }
+  }
+  return out;
+}
+// 选最优流：mp4 完整流优先（m3u8 分段流仅兜底），同类比码率
+function pickBestXhsStream(media) {
+  let best = null;
+  for (const s of flattenXhsStreams(media)) {
+    if (!best) { best = s; continue; }
+    const sMp4 = /\.mp4/i.test(s.masterUrl), bMp4 = /\.mp4/i.test(best.masterUrl);
+    if ((sMp4 && !bMp4) || (sMp4 === bMp4 && (s.videoBitrate || 0) > (best.videoBitrate || 0))) best = s;
+  }
+  return best;
+}
+
 // 笔记页媒体提取（页面环境执行）：与 embed_browser META_JS.xhs 同族（图组 WB_DFT 无水印 / 视频选最优流）
 const NOTE_META_JS = `(function(){
   var out = {};
@@ -162,7 +196,7 @@ async function fetchPosted(uid, opts = {}) {
   const win = _hiddenWindow();
   try {
     const wc = win.webContents;
-    await wc.loadURL('https://www.xiaohongshu.com/user/profile/' + uid, { timeout: 30000 }).catch(() => {});
+    await loadWithTimeout(wc, 'https://www.xiaohongshu.com/user/profile/' + uid, 30000);
     await delay(2500);
     _assertLoggedIn(wc);
     await wc.executeJavaScript(HOOK_JS, true).catch(() => {});
@@ -236,7 +270,7 @@ async function resolveNote(noteUrl) {
   const win = _hiddenWindow();
   try {
     const wc = win.webContents;
-    await wc.loadURL(noteUrl, { timeout: 30000 }).catch(() => {});
+    await loadWithTimeout(wc, noteUrl, 30000);
     await delay(2500);
     _assertLoggedIn(wc);
     // 等笔记 state 就绪（SPA 渲染 ~1-3s）
@@ -262,4 +296,4 @@ async function resolveNote(noteUrl) {
   }
 }
 
-module.exports = { fetchPosted, resolveNote, UA, REFERER, isAllowedUrl };
+module.exports = { fetchPosted, resolveNote, UA, REFERER, isAllowedUrl, flattenXhsStreams, pickBestXhsStream };

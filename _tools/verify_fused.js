@@ -583,9 +583,9 @@ document.addEventListener('DOMContentLoaded', () => {
     assert(/t\._probing/.test(idxSrcB), '前端未消费 _probing');
   });
   ok('B 级登录信任工具条：douyin 受控窗顶部实底条（锁 + douyin.com + 说明 + 取消/完成）', () => {
-    assert(/TRUST_BAR_JS/.test(ebSrcB), 'embed_browser 缺信任工具条');
-    assert(/keepsake-trust/.test(ebSrcB) && /douyin\.com/.test(ebSrcB) && /取消/.test(ebSrcB) && /完成/.test(ebSrcB), '信任条文案不全');
-    assert(/executeJavaScript\(TRUST_BAR_JS\)/.test(ebSrcB), '信任条未注入');
+    const preloadSrcB = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'embed_preload.js'), 'utf8');
+    assert(/keepsake-trust-host/.test(preloadSrcB) && /douyin\.com/.test(preloadSrcB) && /取消/.test(preloadSrcB) && /完成/.test(preloadSrcB), '信任条文案不全');
+    assert(/attachShadow\(\{ mode: 'closed' \}\)/.test(preloadSrcB) && !/TRUST_BAR_JS/.test(ebSrcB), '信任条须 preload closed shadow、主世界零注入');
   });
   ok('D1 浏览器插件桥：bridge.js 四闸齐 + main 接线 + preload 暴露 + 设置卡配对码入口', () => {
     const brSrc = require('fs').readFileSync(require('path').join(__dirname, '..', 'app', 'lib', 'bridge.js'), 'utf8');
@@ -713,7 +713,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const APP = require('path').join(__dirname, '..', 'app');
     const rd = f => require('fs').readFileSync(require('path').join(APP, f), 'utf8');
     const pkg = JSON.parse(rd('package.json'));
-    assert(Array.isArray(pkg.build.mac.target) && JSON.stringify(pkg.build.mac.target).includes('"universal"'), 'mac target 缺 universal');
+    assert(Array.isArray(pkg.build.mac.target) && JSON.stringify(pkg.build.mac.target[0].arch) === '["x64","arm64"]', 'mac target 须分架构 [x64,arm64]（非 universal）');
     assert(pkg.build.mac.identity === null, 'mac identity 必须显式 null（ad-hoc）');
     const cbzSrc = rd('lib/cbz.js');
     assert(cbzSrc.includes("'/usr/bin/tar'") && cbzSrc.includes("process.platform === 'win32'"), 'cbz.js 缺 mac tar 分支');

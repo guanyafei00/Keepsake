@@ -5,7 +5,11 @@
 // 设计约束：不逆向任何私有协议、不 Hook 外部微信客户端——只在自家 Chromium 里看官方页面，
 // 对外表述为「本地受控浏览器与个人媒体备份」（只做不说红线）。
 function electron() { return require('electron'); }   // 惰性：域名锁纯函数可 Node 单测
+const path = require('path');
+const crypto = require('crypto');
 const { UA: XHS_UA } = require('./xhs');   // 小红书前台窗与隐藏抓取窗用同一正常 Chrome UA（同分区不混两种身份）
+const { denySessionPermissions } = require('./session_guard');
+const { normalizeMediaUrl } = require('./netguard');
 
 const SITES = {
   channels: {
@@ -178,70 +182,43 @@ const META_JS = {
 
 const IMG_RE = /\.(jpg|jpeg|png|webp|heic|gif|ico|svg|css|js|woff2?|ts|json)(\?|$)/i;
 
-// 浮条注入脚本：固定悬浮操作条 + 「归档当前内容」按钮（点击置 window.__ksArchiveReq 标记，
-// 主进程 900ms 轮询消费——页面主世界与 preload 隔离，走标记轮询最稳，不受 CSP/contextBridge 限制）
-const TOOLBAR_JS = `(function(){
+// 复审 P2 点击劫持：浮条/信任条已移入 preload 隔离世界的 closed shadow DOM
+// （见 embed_preload.js），主进程不再向页面主世界注入任何浮条 DOM——页面无从
+// 放大/透明化按钮劫持点击。IPC 另查 senderFrame：必须是登记受控窗的主 frame
+// 且 frame URL 在站点白名单内，子 frame/伪造 sender 一律拒绝。
+function isTrustedEmbedSender(e, win, siteKey) {
   try {
-    if (document.getElementById('keepsake-bar')) return;
-    var bar = document.createElement('div');
-    bar.id = 'keepsake-bar';
-    bar.style.cssText = 'position:fixed;left:12px;bottom:70px;z-index:2147483647;display:flex;gap:8px;align-items:center;background:rgba(20,24,32,.86);color:#fff;padding:8px 12px;border-radius:10px;font:600 13px/1.4 system-ui,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.35)';
-    var btn = document.createElement('button');
-    btn.id = 'keepsake-bar-btn';
-    btn.textContent = '📥 归档当前内容';
-    btn.style.cssText = 'border:none;background:#38bdf8;color:#04283a;font-weight:700;padding:6px 12px;border-radius:8px;cursor:pointer';
-    btn.onclick = function(ev) { if (!ev.isTrusted) return;
-      window.__ksArchiveReq = true;
-      btn.textContent = '📥 处理中…';
-      setTimeout(function() { var b = document.getElementById('keepsake-bar-btn'); if (b) b.textContent = '归档当前内容'; }, 2500);
-    };
-    bar.appendChild(btn);
-    // 「🔗 复制链接」：点击置 window.__ksCopyUrl = 当前页地址，主进程轮询消费后写剪贴板。
-    // 页面主世界无剪贴板权限保障，走标记轮询与归档按钮同一通道最稳。
-    var cp = document.createElement('button');
-    cp.textContent = '🔗 复制链接';
-    cp.style.cssText = 'border:none;background:rgba(255,255,255,.14);color:#fff;font-weight:600;padding:6px 12px;border-radius:8px;cursor:pointer';
-    cp.onclick = function(ev) { if (!ev.isTrusted) return; window.__ksCopyUrl = location.href; };
-    bar.appendChild(cp);
-    var tip = document.createElement('span');
-    tip.textContent = '播放后点此一键归档';
-    tip.style.cssText = 'font-size:11px;opacity:.75';
-    bar.appendChild(tip);
-    (document.body || document.documentElement).appendChild(bar);
-  } catch (e) {}
-})()`;
+    if (!e || !e.sender || !win || win.isDestroyed()) return false;
+    if (e.sender.id !== win.webContents.id) return false;
+    const frame = e.senderFrame;
+    if (!frame) return false;
+    const main = win.webContents.mainFrame;
+    const sameFrame = frame === main
+      || (frame.routingId != null && main && frame.routingId === main.routingId);
+    if (!sameFrame) return false;
+    return isAllowedUrl(siteKey, frame.url);
+  } catch (err) { return false; }
+}
 
-// B 级登录信任工具条（2026-11-29）：抖音受控窗顶部实底条（不做玻璃）——锁图标 + 域名全称 +
-// 一句话说明 + 取消/完成。两个按钮都只是关窗：登录态在 persist:douyin 分区已落盘，如实告知。
-const TRUST_BAR_JS = `(function(){
-  try {
-    if (document.getElementById('keepsake-trust')) return;
-    var bar = document.createElement('div');
-    bar.id = 'keepsake-trust';
-    bar.style.cssText = 'position:fixed;top:0;left:0;right:0;z-index:2147483647;display:flex;gap:8px;align-items:center;background:#17181c;color:#e8e8ec;padding:9px 14px;font:500 13px/1.4 system-ui,sans-serif;border-bottom:1px solid rgba(255,255,255,.12)';
-    var lk = document.createElement('span'); lk.textContent = '\ud83d\udd12';
-    var host = document.createElement('b'); host.textContent = 'douyin.com';
-    host.style.cssText = 'font-weight:700;color:#fff;flex:none';
-    var tip = document.createElement('span');
-    tip.textContent = '· 登录只保存在这台电脑的 Keepsake 里，用于高清归档；登录完成后点「完成」';
-    tip.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.8';
-    var cancel = document.createElement('button'); cancel.textContent = '取消';
-    cancel.style.cssText = 'border:none;background:rgba(255,255,255,.12);color:#fff;font-weight:600;padding:5px 12px;border-radius:8px;cursor:pointer';
-    cancel.onclick = function(){ window.close(); };
-    var ok = document.createElement('button'); ok.textContent = '完成';
-    ok.style.cssText = 'border:none;background:#007AFF;color:#fff;font-weight:700;padding:5px 14px;border-radius:8px;cursor:pointer';
-    ok.onclick = function(){ window.close(); };
-    bar.appendChild(lk); bar.appendChild(host); bar.appendChild(tip); bar.appendChild(cancel); bar.appendChild(ok);
-    (document.body || document.documentElement).appendChild(bar);
-  } catch (e) {}
-})()`;
+// 几何防劫持阈值的纯函数镜像（preload 沙箱不能 require 本模块，内联同口径一份）：
+// 按钮尺寸/缩放比/host 高度/祖先透明度任一异常即拒。改阈值须两处同步。
+function isSaneBarGeometry({ btnRect, hostRect, btnOffsetWidth, btnOffsetHeight, opacities, innerWidth }) {
+  if (!btnRect || !hostRect) return false;
+  if (!(btnRect.width >= 40 && btnRect.width <= 280 && btnRect.height >= 20 && btnRect.height <= 60)) return false;
+  if (!(hostRect.width > 0 && hostRect.width <= Math.max(640, (innerWidth || 0) + 2) && hostRect.height > 0 && hostRect.height <= 120)) return false;
+  if (btnOffsetWidth && Math.abs(btnRect.width / btnOffsetWidth - 1) > 0.15) return false;
+  if (btnOffsetHeight && Math.abs(btnRect.height / btnOffsetHeight - 1) > 0.15) return false;
+  if (Array.isArray(opacities) && opacities.some(o => !(parseFloat(o) >= 0.99))) return false;
+  return true;
+}
 
 class EmbedBrowserManager {
   /** 管理视频号/小红书两个平台各一个前台窗口单例与持久会话。 */
   constructor() {
     this._wins = { channels: null, xhs: null };
     this._captured = { channels: null, xhs: null };   // 最近截获的媒体载荷（CapturedMedia）
-    this._pollTimer = { channels: null, xhs: null };
+    this._nonces = {};   // webContents.id -> { siteKey, nonce } 一次性动作凭据（P1-2）
+    this._ipcReady = false;
     this._onPayload = null;   // main 注入：payload → queue.add（免嗅探直落）
     this._onEvent = null;     // main 注入：{ siteKey, type, msg } 通知中转（toast）
   }
@@ -253,6 +230,25 @@ class EmbedBrowserManager {
   }
 
   _emit(msg) { if (this._onEvent) { try { this._onEvent(msg); } catch (e) {} } }
+
+  // 浮条动作 IPC（P1-2）：校验 sender 是登记过的受控窗 + nonce 一致，消费后立即轮换
+  // 并把新 nonce 只发回该窗 preload。页面脚本拿不到 nonce、伪造不了 sender。
+  _ensureIpc() {
+    if (this._ipcReady) return;
+    this._ipcReady = true;
+    try {
+      electron().ipcMain.on('ks-embed:action', (e, data) => {
+        const rec = e && e.sender ? this._nonces[e.sender.id] : null;
+        if (!rec || !data || data.nonce !== rec.nonce) return;
+        const win = this._wins[rec.siteKey];
+        if (!isTrustedEmbedSender(e, win, rec.siteKey)) return;   // 复审 P2：senderFrame 主 frame+白名单 URL
+        rec.nonce = crypto.randomBytes(16).toString('hex');   // 一次性：用后轮换
+        try { win.webContents.send('ks-embed:init', { nonce: rec.nonce, siteKey: rec.siteKey }); } catch (err) {}
+        if (data.type === 'archive') this.archiveCurrent(rec.siteKey);
+        else if (data.type === 'copy') this.copyCurrent(rec.siteKey, win.webContents.getURL());
+      });
+    } catch (e) {}
+  }
 
   /** 打开（或唤起已存在的）受控窗口。单例：重复打开只 focus，绝不重复创建。 */
   open(siteKey, initialUrl) {
@@ -270,11 +266,16 @@ class EmbedBrowserManager {
     this._captured[siteKey] = null;
     const { BrowserWindow, session } = electron();
     const ses = session.fromPartition(cfg.partition);
+    denySessionPermissions(ses);   // P1-1：远程 partition 权限全拒（摄像头/定位/通知/剪贴板读…）
+    this._ensureIpc();
     let win;
     try {
       win = new BrowserWindow({
         width: cfg.width, height: cfg.height, title: cfg.title, autoHideMenuBar: true,
-        webPreferences: { partition: cfg.partition, contextIsolation: true, nodeIntegration: false, sandbox: true },
+        webPreferences: {
+          partition: cfg.partition, contextIsolation: true, nodeIntegration: false, sandbox: true,
+          preload: path.join(__dirname, 'embed_preload.js'),   // P1-2 不可伪造动作通道
+        },
       });
     } catch (e) {
       return { ok: false, reason: '受控浏览器窗口创建失败: ' + String(e && e.message || e).slice(0, 80) };
@@ -286,13 +287,15 @@ class EmbedBrowserManager {
       win.webContents.setUserAgent(cfg.ua);
     }
     this._setupInterception(win, siteKey, cfg);
-    win.webContents.on('did-finish-load', () => {
-      this._injectToolbar(win, siteKey);
-      if (siteKey === 'douyin') { try { win.webContents.executeJavaScript(TRUST_BAR_JS).catch(() => {}); } catch (e) {} }
-    });
+    // 一次性 nonce 登记 + 下发 preload（全量导航后 preload 重跑，须重发；SPA 内导航不重跑）
+    const nonce = crypto.randomBytes(16).toString('hex');
+    this._nonces[win.webContents.id] = { siteKey, nonce };
+    const sendInit = () => { try { if (!win.isDestroyed()) win.webContents.send('ks-embed:init', { nonce: (this._nonces[win.webContents.id] || {}).nonce, siteKey }); } catch (e) {} };
+    win.webContents.on('dom-ready', sendInit);
+    win.webContents.on('did-finish-load', () => { sendInit(); });   // 浮条由 preload closed shadow 自建，主世界零注入
     win.on('closed', () => {
       this._wins[siteKey] = null;
-      if (this._pollTimer[siteKey]) { clearInterval(this._pollTimer[siteKey]); this._pollTimer[siteKey] = null; }
+      delete this._nonces[win.webContents.id];
       try { ses.webRequest.onBeforeRequest(null); } catch (e) {}   // 注销拦截监听，防后台网络监听泄漏
     });
     win.webContents.on('will-navigate', (e, url) => { if (!isAllowedUrl(siteKey, url)) e.preventDefault(); });
@@ -342,32 +345,6 @@ class EmbedBrowserManager {
     this._emit({ siteKey, type: 'captured', msg: '已截获媒体流：点受控窗口里的【📥 归档】即可保存' });
   }
 
-  /** 页面加载完成后注入悬浮归档条（已注入则幂等跳过）并启动归档标记轮询。 */
-  _injectToolbar(win, siteKey) {
-    try {
-      win.webContents.executeJavaScript(TOOLBAR_JS, true).catch(() => {});
-    } catch (e) {}
-    this._startPoll(win, siteKey);
-  }
-
-  _startPoll(win, siteKey) {
-    if (this._pollTimer[siteKey]) clearInterval(this._pollTimer[siteKey]);
-    this._pollTimer[siteKey] = setInterval(async () => {
-      try {
-        if (!win || win.isDestroyed()) { clearInterval(this._pollTimer[siteKey]); this._pollTimer[siteKey] = null; return; }
-        const flag = await win.webContents.executeJavaScript('window.__ksArchiveReq === true', true);
-        if (flag) {
-          await win.webContents.executeJavaScript('window.__ksArchiveReq = false', true);
-          this.archiveCurrent(siteKey);
-        }
-        const copyUrl = await win.webContents.executeJavaScript('window.__ksCopyUrl || null', true).catch(() => null);
-        if (copyUrl) {
-          await win.webContents.executeJavaScript('window.__ksCopyUrl = null', true).catch(() => {});
-          this.copyCurrent(siteKey, copyUrl);
-        }
-      } catch (e) { /* 页面跳转瞬间 executeJavaScript 会失败，忽略等下一轮 */ }
-    }, 900);
-  }
 
   /** 一键归档：DOM 抓标题/作者 + 取截获媒体/小红书图组 → onPayload 入队（免二次嗅探直落）。 */
   async archiveCurrent(siteKey) {
@@ -384,7 +361,12 @@ class EmbedBrowserManager {
     const cap = this._captured[siteKey];
 
     // 小红书：视频直链优先（视频笔记的 imageList 也带封面帧，图组先判会误收封面），其次图组，最后网络层截获流
+    // P1-2：页面数据可被污染，直链先过 https/内网闸；有直链但被闸拒时不降级收封面图组
     if (siteKey === 'xhs' && meta.videoUrl) {
+      if (!normalizeMediaUrl(meta.videoUrl)) {
+        this._emit({ siteKey, type: 'archive-fail', msg: '视频直链未通过安全校验（非 https 公网地址），已拒绝归档' });
+        return;
+      }
       return this._dispatch({
         site: 'xiaohongshu', kind: 'video', directUrl: meta.videoUrl, directUrls: null,
         title: meta.title || '', uploader: meta.uploader || '', vid: meta.vid || '', coverUrl: null, headers,
@@ -392,6 +374,10 @@ class EmbedBrowserManager {
       }, siteKey);
     }
     if (siteKey === 'xhs' && Array.isArray(meta.imageUrls) && meta.imageUrls.length) {
+      if (!meta.imageUrls.some(u => normalizeMediaUrl(u))) {
+        this._emit({ siteKey, type: 'archive-fail', msg: '图片直链未通过安全校验（非 https 公网地址），已拒绝归档' });
+        return;
+      }
       return this._dispatch({
         site: 'xiaohongshu', kind: 'images', directUrl: null, directUrls: meta.imageUrls,
         title: meta.title || '', uploader: meta.uploader || '', vid: meta.vid || '', coverUrl: null, headers,
@@ -418,6 +404,10 @@ class EmbedBrowserManager {
   copyCurrent(siteKey, url) {
     let out = String(url || '');
     if (!isAllowedUrl(siteKey, out)) return;
+    // P1-2：只接受与窗口当前 URL 完全一致的值（bridge 通道本就传当前 URL，
+    // 这里再兜一层，任何其他来源塞的链接一律不进剪贴板）
+    const win = this._wins[siteKey];
+    if (!win || win.isDestroyed() || win.webContents.getURL() !== out) return;
     try {
       const u = new URL(out);
       if (/^\/user\/profile\/[\w-]+$/.test(u.pathname)) out = u.origin + u.pathname;
@@ -428,6 +418,16 @@ class EmbedBrowserManager {
   }
 
   _dispatch(payload, siteKey) {
+    // P1-2 中央闸：所有归档载荷的媒体直链统一过 https/内网校验（同 queue:addDirect），
+    // http 公网升 https；全被拒则不入队并如实提示
+    if (payload.directUrl) payload = { ...payload, directUrl: normalizeMediaUrl(payload.directUrl) };
+    if (Array.isArray(payload.directUrls)) {
+      payload = { ...payload, directUrls: payload.directUrls.map(u => normalizeMediaUrl(u)).filter(Boolean) };
+    }
+    if (!payload.directUrl && !(Array.isArray(payload.directUrls) && payload.directUrls.length)) {
+      this._emit({ siteKey, type: 'archive-fail', msg: '媒体直链未通过安全校验（非 https 公网地址），已拒绝归档' });
+      return;
+    }
     if (!this._onPayload) { this._emit({ siteKey, type: 'archive-fail', msg: '归档通道未就绪（下载队列未初始化）' }); return; }
     try {
       this._onPayload(payload);
@@ -457,9 +457,6 @@ class EmbedBrowserManager {
 
   closeAll() {
     for (const k of Object.keys(this._wins)) this.closeWindow(k);
-    for (const k of Object.keys(this._pollTimer)) {
-      if (this._pollTimer[k]) { clearInterval(this._pollTimer[k]); this._pollTimer[k] = null; }
-    }
   }
 
   /** 清理站点持久会话（登录态/Cookie/缓存）——用户登出或换号时用。返回是否成功。 */
@@ -477,4 +474,4 @@ class EmbedBrowserManager {
   }
 }
 
-module.exports = { EmbedBrowserManager, SITES, isAllowedUrl };
+module.exports = { EmbedBrowserManager, SITES, isAllowedUrl, isTrustedEmbedSender, isSaneBarGeometry };

@@ -271,7 +271,7 @@ async function phaseB1() {
       if (!/channels\.weixin\.qq\.com/i.test(url)) throw new Error('受控窗口 URL 异常: ' + url);
       let injected = false;
       for (let i = 0; i < 15; i++) {
-        injected = await cw.evaluate(() => !!document.getElementById('keepsake-bar-btn')).catch(() => false);
+        injected = await cw.evaluate(() => !!document.getElementById('keepsake-bar-host')).catch(() => false);
         if (injected) break;
         await sleep(1000);
       }
@@ -300,10 +300,10 @@ async function phaseB() {
       await cw.waitForLoadState('domcontentloaded', { timeout: 30 * 1000 }).catch(() => {});
       const url = cw.url();
       if (!/channels\.weixin\.qq\.com/i.test(url)) throw new Error('受控窗口 URL 异常: ' + url);
-      // 浮条注入（did-finish-load 注入 keepsake-bar-btn；轮询 15s）
+      // 浮条 host（preload closed shadow 自建 keepsake-bar-host；轮询 15s）
       let injected = false;
       for (let i = 0; i < 15; i++) {
-        injected = await cw.evaluate(() => !!document.getElementById('keepsake-bar-btn')).catch(() => false);
+        injected = await cw.evaluate(() => !!document.getElementById('keepsake-bar-host')).catch(() => false);
         if (injected) break;
         await sleep(1000);
       }

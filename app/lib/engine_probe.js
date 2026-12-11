@@ -1,8 +1,12 @@
 // 引擎自检（独立模块，供 main 与 autotest 复用）
 const { spawn } = require('child_process');
 const path = require('path');
+const { createResolver } = require('./engine_paths');
 
-function runEngine(binDir) {
+// runEngine(enginesDir, bundledDir)：P1-10 统一 pick 优先级（userData/engines 优先、
+// 随包回退）；只传一个目录时行为同旧版（该目录即唯一来源）
+function runEngine(binDir, bundledDir) {
+  const resolver = createResolver({ enginesDir: binDir, bundledDir: bundledDir || null });
   const run = (file, args, timeoutMs = 15000) => new Promise(resolve => {
     let out = '', err = '';
     const started = Date.now();
@@ -23,9 +27,9 @@ function runEngine(binDir) {
   // （2026-12-08 修复：此前硬编码 .exe，Mac 上健康徽章永远报缺引擎）
   const en = n => n + (process.platform === 'win32' ? '.exe' : '');
   return Promise.all([
-    run(path.join(binDir, en('yt-dlp')), ['--version']),
-    run(path.join(binDir, en('gallery-dl')), ['--version']),
-    run(path.join(binDir, en('ffmpeg')), ['-version'], 10000)
+    run(resolver.pick(en('yt-dlp')), ['--version']),
+    run(resolver.pick(en('gallery-dl')), ['--version']),
+    run(resolver.pick(en('ffmpeg')), ['-version'], 10000)
   ]).then(([y, g, f]) => ({
     ytDlp: { ok: y.ok, version: (y.out || y.error || '').split('\n')[0], ms: y.ms },
     galleryDl: { ok: g.ok, version: (g.out || g.error || '').split('\n')[0], ms: g.ms },

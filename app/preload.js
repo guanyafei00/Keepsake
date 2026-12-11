@@ -103,6 +103,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   aiRun: (p, task) => ipcRenderer.invoke('ai:run', { p, task }),
   aiFetchModels: () => ipcRenderer.invoke('ai:fetchModels'),
   settingsGet: () => ipcRenderer.invoke('settings:get'),
+  recoverDegraded: () => ipcRenderer.invoke('settings:recoverDegraded'),   // P2 数据文件只读保护恢复+重启
   settingsPickDir: () => ipcRenderer.invoke('settings:pickDir'),
   settingsSetProxy: (proxy) => ipcRenderer.invoke('settings:setProxy', { proxy }),
   settingsSetCookieBrowser: (b) => ipcRenderer.invoke('settings:setCookieBrowser', { b }),

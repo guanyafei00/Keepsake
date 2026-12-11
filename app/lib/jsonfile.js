@@ -15,9 +15,23 @@ function sleepSync(ms) {
 }
 
 function fsyncFile(file) {
+  // P3 Win fsync 空转：Windows FlushFileBuffers 要求写权限句柄，只读 fd 上 fsync 必失败被吞——
+  // 先以 r+ 打开（本模块 fsync 的都是刚写完的自有文件），失败再回落 r（只读文件尽力而为）。
   let fd = null;
-  try { fd = fs.openSync(file, 'r'); fs.fsyncSync(fd); } catch (e) { /* 部分 FS 不支持，best effort */ }
-  finally { if (fd !== null) { try { fs.closeSync(fd); } catch (e) {} } }
+  try { fd = fs.openSync(file, 'r+'); } catch (e) { try { fd = fs.openSync(file, 'r'); } catch (e2) {} }
+  if (fd === null) return;
+  try { fs.fsyncSync(fd); } catch (e) { /* 部分 FS 不支持，best effort */ }
+  finally { try { fs.closeSync(fd); } catch (e) {} }
+}
+// BOM 容忍：记事本/外部工具存的 UTF-8 BOM JSON 是合法数据，旧实现 JSON.parse 直接抛→隔离 .bad 误判损坏
+const stripBom = t => (typeof t === 'string' && t.charCodeAt(0) === 0xFEFF) ? t.slice(1) : t;
+// rename 带短重试（Windows 杀软/读取器瞬时占用）；返回是否成功
+function renameRetry(from, to) {
+  for (let i = 0; i < 3; i++) {
+    try { fs.renameSync(from, to); return true; }
+    catch (e) { if (i < 2) sleepSync(40 * (i + 1)); }
+  }
+  return false;
 }
 function fsyncDir(dir) {
   let fd = null;
@@ -25,8 +39,66 @@ function fsyncDir(dir) {
   finally { if (fd !== null) { try { fs.closeSync(fd); } catch (e) {} } }
 }
 
-const _degraded = new Set();   // 读 IO 错误的文件：禁止覆盖，防 fallback 空值放大成数据丢失
+// degraded 注册表：读 IO 错误/陈旧 .bak 拒绝恢复的文件禁止覆盖，防 fallback
+// 空值放大成数据丢失。P2 死锁显形：旧实现只有内部 Set——保存恒抛
+// KS_DEGRADED、UI 无任何提示，用户只看到「设置存不上/订阅不更新」且无处置
+// 入口（陈旧 .bak 场景主文件已被隔离、degraded 却永久阻止重建）。现登记
+// 原因/时刻供设置页横幅显形，并提供 recoverDegraded 可恢复路径（见下）。
+const _degraded = new Map();   // resolvedPath -> { file, reason, code, at, quarantined, state }
+function markDegraded(file, err, quarantined) {
+  const key = path.resolve(file);
+  const prev = _degraded.get(key);
+  if (prev && prev.state === 'recovered-pending-restart') return;   // 已恢复待重启不被后续读覆盖状态
+  _degraded.set(key, {
+    file: key, reason: String((err && err.message) || err || '读取失败').slice(0, 300),
+    code: (err && err.code) || null, at: Date.now(), quarantined: quarantined || null,
+    state: 'blocked',
+  });
+}
 function isDegraded(file) { return _degraded.has(path.resolve(file)); }
+function clearDegraded(file) {
+  const cur = _degraded.get(path.resolve(file));
+  if (cur && cur.state === 'recovered-pending-restart') return;   // 重启前不解除写保护
+  _degraded.delete(path.resolve(file));
+}
+function degradedFiles() { return [..._degraded.values()].map(x => ({ ...x })); }
+// 可恢复路径（P2）：①主文件现已可读（瞬时 IO 故障过去）→ 解除只读保护；
+// ②主文件缺失/损坏但 .bak 可解析 → 现场另存 .bad-<ts> 后恢复 .bak 为主文件。
+// 两路都标 recovered-pending-restart 并继续阻止保存：内存里是 fallback
+// 空值，恢复后不重启就保存/退出刷盘会把刚恢复的数据再覆盖掉——调用方
+// 须提示并重启应用重新加载。恢复不了（主+.bak 都不可读）保持 blocked。
+function recoverDegraded(file, validate) {
+  const key = path.resolve(file);
+  const cur = _degraded.get(key);
+  if (!cur) return { ok: false, reason: '该文件未处于只读保护状态' };
+  if (cur.state === 'recovered-pending-restart')
+    return { ok: true, action: cur.action || 'already-recovered', needRestart: true, quarantined: cur.quarantined };
+  const tryParse = raw => {
+    const v = JSON.parse(stripBom(raw));
+    if (validate && !validate(v)) throw new Error('type check failed');
+    return v;
+  };
+  let mainErr = null;
+  try {
+    tryParse(fs.readFileSync(key, 'utf-8'));
+    _degraded.set(key, { ...cur, state: 'recovered-pending-restart', action: 'main-readable' });
+    return { ok: true, action: 'main-readable', needRestart: true, quarantined: cur.quarantined };
+  } catch (e) { mainErr = e; }
+  let bakRaw = null;
+  try { bakRaw = fs.readFileSync(key + '.bak', 'utf-8'); tryParse(bakRaw); }
+  catch (e) {
+    return { ok: false, reason: '主文件与备份均不可读（' + String(mainErr && mainErr.message || mainErr).slice(0, 120) + '），只读保护保持——请检查文件权限/磁盘后重试，或人工处理 ' + key + ' 与其 .bak/.bad 文件' };
+  }
+  let quarantined = cur.quarantined || null;
+  try {
+    if (fs.existsSync(key)) { quarantined = key + '.bad-' + Date.now(); fs.renameSync(key, quarantined); }
+    atomicWrite(key, bakRaw, { force: true });   // 主文件已让位，.bak 不会被覆盖
+  } catch (e) {
+    return { ok: false, reason: '恢复备份失败: ' + String(e.message || e).slice(0, 160) };
+  }
+  _degraded.set(key, { ...cur, state: 'recovered-pending-restart', action: 'restored-bak', quarantined });
+  return { ok: true, action: 'restored-bak', needRestart: true, quarantined };
+}
 function atomicWrite(file, data, opts) {
   if (!(opts && opts.force) && isDegraded(file)) {
     const e = new Error('数据文件读取失败已进入只读保护，拒绝覆盖: ' + file); e.code = 'KS_DEGRADED'; throw e;
@@ -38,7 +110,15 @@ function atomicWrite(file, data, opts) {
   // 非 JSON 用途也走此路时 parse 失败即跳过备份，不影响主写）
   try {
     const cur = fs.readFileSync(file, 'utf-8');
-    if (cur) { JSON.parse(cur); fs.copyFileSync(file, file + '.bak'); fsyncFile(file + '.bak'); }
+    if (cur) {
+      JSON.parse(stripBom(cur));
+      // P3 .bak 原子化：先写 .bak.tmp + fsync 再 rename 切换——旧 copyFileSync 直写 .bak，
+      // 复制中途崩溃/断电会把唯一好备份写成半截，下次恢复反而无 bak 可用。
+      const bakTmp = file + '.bak.tmp';
+      fs.copyFileSync(file, bakTmp);
+      fsyncFile(bakTmp);
+      if (!renameRetry(bakTmp, file + '.bak')) { try { fs.unlinkSync(bakTmp); } catch (e2) {} }
+    }
   } catch (e) { /* 无现有文件/现有已损坏：保留旧 .bak 不动 */ }
   let lastErr = null;
   for (let i = 0; i < 3; i++) {
@@ -70,24 +150,40 @@ function readJsonEx(file, fallback, validate) {
   try {
     raw = fs.readFileSync(file, 'utf-8');
   } catch (e) {
-    if (e && e.code === 'ENOENT') { _degraded.delete(path.resolve(file)); return { value: fb(), error: null, recovered: false, quarantined: null }; }
+    if (e && e.code === 'ENOENT') { clearDegraded(file); return { value: fb(), error: null, recovered: false, quarantined: null }; }
     // 权限/IO 瞬时失败：不隔离、不清空，显形给调用方（数据仍在原地）；标记 degraded 禁止后续保存覆盖
-    _degraded.add(path.resolve(file));
+    markDegraded(file, e);
     return { value: fb(), error: e, recovered: false, quarantined: null };
   }
   try {
-    const v = JSON.parse(raw);
+    const v = JSON.parse(stripBom(raw));
     if (validate && !validate(v)) throw new Error('type check failed');
-    _degraded.delete(path.resolve(file));
+    clearDegraded(file);
     return { value: v, error: null, recovered: false, quarantined: null };
   } catch (e) {
+    // 复审第三批 P3 陈旧 .bak 复活：正常上一代 .bak 与主文件在同一次
+    // atomicWrite 内先后落盘，mtime 应几乎相等。若 .bak 明显旧于主文件
+    // （主文件被其他路径多次改写、.bak 早已不是上一代），拿它恢复等于
+    // 用陈旧数据覆盖新数据（已清除的密钥/已删订阅复活）。此时拒绝自动
+    // 恢复：隔离损坏主文件、标记 degraded 阻止后续保存覆盖现场，
+    // .bak 与 .bad 都保留供人工找回，错误显形给调用方。
+    let mainMtime = null, bakMtime = null;
+    try { mainMtime = fs.statSync(file).mtimeMs; } catch (e2) {}
+    try { bakMtime = fs.statSync(file + '.bak').mtimeMs; } catch (e2) {}
+    const staleBak = mainMtime !== null && bakMtime !== null && bakMtime < mainMtime - 5 * 60 * 1000;
     let quarantined = null;
     try { quarantined = file + '.bad-' + Date.now(); fs.renameSync(file, quarantined); } catch (e2) { quarantined = null; }
+    if (staleBak) {
+      const err = new Error('数据文件损坏且备份明显陈旧（.bak 不是上一代），已拒绝用旧备份覆盖新数据；损坏文件与备份均已保留待人工恢复: ' + file);
+      err.code = 'KS_STALE_BAK';
+      markDegraded(file, err, quarantined);
+      return { value: fb(), error: err, recovered: false, quarantined, staleBak: true };
+    }
     try {
       const bakRaw = fs.readFileSync(file + '.bak', 'utf-8');
-      const bak = JSON.parse(bakRaw);
+      const bak = JSON.parse(stripBom(bakRaw));
       if (!validate || validate(bak)) {
-        try { atomicWrite(file, bakRaw, { force: true }); _degraded.delete(path.resolve(file)); } catch (e2) { /* 恢复落盘失败不掩盖已恢复的值 */ }
+        try { atomicWrite(file, bakRaw, { force: true }); clearDegraded(file); } catch (e2) { /* 恢复落盘失败不掩盖已恢复的值 */ }
         return { value: bak, error: e, recovered: true, quarantined };
       }
     } catch (e2) { /* 无可用备份 */ }
@@ -115,4 +211,4 @@ function writeJson(file, value, pretty) {
   }
 }
 
-module.exports = { atomicWrite, readJson, readJsonEx, writeJson, isDegraded };
+module.exports = { atomicWrite, readJson, readJsonEx, writeJson, isDegraded, degradedFiles, recoverDegraded, stripBom };

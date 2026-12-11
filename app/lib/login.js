@@ -7,6 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const cred = require('./credfile');
+const { denySessionPermissions } = require('./session_guard');
 function electron() { return require('electron'); }   // 惰性：纯函数可在 Node 单测
 
 const LOGIN_URL = 'https://passport.bilibili.com/login';
@@ -33,19 +34,53 @@ async function sessionToNetscape(ses) {
   return lines.join('\n') + '\n';
 }
 
+// 登录凭证快照（审查第二批 P2）：persist 分区里可能躺着过期/旧号的 SESSDATA，
+// 旧实现轮询见 SESSDATA 即 finish——窗口秒关、无法重登还误报成功。改为开窗先快照
+// SESSDATA/DedeUserID 的值+过期时刻，之后发生变化（新登录种下新凭证/换号）才 finish。
+function sessSnapshot(cookies) {
+  const snap = {};
+  for (const c of cookies || []) {
+    if (c.name === 'SESSDATA' || c.name === 'DedeUserID') {
+      snap[c.name] = String(c.value || '') + '|' + (c.expirationDate ? Math.floor(c.expirationDate) : '');
+    }
+  }
+  return snap;
+}
+function sessChanged(initial, cookies) {
+  const now = sessSnapshot(cookies);
+  const val = s => String(s || '').split('|')[0];
+  if (!val(now.SESSDATA)) return false;   // 还没有凭证
+  // 复审第三批 P3：只比凭证值、不比过期时刻——登录页加载时 B 站可能仅续期
+  // 旧 SESSDATA 的 expirationDate，旧实现把「续期」误判为「新登录」秒关误报成功。
+  // DedeUserID 值变化（换号）仍算新登录。
+  return val(now.SESSDATA) !== val((initial || {}).SESSDATA)
+    || (!!val(now.DedeUserID) && val(now.DedeUserID) !== val((initial || {}).DedeUserID));
+}
+
 // 打开登录窗口。onDone({ok, reason?|cookieFile?}) 只回调一次
 function openLoginWindow(userData, onDone) {
   if (win && !win.isDestroyed()) {
     win.focus();
     return { ok: false, reason: '登录窗口已打开' };
   }
-  const { BrowserWindow } = electron();
+  const { BrowserWindow, session } = electron();
+  try { denySessionPermissions(session.fromPartition(PARTITION)); } catch (e) {}   // P1-1 远程 partition 权限全拒
   win = new BrowserWindow({
     width: 430, height: 580, title: '登录 B 站（扫码或账号登录）',
     autoHideMenuBar: true,
     webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
-  win.loadURL(LOGIN_URL);
+  // 先快照旧凭证再加载登录页（防页面抢先种新 cookie 被快照吞掉）；快照失败按空处理
+  // 复审第三批 P3 竞态：轮询此前与快照并行启动，快照慢于首轮轮询（1.5s）时
+  // initialSess 还是 {}，存量旧 SESSDATA 被判「变化」→ 未登录就误报成功秒关。
+  // snapshotReady 闸：快照落定前轮询一律不判定。
+  let initialSess = {};
+  let snapshotReady = false;
+  (async () => {
+    try { initialSess = sessSnapshot(await win.webContents.session.cookies.get({ domain: 'bilibili.com' })); } catch (e) {}
+    snapshotReady = true;
+    if (win && !win.isDestroyed()) win.loadURL(LOGIN_URL);
+  })();
   // 导航限制（登录窗口只许访问 B 站域名，防 passport 页外链跳去任意站点
   win.webContents.on('will-navigate', (e, url) => { if (!isAllowedLoginUrl(url)) e.preventDefault(); });
   win.webContents.on('will-redirect', (e, url) => { if (!isAllowedLoginUrl(url)) e.preventDefault(); });
@@ -80,12 +115,14 @@ function openLoginWindow(userData, onDone) {
     }
   };
 
-  // 轮询检测 SESSDATA：扫码确认后 B 站前端直接种 cookie，无需拦截任何跳转
+  // 轮询检测凭证变化：扫码确认后 B 站前端直接种新 cookie，与开窗快照不同才算登录完成
+  // （旧 SESSDATA 原样躺着不触发，过期/换号可正常重登，不再秒关误报）
   poll = setInterval(async () => {
+    if (!snapshotReady) return;   // 快照未落定不判定（见上竞态注）
     if (!win || win.isDestroyed()) return;
     try {
       const cookies = await win.webContents.session.cookies.get({ domain: 'bilibili.com' });
-      if (cookies.some(c => c.name === 'SESSDATA' && c.value)) finish(true);
+      if (sessChanged(initialSess, cookies)) finish(true);
     } catch (e) { /* session 短暂不可用，下轮再查 */ }
   }, 1500);
 
@@ -138,4 +175,4 @@ async function logout(userData) {
   return { ok: true };
 }
 
-module.exports = { openLoginWindow, loginState, logout, cookieFile, isAllowedLoginUrl, sessionToNetscape, PARTITION };
+module.exports = { openLoginWindow, loginState, logout, cookieFile, isAllowedLoginUrl, sessionToNetscape, PARTITION, sessSnapshot, sessChanged };

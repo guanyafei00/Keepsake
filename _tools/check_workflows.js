@@ -19,14 +19,44 @@ for (const f of fs.readdirSync(wfDir).filter(f => /\.ya?ml$/.test(f))) {
   }
   if (/\bnpm install\b/.test(src)) fails.push(`${f}: 出现 npm install，应为 npm ci（lockfile 为准）`);
   if (/releases\/latest\/download/.test(src)) fails.push(`${f}: 下载走 releases/latest，未锁版本`);
-  if (/pip install(?!.*==)[^\n]*\bpyinstaller\b/i.test(src) && !/pyinstaller==/.test(src))
-    fails.push(`${f}: PyInstaller 未锁 == 版本`);
-  if (/pip install --upgrade pip(?!\s*==)/.test(src)) fails.push(`${f}: pip --upgrade 未锁版本`);
+  // pip 逐行逐包校验（P3 假绿修复：旧正则只要行内出现 == 就放行，混入未锁包也过）：
+  // 每条 pip install 要么 --require-hashes -r 锁定文件，要么每个包 token 都带 ==
+  for (const line of src.split('\n')) {
+    if (!/pip install\b/.test(line)) continue;
+    if (/--require-hashes/.test(line) && /-r\s+\S+/.test(line)) continue;
+    const pkgs = line.split(/pip install\b/)[1].trim().split(/\s+/)
+      .filter(tok => tok && !tok.startsWith('-') && !/^(pip|python3?)$/.test(tok) && !tok.includes('${'));
+    for (const tok of pkgs)
+      if (!tok.includes('==')) fails.push(`${f}: pip 包未锁版本/哈希: ${tok}（行: ${line.trim().slice(0, 80)}）`);
+  }
   if (/python=3\.\d+(?!\.\d+)/.test(src)) fails.push(`${f}: conda python 未锁到补丁版本`);
+  // checkout 必须 persist-credentials:false（CI P2：写凭据不得落 .git/config 供第三方构建代码读取）
+  const checkouts = (src.match(/actions\/checkout@/g) || []).length;
+  const noPersist = (src.match(/persist-credentials:\s*false/g) || []).length;
+  if (checkouts !== noPersist)
+    fails.push(`${f}: checkout ${checkouts} 处但 persist-credentials:false 只有 ${noPersist} 处`);
+  // 顶层 permissions 不得 contents:write（权限按 job 收窄；job 级 write 在下方逐文件核）
+  const topPerm = /^permissions:\s*\n((?: {2}\S.*\n?)+)/m.exec(src);
+  if (!topPerm) fails.push(`${f}: 缺顶层 permissions（默认权限过宽）`);
+  else if (/contents:\s*write/.test(topPerm[1])) fails.push(`${f}: 顶层 permissions 含 contents:write，应按 job 收窄`);
+  // P1 并发死锁：顶层 concurrency 组与任一 job 级组同名 → run 占顶层组、
+  // job 等同一组自等待，永久 queued。两层组名不得相同（只留一层或改名）。
+  const concGroup = (indent) => {
+    const re = new RegExp('^' + indent + 'concurrency:\\s*\\n' + indent + '  group:\\s*(.+?)\\s*$', 'm');
+    const m = re.exec(src);
+    return m ? m[1] : null;
+  };
+  const topGroup = concGroup('');
+  if (topGroup) {
+    const jobGroups = [...src.matchAll(/^ {4}concurrency:\s*\n {6}group:\s*(.+?)\s*$/gm)].map(m => m[1]);
+    if (jobGroups.includes(topGroup))
+      fails.push(`${f}: 顶层与 job 层 concurrency 组名相同（${topGroup}），自等待死锁——只留一层`);
+  }
 }
 
 // release.yml 结构：test job 前置、构建 needs test、仅 publish job 发 release
-const rel = fs.readFileSync(path.join(wfDir, 'release.yml'), 'utf8');
+const stripComments = t => t.split('\n').filter(l => !/^\s*#/.test(l)).join('\n');
+const rel = stripComments(fs.readFileSync(path.join(wfDir, 'release.yml'), 'utf8'));
 if (!/^ {2}test:/m.test(rel)) fails.push('release.yml: 缺前置 test job');
 for (const job of ['build-win', 'build-mac']) {
   const seg = rel.split(new RegExp('^ {2}' + job + ':', 'm'))[1] || '';
@@ -38,14 +68,48 @@ if (publishers !== 1) fails.push(`release.yml: action-gh-release 出现 ${publis
 if (!/^ {2}publish:/m.test(rel)) fails.push('release.yml: 缺单一 publish job');
 if (!/check_release\.js/.test(rel)) fails.push('release.yml: 未跑发布预检脚本 check_release.js');
 if (!/check_asar\.js/.test(rel)) fails.push('release.yml: 未跑 ASAR 内容断言 check_asar.js');
+// SHA256SUMS 只扫顶层安装包（CI P2：递归收进 win-unpacked 未发布 exe，校验文件永远验不过）
+if (/Get-ChildItem[^\n]*-Recurse[^\n]*SHA256SUMS|Get-ChildItem dist -Recurse/.test(rel))
+  fails.push('release.yml: SHA256SUMS 递归扫描 dist，应只扫顶层安装包');
+// publish 已发布守卫必须分页（P3：只看第一页老 tag 守卫假绿）
+if (!/gh api --paginate[^\n]*releases/.test(rel))
+  fails.push('release.yml: publish 守卫未 --paginate 分页查 releases');
+// publish job 必须显式 contents:write，构建 job 不得 write
+for (const job of ['test', 'build-win', 'build-mac']) {
+  const seg = (rel.split(new RegExp('^ {2}' + job + ':', 'm'))[1] || '').split(/^ {2}\w[\w-]*:/m)[0];
+  if (/contents:\s*write/.test(seg)) fails.push(`release.yml: ${job} job 不应有 contents:write`);
+}
 
 // gallery-dl mac 引擎锁定（4.4）
-const gal = fs.readFileSync(path.join(wfDir, 'gallery-dl-mac.yml'), 'utf8');
+const gal = stripComments(fs.readFileSync(path.join(wfDir, 'gallery-dl-mac.yml'), 'utf8'));
 if (!/GALLERY_DL_VERSION:\s*['"]?v?\d+\.\d+\.\d+/.test(gal)) fails.push('gallery-dl-mac.yml: gallery-dl 版本未锁定（现为浮动取最新 tag）');
 if (!/MINIFORGE_VERSION:/.test(gal)) fails.push('gallery-dl-mac.yml: Miniforge 版本未锁定');
 if (/ls-remote/.test(gal)) fails.push('gallery-dl-mac.yml: 仍用 ls-remote 浮动解析 gallery-dl tag');
 if (!/binary-manifest|BINARIES\.md|manifest.*license|许可证/.test(gal))
   fails.push('gallery-dl-mac.yml: manifest 未含许可证/构建方式字段（4.4 二进制 manifest）');
+// CI P2：并发锁 + 原子替换（禁预删除）+ 上传后校验 + 上游 commit 断言 + 哈希锁定文件
+// P1：并发锁只留 job 级（顶层同组死锁，见上方通用断言）；job 级组名按 tag 分组不得退化
+if (/^concurrency:/m.test(gal)) fails.push('gallery-dl-mac.yml: 顶层 concurrency 应删除（与 job 级同组死锁，只留 job 级）');
+if (!/^ {4}concurrency:\s*\n {6}group: gallery-dl-mac-assets-/m.test(gal))
+  fails.push('gallery-dl-mac.yml: 缺 job 级 concurrency 并发锁（定时/手动/发布三路可同时替换资产）');
+const uploadIdx = gal.indexOf('gh release upload');
+const deleteIdx = gal.indexOf('-X DELETE');
+if (deleteIdx !== -1 && uploadIdx !== -1 && deleteIdx < uploadIdx)
+  fails.push('gallery-dl-mac.yml: 上传前预删除资产（非原子替换，中途失败 latest 不一致）');
+if (!/gh release download/.test(gal) || !/上传后校验/.test(gal))
+  fails.push('gallery-dl-mac.yml: 缺上传后回下载校验');
+for (const k of ['GALLERY_DL_COMMIT', 'WHISPER_COMMIT'])
+  if (!new RegExp(k + ":\\s*'[0-9a-f]{40}'").test(gal)) fails.push(`gallery-dl-mac.yml: ${k} 未 pin 40 位 commit`);
+if (!/rev-parse HEAD/.test(gal)) fails.push('gallery-dl-mac.yml: clone 后未断言上游 commit');
+const reqPath = path.join(ROOT, '.github/requirements/pyinstaller-macos.txt');
+if (!fs.existsSync(reqPath)) fails.push('缺 .github/requirements/pyinstaller-macos.txt 哈希锁定文件');
+else {
+  const req = fs.readFileSync(reqPath, 'utf8');
+  for (const m of req.matchAll(/^([A-Za-z0-9_.-]+)==([^\s\\]+)/gm)) {
+    const seg = req.slice(m.index, req.indexOf('\n', req.indexOf('--hash', m.index)) + 1);
+    if (!/--hash=sha256:[0-9a-f]{64}/.test(seg)) fails.push(`pyinstaller-macos.txt: ${m[1]}==${m[2]} 缺 sha256 哈希`);
+  }
+}
 
 if (fails.length) { fails.forEach(f => console.error('FAIL:', f)); process.exit(1); }
 console.log(`WORKFLOWS PASS: Actions 全 pin SHA、Node ${NODE_VERSION} 统一、npm ci、release 前置 test+单 publish、mac 引擎版本锁定`);

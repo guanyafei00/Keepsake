@@ -293,7 +293,6 @@
   #page-lib::before   { content:"媒体库"; }
   #page-strategy::before { content:"限流策略"; }
   #page-settings::before { content:"设置"; }
-  #page-adv::before { content:"高级"; }
   .page::before { font-size:25px; font-weight:800; color:var(--txt); letter-spacing:.02em; padding:0 0 16px; margin:0 0 22px; border-bottom:2px solid var(--acc-border); }
   .kv2-on .page::before { display:none; }
 
@@ -1724,6 +1723,8 @@
   <!-- 设置页 -->
   <div class="page" id="page-settings">
     <!-- 1:1 preview：页内大标题与搜索撤（标题在顶栏 viewHeading），顶部 seg 四段切换，组内 inset-group 平铺 -->
+    <div id="secretErrorsBanner" hidden style="margin:10px 0;padding:10px 14px;border:1px solid var(--sem-warn,#c90);border-radius:var(--r-md,10px);font-size:13px;line-height:1.7"></div>
+    <div id="degradedBanner" hidden style="margin:10px 0;padding:10px 14px;border:1px solid var(--sem-warn,#c90);border-radius:var(--r-md,10px);font-size:13px;line-height:1.7"></div>
     <div id="rvSetNavHost"></div><div class="rv-state" id="rvSetEmpty" hidden><div class="rv-state__title">没有匹配的设置项</div><div class="rv-state__desc">换个关键词，或清空搜索查看全部设置。</div></div>
     <div class="card">
       <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-palette"></use></svg> 外观 <span class="rec">主题 · 强调色</span></h3>
@@ -1989,11 +1990,13 @@
         <div class="row" id="nrTokenRow">
           <label>SendKey/Token</label>
           <input type="text" id="nrTokenInput" placeholder="Server酱填 SendKey，PushPlus 填 token" style="flex:1;max-width:340px;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
-          <span class="note">本机加密存储（同 AI 密钥机制），不会明文落盘</span>
+          <button type="button" class="btn-mini" id="nrTokenClearBtn" style="display:none" onclick="saveNotifyRemote({clearToken:true})">清除已存 Token</button>
+          <span class="note">本机加密存储（同 AI 密钥机制），不会明文落盘；留空保存不改动已存 Token</span>
         </div>
         <div class="row" id="nrWebhookRow" style="display:none">
           <label>Webhook URL</label>
           <input type="text" id="nrWebhookInput" placeholder="https://… 接收 POST JSON（title/content 字段）" style="flex:1;max-width:420px;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
+          <button type="button" class="btn-mini" id="nrWebhookClearBtn" style="display:none" onclick="saveNotifyRemote({clearWebhook:true})">清除已存 Webhook</button>
         </div>
         <div class="row">
           <label>推送事件</label>
@@ -2486,10 +2489,16 @@ async function addUrls(fromId) {
   const srcEl = $(srcId);
   // 多链接拆分（借鉴 Hitomi Downloader，clean-room）：换行 / 逗号 / 分号 / 空白皆可分隔，
   // 一轮解析后逐条入队；URL 本身不含这些分隔符，误拆风险可忽略
-  const urls = ((srcEl || {}).value || '').split(/[\n\r]+|[,，;；]+/).map(s => s.trim()).filter(Boolean);
+  const submittedValue = (srcEl || {}).value || '';
+  const urls = submittedValue.split(/[\n\r]+|[,，;；]+/).map(s => s.trim()).filter(Boolean);
   if (!urls.length) return toast('先粘贴至少一个链接哦');
   _adding = true; _addingFrom = srcId; syncAddingButtons(true); subAddError('');
-  const accepted = () => { if (srcEl) srcEl.value = ''; subAddError(''); };
+  // P3：识别是异步的（最长 25s），期间用户可能已粘贴下一条——只在输入框仍是提交内容时才清空，
+  // 改动过的新输入原样保留（旧实现无条件清空，新链接被吞）。
+  // 复审第三批 P3 清空失效：异步识别期间队列推送会触发 renderP2 重建
+  // #urls 节点并把旧值恢复进新节点，srcEl 已脱离 DOM——清它等于没清。
+  // 清空时按 id 重查当前节点再比对/清空；新输入（值已变）仍保留不吞。
+  const accepted = () => { const cur = $(srcId) || srcEl; if (cur && cur.value === submittedValue) cur.value = ''; const card = $('omniCard'); if (card) { card.classList.remove('open'); card.innerHTML = ''; } subAddError(''); };
   try {
     if (urls.length > 1) {
       await _doAddTasks(urls, currentOpts()); accepted(); $('probeStrip').style.display = 'none'; return;
@@ -2512,7 +2521,8 @@ async function addUrls(fromId) {
 }
 // UI v4 §4：主页/频道地址白名单（精确匹配 URL 形态，单帖内容链接不误判）
 function isProfileUrl(u) {
-  return /https?:\/\/(?:space\.bilibili\.com\/\d+\/?(?:[?#].*)?$|www\.youtube\.com\/(?:@[\w.-]+|channel\/[\w-]+|c\/[\w.-]+)\/?$|x\.com\/(?!i\/)[\w]{1,15}\/?$|www\.instagram\.com\/[\w.]+\/?$|weibo\.com\/u\/\d+\/?$|www\.xiaohongshu\.com\/user\/profile\/\w+)/i.test(u);
+  // YouTube 与 subs.classify 同口径：频道形态（@handle/channel/c/user，可带 tab 后缀），单视频不算主页
+  return /https?:\/\/(?:space\.bilibili\.com\/\d+\/?(?:[?#].*)?$|(?:www\.|m\.)?youtube\.com\/(?:@[\w.-]+|channel\/[\w-]+|c\/[\w.-]+|user\/[\w.-]+)(?:\/(?:videos|shorts|streams|playlists|community|about|featured))?\/?(?:[?#].*)?$|x\.com\/(?!i\/)[\w]{1,15}\/?$|www\.instagram\.com\/[\w.]+\/?$|weibo\.com\/u\/\d+\/?$|www\.xiaohongshu\.com\/user\/profile\/\w+)/i.test(u);
 }
 // 确认卡片：封面（dataURL）+ 标题 + 作者 + 时长 + 引擎标识 + 域名；fail 态给「仍要添加」兜底
 function renderConfirmCard(card) {
@@ -2825,27 +2835,28 @@ function recordAsrEvent(d, state) {
 window.keepsake.onAsrProgress(d => {
   recordAsrEvent(d,'running');asrStates[d.filePath].pct=d.pct;
   window._asrTransProg[d.filePath] = d.pct;
-  if (document.getElementById('page-lib').classList.contains('on')) loadLibrary(true);
+  // P2：进度 tick 只局部渲染（状态文案读 asrStates），不全盘重扫+骨架闪烁；done 才合并重扫
+  if (document.getElementById('page-lib').classList.contains('on')) renderLibrary();
   if (document.getElementById('page-tasks').classList.contains('on')) render();
   if (document.getElementById('page-trans').classList.contains('on')) renderTrans();
 });
 window.keepsake.onAsrPhase(d => {
   recordAsrEvent(d,(d.phase === 'whisper') ? 'running' : 'preparing');   // ffmpeg='preparing'（不确定态）；whisper='running'（有百分比）
   if (d.phase === 'ffmpeg') { asrStates[d.filePath].pct = null; delete window._asrTransProg[d.filePath]; }
-  if (document.getElementById('page-lib').classList.contains('on')) loadLibrary(true);
+  if (document.getElementById('page-lib').classList.contains('on')) renderLibrary();   // P2 同上：局部渲染
   if (document.getElementById('page-tasks').classList.contains('on')) render();
   if (document.getElementById('page-trans').classList.contains('on')) renderTrans();
 });
 window.keepsake.onAsrDone(d => {
   recordAsrEvent(d,'done');
   if (!d.skipped) toast('转写完成 ✓ 文稿已更新');   // 已有官方字幕跳过转写时不打扰
-  if (document.getElementById('page-lib').classList.contains('on')) loadLibrary(true);
+  libDirty = true; scheduleLibRefresh();   // P2：done 经合并通道重扫（新文稿入索引），不绕过合并
   if (document.getElementById('page-trans').classList.contains('on')) renderTrans();
 });
 window.keepsake.onAsrError(d => {
   recordAsrEvent(d,'error');asrStates[d.filePath].reason=d.reason;
   toast('转写失败：' + (d.reason || '').slice(0, 80) + '——可在设置里换模型后重试');
-  if (document.getElementById('page-lib').classList.contains('on')) loadLibrary(true);
+  if (document.getElementById('page-lib').classList.contains('on')) renderLibrary();   // P2：失败无新文件，局部渲染即可
   if (document.getElementById('page-trans').classList.contains('on')) renderTrans();
 });
 
@@ -2923,7 +2934,8 @@ async function cancelDlModel(id) {
 window.keepsake.onAsrDownloadProgress(d => {
   window._asrProg = window._asrProg || {};
   window._asrProg[d.id] = d.pct;
-  if ((document.getElementById('page-settings').classList.contains('on') || document.getElementById('page-adv').classList.contains('on')) && d.pct % 5 === 0) loadAsr();   // 本地转写卡在「高级」页（2026-11-25 拆分）
+  // P3：page-adv 页已删（转写卡并回设置页），旧解引用每次进度事件都抛 TypeError；可选链防同类残留
+  if (document.getElementById('page-settings')?.classList.contains('on') && d.pct % 5 === 0) loadAsr();
 });
 async function initMirrorSelect() {
   const r = window._asrData || await window.keepsake.asrModels();
@@ -3392,10 +3404,24 @@ function renderP2() {
       `<button class="btn-dl" id="btnAdd" data-testid="task-add-btn" onclick="addUrls()">＋ 加入队列</button></div>`;
   }
   // lib 页不渲染 KPI 卡组：已收藏数/占用已在页内工具行（l-sum），重复信息只添乱（设计图主视图也无 KPI）
-  // kpiHost 每 15s 重建：保留正在输入的粘贴内容
-  const prevUrls = ($('urls') || {}).value || '';
-  host.innerHTML = html;
-  if (prevUrls) { const u = $('urls'); if (u) u.value = prevUrls; }
+  // P2：html diff 守卫——内容未变不重建（15s 定时器/队列推送曾周期重建粘贴框丢焦点选区）；
+  // 内容真变时重建并恢复粘贴内容+焦点+选区
+  if (host.dataset.kpihtml !== html) {
+    const prevEl = $('urls');
+    const prevUrls = (prevEl || {}).value || '';
+    const hadFocus = !!prevEl && document.activeElement === prevEl;
+    const selStart = hadFocus ? prevEl.selectionStart : null;
+    const selEnd = hadFocus ? prevEl.selectionEnd : null;
+    host.innerHTML = html;
+    host.dataset.kpihtml = html;
+    if (prevUrls || hadFocus) {
+      const u = $('urls');
+      if (u) {
+        if (prevUrls) u.value = prevUrls;
+        if (hadFocus) { u.focus(); try { u.setSelectionRange(selStart, selEnd); } catch (e) {} }
+      }
+    }
+  }
   if (page === 'tasks') bindUrlsProbe();   // textarea 在 kpiHost 内重建后重挂探测
   // 媒体库轻量表格化（斑马纹，保留展开逻辑）
   const ll = $('libList'); if (ll) ll.classList.add('listify');
@@ -3424,7 +3450,12 @@ function renderP2() {
 let p2TaskViewMode = 'all';
 function p2TaskView(v, chipEl) {
   p2TaskViewMode = v;
-  document.querySelectorAll('#p2TaskBar [data-v]').forEach(c => c.setAttribute('aria-pressed', c === chipEl ? 'true' : 'false'));
+  // P3：高亮 .on 必须随筛选移动（旧实现只切 aria-pressed，「全部」的高亮永远不动）
+  document.querySelectorAll('#p2TaskBar [data-v]').forEach(c => {
+    const on = chipEl ? c === chipEl : c.dataset.v === v;
+    c.classList.toggle('on', on);
+    c.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
   render();
   swapAnim($('rvQueueRows'));   // 主人反馈：筛选切换要有过渡
 }
@@ -3473,6 +3504,36 @@ setInterval(() => { try { renderSkinBar(); } catch (e) {} try { renderP2(); } ca
 // ===== 设置：下载目录 =====
 async function loadSettings() {
   const s = await window.keepsake.settingsGet();
+  // 复审第三批 P3：secretErrors 渲染层不展示——解密失败字段（跨机迁移/
+  // 换用户后密文解不开）此前只进主进程日志，用户只看到密钥「消失」。
+  // 设置页顶部横幅点名字段并指路重填（只显示字段名+原因，不含密钥本体）。
+  {
+    const banner = $('secretErrorsBanner');
+    const errs = Array.isArray(s.secretErrors) ? s.secretErrors : [];
+    if (banner) {
+      banner.hidden = !errs.length;
+      banner.innerHTML = errs.length
+        ? '<b>⚠ 有 ' + errs.length + ' 项密钥解密失败</b>（可能来自其他机器/用户）：'
+          + errs.map(e => esc(e.field || '')).join('、')
+          + '。原密文已保留未覆盖——请在下方对应设置里重新填写后保存。'
+        : '';
+    }
+  }
+  // P2 degraded 死锁显形：数据文件只读保护（保存被拒）此前无 UI 提示。
+  // 横幅点名文件+原因并给处置入口（恢复备份/解除保护后自动重启重新加载）。
+  {
+    const banner = $('degradedBanner');
+    const deg = Array.isArray(s.degradedFiles) ? s.degradedFiles : [];
+    if (banner) {
+      banner.hidden = !deg.length;
+      banner.innerHTML = deg.length
+        ? '<b>⚠ 有 ' + deg.length + ' 个数据文件处于只读保护</b>（读取失败，为防覆盖原数据已禁止保存，相关设置/订阅改动暂时存不上）：<br>'
+          + deg.map(d => '· ' + esc(d.name || '') + '：' + esc(d.reason || '') + (d.state === 'recovered-pending-restart' ? '（已恢复，重启后生效）' : '')).join('<br>')
+          + '<br><button type="button" class="btn-mini" onclick="recoverDegradedUi()">尝试恢复并重启</button>'
+          + ' <span class="hint">将优先用备份文件恢复（损坏现场另存 .bad 保留），恢复后自动重启重新加载；恢复不了会如实报错、不动原文件。</span>'
+        : '';
+    }
+  }
   currentUi = s.ui || currentUi; applyUiAppearance(currentUi);
   $('uiThemeSel').value = currentUi.theme || 'light';
   $('uiAccentSel').value = currentUi.accent || 'brand';
@@ -3488,7 +3549,9 @@ async function loadSettings() {
     $('nrEnableChk').checked = !!nr.enable;
     $('nrChannelSel').value = nr.channel || 'serverchan';
     $('nrWebhookInput').value = nr.webhookUrl || '';
-    $('nrTokenInput').placeholder = nr.channel === 'pushplus' ? 'PushPlus token（pushplus.plus 申请）' : 'Server酱 SendKey（sct.ftqq.com 申请）';
+    $('nrTokenInput').placeholder = nr.hasToken ? '已存 Token（留空不改动，填新值替换）' : (nr.channel === 'pushplus' ? 'PushPlus token（pushplus.plus 申请）' : 'Server酱 SendKey（sct.ftqq.com 申请）');
+    if ($('nrTokenClearBtn')) $('nrTokenClearBtn').style.display = nr.hasToken ? '' : 'none';
+    if ($('nrWebhookClearBtn')) $('nrWebhookClearBtn').style.display = nr.hasWebhook ? '' : 'none';
     const ev = nr.events || {};
     $('nrEvGone').checked = ev.gone !== false;
     $('nrEvSubNew').checked = ev.subNew !== false;
@@ -3542,16 +3605,26 @@ async function doExport() {
   const r = await window.keepsake.settingsExport({ includeSourceIndex });
   if (!r.ok) { if (r.reason !== '已取消') toast('导出失败：' + r.reason + '——检查目标文件夹权限'); return; }
   toast(`迁移包已导出 ✓（${r.counts.subs} 个订阅，${r.counts.settings} 项设置）— 不含 AI Key，但含订阅与路径信息，请妥善保管`);
+  if (r.warning) toast('⚠ ' + r.warning);   // P2：导出超限警告显形
 }
 async function doImport() {
   const r = await window.keepsake.settingsImport();
   if (!r.ok) { if (r.reason !== '已取消') toast('导入失败：' + (r.reason || '') + '——确认是本应用导出的 JSON 文件'); return; }
-  toast(`导入完成 ✓ 设置 ${r.settingsApplied} 项 · 订阅 +${r.subsAdded}${r.subsSkipped ? `（跳过已有 ${r.subsSkipped}）` : ''}${r.errors && r.errors.length ? ` · ${r.errors.length} 条失败` : ''}`);
+  toast(`导入完成 ✓ 设置 ${r.settingsApplied} 项 · 订阅 +${r.subsAdded}${r.subsMerged ? ` · 合并增量 ${r.subsMerged}` : ''}${r.subsSkipped ? `（跳过已有 ${r.subsSkipped}）` : ''}${r.errors && r.errors.length ? ` · ${r.errors.length} 条失败` : ''}${r.needRestart && r.needRestart.length ? ` · 需重启生效：${r.needRestart.join('、')}` : ''}`);
   loadSettings();
+  // P2：导入后订阅与媒体库缓存失效——旧实现只刷设置，订阅页/媒体库仍是旧数据
+  try { await loadSubs(); } catch (e) {}
+  libDirty = true; scheduleLibRefresh();
+}
+async function recoverDegradedUi() {
+  if (!confirm('尝试恢复只读保护中的数据文件？\n将优先用备份恢复（损坏现场另存 .bad 保留），成功后 Keepsake 自动重启重新加载。')) return;
+  const r = await window.keepsake.recoverDegraded().catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  toast(r && r.ok ? '数据文件已恢复，正在重启…' : '恢复失败：' + ((r && r.reason) || '未知原因') + '（原文件未动，可按横幅路径人工处理）');
+  if (!r || !r.ok) loadSettings();
 }
 async function saveUpdateUrl() {
-  await window.keepsake.setUpdateUrl($('updateUrlInput').value.trim());
-  toast('更新源已保存');
+  const r = await window.keepsake.setUpdateUrl($('updateUrlInput').value.trim());
+  toast(r && r.ok === false ? (r.reason || '更新源未保存') : '更新源已保存');
 }
 async function checkAppUpdate() {
   const el = $('appUpdateResult');
@@ -3942,17 +4015,27 @@ function nrChannelUi() {
   $('nrWebhookRow').style.display = ch === 'webhook' ? '' : 'none';
   $('nrTokenInput').placeholder = ch === 'pushplus' ? 'PushPlus token（pushplus.plus 申请）' : 'Server酱 SendKey（sct.ftqq.com 申请）';
 }
-async function saveNotifyRemote() {
-  const r = await window.keepsake.settingsSetNotifyRemote({
+async function saveNotifyRemote(clear) {
+  // 复审 P2：未改动的密钥不传（token 不回显、webhook 掩码回显，空串曾被误当清空）；
+  // 只有填了新值才传 token/webhookUrl，只有显式点清除按钮才传 clearToken/clearWebhook。
+  const cfg = {
     enable: $('nrEnableChk').checked,
     channel: $('nrChannelSel').value,
-    token: $('nrTokenInput').value.trim(),   // 空串=保留已存密文，不覆盖
-    webhookUrl: $('nrWebhookInput').value.trim(),
     events: { gone: $('nrEvGone').checked, subNew: $('nrEvSubNew').checked, queueDone: $('nrEvQueueDone').checked, subPaused: $('nrEvSubPaused').checked },
-  });
+  };
+  const _tok = $('nrTokenInput').value.trim();
+  if (_tok) cfg.token = _tok;
+  const _hook = $('nrWebhookInput').value.trim();
+  if (_hook && !_hook.includes('…')) cfg.webhookUrl = _hook;
+  if (clear && clear.clearToken) cfg.clearToken = true;
+  if (clear && clear.clearWebhook) cfg.clearWebhook = true;
+  const r = await window.keepsake.settingsSetNotifyRemote(cfg);
   if (!r || r.ok === false) return toast('保存失败——检查磁盘空间与权限后重试');
-  toast($('nrEnableChk').checked ? '手机推送已开启 ✓（配置后点「发送测试推送」验证）' : '手机推送已关闭');
+  toast(clear && clear.clearToken ? '已存 Token 已清除' : clear && clear.clearWebhook ? '已存 Webhook 已清除'
+    : $('nrEnableChk').checked ? '手机推送已开启 ✓（配置后点「发送测试推送」验证）' : '手机推送已关闭');
   $('nrTokenInput').value = '';   // 密文不回显，清输入防误认为明文未存
+  if (clear && clear.clearToken && $('nrTokenClearBtn')) $('nrTokenClearBtn').style.display = 'none';
+  if (clear && clear.clearWebhook) { $('nrWebhookInput').value = ''; if ($('nrWebhookClearBtn')) $('nrWebhookClearBtn').style.display = 'none'; }
 }
 async function testNotifyPush() {
   await saveNotifyRemote();
@@ -3965,6 +4048,8 @@ async function pickOutDir() {
   if (!r.ok) { if (r.reason !== '已取消') toast('更改失败：' + r.reason); return; }
   $('outDirInput').value = r.outDir;
   toast('下载目录已更新 ✓ 新任务将保存到新位置');
+  // P2：换目录后媒体库缓存失效重扫（订阅清单不变，无需 loadSubs）
+  libDirty = true; scheduleLibRefresh();
 }
 
 // ===== Cookie 管理 =====
@@ -5337,11 +5422,18 @@ function renderLibrary() {
   const el=$('libList'); if(!el)return;
   if(!libData){el.innerHTML='<div class="inset-group"><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:38%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:26%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:33%;margin:auto 14px"></span></div></div>';return;}
   syncLibHead();
+  // 复审第三批 P3：扫描不完整 UI 不提示——complete=false 此前只影响索引
+  // 对账，用户看到残缺清单以为文件丢了。顶部横幅明示不完整+原因。
+  const _scanWarn = libData.complete === false
+    ? '<div class="banner-strip warn" style="margin-bottom:10px"><span class="tag warn">扫描不完整</span><span>本次媒体库扫描未扫全（'
+      + ({ files: '文件数达上限', depth: '目录层级过深', errors: '部分目录读取失败' }[libData.truncatedBy] || '原因未知')
+      + '），下方清单可能缺项——文件本身未受影响，可稍后重新扫描。</span></div>'
+    : '';
   const items=libraryItems(), onlyCnt=items.filter(it=>it.only).length, manualCnt=items.filter(it=>it.manual).length;
   if($('l-fileAll'))$('l-fileAll').textContent=items.length;
   if($('l-fileOnly'))$('l-fileOnly').textContent=onlyCnt;
   if($('l-fileManual'))$('l-fileManual').textContent=manualCnt;
-  if(libView==='subs'&&!libGroup){renderSubsGallery();return;}
+  if(libView==='subs'&&!libGroup){renderSubsGallery();if(_scanWarn)el.innerHTML=_scanWarn+el.innerHTML;return;}
   const kw=libKw.toLowerCase();
   let list=items.filter(it=>!kw||it.f.name.toLowerCase().includes(kw)||String(it.g.uploader||'').toLowerCase().includes(kw)||String(it.g.site||'').toLowerCase().includes(kw)||txtHit(it.f));
   if(libView==='only')list=list.filter(it=>it.only);
@@ -5360,8 +5452,8 @@ function renderLibrary() {
   const LIMIT=400, shown=list.slice(0,LIMIT);
   const count=$('rvLibResult');if(count)count.textContent=`${list.length} / ${items.length} 条`;
   const author=$('rvLibAuthor');if(author){const names=[...new Set(items.map(it=>it.g.uploader||'—'))].sort((a,b)=>a.localeCompare(b,'zh-CN'));author.innerHTML='<option value="">全部作者</option>'+names.map(n=>`<option value="${escHtmlAttr(n)}" ${libFacets.author===n?'selected':''}>${esc(n)}</option>`).join('');}
-  if(!items.length){el.innerHTML=rvLibEmpty('还没有本地档案','粘贴链接收一条，或添加订阅自动追更。');return;}
-  if(!shown.length){el.innerHTML=rvLibEmpty('没有符合条件的档案','清空筛选即可回到全部。','resetLibFilters()','清空筛选');return;}
+  if(!items.length){el.innerHTML=_scanWarn+rvLibEmpty('还没有本地档案','粘贴链接收一条，或添加订阅自动追更。');return;}
+  if(!shown.length){el.innerHTML=_scanWarn+rvLibEmpty('没有符合条件的档案','清空筛选即可回到全部。','resetLibFilters()','清空筛选');return;}
   const date=f=>{if(!f.mtime)return '—';const d=new Date(f.mtime);return isNaN(d)?'—':d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');};
   // 1:1 preview file-row：slot-22 同位多选复选框 + 文件名 + meta + 文稿/仅文件名 tag + 打开/详情/文件夹
   const row=it=>{
@@ -5382,12 +5474,12 @@ function renderLibrary() {
   };
   const listHtml=arr=>libGrid?'<div class="lib-grid">'+arr.map(it=>card(it)).join('')+'</div>':'<div class="inset-group">'+arr.map(it=>row(it)).join('')+'</div>';
   if(libView==='only'){
-    el.innerHTML=listHtml(shown)+(list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'');return;
+    el.innerHTML=_scanWarn+listHtml(shown)+(list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'');return;
   }
   // 组内下钻（libGroup）：已在「文件夹内」，直接平铺全部内容，不折叠
   if (libGroup) {
     const moreIn=list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'';
-    el.innerHTML=listHtml(shown)+moreIn;
+    el.innerHTML=_scanWarn+listHtml(shown)+moreIn;
     return;
   }
   // 2026-12-06 主人拍板：按人名分文件夹；1:1 preview 组头——sticky 吸顶 + 组名/站点 + 条数/大小/时间 + 全选/收起
@@ -5402,7 +5494,7 @@ function renderLibrary() {
     return `<div class="lib-group${open?'':' collapsed'}"><div class="lib-group-head" role="button" tabindex="0" aria-expanded="${open}" title="${open?'点击收起':'点击展开'}「${escAttr(up)}」的归档" onclick="toggleLibFold('${escAttr(up)}')" onkeydown="if(event.key==='Enter'){this.click()}"><span class="slot-22" style="cursor:pointer" aria-hidden="true">${open?'▾':'▸'}</span><span class="row-title">${esc(up)} <span class="row-meta" style="display:inline">${esc(sites)}</span></span><span class="row-meta">${its.length} 个文件 · 最近 ${esc(dstr(newest))||'—'}</span><span class="row-actions"><button type="button" class="ks-btn" onclick="libGroupSelectAll('${escAttr(up)}',event)">全选</button><button type="button" class="ks-btn" onclick="toggleLibFold('${escAttr(up)}')">${open?'收起':'展开'}</button></span></div>${open?(libGrid?`<div class="lib-grid" style="padding:10px 12px">${its.map(it=>card(it)).join('')}</div>`:`<div class="lib-files">${its.map(it=>row(it)).join('')}</div>`):''}</div>`;
   }).join('');
   const more=list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'';
-  el.innerHTML=sections+more;
+  el.innerHTML=_scanWarn+sections+more;
   syncLibBulk();
 }
 function resetLibFilters(){libKw='';libManualOnly=false;libFacets={site:'',kind:'',tag:'',author:'',time:'all'};const kw=$('libKw');if(kw)kw.value='';const mc=$('rvManualChip');if(mc)mc.setAttribute('aria-pressed','false');const tm=$('rvLibTime');if(tm)tm.value='all';const tg=$('rvLibTag');if(tg)tg.value='';renderLibrary();}
@@ -5560,7 +5652,9 @@ function jobStatus(f) {
 }
 window.keepsake.onLibJob(d => {
   jobStates[d.filePath] = { state: d.state, note: d.note };
-  if (document.getElementById('page-lib').classList.contains('on')) loadLibrary(true);
+  // P2：running 只局部渲染状态文案；done/error 才经 scheduleLibRefresh 合并重扫
+  if (d.state === 'running') { if (document.getElementById('page-lib').classList.contains('on')) renderLibrary(); }
+  else { libDirty = true; scheduleLibRefresh(); }
 });
 function translateFile(p) {
   window.keepsake.srtTranslate(p).then(r => { if (r && !r.ok) toast(r.reason); else if (r && r.ok) toast('已加入双语字幕队列（串行处理，可继续浏览）'); });
@@ -5649,7 +5743,14 @@ function fmtBytes(b) {
 }
 // 补双引号转义（HTML 属性逃逸），单引号/反斜杠转 JS 字符串层
 function escHtmlAttr(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
-function escAttr(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
+function escAttr(s) {
+  // P3：换行/回车/U+2028/U+2029 必须转义为 JS 字符串转义序列——escAttr 大量用在
+  // onclick="fn('${escAttr(x)}')" 的单引号字符串里，字面换行会让 handler 语法错误、按钮失效
+  //（含换行的文件名/标题/URL 触发）。顺序：先转义反斜杠，再把换行写成 \\n（新插入的反斜杠不再二次转义）。
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/\\/g, '\\\\')
+    .replace(/\r\n|\r|\n/g, '\\n').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
+    .replace(/'/g, "\\'").replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
 function toggleGroup(key) { expandedKey = expandedKey === key ? null : key; renderLibrary(); }
 async function openPath(p) {
   const r = await window.keepsake.openFolder(p);

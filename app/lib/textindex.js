@@ -21,9 +21,42 @@ function toNullProto(obj) {
 
 function configure({ file }) {
   FILE = file;
-  data = readJson(FILE, { version: 1, docs: {}, index: {} }, v => v && v.docs && v.index);
+  data = readJson(FILE, { version: 1, docs: {}, index: {} },
+    v => v && typeof v === 'object' && !Array.isArray(v)
+      && v.docs && typeof v.docs === 'object' && !Array.isArray(v.docs)
+      && v.index && typeof v.index === 'object' && !Array.isArray(v.index));
   data.docs = toNullProto(data.docs);
   data.index = toNullProto(data.index);
+  // P3 条目级清洗：顶层类型对不代表条目合法——docs 值非对象、index 值非字符串数组
+  // 会让 search/reindex 在 Set/includes 上崩。坏条目剔除，好条目原样保留。
+  for (const k of Object.keys(data.docs)) {
+    const d = data.docs[k];
+    if (!d || typeof d !== 'object' || Array.isArray(d)) delete data.docs[k];
+  }
+  for (const k of Object.keys(data.index)) {
+    const arr = data.index[k];
+    if (!Array.isArray(arr)) { delete data.index[k]; continue; }
+    const clean = arr.filter(x => typeof x === 'string');
+    if (clean.length) data.index[k] = clean; else delete data.index[k];
+  }
+  // 复审第三批 P3 清洗后不一致不自愈：条目级清洗只删坏条目，docs 与 index
+  // 互指不一致残留——①index 指向已删 doc（search 返回幽灵结果）；
+  // ②doc 在但其 token 条目被清洗掉（reindex 见 mtime 未变跳过，永远搜不到）。
+  // 自愈：剔除指向不存在 doc 的引用；有正文 token 数却无任何 index 引用的
+  // doc 摘除（下轮 reindex 重新索引）；清洗/自愈有改动即落盘，不等下次增量。
+  let healed = false;
+  const referenced = new Set();
+  for (const k of Object.keys(data.index)) {
+    const clean = data.index[k].filter(p => data.docs[p]);
+    if (clean.length !== data.index[k].length) healed = true;
+    if (clean.length) { data.index[k] = clean; for (const p of clean) referenced.add(p); }
+    else delete data.index[k];
+  }
+  for (const p of Object.keys(data.docs)) {
+    const d = data.docs[p];
+    if (!referenced.has(p) && d && Number(d.tokens) > 0) { delete data.docs[p]; healed = true; }
+  }
+  if (healed && FILE) { try { atomicWrite(FILE, JSON.stringify(data)); } catch (e) { console.warn('[textindex] 自愈落盘失败:', e.message); } }
 }
 
 // 分词：中英文混排通用。中文 → 相邻 2 字组（覆盖绝大多数短语查询）；英文/数字 → 小写词（≥2 字符）。
@@ -41,7 +74,9 @@ function tokenize(text) {
 // 文章引擎接入（M-A3）：传 src = article.md 路径 + key = 文章目录路径——
 // key 用目录是为了渲染层按媒体条目 path 直接命中搜索徽标；docs 里记 src 供 snippet 读原文
 // 返回 { indexed, skipped, removed }
-function reindex(entries) {
+function reindex(entries, opts = {}) {
+  // P3：opts.prune=false（上游扫描不完整时）只增量更新、不做全量摘除——
+  // 残缺 entries 会把没扫到但仍存在的文稿误摘；完整扫描时才 prune 清僵尸。
   let indexed = 0, skipped = 0, removed = 0;
   const want = new Set();
   for (const e of (entries || [])) {
@@ -59,7 +94,7 @@ function reindex(entries) {
     let st = null, text = '', isName = false;
     try { st = fs.statSync(src); } catch (e2) {
       if (e.nameCorpus) { isName = true; text = e.nameCorpus; st = { mtimeMs: 0, size: 0 }; }
-      else continue;   // 无正文、无文件名候选的媒体跳过
+      else { want.delete(key); continue; }   // P2：正文已删——移出 want，下方清理摘除僵尸条目（key 为目录时 existsSync 挡不住）
     }
     const doc = data.docs[key];
     if (doc && doc.mtime === st.mtimeMs) { skipped++; continue; }
@@ -67,7 +102,7 @@ function reindex(entries) {
       try { text = fs.readFileSync(src, 'utf-8'); } catch (e2) {
         // 正文读取失败也允许文件名兜底（读取竞态/权限），但不用正文的 mtime
         if (e.nameCorpus) { isName = true; text = e.nameCorpus; st = { mtimeMs: 0, size: 0 }; }
-        else continue;
+        else { want.delete(key); continue; }   // P2：同上，读失败无兜底不留僵尸
       }
     }
     removeDoc(key);   // 先摘除旧 token
@@ -81,9 +116,11 @@ function reindex(entries) {
     data.docs[key] = rec;
     indexed++;
   }
-  // 媒体已删除/移动的文稿：从索引摘除
-  for (const p of Object.keys(data.docs)) {
-    if (!want.has(p) || !fs.existsSync(p)) { removeDoc(p); removed++; }
+  // 媒体已删除/移动的文稿：从索引摘除（仅完整扫描 prune 时）
+  if (opts.prune !== false) {
+    for (const p of Object.keys(data.docs)) {
+      if (!want.has(p) || !fs.existsSync(p)) { removeDoc(p); removed++; }
+    }
   }
   if (indexed || removed) flush();
   return { indexed, skipped, removed };
@@ -92,6 +129,7 @@ function reindex(entries) {
 function removeDoc(p) {
   if (!data.docs[p]) return;
   for (const tk of Object.keys(data.index)) {
+    if (!Array.isArray(data.index[tk])) { delete data.index[tk]; continue; }
     const arr = data.index[tk].filter(x => x !== p);
     if (arr.length) data.index[tk] = arr; else delete data.index[tk];
   }
@@ -133,7 +171,7 @@ function search(q, limit = 30) {
     if (!candidates.size) return [];
   }
   const qlower = query.toLowerCase();
-  const results = [...candidates].map(p => {
+  const results = [...candidates].filter(p => data.docs[p]).map(p => {   // 幽灵引用不返回（自愈兜底）
     const d = data.docs[p] || {};
     return { path: p, title: d.title || path.basename(p), up: d.up || '', hits: tokens.length, snippet: '', kind: d.kind || 'text' };
   });

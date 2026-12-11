@@ -45,7 +45,7 @@ if (process.env.KEEPSAKE_CAPTURE) {
 
 const identify = require('./lib/identify');
 const { ClipWatcher, classifyNotifiable, withinDedupe, DEDUPE_WINDOW_MS } = require('./lib/clipwatch');
-const { DownloadQueue, configure, setBiliLine, engineState: queueEngine } = require('./lib/queue');
+const { DownloadQueue, configure, setBiliLine, engineState: queueEngine, reconcileKnownIds, collectOutputs } = require('./lib/queue');
 const { EmbedBrowserManager } = require('./lib/embed_browser');   // #32 视频号/小红书受控内嵌浏览器
 const strategy = require('./lib/strategy');
 const observability = require('./lib/observability');
@@ -70,6 +70,7 @@ const asr = require('./lib/asr');
 const { runEngine } = require('./lib/engine_probe');
 const ai = require('./lib/ai');
 const enginesBoot = require('./lib/engines_boot');
+const { createResolver: createEngineResolver } = require('./lib/engine_paths');   // P1-10 统一 pick 优先级
 const updateSign = require('./lib/update_sign');
 const log = require('./lib/log');
 const source = require('./lib/source');
@@ -77,7 +78,10 @@ const urlnorm = require('./lib/urlnorm');   // 功能① D4：订阅主页去重
 const bridge = require('./lib/bridge');   // 功能① D1：浏览器插件回环 HTTP 桥（默认关）
 const srtLib = require('./lib/srt');
 const backup = require('./lib/backup');
-const { isAppIndexUrl, settingsDto: _settingsDto, cmpVer: _cmpVer } = require('./lib/main_helpers');
+const { isAppIndexUrl, settingsDto: _settingsDto, cmpVer: _cmpVer, insideDir, isOpenableMediaFile } = require('./lib/main_helpers');
+const { guardAllRemoteSessions } = require('./lib/session_guard');   // P1-1 远程 partition 权限全拒
+const netguard = require('./lib/netguard');   // P1-2/P3 媒体直链与封面 SSRF 闸
+const procreg = require('./lib/procregistry');   // P2 退出只杀登记 PID
 const textindex = require('./lib/textindex');
 // 元数据语料回填 S1：这些站点的媒体文件名常含真实标题（B站/YouTube/小红书），无正文时退用文件名建索引。
 // twitter/X 不在列——文件名是纯数字推文 ID，无语料价值（其正文走 S2 的 note.md）。
@@ -96,7 +100,7 @@ function cleanNameCorpus(name) {
 const cbzLib = require('./lib/cbz');   // #37 CBZ 漫画册打包（媒体库一键成册 library:makeCbz 用）
 const { TolerantDecoder } = require('./lib/dec');   // #46⑤ 引擎输出 UTF-8 优先、GBK 回退容错解码
 const articleLib = require('./lib/article');   // 文章引擎（M-A2/A3）：公众号/知乎/B站专栏等网页文章归档 + 删帖复查
-const { atomicWrite } = require('./lib/jsonfile');   // 迁移包导出防半截文件
+const { atomicWrite, stripBom, degradedFiles, recoverDegraded } = require('./lib/jsonfile');   // 迁移包导出防半截文件；stripBom 供 .bak 明文核查（复审 P2）
 
 const CHECK_INTERVAL_MS = 10 * 60 * 1000;   // 每站 10 分钟增量检查
 const RULES_INTERVAL_MS = 6 * 3600 * 1000;  // 远程风控规则 6 小时拉一轮
@@ -134,13 +138,18 @@ async function refreshRemoteRules() {
 
 function exe(n) { return process.platform === 'win32' ? n + '.exe' : n; }   // 平台化引擎文件名
 
+// P1-10 引擎目录双轨（win/mac 一致）：
+// - binDir() = 随包目录（安装目录 resources/bin，可能只读如 Program Files），只作回退
+// - enginesDirPath() = userData/engines（可写）：首启下载/自更新/手动导入全落这里，升级不丢
+// 解析统一走 enginePick（engines 优先、随包回退，见 lib/engine_paths），禁止再直拼 binDir spawn
 function binDir() {
-  // darwin：安装包不带 mac 二进制，首启由 engines_boot 下载到 userData/engines
-  if (process.platform === 'darwin') return path.join(app.getPath('userData'), 'engines');
   const dev = path.join(__dirname, 'resources', 'bin');
   if (fs.existsSync(dev)) return dev;
   return path.join(process.resourcesPath, 'bin');
 }
+function enginesDirPath() { return path.join(app.getPath('userData'), 'engines'); }
+const _engineResolver = createEngineResolver();
+function enginePick(name) { return _engineResolver.pick(exe(name)); }
 
 let win = null;
 // 3.1 IPC sender 纵深防御：只接受主窗口主 frame
@@ -315,7 +324,11 @@ function createWindow() {
   win.webContents.on('will-navigate', (e, url) => { if (!isAppIndexUrl(url, _appIndex)) e.preventDefault(); });
   try { win.webContents.on('will-frame-navigate', (e) => { if (!isAppIndexUrl(e.url, _appIndex)) e.preventDefault(); }); } catch(e) {}
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  try { win.webContents.session.setPermissionRequestHandler((_wc,_perm,cb)=>cb(false)); } catch(e) {}
+  // 复审第三批 P3：全拒误伤复制（navigator.clipboard.writeText 的
+  // clipboard-sanitized-write 被拒，复制源链接/MCP 配置静默失败）——
+  // 只放行剪贴板写，读与其余权限维持全拒（同 session_guard 口径）。
+  try { win.webContents.session.setPermissionRequestHandler((_wc,perm,cb)=>cb(perm==='clipboard-sanitized-write')); } catch(e) {}
+  try { win.webContents.session.setPermissionCheckHandler((_wc,perm)=>perm==='clipboard-sanitized-write'); } catch(e) {}
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   // 右键菜单（Electron 默认无）：输入框/可编辑区提供 剪切/复制/粘贴/全选（用户反馈：粘贴栏不支持右键粘贴）
   win.webContents.on('context-menu', (e, params) => {
@@ -377,6 +390,9 @@ app.on('second-instance', () => { if (win && !win.isDestroyed()) { if (win.isMin
 
 app.whenReady().then(() => {
   const userData = app.getPath('userData');
+  // P1-1：全部远程 partition（受控窗/登录窗/隐藏抓取窗）先上权限拒绝闸，再建任何窗口；
+  // 各窗口创建点另有 denySessionPermissions 双保险（新 partition 漏登记时仍有闸）
+  try { guardAllRemoteSessions(require('electron').session); } catch (e) {}
   pixivauth.installPixivProtocol();   // pixiv:// 内部协议 handler（注册privileged见文件顶部注释）
 
   // 改名迁移 v2：DGO → Keepsake（2026-10-20 品牌改名）。除配置文件外连 asr-models/engines
@@ -407,11 +423,14 @@ app.whenReady().then(() => {
   );
   try {   // .bak 只在确认含明文密钥时删，不每启动无条件删（保留正常备份恢复价值）
     const _bak = path.join(userData, 'settings.json.bak');
-    const _bj = JSON.parse(fs.readFileSync(_bak, 'utf-8'));
+    const _bj = JSON.parse(stripBom(fs.readFileSync(_bak, 'utf-8')));   // 复审 P2：BOM .bak 也要能查出明文密钥
     const _plainKey = _bj.aiKey && !String(_bj.aiKey).startsWith('enc:v1:');
-    const _plainProxy = /:\/\/[^/@]+:[^/@]+@/.test(String(_bj.proxy || ''));
-    if (_plainKey || _plainProxy) fs.unlinkSync(_bak);
+    const _plainProxy = _bj.proxy && !String(_bj.proxy).startsWith('enc:v1:') && /:\/\/[^/@]+:[^/@]+@/.test(String(_bj.proxy));
+    const _nr = _bj.notifyRemote || {};
+    const _plainNotify = [_nr.token, _nr.webhookUrl].some(v => v && !String(v).startsWith('enc:v1:'));
+    if (_plainKey || _plainProxy || _plainNotify) fs.unlinkSync(_bak);
   } catch (e) {}
+  for (const e of settings.secretErrors()) log.warn('boot', e.field + ': ' + e.reason);
   const sc = settings.get();
   let _aiKey = ''; try { _aiKey = secure.decryptSecret(sc.aiKey); } catch (e) { console.warn('[boot] aiKey 解密失败，按空 Key 启动:', e.message); }
   ai.configure({ url: sc.aiUrl, key: _aiKey, model: sc.aiModel });   // BYOK：OpenAI 兼容接口
@@ -434,9 +453,15 @@ app.whenReady().then(() => {
     try { const _lt=fs.readFileSync(legacyCookie,'utf-8'); const _cur=fs.existsSync(cred.tempCookies(userData))?fs.readFileSync(cred.tempCookies(userData),'utf-8'):''; fs.writeFileSync(cred.tempCookies(userData), cred.mergeNetscape ? cred.mergeNetscape(_cur,_lt) : _lt); cred.collect(userData); } catch (e) {}
   }
 
-  const enginesDir = path.join(userData, 'engines');   // 可写引擎目录：自更新落这里，spawn 优先取新版
+  const enginesDir = enginesDirPath();   // 可写引擎目录：首启下载/自更新/手动导入落这里，spawn 优先取新版
+  _engineResolver.configure({ enginesDir, bundledDir: binDir() });
+  // P1-10 升级迁移：旧版 win 引擎存量在安装目录（首启下载+旧随包），五件套搬进 engines 防升级清掉/免重下
+  try {
+    const moved = enginesBoot.migrateBundledEngines({ fromDir: binDir(), toDir: enginesDir });
+    if (moved.length) log.info('boot', '引擎迁移到 userData/engines: ' + moved.join(', '));
+  } catch (e) {}
   configure({ binDir: binDir(), enginesDir, cookiePath, outDir, userDataDir: userData, proxy: settings.get().proxy, minFreeMB: settings.get().minFreeMB, maxConcurrent: settings.get().maxConcurrent, rateLimitMB: settings.get().rateLimitMB });
-  identify.setBinDir(binDir());
+  identify.setBinDir(binDir(), enginesDir);
   identify.setCookiePath(cookiePath);   // 登录后识别探针也带 cookie（原先断链，登录对识别无效）
   identify.setProxy(settings.get().proxy);
   strategy.configure({ stateFile: path.join(userData, 'site-state.json') });
@@ -444,7 +469,7 @@ app.whenReady().then(() => {
   setInterval(refreshRemoteRules, RULES_INTERVAL_MS);
   autoupdate.configure({ binDir: enginesDir, fallbackBinDir: binDir() });   // 更新写 userData/engines（可写），本地版本探测回退随包目录
   store.configure({ userData });
-  subs.configure({ binDir: binDir(), cookiePath, file: path.join(userData, 'subs.json') });
+  subs.configure({ binDir: binDir(), enginesDir, cookiePath, file: path.join(userData, 'subs.json') });
   subs.setXhsFetcher(sub => xhs.fetchPosted(sub.uid));   // B 落地：小红书主页订阅清单抓取（受控会话隐藏窗口）
   subs.setKsFetcher(sub => kuaishou.fetchProfile(sub.uid));   // 快手主页订阅清单抓取（persist:kuaishou 隐藏窗，与受控浏览器共享登录态）
   subs.setZhihuFetcher(sub => zhihu.fetchProfile(sub.uid));   // 知乎用户订阅清单抓取（persist:zhihu 隐藏窗真实渲染，与受控浏览器共享登录态）
@@ -517,7 +542,7 @@ app.whenReady().then(() => {
   source.configure({ file: path.join(userData, 'source-index.json'), manifestFile: path.join(userData, 'archive-manifest.json'), outDir });
   try { source.onSaveError(r => log.warn('source', '保存失败: ' + (r.reason || ''))); subs.onSaveError(r => { log.warn('subs', '保存失败: ' + (r.reason || '')); toastMsg('订阅保存失败：' + (r.reason || '')); }); strategy.onSaveError(r => log.warn('strategy', '保存失败: ' + (r.reason || ''))); } catch(e) {}   // 来源索引+归档清单（A2）持久化（此前从未接线：重启清零导致手动下载判定全丢、订阅角标消失）
   asr.configure({
-    binDir: binDir(), modelsDir: path.join(userData, 'asr-models'),
+    binDir: binDir(), enginesDir, modelsDir: path.join(userData, 'asr-models'),
     onPersist: patch => settings.set(patch)   // 默认模型持久化到 settings.json
   });
   asr.restoreActive(settings.get().asrModel);   // 恢复上次选的默认模型
@@ -641,9 +666,9 @@ app.whenReady().then(() => {
       const out = base + '.burned.mp4';
       // subtitles filter 转义：\ → /，: → \:（Windows 盘符），' → \'（filter 引号串）
       const esc = srt.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
-      const ff = path.join(binDir(), exe('ffmpeg'));
+      const ff = enginePick('ffmpeg');
       if (!fs.existsSync(ff)) return reject(new Error('ffmpeg 未就绪'));
-      const child = spawn(ff, ['-y', '-i', videoPath, '-vf', `subtitles='${esc}'`, '-c:v', 'libx264', '-crf', '20', '-preset', 'fast', '-c:a', 'copy', out], { windowsHide: true });
+      const child = procreg.register(spawn(ff, ['-y', '-i', videoPath, '-vf', `subtitles='${esc}'`, '-c:v', 'libx264', '-crf', '20', '-preset', 'fast', '-c:a', 'copy', out], { windowsHide: true }));
       let err = '';
       child.stderr.on('data', d => { err += d; });
       child.on('error', e => reject(e));
@@ -674,6 +699,12 @@ app.whenReady().then(() => {
   // 恢复标记：恢复时已存在的 done 任务不算「新完成」（不触发媒体库刷新）
   const resumedDone = new Set();
   const _errLogged = new Set();   // 已记过失败日志的任务 id（snapshot 是副本，标记存任务对象上无效）
+  // P1-8 转写/摘要防重复：snapshot 是浅拷贝，标记写快照副本下轮即丢、每次 push 重复入队。
+  // 改为 main 侧 id Set（键含 _doneAt+filePath：重试完成是新一轮可再触发）+ 写回队列本体
+  // （随 tasks.json 落盘，重启后 restored done 带标记不重跑）。恢复的存量 done 在恢复段播种。
+  const _transcribeQueued = new Set();
+  const _summaryQueued = new Set();
+  const _postKey = t => t.id + '|' + (t._doneAt || '') + '|' + (t.filePath || '');
   let _batchDone = [];   // batch 通知模式：累积本轮下载周期完成的任务标题，队列全部空闲时统一弹一条
 
   // 回溯补位状态：必须声明在队列构造之前——queue.push()（启动恢复）会同步触发回调调
@@ -734,19 +765,27 @@ app.whenReady().then(() => {
       // 只处理视频/音频文件；已有 .srt（官方字幕或转写产物）跳过，避免重复吃 CPU。
       const autoSubFallback = !!settings.get().autoSubtitle;
       for (const t of snapshot) {
-        if (t.status !== 'done' || !t.filePath || t._transcribed) continue;
-        let needTranscribe = !!t._transcribe;
-        if (autoSubFallback && /\.(mp4|mkv|webm|mov|avi|flv|m4a|mp3|wav)$/i.test(t.filePath)) {
-          if (!asr.hasSubtitle(t.filePath)) needTranscribe = true;   // 无任何字幕（含官方语言后缀）→ 兜底转写
-        }
-        if (needTranscribe) {
-          t._transcribed = true;   // 防重复
-          enqueueTranscribe(t.filePath, 'task');
+        if (t.status !== 'done' || !t.filePath) continue;
+        const body = queue.items.get(t.id);   // 本体（标记写回这里才持久，P1-8）
+        if (!t._transcribed && !_transcribeQueued.has(_postKey(t))) {
+          let needTranscribe = !!t._transcribe;
+          if (autoSubFallback && /\.(mp4|mkv|webm|mov|avi|flv|m4a|mp3|wav)$/i.test(t.filePath)) {
+            if (!asr.hasSubtitle(t.filePath)) needTranscribe = true;   // 无任何字幕（含官方语言后缀）→ 兜底转写
+          }
+          if (needTranscribe) {
+            _transcribeQueued.add(_postKey(t));
+            if (body) body._transcribed = true;
+            t._transcribed = true;   // 防重复
+            enqueueTranscribe(t.filePath, 'task');
+          }
         }
         // 归档后自动 AI 总结（2026-12-02 主理人拍板立项，默认关）：有文本源且无旧摘要才跑；
-        // 已有官方 .srt 的视频立即可摘，纯视频无文本源等转写完成后在 asr 链尾自动接上
-        if (settings.get().autoSummary && t.filePath && !t._summarized) {
+        // 已有官方 .srt 的视频立即可摘，纯视频无文本源等转写完成后在 asr 链尾自动接上。
+        // 与转写独立判定（旧实现被 _transcribed 的 continue 连带跳过，标记持久后更会永久跳过）
+        if (settings.get().autoSummary && !t._summarized && !_summaryQueued.has(_postKey(t))) {
           if (aiTextSource(t.filePath) && !fs.existsSync(t.filePath.replace(/\.[^.]+$/, '') + '.ai.md')) {
+            _summaryQueued.add(_postKey(t));
+            if (body) body._summarized = true;
             t._summarized = true;
             enqueueSummary(t.filePath);
           }
@@ -758,13 +797,13 @@ app.whenReady().then(() => {
   // ===== UI v4 §7 数据前提（规格唯一授权的后端改动）：归档完成时补存删帖对比弹层快照 =====
   // ①封面（视频 ffmpeg 抽帧 → userData/thumbnails；图集直接引用首图，本地已有源图不复制）
   // ②时长/张数/大小 ③原文案（归档文本化 note.md）。全部异步补存不阻塞队列，失败静默降级。
-  const _SNAP_FFMPEG = path.join(binDir(), process.platform === 'win32' ? 'ffmpeg.exe' : 'ffmpeg');
+  const snapFfmpeg = () => enginePick('ffmpeg');   // P1-10 动态 pick：首启下载完成后同进程即生效（旧 const 冻在安装目录）
   function probeDuration(file) {
     return new Promise(resolve => {
       try {
-        if (!fs.existsSync(_SNAP_FFMPEG)) return resolve(null);
+        if (!fs.existsSync(snapFfmpeg())) return resolve(null);
         const { spawn } = require('child_process');
-        const p = spawn(_SNAP_FFMPEG, ['-i', file], { windowsHide: true });
+        const p = procreg.register(spawn(snapFfmpeg(), ['-i', file], { windowsHide: true }));
         let err = '';
         p.stderr.on('data', d => { err += d; });
         let done = false;
@@ -782,13 +821,13 @@ app.whenReady().then(() => {
   function extractThumb(file) {
     return new Promise(resolve => {
       try {
-        if (!fs.existsSync(_SNAP_FFMPEG)) return resolve(null);
+        if (!fs.existsSync(snapFfmpeg())) return resolve(null);
         const tdir = path.join(app.getPath('userData'), 'thumbnails');
         fs.mkdirSync(tdir, { recursive: true });
         const out = path.join(tdir, require('crypto').createHash('md5').update(file).digest('hex').slice(0, 16) + '.jpg');
         if (fs.existsSync(out)) return resolve(out);   // 幂等：同文件重复归档不重抽
         const { spawn } = require('child_process');
-        const p = spawn(_SNAP_FFMPEG, ['-y', '-ss', '1', '-i', file, '-frames:v', '1', '-q:v', '4', out], { windowsHide: true });
+        const p = procreg.register(spawn(snapFfmpeg(), ['-y', '-ss', '1', '-i', file, '-frames:v', '1', '-q:v', '4', out], { windowsHide: true }));
         let done = false;
         const fin = () => { if (!done) { done = true; resolve(fs.existsSync(out) ? out : null); } };
         p.on('close', fin);
@@ -842,9 +881,19 @@ app.whenReady().then(() => {
   // 来源索引：任务完成 → 记录产出文件 ↔ 来源链接/订阅标记（媒体库溯源用；老文件无记录，UI 不显示徽标）
   // 注意：必须挂在 queue 创建之后——先前误放创建前，queue 为 null，whenReady 直接炸掉窗口都出不来（实测翻车 2026-10-10）
   queue.onDone = it => {
-    if (it.status === 'done') {   // partial 不全量记 known：无法区分成功条目时靠重试补齐，记了会永久漏
-      if (it._subId && Array.isArray(it._knownIds)) { try { subs.markKnown(it._subId, it._knownIds); } catch (e) {} }
-      if (Array.isArray(it._knownExtra)) for (const ex of it._knownExtra) { try { subs.markKnown(ex.subId, ex.ids); } catch (e) {} }
+    // 复审第二批 P2：partial/error/held（部分失败）也落账，但只记对账命中的
+    // 已产出条目——旧实现只认 done，range 一条 404 全批 error、已产出条目
+    // 每轮重复入队无限循环。失败条目不记 known，下轮检查单独 fresh 重入队。
+    if (['done', 'partial', 'error', 'held'].includes(it.status)) {
+      // P1-5：gdl range 任务落账前按产出文件名对账——序号漂移下到的实物与 knownIds
+      // 对不上时只记命中的，未命中下轮仍 fresh 按新序号重入队（旧实现全量记 = 永久漏）。
+      // 非 range 任务 done（单帖 URL）无漂移，维持全量记；非 done 一律对账记。
+      const outFiles = [...(Array.isArray(it._files) ? it._files : []), ...(Array.isArray(it.outputFiles) ? it.outputFiles : []), ...(it.filePath ? [it.filePath] : [])];
+      const knownToMark = ids => (it.status === 'done' && !(it.engine === 'gallery-dl' && it._range))
+        ? ids
+        : reconcileKnownIds(ids, outFiles, it._producedIds);
+      if (it._subId && Array.isArray(it._knownIds)) { try { subs.markKnown(it._subId, knownToMark(it._knownIds)); } catch (e) {} }
+      if (Array.isArray(it._knownExtra)) for (const ex of it._knownExtra) { try { subs.markKnown(ex.subId, knownToMark(ex.ids)); } catch (e) {} }
     }
     const files = (Array.isArray(it._files) && it._files.length) ? it._files : (it.filePath ? [it.filePath] : []);
     if (!files.length) return;
@@ -863,7 +912,7 @@ app.whenReady().then(() => {
   // 已有有效 cover 的跳过；extractThumb 对同文件天然幂等）。失败静默降级，不影响主流程。
   async function backfillCovers() {
     try {
-      if (!fs.existsSync(_SNAP_FFMPEG)) return;
+      if (!fs.existsSync(snapFfmpeg())) return;
       const r = await library.scan();
       const jobs = [];
       for (const g of r.groups) for (const f of g.files) {
@@ -948,13 +997,19 @@ app.whenReady().then(() => {
     if (raw.status === 'downloading') { raw.status = 'queued'; raw.error = '应用退出中断，已自动重排'; raw.progress = 0; restoredN++; }
     if (raw.status === 'held') raw.status = 'queued';
     if (raw.status === 'queued') {
-      const item = queue.add(raw._pageUrl || raw.url, { engine: raw.engine, title: raw.title, _range: raw._range, _subs: raw._subs, _audio: raw._audio, _transcribe: raw._transcribe, _subId: raw._subId, _knownIds: raw._knownIds, _knownExtra: raw._knownExtra, _pageUrl: raw._pageUrl });
+      const item = queue.add(raw._pageUrl || raw.url, { engine: raw.engine, title: raw.title, _range: raw._range, _playlistItems: raw._playlistItems, _subs: raw._subs, _audio: raw._audio, _transcribe: raw._transcribe, _subId: raw._subId, _knownIds: raw._knownIds, _knownExtra: raw._knownExtra, _pageUrl: raw._pageUrl, _producedIds: raw._producedIds, _outputMap: raw._outputMap, outputFiles: raw.outputFiles });   // 产出映射透传：重启后对账仍有据   // _playlistItems 补传（P2：重启丢分P挑选变全量）
       item.filePath = raw.filePath; item.fileCount = raw.fileCount;
       restoredN++;   // 未完成续跑（用户反馈）：排队任务也计入恢复数
     } else {
       queue.items.set(raw.id, raw);
       queue.order.push(raw.id);
-      if (raw.status === 'done') resumedDone.add(raw.id);
+      if (raw.status === 'done') {
+        resumedDone.add(raw.id);
+        // P1-8：存量 done 播种防重复 Set——旧版标记写在快照上从未落盘，重启后不得
+        // 把历史任务的转写/摘要全部重跑一遍；重试完成 _doneAt 变化会生成新键正常触发
+        _transcribeQueued.add(_postKey(raw));
+        _summaryQueued.add(_postKey(raw));
+      }
     }
   }
   if (restoredN) {
@@ -967,6 +1022,24 @@ app.whenReady().then(() => {
     log.info('queue', msg);
     if (win && !win.isDestroyed()) win.webContents.send('queue:interrupted', { count: interruptedN });
   }
+  // P3 启动对账接线 collectOutputs：已完成/部分完成任务的产出文件若缺来源索引/归档清单
+  // （崩溃恰落在下载完成与 onDone 落账之间、或旧版本无索引），按 tasks.json 的 outputFiles
+  // 补记——只补缺失，已有记录不覆盖（snap 等不被冲掉，record 本身也保留 snap）。
+  try {
+    let reconciled = 0;
+    for (const o of collectOutputs(persistedTasks)) {
+      if (!['done', 'partial'].includes(o.status) || !o.existing.length || !o.url) continue;
+      const missingRec = o.existing.filter(f => !source.get(f));
+      if (missingRec.length) {
+        source.record(missingRec, { url: o.url, via: o.subId ? 'sub' : 'task', subId: o.subId || null, title: o.title });
+        reconciled += missingRec.length;
+      }
+      if (!source.archiveGet(o.url)) {
+        try { source.recordArchive(o.existing, { url: o.url, via: o.subId ? 'sub' : 'task', subId: o.subId || null, title: o.title }); } catch (e) {}
+      }
+    }
+    if (reconciled) log.info('queue', `启动对账补来源索引 ${reconciled} 个文件（collectOutputs）`);
+  } catch (e) { log.warn('queue', '启动对账失败（不影响启动）: ' + e.message); }
   // #46② 启动也跑一次终态淘汰：历史 tasks.json 里可能积了大量终态任务（pruneFinished 原来只在
   // push 时触发，冷启动载入后首场 push 前不会清）；顺带广播初始快照并触发持久化
   try { queue.push(); } catch (e) { console.warn('[boot] 初始快照推送/终态淘汰失败:', e.message); }
@@ -978,14 +1051,15 @@ app.whenReady().then(() => {
     if (n && win && !win.isDestroyed()) win.webContents.send('queue:snapshot', queue.snapshot());
   });
 
-  // 发布闸门②配套：安装包不捆绑 gallery-dl（GPL-3.0）与 ffmpeg，首启在线引导下载
-  // win：下载 gallery-dl.exe + ffmpeg.exe 到 userData/engines；mac：三件套到 userData/engines
+  // 发布闸门②配套：安装包不捆绑任何引擎（gallery-dl GPL-3.0 合规 + 安装包体积），首启在线引导下载
+  // win/mac 均五件套（yt-dlp/gallery-dl/ffmpeg/bili-probe/whisper）到 userData/engines；
+  // 已有好引擎不重复下载，离线失败逐引擎显形（下方 toast 带引擎名与错因）
   // Mac 残留清理（v0.3.10 受害用户）：旧版更新链路在 Mac 上误下载过 Windows PE 二进制
   // （engines 目录里的 *.exe，Mac 无法执行，纯垃圾 ~30MB）。命名修复后更新通道不再产生，清一次
   if (process.platform === 'darwin') {
     try {
-      for (const f of fs.readdirSync(binDir())) {
-        if (f.toLowerCase().endsWith('.exe')) { try { fs.unlinkSync(path.join(binDir(), f)); console.log('[boot] mac 清理误装的 Windows 引擎残留:', f); } catch (e) {} }
+      for (const f of fs.readdirSync(enginesDir)) {
+        if (f.toLowerCase().endsWith('.exe')) { try { fs.unlinkSync(path.join(enginesDir, f)); console.log('[boot] mac 清理误装的 Windows 引擎残留:', f); } catch (e) {} }
       }
     } catch (e) {}
   }
@@ -997,16 +1071,17 @@ app.whenReady().then(() => {
     for (let i = 0; i < 3; i++) {
       if (i > 0) await new Promise(r => setTimeout(r, (i === 1 ? 60 : 120) * 1000));
       try {
-        last = await enginesBoot.ensureEngines(binDir(), (engine, received, total) => {
+        last = await enginesBoot.ensureEngines(enginesDir, (engine, received, total) => {   // P1-10 落 userData/engines（win/mac 一致）
           // boot 引擎下载进度 → 复用 engine:progress 通道（UI 引擎卡在视野用行内条，不在视野落全局 chip）
           if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine, received, total, pct: total ? Math.round(received / total * 100) : null });
-        });
+        }, { bundledDir: binDir() });   // 复审第二批 P2：坏 userData 副本隔离后回退随包好版（全部引擎自愈）
         if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine: '_boot_clear', done: true });   // boot 结束清全局 chip
       }
       catch (e) { last = { ok: false, boot: String(e.message || e).slice(0, 120) }; continue; }
       // Linux 等不支持的平台 ensureEngines 返回 {skip:true}（无 ok 字段）——直接当成功收场，
       // 别空转重试 3 分钟再弹「下载失败（空原因）」的误导 toast
       if (last && (last.ok || last.skip)) {
+        if (last.healed && last.healed.length) toastMsg('已隔离损坏的本地引擎副本（' + last.healed.join('、') + '），已回退备用版本');
         if (last.installed && last.installed.length) {
           log.info('boot', 'engines installed: ' + last.installed.join(', '));
           console.log(`[boot] ${process.platform} engines installed:`, last.installed.join(', '));
@@ -1015,34 +1090,30 @@ app.whenReady().then(() => {
         return;
       }
     }
-    const bad = last ? Object.keys(last).filter(k => !['ok', 'installed', 'fresh', 'skip'].includes(k)).map(k => k + ': ' + last[k]).join('; ') : '未知原因';
+    const bad = last ? Object.keys(last).filter(k => !['ok', 'installed', 'fresh', 'skip', 'healed'].includes(k)).map(k => k + ': ' + last[k]).join('; ') : '未知原因';
     console.warn('[boot] engines fail after retries:', bad);
     toastMsg('组件联网下载失败（' + bad.slice(0, 80) + '）。重启软件可重试；也可到 设置 → 下载引擎 手动更新对应引擎，或「从本地文件安装」');
   })();
 
   // 引擎自检
-  ipcMain.handle('engine:probe', async () => runEngine(binDir()));
+  ipcMain.handle('engine:probe', async () => runEngine(enginesDir, binDir()));
 
   // 手动导入引擎（下载兜底：自动源全挂时，用户从官方页手动下载后本地安装）
+  // 审查第二批 P2：引擎枚举（只许五件、落点写死）、zip 仅 win ffmpeg 且过 pin 哈希、
+  // keepSource 不删用户原文件、回传 sha256/pin 命中如实明示
   ipcMain.handle('engine:pickLocal', async (e, { engine }) => {
-    const name = String(engine || '').replace(/[^a-zA-Z0-9._-]/g, '');
-    if (!name) return { ok: false, reason: '引擎名不合法' };
+    const spec = enginesBoot.localEngineSpec(engine);
+    if (!spec) return { ok: false, reason: '引擎不在枚举内（只许 ' + enginesBoot.LOCAL_ENGINE_BASES.join(' / ') + '）' };
     const r = await dialog.showOpenDialog(win, {
-      title: '选择引擎文件（' + name + '；ffmpeg 可选官方 zip 包）',
-      filters: [{ name: '引擎文件', extensions: ['exe', 'zip'] }],
+      title: '选择引擎文件（' + spec.file + (spec.zipOk ? '；ffmpeg 可选官方 zip 包' : '') + '）',
+      filters: [{ name: '引擎文件', extensions: spec.zipOk ? ['exe', 'zip'] : ['exe', '*'] }],
       properties: ['openFile'],
     });
     if (r.canceled || !r.filePaths[0]) return { ok: false, reason: '已取消' };
-    const src = r.filePaths[0];
-    const dest = path.join(binDir(), name);
     try {
-      if (/\.zip$/i.test(src)) {
-        await enginesBoot.winExpand(src, binDir());
-        if (!fs.existsSync(dest)) return { ok: false, reason: 'zip 内未找到 ' + name };
-      } else {
-        fs.copyFileSync(src, dest);
-      }
-      return { ok: true, dest };
+      const out = await enginesBoot.installLocalEngine({ engine, src: r.filePaths[0], destDir: enginesDir });   // P1-10 手动导入同落 userData/engines
+      if (out.ok) log.info('engine', `本地导入 ${spec.file} sha256=${String(out.sha256 || '').slice(0, 12)}… pin=${out.pinMatch === null ? 'n/a' : out.pinMatch}`);
+      return out;
     } catch (e2) { return { ok: false, reason: String(e2.message || e2) }; }
   });
 
@@ -1248,7 +1319,12 @@ app.whenReady().then(() => {
     return { ok: true };
   });
   // 更新源配置（只许写 updateUrl 字段，防 renderer 被攻破时改其它配置）
-  ipcMain.handle('settings:setUpdateUrl', (e, { url }) => { settings.set({ updateUrl: String(url || '').trim() }); return { ok: true }; });
+  ipcMain.handle('settings:setUpdateUrl', (e, { url }) => {
+    const u = String(url || '').trim();
+    // P2：updateUrl 只收 https（http 仅 localhost），与迁移包导入同口径；空串=清空回预置源
+    if (u && !settings.isHttpsOrLocalhost(u)) return { ok: false, reason: '更新源须为 https 地址（http 仅限 localhost），未保存' };
+    settings.set({ updateUrl: u }); return { ok: true };
+  });
   ipcMain.handle('settings:setEngineAuto', (e, { on }) => { settings.set({ engineAutoUpdate: !!on }); return { ok: true }; });
   // 开机自启动（用户反馈）：settings.autoStart → 系统 login item。
   // dev 下 process.execPath 是 electron.exe，注册了也没意义 → 只记设置不注册（诚实返回）
@@ -1270,14 +1346,16 @@ app.whenReady().then(() => {
     settings.set({ notifyDone: on !== false, notifyMode: mode === 'batch' ? 'batch' : 'each' });
     return { ok: true };
   });
-  // 远程推送设置（2026-12-04 通知渠道增强）：token 落盘前 DPAPI 加密（同 aiKey 机制，密文进 settings.json）
+  // 远程推送设置（2026-12-04 通知渠道增强）：token/webhookUrl 由 settings 落盘加密（enc:v1:），内存明文
   ipcMain.handle('settings:setNotifyRemote', (e, cfg = {}) => {
     const cur = settings.get().notifyRemote || {};
     const next = {
       enable: !!cfg.enable,
       channel: ['serverchan', 'pushplus', 'webhook'].includes(cfg.channel) ? cfg.channel : cur.channel || 'serverchan',
-      token: typeof cfg.token === 'string' && cfg.token ? secure.encryptSecret(cfg.token.trim()) : (typeof cfg.token === 'string' && !cfg.token ? '' : cur.token || ''),
-      webhookUrl: (typeof cfg.webhookUrl === 'string' && !cfg.webhookUrl.includes('…')) ? cfg.webhookUrl.trim() : (cur.webhookUrl || ''),
+      // 复审 P2：token 输入不回显——空串/未传=未改动保留现值（及 settings 保留密文），
+      // 只有显式 clearToken 才传 null 真正清空；webhook 同理（掩码/空串保留，clearWebhook 清空）
+      token: cfg.clearToken ? null : (typeof cfg.token === 'string' && cfg.token.trim() ? cfg.token.trim() : (cur.token || '')),
+      webhookUrl: cfg.clearWebhook ? null : ((typeof cfg.webhookUrl === 'string' && cfg.webhookUrl.trim() && !cfg.webhookUrl.includes('…')) ? cfg.webhookUrl.trim() : (cur.webhookUrl || '')),
       events: { ...(cur.events || {}) },
     };
     for (const k of ['gone', 'subNew', 'queueDone', 'subPaused']) if (cfg.events && cfg.events[k] !== undefined) next.events[k] = !!cfg.events[k];
@@ -1367,11 +1445,11 @@ app.whenReady().then(() => {
         filters: [{ name: 'Keepsake 迁移包', extensions: ['json'] }],
       });
       if (r.canceled || !r.filePath) return { ok: false, reason: '已取消' };
-      const bundle = backup.collect({ flushBefore: () => { try { source.flush(); } catch (e) {} }, includeSourceIndex: opts.includeSourceIndex !== false, settingsFile: path.join(app.getPath('userData'), 'settings.json'), subsFile: path.join(app.getPath('userData'), 'subs.json'), sourceIndexFile: path.join(app.getPath('userData'), 'source-index.json'), manifestFile: path.join(app.getPath('userData'), 'archive-manifest.json') });
+      const bundle = backup.collect({ liveSettings: settings.get(), flushBefore: () => { try { source.flush(); } catch (e) {} }, includeSourceIndex: opts.includeSourceIndex !== false, settingsFile: path.join(app.getPath('userData'), 'settings.json'), subsFile: path.join(app.getPath('userData'), 'subs.json'), sourceIndexFile: path.join(app.getPath('userData'), 'source-index.json'), manifestFile: path.join(app.getPath('userData'), 'archive-manifest.json') });
       if (!bundle.ok) return bundle;
-      atomicWrite(r.filePath, JSON.stringify(bundle.bundle, null, 2));   // tmp+rename，磁盘满不再留半截 JSON
+      atomicWrite(r.filePath, backup.serializeBundle(bundle.bundle));   // 与 collect 体积估算同一序列化口径   // tmp+rename，磁盘满不再留半截 JSON
       log.info('backup', `导出迁移包 → ${r.filePath}（${bundle.counts.subs} 个订阅）`);
-      return { ok: true, file: r.filePath, counts: bundle.counts };
+      return { ok: true, file: r.filePath, counts: bundle.counts, bundleBytes: bundle.bundleBytes, ...(bundle.warning ? { warning: bundle.warning } : {}) };   // P2：超限警告透传渲染层
     } catch (e) { return { ok: false, reason: e.message }; }
   });
   ipcMain.handle('settings:import', async () => {
@@ -1381,8 +1459,8 @@ app.whenReady().then(() => {
         filters: [{ name: 'Keepsake 迁移包', extensions: ['json'] }],
       });
       if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, reason: '已取消' };
-      const MAX_IMPORT_BYTES = 20 * 1024 * 1024;
-      if (fs.statSync(r.filePaths[0]).size > MAX_IMPORT_BYTES) return { ok: false, reason: '迁移包超过 20MB 上限，已拒绝' };
+      const MAX_IMPORT_BYTES = backup.MAX_BUNDLE_BYTES;   // P2：与 parseBundle/导出警告同一上限（旧 20MB vs 50MB 自家包被自家拒）
+      if (fs.statSync(r.filePaths[0]).size > MAX_IMPORT_BYTES) return { ok: false, reason: '迁移包超过 ' + Math.round(MAX_IMPORT_BYTES / 1048576) + 'MB 上限，已拒绝' };
       const _pb = backup.parseBundle(fs.readFileSync(r.filePaths[0], 'utf-8')); if (!_pb.ok) return { ok:false, reason:_pb.reason }; const bundle = _pb.bundle;
       // 导入前明示影响面（覆盖设置项数 / 订阅数 / AI 密钥），用户确认才执行
       const bs = (bundle && bundle.settings) || {};
@@ -1394,15 +1472,19 @@ app.whenReady().then(() => {
         message: `将覆盖 ${pendingKeys.length} 项设置${pendingKeys.includes('aiUrl') || pendingKeys.includes('aiKey') ? '（含 AI 接口地址/密钥）' : ''}，并合并 ${pendingSubs} 个订阅。`,
         detail: '订阅增量状态与删帖记录随包恢复；AI Key 不随包迁移（请重填）；包内可能含订阅清单、本地路径、归档标题与原文案，请勿分享给他人。'
         + (bs.aiUrl ? `\nAI 接口：${settings.get().aiUrl || '(未设置)'} → ${bs.aiUrl}（变更后将清空本机 AI Key）` : '')
-        + (bs.outDir ? `\n下载目录：${settings.get().outDir} → ${bs.outDir}（仅接受已存在目录）` : ''),
+        + (bs.outDir ? `\n下载目录：${settings.get().outDir} → ${bs.outDir}（仅接受已存在目录）` : '')
+        // P2：敏感设置逐项披露新旧值（代理/更新源/bridge/mcp/自启/剪贴板/Cookie 浏览器），确认才覆盖
+        + (() => { const pv = backup.sensitiveImportPreview(bs, settings.get());
+            return pv.length ? '\n\n敏感设置将被覆盖（当前 → 导入后）：\n' + pv.map(x => `· ${x.label}：${x.from} → ${x.to}`).join('\n') : ''; })(),
         buttons: ['取消', '导入'],
         defaultId: 0, cancelId: 0, noLink: true,
       });
       if (mb.response !== 1) return { ok: false, reason: '已取消' };
       const setterErrors = [];   // settingsSetter 内校验失败的键经此上报（apply 的 errors 数组此时还没返回）
+      const needRestart = [];    // 复审第二批 P2：导入后无法热生效的项明示需重启，不再 toast 谎报全生效
       let droppedOutDir = false;
       const out = await backup.apply(bundle, {
-        settingsSetter: patch => {
+        settingsSetter: async patch => {
           const p = { ...patch };
           // outDir 导入前先过目录校验，失败剔除该键（不写坏目录）
           if (p.outDir !== undefined) {
@@ -1411,7 +1493,9 @@ app.whenReady().then(() => {
           }
           if (p.aiUrl !== undefined && p.aiUrl !== settings.get().aiUrl) p.aiKey = ''; // 接口变更清空本机 Key，防改道带 Key
           const _oldOutDir = settings.get().outDir;   // 换目录前保存旧值，供存量索引重映射
-          settings.set(p);
+          const _sr = settings.set(p);
+          // P2：保存失败立即中止——不做 ai 重配/目录切换/索引重映射，apply 据此整体中止导入
+          if (_sr && _sr._saveOk === false) return _sr;
           if (p.aiUrl !== undefined || p.aiKey !== undefined || p.aiModel !== undefined) {
             const c = settings.get(); ai.configure({ url: c.aiUrl, key: secure.decryptSecret(c.aiKey), model: c.aiModel });
           }
@@ -1427,6 +1511,34 @@ app.whenReady().then(() => {
             library.configure({ outDir: p.outDir, sourceGet: pp => source.get(pp) });
             try { if (_oldOutDir && _oldOutDir !== p.outDir) source.remapOutDir(_oldOutDir, p.outDir); } catch(e) {}
           }
+          // 复审第二批 P2：导入设置逐项热生效——旧实现 proxy/cookieBrowser/biliLine/
+          // autoCbz/clipboardWatch/autoStart/asrMirror/bridge 只落盘不 apply，
+          // toast 却报导入完成，实际要重启才生效且无任何提示。现与各 settings:set*
+          // 通道同口径逐项 apply；其余键（notify*/autoSummary/closeAction/
+          // wereadEnabled/mcp*/engineAutoUpdate/updateUrl/autoSubtitle/srtKeep/
+          // backfillParallel/ui）均在使用点实时读 settings.get() 或渲染层
+          // loadSettings 刷新，落盘即生效，无需额外 apply。
+          const cur = settings.get();
+          if (p.proxy !== undefined) { configure({ proxy: cur.proxy }); identify.setProxy(cur.proxy); subs.setProxy(cur.proxy); }
+          if (p.cookieBrowser !== undefined) { setCookieBrowser(cur.cookieBrowser); subs.setCookieBrowser(cur.cookieBrowser); }
+          if (p.biliLine !== undefined) { setBiliLine(cur.biliLine); subs.setBiliLine(cur.biliLine); }
+          if (p.autoCbz !== undefined) setAutoCbz(cur.autoCbz);
+          if (p.clipboardWatch !== undefined) applyClipboardWatch(!!cur.clipboardWatch);
+          if (p.asrMirror !== undefined) asr.setMirror(cur.asrMirror);
+          if (p.autoStart !== undefined) {
+            applyAutoStart();
+            if (!app.isPackaged) needRestart.push('autoStart（开发模式未注册系统自启，正式版导入即生效）');
+          }
+          if (p.bridgeOn !== undefined || p.bridgePort !== undefined) {
+            try {
+              await bridge.stop();
+              if (cur.bridgeOn) {
+                const br = await bridge.start();
+                if (!br.ok) setterErrors.push('bridge: 已导入开启状态但启动失败（' + (br.reason || '未知') + '），请在设置页重试');
+              }
+            } catch (e) { setterErrors.push('bridge: 热生效失败（' + e.message + '），重启后按导入设置生效'); needRestart.push('bridge'); }
+          }
+          return _sr;
         },
         subsAdd: (url, name, extra, increment) => {
           const a = subs.add(url, name);
@@ -1439,12 +1551,38 @@ app.whenReady().then(() => {
           if (a.ok && increment) subs.restoreIncrement(a.sub.id, increment);
           return a; // 导入不逐条立即检查，统一走巡检调度与预算
         },
-        subsAddWeread: (sub, extra, increment) => { const a = subs.addWeread({ mpId: sub.mpId, biz: sub.biz, url: sub.url || null, name: sub.name }); if (a.ok && extra) subs.update(a.sub.id, extra); if (a.ok && increment) subs.restoreIncrement(a.sub.id, increment); return a; },
+        subsAddWeread: (sub, extra, increment) => {
+          const applyMp = target => {   // P2：mp 回溯断点/fakeid 随包恢复（update 白名单不管这些字段，直写后 save）
+            if (!extra) return;
+            let dirty = false;
+            for (const k of ['mpFakeid', 'mpBackfillBegin', 'mpBackfillTotal', 'mpBackfillAdded', 'mpBackfillSkipped', 'mpBackfillScanned', 'mpBackfillPageOffset', 'mpBackfillDone']) {
+              if (extra[k] !== undefined) { target[k] = extra[k]; dirty = true; }
+            }
+            if (dirty) { try { subs.save(); } catch (e) {} }
+          };
+          const a = subs.addWeread({ mpId: sub.mpId, biz: sub.biz, url: sub.url || null, name: sub.name });
+          if (a.ok) {
+            if (extra) subs.update(a.sub.id, extra);
+            const real = subs.get(a.sub.id); if (real) applyMp(real);
+            if (increment) subs.restoreIncrement(a.sub.id, increment);
+            return a;
+          }
+          // P2：已有公众号合并增量+属性（旧实现直接跳过，known/账本连续性丢失）
+          const ex = subs.list().find(x => x.kind === 'weread' && String(x.mpId) === String(sub.mpId));
+          if (ex) {
+            if (extra) subs.update(ex.id, extra);
+            const real = subs.get(ex.id); if (real) applyMp(real);
+            const mr = increment ? subs.restoreIncrement(ex.id, increment) : { ok: true };
+            return { ok: false, merged: !!(mr && mr.ok), reason: mr && mr.ok ? '已在订阅中，增量已合并' : (mr && mr.reason) };
+          }
+          return a;
+        },
         subsUrls: subs.list().map(su => su.url), subsMerge: (url, inc) => { const ex = subs.findByUrl(url); return ex ? subs.restoreIncrement(ex.id, inc) : false; },
       });
       if (out.ok) {
         if (droppedOutDir) out.settingsApplied = Math.max(0, out.settingsApplied - 1);   // 被剔除的键不计入成功数
         if (setterErrors.length) out.errors.push(...setterErrors);
+        if (needRestart.length) out.needRestart = needRestart;   // 渲染层 toast 明示需重启项
         // A3：来源索引随包恢复（本机已有键保留，只补缺失）——换机后来源对照不断
         if (out.sourceIndex) { try { const n = source.restoreAll(out.sourceIndex, { remapFrom: bs.outDir || null, remapTo: settings.get().outDir }); if (n) log.info('backup', `来源索引恢复 ${n} 条`); } catch (e) { out.errors.push('来源索引恢复失败: ' + e.message); } }
         if (out.sourceManifest) { try { const m = source.restoreManifests(out.sourceManifest); if (m) log.info('backup', `归档清单恢复 ${m} 个档案（A2）`); } catch (e) { out.errors.push('归档清单恢复失败: ' + e.message); } }
@@ -1526,39 +1664,9 @@ app.whenReady().then(() => {
   // 识别 / 队列
   // 封面图拉取转 dataURL（#41 确认卡片）：CSP img-src 只许 self/data:，远程图必须在主进程转 base64。
   // 5s 超时 + 2MB 上限 + 重定向跳数 ≤6（与 subs.js fetchFeed 同守卫），失败抛错由调用方降级为无图卡片——绝不阻塞确认卡片弹出
-  function fetchCoverDataUrl(url, redirects = 0) {
-    try { const u = new URL(String(url)); const h = u.hostname.toLowerCase();
-      if (!['http:', 'https:'].includes(u.protocol) || h === 'localhost' || /^127\.|^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\.|^169\.254\.|^0\.|^\[?::1\]?$/.test(h)) return Promise.reject(new Error('封面地址为内网/非法，已拒绝'));
-    } catch (e) { return Promise.reject(e); }
-    return new Promise((resolve, reject) => {
-      if (redirects > 6) return reject(new Error('封面重定向次数过多'));
-      const mod = String(url).startsWith('https') ? require('https') : require('http');
-      const req = mod.get(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0 Safari/537.36' } }, res => {
-        if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
-          res.resume();
-          const next = new URL(res.headers.location, url).href;
-          fetchCoverDataUrl(next, redirects + 1).then(resolve, reject);   // 跟随重定向（CDN 缩略图常 302），跳数受限防循环
-          return;
-        }
-        if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
-        const chunks = [];
-        let size = 0;
-        res.on('data', c => {
-          size += c.length;
-          if (size > 2 * 1024 * 1024) { req.destroy(new Error('封面过大')); return; }
-          chunks.push(c);
-        });
-        res.on('error', reject);
-        res.on('end', () => {
-          const ct = String(res.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
-          if (ct && !/^image\//i.test(ct)) { res.resume(); return reject(new Error('封面响应非图片: ' + ct)); }   // 非 image/* 拒收（HTML 错误页不再伪装成 jpeg）
-          resolve('data:' + (ct || 'image/jpeg') + ';base64,' + Buffer.concat(chunks).toString('base64'));
-        });
-      });
-      req.on('error', reject);
-      req.setTimeout(5000, () => req.destroy(new Error('封面拉取超时')));
-    });
-  }
+  // P3 SSRF：netguard 逐跳校验协议/host/DNS（IPv4-mapped IPv6、DNS 解析内网全拒）
+  // + 连接钉住已校验 IP 防重绑定；5s/2MB/重定向≤6/image-only 在 netguard 内
+  const fetchCoverDataUrl = url => netguard.fetchPublicImageDataUrl(url);
   ipcMain.handle('link:identify', async (e, url, timeoutMs) => identify.identify(url, timeoutMs));
   // #41 确认卡片数据组装 + 封面拉取：identify() 原始结果 → confirmCard() 纯函数 → 封面转 dataURL
   // （CSP img-src 只许 self/data:，远程封面必须在主进程转 base64，拉取失败降级为无图卡片）
@@ -1594,11 +1702,12 @@ app.whenReady().then(() => {
     }
     return { added, duplicates, invalid };
   });
-  ipcMain.handle('queue:cancel', (e, { id }) => queue.cancel(id));
+  // P2：cancel/ignore/prioritize 统一 {ok,reason}（旧返回布尔，渲染层按 {ok} 判断失败也报成功）
+  ipcMain.handle('queue:cancel', (e, { id }) => queue.cancel(id) ? { ok: true } : { ok: false, reason: '任务不存在或已结束，无法取消' });
   ipcMain.handle('queue:retry', (e, { id }) => queue.retryEx ? queue.retryEx(id) : { ok: !!queue.retry(id) });
   // 忽略/插队/优雅停止（借鉴 Tube Archivist 队列交互，clean-room）
-  ipcMain.handle('queue:ignore', (e, { id }) => queue.ignore(id));
-  ipcMain.handle('queue:prioritize', (e, { id }) => queue.prioritize(id));
+  ipcMain.handle('queue:ignore', (e, { id }) => queue.ignore(id) ? { ok: true } : { ok: false, reason: '任务不存在或已忽略' });
+  ipcMain.handle('queue:prioritize', (e, { id }) => queue.prioritize(id) ? { ok: true } : { ok: false, reason: '只有排队中的任务可以插队' });
   ipcMain.handle('queue:gracefulStop', (e, { on }) => queue.setGracefulStop(!!on));
   ipcMain.handle('queue:gracefulState', () => !!queue.stopNew);
   ipcMain.handle('queue:ignoredList', () => queue.ignoredList());
@@ -1652,13 +1761,14 @@ app.whenReady().then(() => {
   // 受控窗口浮条一键归档：载荷直接入队（跳过二次嗅探）
   ipcMain.handle('queue:addDirect', (e, { payload } = {}) => {
     const p0 = payload || {};
+    // P1-2：与受控窗 dispatch 同闸——https 公网才放行（http 公网升 https、内网拒）
     const p = { site: String(p0.site || 'other').slice(0, 40), kind: p0.kind === 'images' ? 'images' : 'video',
-      directUrl: typeof p0.directUrl === 'string' ? p0.directUrl : null,
-      directUrls: Array.isArray(p0.directUrls) ? p0.directUrls.filter(u => typeof u === 'string' && /^https?:\/\//i.test(u)).slice(0, 200) : null,
+      directUrl: typeof p0.directUrl === 'string' ? netguard.normalizeMediaUrl(p0.directUrl) : null,
+      directUrls: Array.isArray(p0.directUrls) ? p0.directUrls.map(u => netguard.normalizeMediaUrl(u)).filter(Boolean).slice(0, 200) : null,
       title: String(p0.title || '').slice(0, 200), uploader: String(p0.uploader || '').slice(0, 100),
       vid: String(p0.vid || '').slice(0, 100), noteUrl: typeof p0.noteUrl === 'string' ? p0.noteUrl : null };
     const url = p.directUrl || (Array.isArray(p.directUrls) && p.directUrls[0]) || '';
-    if (!url || !/^https?:\/\//i.test(url)) return { ok: false, reason: 'payload 缺少有效媒体直链' };
+    if (!url) return { ok: false, reason: 'payload 缺少有效媒体直链（须 https 公网地址）' };
     const item = queue.add(url, { engine: 'direct', title: p.title || url, uploader: p.uploader || null, _directPayload: p });
     return { ok: !!item, id: item && item.id };
   });
@@ -1667,6 +1777,19 @@ app.whenReady().then(() => {
 
   // ===== 设置 =====
   ipcMain.handle('settings:get', () => settingsDto());
+  // P2 degraded 处置入口：逐个尝试恢复只读保护的数据文件（主文件可读/恢复 .bak，
+  // 现场另存 .bad），全部成功后重启重新加载——重启前写保护保持，退出刷盘不会
+  // 把 fallback 空值覆盖刚恢复的数据。任一失败不重启、如实回报原因。
+  ipcMain.handle('settings:recoverDegraded', async () => {
+    const list = degradedFiles();
+    if (!list.length) return { ok: true, results: [], reason: '无只读保护中的数据文件' };
+    const results = list.map(x => ({ file: x.file, ...recoverDegraded(x.file) }));
+    const failed = results.filter(r => !r.ok);
+    if (failed.length) return { ok: false, results, reason: failed.map(r => r.reason).join('；') };
+    log.warn('boot', 'degraded 数据文件已恢复（' + results.map(r => r.action).join(',') + '），重启重新加载');
+    setTimeout(() => { try { app.relaunch(); } catch (e) {} app.quit(); }, 800);
+    return { ok: true, restarting: true, results };
+  });
   ipcMain.handle('settings:pickDir', async () => {
     // 不绑主窗口（窗口可能处于托盘隐藏状态导致对话框弹不出），用顶层对话框
     if (win && !win.isDestroyed()) { win.show(); win.focus(); }
@@ -1692,7 +1815,9 @@ app.whenReady().then(() => {
     configure({ proxy: p });
     identify.setProxy(p);
     subs.setProxy(p);
-    return { ok: true, proxy: p };
+    let _pubProxy = p, _hasAuth = false;
+    try { const u = new URL(p); if (u.password) { _hasAuth = true; u.password = ''; u.username = ''; _pubProxy = u.toString(); } } catch (e) {}
+    return { ok: true, proxy: _pubProxy, hasProxyAuth: _hasAuth };   // 回包不带代理凭据明文
   });
 
   // ===== Cookie 管理（多站点通用，Netscape 格式合并导入；R1.4b 后明文只在临时区，退出即收编加密）=====
@@ -1767,10 +1892,10 @@ app.whenReady().then(() => {
       // yt-dlp 的 --cookies FILE 语义是「读入并 dump cookie jar 进 FILE」：把浏览器登录态合并导出到现有 cookies.txt。
       // 注意：不能用 --simulate（其语义是「不向磁盘写任何东西」，会连同 cookie jar 一起禁止落盘，功能悄悄变 no-op）；
       // 仅用 --skip-download（不下载媒体但允许写入相关文件，含 cookie jar），确保登录态真正导出。
-      const child = spawn(path.join(binDir(), exe('yt-dlp')), [
+      const child = procreg.register(spawn(enginePick('yt-dlp'), [
         '--cookies-from-browser', b, '--cookies', target,
         '--no-warnings', '--skip-download', 'https://www.bilibili.com/',
-      ], { windowsHide: true });
+      ], { windowsHide: true }));
       let err = '';
       const dec = new TolerantDecoder();   // #46⑤ yt-dlp 输出容错解码（中文环境报错可能吐 GBK）
       child.stderr.on('data', d => { err += dec.decode(d, { stream: true }); });
@@ -1941,7 +2066,7 @@ app.whenReady().then(() => {
       const parts = ['# ' + stem, '文件: ' + filePath];
       // 关键帧：视频均分 4 张（-ss 均分点抽帧，复用 buildSnap 的 ffmpeg 通道）；图片直接引用原图
       const frames = [];
-      if (isVid && fs.existsSync(_SNAP_FFMPEG)) {
+      if (isVid && fs.existsSync(snapFfmpeg())) {
         const dur = await probeDuration(filePath);
         const tdir = path.join(userData, 'ai-pack', require('crypto').createHash('md5').update(filePath).digest('hex').slice(0, 12));
         fs.mkdirSync(tdir, { recursive: true });
@@ -1951,7 +2076,7 @@ app.whenReady().then(() => {
             const ss = dur ? Math.max(1, Math.floor(dur * (i + 0.5) / 4)) : 1 + i * 10;
             await new Promise(res => {
               const { spawn } = require('child_process');
-              const p = spawn(_SNAP_FFMPEG, ['-y', '-ss', String(ss), '-i', filePath, '-frames:v', '1', '-q:v', '4', out], { windowsHide: true });
+              const p = procreg.register(spawn(snapFfmpeg(), ['-y', '-ss', String(ss), '-i', filePath, '-frames:v', '1', '-q:v', '4', out], { windowsHide: true }));
               let fin = false; const done = () => { if (!fin) { fin = true; res(); } };
               p.on('close', done); p.on('error', done);
               setTimeout(done, 15000);
@@ -2014,32 +2139,27 @@ app.whenReady().then(() => {
         if (NAME_CORPUS_SITES.has(g.site)) e.nameCorpus = cleanNameCorpus(f.name);
         entries.push(e);
       }
-      const s = textindex.reindex(entries);
+      // P3：扫描不完整（目录不可达/读失败/超上限）时只增量、不全量摘除，防误摘没扫到的文稿索引
+      const s = textindex.reindex(entries, { prune: r.complete !== false });
+      if (r.complete === false) log.warn('library', '本次扫描不完整（scanErrors=' + (r.scanErrors || 0) + '），文稿索引跳过全量摘除');
       if (s.indexed) log.info('textindex', `文稿索引更新 ${s.indexed} 篇（共 ${textindex.stats().docs} 篇）`);
     } catch (e) { log.warn('textindex', '索引更新失败: ' + e.message); }
     return r;
   });
-  // 路径必须落在下载目录内（startsWith 前缀匹配可被 downloads-evil 同前缀路径绕过，改 path.relative）
-  // 目录本身也放行（rel === ''）：订阅卡片的「打开下载文件夹」用
+  // 路径必须落在下载目录内（审查第二批 P3）：insideDir 对最深已存在祖先取 realpath
+  // 再拼剩余段，符号链接/联接点逃逸与「目标不存在回落词法校验」双堵；目录本身放行
   function insideOutDir(p) {
-    try { const rp = fs.realpathSync(p); const ro = fs.realpathSync(settings.get().outDir); const rel0 = path.relative(ro, rp); if (rel0.startsWith('..') || path.isAbsolute(rel0)) return null; } catch(e) {}
-    const outDir = path.resolve(settings.get().outDir).toLowerCase();
-    const resolved = path.resolve(String(p || ''));
-    const rel = path.relative(outDir, resolved.toLowerCase());
-    return (rel === '' || (rel && !rel.startsWith('..') && !path.isAbsolute(rel))) ? resolved : null;
+    return insideDir(p, settings.get().outDir);
   }
-  // 允许打开的目录范围扩展（#18）：除下载目录外，再放行 userData 下的安全子目录（engines / asr-models），
-  // 供「打开引擎目录 / 模型目录」用。path.relative 规范化，防 ../ 越界与符号链接逃逸。
+  // 允许打开的目录范围扩展（#18）：除下载目录外，再放行 userData 下的安全子目录
+  // （engines / asr-models），供「打开引擎目录 / 模型目录」用。同走 insideDir realpath 闸。
   function insideAllowedDir(p) {
     const out = insideOutDir(p);
     if (out) return out;
     const ud = app.getPath('userData');
-    const resolved = path.resolve(String(p || ''));          // 返回保持原始大小写（mac/linux 路径大小写敏感）
-    const resolvedLower = resolved.toLowerCase();
     for (const sub of ['engines', 'asr-models']) {
-      const root = path.resolve(ud, sub).toLowerCase();
-      const rel = path.relative(root, resolvedLower);         // 比较统一小写，防 ../ 越界与符号链接逃逸
-      if (rel === '' || (rel && !rel.startsWith('..') && !path.isAbsolute(rel))) return resolved;
+      const hit = insideDir(p, path.join(ud, sub));
+      if (hit) return hit;
     }
     return null;
   }
@@ -2055,7 +2175,7 @@ app.whenReady().then(() => {
       const imgN = cbzLib.countImagesInDir(dir);
       if (imgN < cbzLib.CBZ_MIN_IMAGES) return { ok: false, reason: `该目录图片不足 ${cbzLib.CBZ_MIN_IMAGES} 张（当前 ${imgN}），未成册` };
       // 元数据：标题=目录名；Series/Writer 取路径里的 UP 主段（{站点}/{UP主}/…）；来源 URL 取来源索引
-      const relSegs = path.relative(path.resolve(settings.get().outDir), dir).split(path.sep).filter(Boolean);
+      const relSegs = path.relative(insideOutDir(settings.get().outDir) || path.resolve(settings.get().outDir), dir).split(path.sep).filter(Boolean);
       const uploader = relSegs.length >= 2 ? relSegs[1] : null;
       const src = source.get(resolved) || source.get(dir) || null;
       const r = await cbzLib.makeCbzFromDir(dir, {
@@ -2072,22 +2192,11 @@ app.whenReady().then(() => {
     } catch (err) { return { ok: false, reason: String(err.message || err).slice(0, 200) }; }
   });
 
-  // 退出双保险（#19）：清掉可能残留的引擎子进程（队列 killRunning 之外再兜底一层，防退出后进程树孤儿）
+  // 退出双保险（#19，审查第二批 P2）：只杀登记表里的自家引擎 PID 进程树。
+  // 旧实现按镜像名全系统杀（taskkill /IM / pkill -f），会误杀用户其他
+  // yt-dlp/ffmpeg/whisper；登记点覆盖 queue/subs/identify/asr 与本文件 ffmpeg/yt-dlp spawn。
   function killEngineSubprocesses() {
-    const cp = require('child_process');
-    // taskkill 绝对路径优先（PATH 被精简/继承异常时裸名会 ENOENT），找不到再回落裸名让系统 PATH 找
-    const tkAbs = path.join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32', 'taskkill.exe');
-    const tk = fs.existsSync(tkAbs) ? tkAbs : 'taskkill';
-    if (process.platform === 'win32') {
-      // Windows 侧按镜像名匹配：asr.js 实际 spawn 的是 whisper-cli.exe（L152），故同时匹配 whisper.exe（老命名兼容）
-      const p = cp.spawn(tk, ['/F', '/T', '/IM', 'yt-dlp.exe', '/IM', 'gallery-dl.exe', '/IM', 'ffmpeg.exe', '/IM', 'whisper.exe', '/IM', 'whisper-cli.exe'],
-        { windowsHide: true, stdio: 'ignore' });
-      // 关键：spawn 的 ENOENT 走异步 error 事件，不挂监听会冒成主进程未捕获异常→Electron 崩溃弹框
-      p.on('error', () => {});
-    } else {
-      const p = cp.spawn('pkill', ['-f', 'yt-dlp|gallery-dl|ffmpeg|whisper'], { stdio: 'ignore' });
-      p.on('error', () => {});
-    }
+    procreg.killAllRegistered();
   }
   // 改名迁移通用函数（#27）：把 legacyName 目录下的 files（逐文件拷贝，断点续迁）/ dirs（同盘改名）搬入 userData。
   // 关键加固：仅当所有拷贝/改名都成功才写 doneMark 并封存旧目录——否则不写标记，下次启动自动重试，
@@ -2185,7 +2294,8 @@ app.whenReady().then(() => {
     let st = null;
     try { st = fs.statSync(resolved); } catch { return { ok: false, reason: '文件不存在' }; }
     if (!st.isFile()) return { ok: false, reason: '不是文件' };
-    if (/\.(exe|bat|cmd|ps1|vbs|js|jse|wsf|msi|dll|com|scr|sh|app|dmg|pkg)$/i.test(resolved)) return { ok: false, reason: '可执行文件不直接打开，请用「打开文件夹」定位' };
+    // P2 媒体扩展名白名单（黑名单可被 .lnk/.hta/.jar 等绕过）；非媒体走「打开文件夹」定位
+    if (!isOpenableMediaFile(resolved)) return { ok: false, reason: '只直接打开音视频/图片/漫画册文件，其他类型请用「打开文件夹」定位' };
     return shell.openPath(resolved).then(err => err ? { ok: false, reason: err } : { ok: true });
   });
 
@@ -2219,10 +2329,15 @@ app.whenReady().then(() => {
     // 归档文本化 T1：正文全文/时间/原文链接随 payload 落到 note.md（订阅路径 meta 来自 resolveNote）
     const base = { site: 'xiaohongshu', title: meta.title || title, uploader: meta.uploader || null, vid: meta.vid || null, coverUrl: null, headers: meta.headers, noteText: meta.noteText || '', noteTime: meta.noteTime || null, noteUrl: noteUrl };
     // 视频优先：视频笔记的 imageList 里也带封面帧，图组先判会把视频笔记误判成图组（只下封面）
-    const payload = meta.videoUrl
-      ? { ...base, kind: 'video', directUrl: meta.videoUrl, directUrls: null }
-      : (Array.isArray(meta.imageUrls) && meta.imageUrls.length)
-        ? { ...base, kind: 'images', directUrl: null, directUrls: meta.imageUrls } : null;
+    // 第二批残留：direct payload 过 dispatch 同款网络闸（netguard.normalizeMediaUrl）——
+    // resolveNote 的直链来自页面 __INITIAL_STATE__，可被污染指向内网；https 公网才放行
+    const videoUrl = typeof meta.videoUrl === 'string' ? netguard.normalizeMediaUrl(meta.videoUrl) : null;
+    const imageUrls = Array.isArray(meta.imageUrls)
+      ? meta.imageUrls.map(u => netguard.normalizeMediaUrl(u)).filter(Boolean).slice(0, 200) : [];
+    const payload = videoUrl
+      ? { ...base, kind: 'video', directUrl: videoUrl, directUrls: null }
+      : imageUrls.length
+        ? { ...base, kind: 'images', directUrl: null, directUrls: imageUrls } : null;
     if (!payload) return false;
     const first = payload.directUrl || payload.directUrls[0];
     const t = queue.add(first, { engine: 'direct', title, uploader: payload.uploader, _directPayload: payload, _subId: sub.id, _knownIds: knownId ? [knownId] : null, _pageUrl: noteUrl });
@@ -2338,13 +2453,13 @@ app.whenReady().then(() => {
           const r = await subs.checkSub(real, (s, it) => {
             if (it.type === 'text') return 'skip';   // 纯文字动态无媒体，只记录不入队
             // R4 观察档：发现新增不入队（返回 false 不记 known，下轮仍算 fresh；用户「批准执行」后自然入队）
-            if (real.observe) { real.observeFreshCount = (real.observeFreshCount || 0) + 1; real.observeLastSeenAt = Date.now(); subs.save(); return false; }
+            if (real.observe) return false;   // P3 计数只在 subs.checkSub 一处（recordObserveFresh），此处逐条再加会双计
             if (!kwMatch(real, it.text)) return 'skip';   // 关键词不匹配：记 known 但不入队
             if (it.type === 'gdl') { gdlSeqs.push({ seq: it.seq, id: it.id }); return true; }
             // RSS feed 条目：按链接分流引擎（文章/视频/图站各自走对），不硬塞 article
             if (it.type === 'feed') {
               const url2 = subs.itemUrl(s, it);
-              if (!url2) return;
+              if (!url2) return 'skip';   // 无链接条目记 known 跳过（P2：返回 undefined 不记 known，每轮重复报新）
               const t2 = queue.add(url2, { engine: engineForFeedItem(url2), title: `[订阅] ${s.name} · ${(it.text || '新文章').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
               if (t2 && t2.duplicate) return false;   // 同 URL 已在队列：不记 known，下轮重查防吞
               return true;
@@ -2359,7 +2474,7 @@ app.whenReady().then(() => {
             if (s.kind === 'kuaishou-user') {
               const url2 = subs.itemUrl(s, it);
               if (!url2) return false;
-              const t3 = queue.add(url2, { title: `[订阅] ${s.name} · ${(it.text || '新作品').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
+              const t3 = queue.add(url2, { engine: 'direct', title: `[订阅] ${s.name} · ${(it.text || '新作品').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });   // P1-3：快手单作品走 direct（漏传 engine 默认 unknown 直接 error）
               if (t3 && t3.duplicate) return false;   // 同 URL 已在队列：不记 known，下轮重查防吞
               return true;
             }
@@ -2574,36 +2689,47 @@ app.whenReady().then(() => {
   ];
   function subFolderCandidates(s) {
     const base = settings.get().outDir;
+    // P2 路径穿越：name/handle/kind 拼路径前剥分隔符（存量恶意名/导入名兜底，
+    // 写入侧 subs.sanitizeSubName 已清洗，这里是第二道）
+    const seg = v => subs.sanitizeSubName(v);
     if (s.kind === 'x') {
       // twitter 提取器的目录名 = 作者 name（观察=handle）；显示名/命名都可能是别的，逐个候选
-      return [path.join(base, 'twitter', s.handle || ''), path.join(base, 'twitter', s.name || ''), path.join(base, 'twitter')];
+      return [path.join(base, 'twitter', seg(s.handle)), path.join(base, 'twitter', seg(s.name)), path.join(base, 'twitter')];
     }
     if (s.kind === 'gdl') {
       const cat = (GDL_CATEGORY.find(([re]) => re.test(s.url)) || [null, null])[1];
-      return [cat ? path.join(base, cat, s.name || '') : '', cat ? path.join(base, cat) : ''];
+      return [cat ? path.join(base, cat, seg(s.name)) : '', cat ? path.join(base, cat) : ''];
     }
-    return [path.join(base, s.kind, s.name || '')];
+    return [path.join(base, seg(s.kind) || 'other', seg(s.name))];
   }
   ipcMain.handle('subs:openFolder', (e, { id }) => {
     const s = subs.get(id);
     if (!s) return { ok: false, reason: '订阅不存在' };
-    const hit = subFolderCandidates(s).find(d => d && fs.existsSync(d));
-    const target = hit || settings.get().outDir;   // 全没命中退回下载根目录，至少不是错误的文件夹
+    // P2：候选必须 insideOutDir（realpath 闸）且是目录——订阅名穿越到 exe 等文件不再打开
+    const hit = subFolderCandidates(s)
+      .map(d => d && insideOutDir(d))
+      .find(d => { if (!d) return false; try { return fs.statSync(d).isDirectory(); } catch (e2) { return false; } });
+    const target = hit || insideOutDir(settings.get().outDir) || settings.get().outDir;   // 全没命中退回下载根目录
     return shell.openPath(target).then(err => err ? { ok: false, reason: err } : { ok: true });
   });
   // 「源头已删除」明细 → 对应本地文件：gallery-dl 用动态 id 命名图片、BV 号在视频文件名里，按 id 搜订阅目录
   // 抽成共用函数：UI 角标查询与删帖清单导出（CSV）同源，避免两套逻辑漂移
   const goneFilesOf = (s) => {
     if (!s || !(s.gone || []).length) return {};
-    const roots = [...new Set(subFolderCandidates(s).filter(d => d && fs.existsSync(d) && fs.statSync(d).isDirectory()))];
+    // P2：根目录限下载目录内（insideOutDir realpath 闸），遍历不跟符号链接、
+    // 文件逐个复核在目录内——订阅名/链接都不能把遍历带到目录外
+    const roots = [...new Set(subFolderCandidates(s)
+      .map(d => d && insideOutDir(d))
+      .filter(d => { if (!d) return false; try { return fs.statSync(d).isDirectory(); } catch (e) { return false; } }))];
     const files = [];
     const walk = (dir, depth) => {
       if (depth > 3 || files.length > 2000) return;
       let ents; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
       for (const ent of ents) {
+        if (ent.isSymbolicLink()) continue;
         const full = path.join(dir, ent.name);
         if (ent.isDirectory()) walk(full, depth + 1);
-        else if (ent.isFile()) files.push(full);
+        else if (ent.isFile() && insideOutDir(full)) files.push(full);
       }
     };
     roots.forEach(d => walk(d, 0));
@@ -2729,6 +2855,7 @@ app.whenReady().then(() => {
       total: st ? st.total : (real && real.mpBackfillTotal) || 0,
       added: st ? st.added : (real && real.mpBackfillAdded) || 0,
       skipped: st ? st.skipped : (real && real.mpBackfillSkipped) || 0,
+      scanned: st ? st.scanned : (real && real.mpBackfillScanned) || 0,
       done: !!(real && real.mpBackfillDone),
     };
   }
@@ -2738,6 +2865,7 @@ app.whenReady().then(() => {
   function mpBackfillPersist(real, st) {
     real.mpBackfillBegin = st.begin; real.mpBackfillTotal = st.total;
     real.mpBackfillAdded = st.added; real.mpBackfillSkipped = st.skipped; real.mpBackfillScanned = st.scanned;
+    real.mpBackfillPageOffset = st.pageOffset || 0;   // 复审第二批 P2：页内已扫偏移随断点持久化
     try { subs.save(); } catch (e) {}
   }
   async function runMpBackfill(real) {
@@ -2750,6 +2878,8 @@ app.whenReady().then(() => {
       added: real.mpBackfillDone ? 0 : (real.mpBackfillAdded || 0),
       skipped: real.mpBackfillDone ? 0 : (real.mpBackfillSkipped || 0),
       scanned: real.mpBackfillDone ? 0 : (real.mpBackfillScanned || 0),
+      pageOffset: real.mpBackfillDone ? 0 : (real.mpBackfillPageOffset || 0),
+      reachedEnd: false,   // P2 显式末页标志：空页/短页/total 到顶的 break 才置位，完成判定以此为准
     };
     if (real.mpBackfillDone) { real.mpBackfillDone = false; }
     _mpBackfills.set(real.id, st);
@@ -2774,13 +2904,21 @@ app.whenReady().then(() => {
         if (page.total) st.total = page.total;
         if (!page.items.length) {
           // 整页无可解析条目（全删/形态异常）：按 rawCount 推进防断点卡死同页；rawCount=0 才是真末页
-          if (!(page.rawCount > 0)) break;
-          st.begin += page.rawCount;
+          if (!(page.rawCount > 0)) { st.reachedEnd = true; break; }   // 空页=末页（total 未到顶也算扫完，防永不完成）
+          st.begin += page.rawCount; st.pageOffset = 0;
           mpBackfillPersist(real, st); mpBackfillProgress(real.id);
-          if (st.total && st.begin >= st.total) break;
+          if (st.total && st.begin >= st.total) { st.reachedEnd = true; break; }
           continue;
         }
-        const plan = mpadmin.planBackfillItems(page.items, {
+        // P2：cap 入队前截断——单页多篇曾整页突破 maxBackfill。
+        // 复审第二批 P2：scanned 只计新扫条目——旧语义截断时不推进 begin、
+        // 续跑重扫整页且 scanned 重复计已扫前缀，提高 cap 也被重复计数吃掉、
+        // 被截断篇目永远补不齐。现 pageOffset 记页内已处理条数，续跑只取
+        // offset 之后的新条目，scanned 随新条目单调增长，提高 cap 可继续补齐。
+        const win = mpadmin.capWindow(page.items, st.pageOffset, cap - st.scanned);
+        const pageItems = win.items;
+        const capTruncated = win.truncated;
+        const plan = mpadmin.planBackfillItems(pageItems, {
           mpId: real.mpId, knownIds: real.known || [],
           queuedUrls: [...queue.items.values()].filter(x => ['queued', 'downloading', 'held'].includes(x.status)).map(x => x.url),   // 只认活跃任务：error/canceled/done 旧任务不得永久挡住重入队
         });
@@ -2794,16 +2932,18 @@ app.whenReady().then(() => {
           });
           if (t && t.duplicate) st.skipped++; else st.added++;
         }
-        st.scanned += page.items.length;
-        st.begin += Math.max(page.rawCount || 0, 1);   // begin 是发布单元偏移（多图文一页多篇，按 rawCount 推进防漏页）
+        st.scanned += pageItems.length;   // 只计本轮新扫条目（capWindow 已跳过已扫前缀）
+        st.pageOffset = win.pageDone ? 0 : win.nextOffset;
+        if (!capTruncated) st.begin += Math.max(page.rawCount || 0, 1);   // begin 是发布单元偏移（多图文一页多篇，按 rawCount 推进防漏页）；cap 截断不推进，续跑靠 pageOffset 接续本页
         // rawCount 是 publish_list 条数；begin 按发布单元推进，与社区实现一致（待实测校准）
         mpBackfillPersist(real, st);
         mpBackfillProgress(real.id);
-        if (st.total && st.begin >= st.total) break;
-        if ((page.rawCount || 0) < mpadmin.PAGE_COUNT && !page.total) break;   // 无 total 时短页即末页
+        if (st.total && st.begin >= st.total) { st.reachedEnd = true; break; }
+        if ((page.rawCount || 0) < mpadmin.PAGE_COUNT && !page.total) { st.reachedEnd = true; break; }   // 无 total 时短页即末页
       }
-      const finished = !st.paused && st.scanned < cap && (!st.total || st.begin >= st.total);   // cap 截停不算完成，断点保留可续
-      if (finished) { real.mpBackfillDone = true; real.mpBackfillBegin = 0; try { subs.save(); } catch (e) {} }
+      // cap 截停不算完成，断点保留可续；恰好扫到末页且 cap 用满也算完成（旧条件 scanned<cap 恒假永不完成）
+      const finished = !st.paused && !st.pageOffset && (st.reachedEnd || (st.total && st.begin >= st.total) || (st.scanned < cap && !st.total));
+      if (finished) { real.mpBackfillDone = true; real.mpBackfillBegin = 0; real.mpBackfillPageOffset = 0; try { subs.save(); } catch (e) {} }
       return { ok: true, paused: st.paused, finished, ...mpBackfillSnapshot(real.id) };
     } finally {
       st.running = false;
@@ -2856,14 +2996,15 @@ app.whenReady().then(() => {
     // gdl 型订阅：所有项共享同一主页 URL（逐条入队会被同 URL 去重吞掉），整段一个任务即可
     // （gallery-dl 自动翻页拉完整列表全量下载；下载时自动跳过已存在的文件，重复回溯安全）
     if (real.kind === 'gdl') {
-      queue.add(real.url, { engine: 'gallery-dl', title: `[订阅回溯] ${real.name} · 全量`, _subId: real.id });
+      // P2：回溯上限 maxBackfill 以 --range 1-N 落地（旧实现整页任务无视上限全量拉）
+      queue.add(real.url, { engine: 'gallery-dl', _range: real.maxBackfill > 0 ? `1-${real.maxBackfill}` : null, title: `[订阅回溯] ${real.name} · ${real.maxBackfill > 0 ? '最近 ' + real.maxBackfill + ' 条' : '全量'}`, _subId: real.id });
       if (win && !win.isDestroyed()) win.webContents.send('queue:snapshot', queue.snapshot());
       return { ok: true, added: 1, skipped: 0, total: 0, media: 0 };
     }
     // X 订阅回溯：yt-dlp 无用户时间线提取器（Unsupported URL 根因），整个回溯就是一个 gdl 任务
     // （gallery-dl twitter 提取器图+视频一起下，全量翻页直到拉完；下载时自动跳过已存在文件）
     if (real.kind === 'x') {
-      queue.add(real.url, { engine: 'gallery-dl', title: `[订阅回溯] ${real.name} · 全量`, _subId: real.id });
+      queue.add(real.url, { engine: 'gallery-dl', _range: real.maxBackfill > 0 ? `1-${real.maxBackfill}` : null, title: `[订阅回溯] ${real.name} · ${real.maxBackfill > 0 ? '最近 ' + real.maxBackfill + ' 条' : '全量'}`, _subId: real.id });   // P2：同 gdl，maxBackfill → --range 1-N
       added++;
       subs.refreshName(real.id);
     }
@@ -2877,9 +3018,12 @@ app.whenReady().then(() => {
         xhsBackfillQueue.push({ url, it });
         return;
       }
-      if ([...queue.items.values()].some(x => x.url === url)) { skipped++; return; }
-      // RSS feed 条目回溯：同样按链接分流引擎（与增量检查同一套规则）；知乎/B站专栏文章 type=article → article 引擎
-      const engine = it.type === 'feed' ? engineForFeedItem(url) : (it.type === 'video' ? 'yt-dlp' : (it.type === 'article' ? 'article' : 'gallery-dl'));
+      // P2：只认活跃任务跳过——失败/取消/已完成旧任务不得永久挡住回溯重入队
+      if ([...queue.items.values()].some(x => x.url === url && ['queued', 'downloading', 'held'].includes(x.status))) { skipped++; return; }
+      // RSS feed 条目回溯：同样按链接分流引擎（与增量检查同一套规则）；知乎/B站专栏文章 type=article → article 引擎；
+      // 快手单作品走 direct（P1-3 第二处：旧分流 video→yt-dlp/normal→gallery-dl 均下不了）
+      const engine = s.kind === 'kuaishou-user' ? 'direct'
+        : it.type === 'feed' ? engineForFeedItem(url) : (it.type === 'video' ? 'yt-dlp' : (it.type === 'article' ? 'article' : 'gallery-dl'));
       queue.add(url, { engine, title: `[订阅回溯] ${s.name} · ${(it.text || it.type || '').slice(0, 30)}`, _subId: s.id });
       added++;
     });
@@ -3064,7 +3208,8 @@ app.whenReady().then(() => {
     const outDir = path.resolve(settings.get().outDir);
     const target = insideOutDir(path.join(outDir, segs[0], segs[1]));
     if (!target) return { ok: false, reason: '路径越界' };
-    const rel = path.relative(outDir, target);
+    // target 已 realpath 规范化，rel 须对规范化根算（下载目录本身是链接时不误拒）
+    const rel = path.relative(insideOutDir(outDir) || outDir, target);
     if (!rel || rel.split(path.sep).length !== 2) return { ok: false, reason: '分组路径异常，拒绝删除' };
     if (!fs.existsSync(target)) return { ok: false, reason: '文件夹不存在（可能已被删除，刷新即可）' };
     try {
@@ -3141,7 +3286,7 @@ app.whenReady().then(() => {
   if (process.env.FETCHIE_AUTOTEST) {
     setTimeout(async () => {
       try {
-        const probe = await runEngine(binDir());
+        const probe = await runEngine(enginesDir, binDir());
         console.log('[autotest] engines:', JSON.stringify(probe));
         if (!probe.ytDlp.ok || !probe.galleryDl.ok || !probe.ffmpeg.ok) throw new Error('engine probe failed');
 
