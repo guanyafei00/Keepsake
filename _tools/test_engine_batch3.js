@@ -46,14 +46,16 @@ const big = (dir, name, fill = 'x') => {
 
     // ---------- P1-10 旧安装目录引擎迁移 ----------
     const boot = require(path.join(APP, 'lib/engines_boot'));
-    await ok('P1-10 migrateBundledEngines：只搬 gallery-dl/ffmpeg，不搬 yt-dlp、不覆盖、非 win 不动', () => {
+    await ok('P1-10 migrateBundledEngines：五件套存量全搬（安装包不带引擎）、不覆盖、非 win 不动', () => {
       const from = path.join(tmp, 'install'), to = path.join(tmp, 'userData-engines');
       fs.mkdirSync(from);
       big(from, 'gallery-dl.exe'); big(from, 'ffmpeg.exe'); big(from, 'yt-dlp.exe'); big(from, 'bili-probe.exe');
+      for (const f of boot.WIN_WHISPER_FILES) big(from, path.join('whisper', f));
       const moved = boot.migrateBundledEngines({ fromDir: from, toDir: to, platform: 'win32' });
-      assert.deepStrictEqual(moved.sort(), ['ffmpeg', 'gallery-dl']);
+      assert.deepStrictEqual(moved.sort(), ['bili-probe', 'ffmpeg', 'gallery-dl', 'whisper', 'yt-dlp']);
       assert.ok(fs.existsSync(path.join(to, 'gallery-dl.exe')) && fs.existsSync(path.join(to, 'ffmpeg.exe')));
-      assert.ok(!fs.existsSync(path.join(to, 'yt-dlp.exe')), 'yt-dlp 随包更新，搬了会遮蔽新版');
+      assert.ok(fs.existsSync(path.join(to, 'yt-dlp.exe')), 'yt-dlp 存量搬入免重下（新版不随包）');
+      assert.ok(boot.WIN_WHISPER_FILES.every(f => fs.existsSync(path.join(to, 'whisper', f))), 'whisper exe+DLL 全集搬入');
       assert.ok(fs.existsSync(path.join(from, 'gallery-dl.exe')), '源不删（安装目录可能只读）');
       // 目标已有更新版不覆盖
       fs.writeFileSync(path.join(to, 'ffmpeg.exe'), Buffer.alloc(600 * 1024, 'n'));
@@ -67,11 +69,14 @@ const big = (dir, name, fill = 'x') => {
       const dir = path.join(tmp, 'win-engines'); fs.mkdirSync(dir);
       const script = (name, code) => {
         const p = path.join(dir, name);
+        fs.mkdirSync(path.dirname(p), { recursive: true });
         fs.writeFileSync(p, '#!/bin/sh\nexit ' + code + '\n' + '#'.repeat(600 * 1024));
         fs.chmodSync(p, 0o755);
       };
       script('gallery-dl.exe', 0); script('ffmpeg.exe', 0);
-      assert.deepStrictEqual(await boot._needEngines(dir, 'win32'), [], '双好→fresh');
+      script('yt-dlp.exe', 0); script('bili-probe.exe', 0);
+      script(path.join('whisper', 'whisper-cli.exe'), 0);
+      assert.deepStrictEqual(await boot._needEngines(dir, 'win32'), [], '五件好→fresh（已有不重复下载）');
       script('gallery-dl.exe', 1);
       assert.deepStrictEqual(await boot._needEngines(dir, 'win32'), ['gallery-dl'], '损坏→重装名单');
       fs.writeFileSync(path.join(dir, 'ffmpeg.exe'), 'tiny');

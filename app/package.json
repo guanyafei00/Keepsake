@@ -70,18 +70,6 @@
       "icon": "resources/app.ico",
       "extraResources": [
         {
-          "from": "resources/bin/yt-dlp.exe",
-          "to": "bin/yt-dlp.exe"
-        },
-        {
-          "from": "resources/bin/bili-probe.exe",
-          "to": "bin/bili-probe.exe"
-        },
-        {
-          "from": "resources/bin/whisper",
-          "to": "bin/whisper"
-        },
-        {
           "from": "resources/tray.png",
           "to": "tray.png"
         },

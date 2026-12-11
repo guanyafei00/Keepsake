@@ -54,6 +54,12 @@ function checkConfig() {
     fails.push(`mac target arch 须为 ["x64","arm64"] 分架构（现: ${JSON.stringify(macArch)}）`);
   if (!pkg.build || pkg.build.compression !== 'maximum')
     fails.push(`build.compression 须为 "maximum"（现: ${pkg.build && pkg.build.compression}）`);
+  // Win 安装包不带引擎（五件套首启下载）：extraResources 禁 resources/bin 回潮
+  const winExtra = (pkg.build && pkg.build.win && pkg.build.win.extraResources) || [];
+  for (const e of winExtra) {
+    if (/resources[\\/]bin/.test(String(e.from || '')) || /^bin[\\/]/.test(String(e.to || '')))
+      fails.push(`win extraResources 含随包引擎 ${e.from} -> ${e.to}（应首启下载）`);
+  }
   // 生产依赖由 electron-builder 按 dependencies 自动收集；断言它仍声明在 dependencies 而非 dev
   if (!(pkg.dependencies && pkg.dependencies['@mozilla/readability']))
     fails.push('@mozilla/readability 不在 dependencies，打包不会收集');

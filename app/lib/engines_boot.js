@@ -6,9 +6,14 @@
 //   autoupdate.js 同源）；Codeberg API 不限流。
 // - ffmpeg：gyan.dev essentials(~109MB) 优先，BtbN(~200MB) 兜底；
 //   GitHub 资产直连失败自动切换国内镜像（ghproxy 系）。
-// 不覆盖：yt-dlp（win 随包附带）、bili-probe（win 随包附带；mac 2026-12-09 起由本模块从
-// Keepsake Release 装 CI 自建版——mac 安装包不带任何二进制，此前 B 站订阅在 Mac 恒失败的真因）、
-// whisper-cli（MIT；win 随包附带，mac 由本模块从 Keepsake Release 装 CI 自建版，落 bin/whisper/whisper-cli）
+// 五件套双平台全走首启下载（安装包不带任何引擎二进制）：
+// - yt-dlp：官方 release + 官方 SHA2-256SUMS（mac 资产 yt-dlp_macos / win 资产 yt-dlp.exe）
+// - bili-probe / whisper-cli：mac 从 Keepsake Release 装 CI 自建版；win 同样从 Keepsake
+//   Release 装（bili-probe.exe / whisper-cli.exe + 依赖 DLL，源文件在仓库 resources/bin、
+//   CI 发布时算哈希生成 *-win.json manifest，fail-closed）。whisper win 为动态链接：
+//   exe 仅 468KB、靠同目录 12 个 ggml/whisper DLL 才能跑，manifest 必须全集校验、exe 最后落盘。
+// 旧版升级：userData/engines 已有好引擎不重复下载；旧安装目录存量引擎由
+// migrateBundledEngines 搬入 userData（覆盖安装清掉安装目录前能搬多少算多少，搬不到走下载）。
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -255,10 +260,42 @@ function macHarden(p) {
 }
 
 const PROBE_ARGS = { 'yt-dlp': ['--version'], 'gallery-dl': ['--version'], 'ffmpeg': ['-version'], 'bili-probe': ['--version'], 'whisper': ['--help'] };
-// 平台引擎清单：mac 五件套（安装包不带二进制）；win 只补 gallery-dl + ffmpeg（yt-dlp/bili-probe/whisper 随包）
+// 平台引擎清单：win/mac 均五件套首启下载（安装包不带任何引擎二进制）
 function platformEngines(platform) {
-  return platform === 'darwin' ? ['yt-dlp', 'ffmpeg', 'gallery-dl', 'bili-probe', 'whisper']
-    : platform === 'win32' ? ['gallery-dl', 'ffmpeg'] : [];
+  return (platform === 'darwin' || platform === 'win32')
+    ? ['yt-dlp', 'ffmpeg', 'gallery-dl', 'bili-probe', 'whisper'] : [];
+}
+// whisper win 动态链接全集（exe + 12 DLL，与仓库 resources/bin/whisper 一一对应；
+// manifest 枚举写死，多一少一/改名一律拒装，防清单被塞任意文件落盘）
+const WIN_WHISPER_FILES = ['whisper-cli.exe', 'whisper.dll', 'ggml.dll', 'ggml-base.dll',
+  'ggml-cpu-x64.dll', 'ggml-cpu-sse42.dll', 'ggml-cpu-haswell.dll', 'ggml-cpu-alderlake.dll',
+  'ggml-cpu-cannonlake.dll', 'ggml-cpu-cascadelake.dll', 'ggml-cpu-icelake.dll',
+  'ggml-cpu-sandybridge.dll', 'ggml-cpu-skylakex.dll'];
+// win 自家 Release manifest 解析（fail-closed）：version 必备、asset 枚举写死、
+// sha256 64 位十六进制；whisper files 须恰为 WIN_WHISPER_FILES 全集（顺序不限）。
+// 返回 { version, files: [{asset, sha256, size}] }（bili-probe 单文件同形，调用方统一下载）
+function parseWinEngineManifest(engine, m) {
+  const want = engine === 'bili-probe' ? ['bili-probe.exe']
+    : engine === 'whisper' ? WIN_WHISPER_FILES : null;
+  if (!want) throw new Error('win manifest 未知引擎，拒绝: ' + engine);
+  if (!m || typeof m !== 'object' || !m.version) throw new Error(engine + '-win.json 清单不完整（缺 version），拒绝安装');
+  const files = Array.isArray(m.files) && m.files.length ? m.files
+    : (m.asset && m.sha256 ? [{ asset: m.asset, sha256: m.sha256, size: m.size }] : null);
+  if (!files) throw new Error(engine + '-win.json 清单不完整（缺 files/asset+sha256），拒绝安装');
+  const seen = new Set();
+  const out = files.map(f => {
+    if (!f || !want.includes(f.asset) || seen.has(f.asset) || !/^[0-9a-f]{64}$/i.test(String(f.sha256 || ''))) {
+      throw new Error(engine + '-win.json 条目不在固定枚举或 sha256 不合法，拒绝: ' + (f && f.asset));
+    }
+    seen.add(f.asset);
+    return { asset: f.asset, sha256: String(f.sha256).toLowerCase(), size: Number(f.size) || 0 };
+  });
+  if (seen.size !== want.length) throw new Error(engine + '-win.json 文件全集不齐（' + seen.size + '/' + want.length + '），拒绝安装');
+  if (m.asset && m.asset !== want[0]) throw new Error(engine + '-win.json 主资产不符，拒绝: ' + m.asset);
+  if (m.sha256 && String(m.sha256).toLowerCase() !== out.find(f => f.asset === want[0]).sha256) {
+    throw new Error(engine + '-win.json 主资产 sha256 与 files 不一致，拒绝安装');
+  }
+  return { version: m.version, files: out };
 }
 function engineFilePath(binDir, n, platform) {
   // whisper 落点与 asr.js 约定一致：bin/whisper/whisper-cli(.exe)；其余引擎平铺 binDir
@@ -272,7 +309,9 @@ function engineFilePath(binDir, n, platform) {
 async function engineMissing(binDir, n, platform) {
   const p = engineFilePath(binDir, n, platform);
   if (!fs.existsSync(p)) return true;
-  try { if (fs.statSync(p).size < 1024 * 512) return true; } catch (e) { return true; }
+  // whisper-cli.exe 本体仅 468KB（动态链接靠 DLL），512KB 闸会把它恒判缺失、每启重下
+  const minBytes = n === 'whisper' ? 1024 * 256 : 1024 * 512;
+  try { if (fs.statSync(p).size < minBytes) return true; } catch (e) { return true; }
   if (platform !== 'win32') {
     try { fs.accessSync(p, fs.constants.X_OK); } catch (e) { return true; }
   }
@@ -286,14 +325,12 @@ async function needEngines(binDir, platform) {
   return need;
 }
 
-// 复审第二批 P2：坏引擎副本永久遮蔽随包好版。engine_paths 优先 userData/engines，
-// 手动导入选错文件/更新损坏后 yt-dlp/bili-probe/whisper（win 随包件，不在
-// platformEngines 下载名单内）永不自愈，只能手删 userData。现 boot 对全部五件
-// 已存在的 userData 副本做探测：跑不动且随包目录有好版 → 把坏副本隔离改名
-// （.bad-<ts>，不删用户文件可找回），pick 随即回退随包好版；无随包好版时
-// gallery-dl/ffmpeg（win）与 mac 五件走 needEngines 重下，win 的 yt-dlp/
-// bili-probe/whisper 无下载源——同样隔离坏副本并报错显形（手动导入/引擎更新
-// 可恢复），不再让坏文件冒充就绪。返回 { healed:[], broken:[] }。
+// 复审第二批 P2：坏引擎副本永久遮蔽好版。engine_paths 优先 userData/engines，
+// 手动导入选错文件/更新损坏后坏副本永不自愈，只能手删 userData。现 boot 对全部五件
+// 已存在的 userData 副本做探测：跑不动且备用目录（旧版安装目录存量）有好版 → 把坏副本
+// 隔离改名（.bad-<ts>，不删用户文件可找回），pick 随即回退备用好版；无备用好版时
+// 五件套均可首启重下（win/mac 一致），交 needEngines 下载覆盖，不再隔离报错。
+// 返回 { healed:[], broken:[] }（broken 仅剩隔离改名本身失败）。
 const ALL_ENGINES = ['yt-dlp', 'gallery-dl', 'ffmpeg', 'bili-probe', 'whisper'];
 async function healBadCopies(binDir, bundledDir, platform = process.platform) {
   const healed = [], broken = [];
@@ -317,11 +354,11 @@ async function healBadCopies(binDir, bundledDir, platform = process.platform) {
   return { healed, broken };
 }
 
-// P1-10 升级迁移：旧版 win 把首启下载的 gallery-dl/ffmpeg 落在安装目录，升级重装即清掉。
-// 新版落点改 userData/engines 后，boot 先把安装目录里存量的这两件搬进 engines（只搬
-// 安装包不捆绑、用户下载来的两件；yt-dlp/bili-probe/whisper 随包更新，搬了反而用旧版
-// 遮蔽新随包版）。目标已存在不覆盖；.part+rename 原子落盘；源文件不删（安装目录可能只读，
-// 且留作回退）。返回实际搬运名单。
+// P1-10 升级迁移：旧版 win 引擎存量在安装目录（gallery-dl/ffmpeg 首启下载落点、
+// yt-dlp/bili-probe/whisper 旧版随包），升级重装即清掉。新版安装包不带引擎、落点
+// userData/engines，boot 先把安装目录存量五件套搬进 engines——搬到即免下载
+// （离线升级用户不至于五件全挂），搬不到（覆盖安装已清）走首启下载。
+// 目标已有好版不覆盖（比版本，见下）；.part+rename 原子落盘；源文件不删。返回搬运名单。
 // 同步探引擎版本（迁移比版本用）：取输出首个 x.y[.z] 数字段；探不到返回 null
 function probeVersionSync(p, n) {
   try {
@@ -348,7 +385,7 @@ function migrateBundledEngines({ fromDir, toDir, platform = process.platform, pr
   if (platform !== 'win32' || !fromDir || !toDir || path.resolve(fromDir) === path.resolve(toDir)) return moved;
   try { fs.mkdirSync(toDir, { recursive: true }); } catch (e) { return moved; }
   const probe = probeVersion || probeVersionSync;
-  for (const n of ['gallery-dl', 'ffmpeg']) {
+  for (const n of ['gallery-dl', 'ffmpeg', 'yt-dlp', 'bili-probe']) {
     const src = path.join(fromDir, n + '.exe');
     const dest = path.join(toDir, n + '.exe');
     try {
@@ -373,7 +410,49 @@ function migrateBundledEngines({ fromDir, toDir, platform = process.platform, pr
       moved.push(n);
     } catch (e) { try { fs.unlinkSync(dest + '.part'); } catch (e2) {} }
   }
+  // whisper 子目录整套搬（exe+DLL 全集枚举，缺任一目标文件才搬、只搬枚举内文件）
+  try {
+    const srcDir = path.join(fromDir, 'whisper'), destDir = path.join(toDir, 'whisper');
+    const destExe = path.join(destDir, 'whisper-cli.exe');
+    const destOk = fs.existsSync(destExe) && fs.statSync(destExe).size >= 1024 * 256
+      && WIN_WHISPER_FILES.every(f => fs.existsSync(path.join(destDir, f)));
+    if (!destOk && fs.existsSync(path.join(srcDir, 'whisper-cli.exe'))
+        && WIN_WHISPER_FILES.every(f => fs.existsSync(path.join(srcDir, f)))) {
+      fs.mkdirSync(destDir, { recursive: true });
+      for (const f of WIN_WHISPER_FILES) {
+        const part = path.join(destDir, f + '.part');
+        fs.copyFileSync(path.join(srcDir, f), part);
+        const fd = fs.openSync(part, 'r'); fs.fsyncSync(fd); fs.closeSync(fd);
+        fs.renameSync(part, path.join(destDir, f));
+      }
+      moved.push('whisper');
+    }
+  } catch (e) { /* 搬运失败不阻断，needEngines 下载兜底 */ }
   return moved;
+}
+
+// win bili-probe/whisper：Keepsake Release 资产 + *-win.json manifest（CI 由仓库
+// resources/bin 源文件算哈希生成）。manifest 拉不到/不合枚举/哈希不符一律拒装；
+// whisper DLL 先落、exe 最后落（中断时 exe 缺失/探测失败，下启整套重下自愈）。
+async function installWinReleaseEngine(engine, binDir, onProgress, opts = {}) {
+  const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
+  const m = await fetchManifestJson(base + '/' + engine + '-win.json', opts.fetchImpl);
+  const parsed = parseWinEngineManifest(engine, m);
+  const allowKey = engine === 'whisper' ? 'whisper-cli.exe' : 'bili-probe.exe';
+  const destDir = engine === 'whisper' ? path.join(binDir, 'whisper') : binDir;
+  fs.mkdirSync(destDir, { recursive: true });
+  const files = [...parsed.files].sort((a, b) => (a.asset.endsWith('.exe') ? 1 : 0) - (b.asset.endsWith('.exe') ? 1 : 0));
+  const totalAll = files.reduce((t, f) => t + (f.size || 0), 0);
+  let doneBytes = 0;
+  for (const f of files) {
+    const url = base + '/' + f.asset;
+    if (!autoupdate.validateEngineUrl(allowKey, url, 'stable')) throw new Error(engine + ' 来源不在 allowlist，拒绝安装: ' + f.asset);
+    await dl(url, path.join(destDir, f.asset),
+      (rc) => onProgress && onProgress(engine, doneBytes + rc, totalAll || rc),
+      { expectSha: f.sha256, minBytes: f.asset.endsWith('.dll') ? 1024 : 200 * 1024, fetchImpl: opts.fetchImpl });
+    doneBytes += f.size || 0;
+  }
+  return engine + '-win(' + parsed.version + ')';
 }
 
 async function ensureEngines(binDir, onProgress, opts = {}) {
@@ -390,15 +469,15 @@ async function ensureEngines(binDir, onProgress, opts = {}) {
   const exeName = n => isWin ? n + '.exe' : n;
   const probeArgs = PROBE_ARGS;
   const enginePath = n => engineFilePath(binDir, n, process.platform);
-  // 复审第二批 P2：先自愈全部引擎的坏 userData 副本（隔离+随包回退），再判下载缺失
+  // 复审第二批 P2：先自愈全部引擎的坏 userData 副本（隔离+备用回退/重下），再判下载缺失
   const heal = await healBadCopies(binDir, opts.bundledDir || null, process.platform);
   out.healed = heal.healed;
-  for (const n of heal.broken) { out.ok = false; out[n] = '本地副本损坏已隔离，且无随包好版可回退——请在设置页「从本地文件安装」重新导入或更新引擎'; }
+  for (const n of heal.broken) { out.ok = false; out[n] = '本地副本损坏且隔离失败——请在设置页「从本地文件安装」重新导入或更新引擎'; }
   const need = await needEngines(binDir, process.platform);
   if (!need.length) {
     if (heal.broken.length) {
       const r = { ok: false, healed: heal.healed };
-      for (const n of heal.broken) r[n] = '本地副本损坏已隔离，且无随包好版可回退——请在设置页「从本地文件安装」重新导入或更新引擎';
+      for (const n of heal.broken) r[n] = '本地副本损坏且隔离失败——请在设置页「从本地文件安装」重新导入或更新引擎';
       return r;
     }
     return { ok: true, fresh: false, healed: heal.healed };
@@ -418,15 +497,19 @@ async function ensureEngines(binDir, onProgress, opts = {}) {
         const loc = locRes.headers.get('location') || '';
         const tag = (loc.match(/tag\/([^/?#]+)/) || [])[1];
         if (!tag) throw new Error('无法解析 yt-dlp 最新版本 tag，拒绝安装未校验二进制');
+        const asset = isWin ? 'yt-dlp.exe' : 'yt-dlp_macos';   // 官方资产名按平台参数化
         const sumsUrl = `https://github.com/yt-dlp/yt-dlp/releases/download/${tag}/SHA2-256SUMS`;
         let expect = null;
         for (const cand of MIRRORS.map(m => m + sumsUrl)) {
           if (cand !== sumsUrl) continue;   // SUMS 只许直连官方
-          try { const r = await fetch(cand, HDRS); if (r.ok) { expect = parseSums(await r.text(), 'yt-dlp_macos'); if (expect) break; } } catch (e) {}
+          try { const r = await fetch(cand, HDRS); if (r.ok) { expect = parseSums(await r.text(), asset); if (expect) break; } } catch (e) {}
         }
         if (!expect) throw new Error('官方 SHA2-256SUMS 拉取失败，拒绝安装未校验的 yt-dlp');
-        await dl(`https://github.com/yt-dlp/yt-dlp/releases/download/${tag}/yt-dlp_macos`,
-                 path.join(binDir, 'yt-dlp'), (rc, tt) => onProgress && onProgress(n, rc, tt), { expectSha: expect });
+        const srcUrl = `https://github.com/yt-dlp/yt-dlp/releases/download/${tag}/${asset}`;
+        if (!autoupdate.validateEngineUrl(isWin ? 'yt-dlp.exe' : 'yt-dlp', srcUrl, 'stable')) throw new Error('yt-dlp 来源不在 allowlist，拒绝安装');
+        await dl(srcUrl, path.join(binDir, exeName('yt-dlp')),
+                 (rc, tt) => onProgress && onProgress(n, rc, tt), { expectSha: expect });
+        installedAs = 'yt-dlp(' + tag + ')';
       } else if (n === 'gallery-dl') {
         if (isWin) {
           // 降级链（顺序写死，禁止静默换源；结果带来源标注供 UI 明示）：
@@ -481,7 +564,7 @@ async function ensureEngines(binDir, onProgress, opts = {}) {
       } else if (n === 'ffmpeg') {
         if (isWin) {
           // 1.2 ffmpeg pin：滚动 zip 无哈希绝不装。FFMPEG_WIN_PIN 填入 pin 版本+zip/exe 哈希后才放行；
-          // 在此之前 fail-closed（随包 ffmpeg.exe 正常时不会走到这里），或设置页手动导入。
+          // 在此之前 fail-closed，或设置页手动导入。
           if (!FFMPEG_WIN_PIN) throw new Error('ffmpeg 未 pin 可信版本/哈希，拒绝下载滚动构建（供应链校验）；请在设置页手动导入或等待签名清单');
           if (!autoupdate.validateEngineUrl('ffmpeg.exe', FFMPEG_WIN_PIN.url, 'stable')) throw new Error('ffmpeg pin URL 不在 allowlist');
           const zip = path.join(binDir, 'ffmpeg-dl.zip');
@@ -513,7 +596,11 @@ async function ensureEngines(binDir, onProgress, opts = {}) {
           installedAs = 'ffmpeg-macos-' + ARCH_KEY + '(' + expect.ver + ')';
         }
       } else if (n === 'bili-probe') {
-        // mac 无随包探针（win 的 bili-probe.exe 随安装包 resources/bin；mac 安装包不带任何二进制）。
+        if (isWin) {
+          // win：Keepsake Release bili-probe.exe + bili-probe-win.json manifest（fail-closed）
+          installedAs = await installWinReleaseEngine('bili-probe', binDir, onProgress);
+        } else {
+        // mac 无随包探针（安装包不带任何二进制）。
         // B 站订阅检查专用（wbi 签名拉动态列表）：缺了它 B 站订阅在 Mac 上恒「检查失败→需关注」误报。
         // 链路同 mac gallery-dl： Keepsake CI PyInstaller 自建（tools/bili_probe.py，纯标准库），
         // ① bili-probe-mac.json manifest（per-arch + sha256 硬闸）② engine-stable.json 兜底
@@ -534,8 +621,13 @@ async function ensureEngines(binDir, onProgress, opts = {}) {
         await dl(srcUrl, dest, (rc, tt) => onProgress && onProgress(n, rc, tt), { expectSha: expect.sha });
         fs.chmodSync(dest, 0o755);
         installedAs = 'bili-probe-macos-' + ARCH_KEY + '(' + expect.ver + ')';
+        }
       } else if (n === 'whisper') {
-        // mac 转写引擎（win 随包 whisper/whisper-cli.exe；mac 安装包不带二进制）。
+        if (isWin) {
+          // win：Keepsake Release whisper-cli.exe + 12 DLL + whisper-win.json（全集校验，exe 最后落）
+          installedAs = await installWinReleaseEngine('whisper', binDir, onProgress);
+        } else {
+        // mac 转写引擎（安装包不带二进制）。
         // Keepsake CI 从 whisper.cpp 官方源码 tag 构建双架构静态版（MIT，纯 CPU 无 Metal 依赖），
         // ① whisper-mac.json manifest（per-arch + sha256 硬闸）② engine-stable.json 兜底；
         // 落点 bin/whisper/whisper-cli 与 asr.js 的 cli 路径约定一致。
@@ -557,6 +649,7 @@ async function ensureEngines(binDir, onProgress, opts = {}) {
         await dl(srcUrl, dest, (rc, tt) => onProgress && onProgress(n, rc, tt), { expectSha: expect.sha });
         fs.chmodSync(dest, 0o755);
         installedAs = 'whisper-macos-' + ARCH_KEY + '(' + expect.ver + ')';
+        }
       }
       // mac 装后两道收尾（2026-12-09 实锤链）：① xattr/codesign 加固（无签名/隔离属性在部分
       // macOS 配置下 exec 被拒）② 装后探测——文件就位 ≠ 能跑，跑不动要当场报错而非等下次启动
@@ -610,7 +703,7 @@ async function installLocalEngineInner({ engine, src, destDir, platform = proces
     return { ok: true, dest, sha256: FFMPEG_WIN_PIN.exeSha256, pinMatch: true };
   }
   // 复审第二批 P2：导入先探测校验再覆盖——旧实现无探测直接 rename 覆盖，
-  // 选错文件（错架构/文本/别的程序）即永久遮蔽随包好版。现复制到 .part 后
+  // 选错文件（错架构/文本/别的程序）即永久遮蔽好版。现复制到 .part 后
   // 先过大小闸（与 engineMissing 同口径 <512KB 判坏）+ quickProbe 真跑一遍
   // （--version/--help），全过才 rename 覆盖；失败删 .part、现有引擎原样保留。
   const part = dest + '.part';
@@ -619,7 +712,7 @@ async function installLocalEngineInner({ engine, src, destDir, platform = proces
     if (platform !== 'win32') { try { fs.chmodSync(part, 0o755); } catch (e) {} }
     let size = 0;
     try { size = fs.statSync(part).size; } catch (e) {}
-    if (size < 1024 * 512) {
+    if (size < (spec.base === 'whisper-cli' ? 1024 * 256 : 1024 * 512)) {   // whisper-cli.exe 本体 468KB
       try { fs.unlinkSync(part); } catch (e) {}
       return { ok: false, reason: '所选文件过小（' + size + ' 字节），不像完整的 ' + spec.base + ' 引擎，未覆盖现有引擎' };
     }
@@ -646,4 +739,4 @@ function manifestExpect(m, arch, prefix) {
   if (ent && ent.asset === prefix + arch && ent.sha256 && m.version) return { sha: ent.sha256, ver: m.version, asset: ent.asset };
   return null;
 }
-module.exports = { ensureEngines, manifestExpect, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce };
+module.exports = { ensureEngines, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce };
