@@ -10,6 +10,7 @@ const { UA: XHS_UA } = require('./xhs');   // 小红书前台窗与隐藏抓取�
 const SITES = {
   channels: {
     site: 'weixin_channels',          // 落盘目录名/任务 site 标签
+    hosts: ['channels.weixin.qq.com', 'weixin.qq.com', 'mp.weixin.qq.com', 'open.weixin.qq.com'],
     partition: 'persist:channels',    // 独立持久会话：隔离 Cookie，防与 B 站/小红书串扰
     home: 'https://channels.weixin.qq.com/',
     title: '微信视频号 · 受控浏览器',
