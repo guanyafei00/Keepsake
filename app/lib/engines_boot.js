@@ -364,7 +364,7 @@ async function ensureEngines(binDir, onProgress) {
           try {
             const m = await fetchManifestJson(base + '/ffmpeg-mac.json');
             const ent = m && m[ARCH_KEY];
-            if (ent && ent.asset === 'gallery-dl-macos-' + ARCH_KEY && ent.sha256 && m.version) { expect = { sha: ent.sha256, ver: m.version }; srcUrl = base + '/' + ent.asset; }
+            if (ent && ent.asset === 'ffmpeg-macos-' + ARCH_KEY && ent.sha256 && m.version) { expect = { sha: ent.sha256, ver: m.version }; srcUrl = base + '/' + ent.asset; }
           } catch (e) {}
           if (!expect) {
             try { const c = await fetchStableEntry('ffmpeg-macos-' + ARCH_KEY); expect = { sha: c.sha256, ver: c.version }; srcUrl = c.url; } catch (e) {}
@@ -387,7 +387,7 @@ async function ensureEngines(binDir, onProgress) {
         try {
           const m = await fetchManifestJson(base + '/bili-probe-mac.json');
           const ent = m && m[ARCH_KEY];
-          if (ent && ent.asset === 'gallery-dl-macos-' + ARCH_KEY && ent.sha256 && m.version) { expect = { sha: ent.sha256, ver: m.version }; srcUrl = base + '/' + ent.asset; }
+          if (ent && ent.asset === 'bili-probe-macos-' + ARCH_KEY && ent.sha256 && m.version) { expect = { sha: ent.sha256, ver: m.version }; srcUrl = base + '/' + ent.asset; }
         } catch (e) {}
         if (!expect) {
           try { const c = await fetchStableEntry('bili-probe-macos-' + ARCH_KEY); expect = { sha: c.sha256, ver: c.version }; srcUrl = c.url; } catch (e) {}
@@ -414,4 +414,9 @@ async function ensureEngines(binDir, onProgress) {
   return out;
 }
 
-module.exports = { ensureEngines, winExpand, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, _dl: dl, _dlOnce: dlOnce };
+function manifestExpect(m, arch, prefix) {
+  const ent = m && m[arch];
+  if (ent && ent.asset === prefix + arch && ent.sha256 && m.version) return { sha: ent.sha256, ver: m.version, asset: ent.asset };
+  return null;
+}
+module.exports = { ensureEngines, manifestExpect, winExpand, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, _dl: dl, _dlOnce: dlOnce };

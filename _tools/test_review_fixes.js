@@ -29,3 +29,14 @@ store.configure({ userData: tmp });
 fs.writeFileSync(path.join(tmp, 'tasks.json'), JSON.stringify([null, { id: 't1', url: 'https://x', status: 'queued' }, { no: 1 }]));
 assert.strictEqual(store.load().length, 1);
 console.log('review_fixes batch1: passed');
+// batch2 Mac
+const eb = require('../app/lib/engines_boot');
+assert(eb.manifestExpect({ version: '1', arm64: { asset: 'ffmpeg-macos-arm64', sha256: 'x' } }, 'arm64', 'ffmpeg-macos-'));
+assert(eb.manifestExpect({ version: '1', x64: { asset: 'bili-probe-macos-x64', sha256: 'x' } }, 'x64', 'bili-probe-macos-'));
+assert(!eb.manifestExpect({ version: '1', arm64: { asset: 'gallery-dl-macos-arm64', sha256: 'x' } }, 'arm64', 'ffmpeg-macos-'));
+const srcEb = fs.readFileSync(path.join(__dirname, '..', 'app/lib/engines_boot.js'), 'utf-8');
+assert(srcEb.includes("ent.asset === 'ffmpeg-macos-' + ARCH_KEY"));
+assert(srcEb.includes("ent.asset === 'bili-probe-macos-' + ARCH_KEY"));
+const emb = require('../app/lib/embed_browser');
+for (const [k, cfg] of Object.entries(emb.SITES)) assert(emb.isAllowedUrl(k, cfg.home), k + ' home passes lock');
+console.log('review_fixes batch2: passed');
