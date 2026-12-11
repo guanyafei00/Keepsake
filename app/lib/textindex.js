@@ -21,9 +21,24 @@ function toNullProto(obj) {
 
 function configure({ file }) {
   FILE = file;
-  data = readJson(FILE, { version: 1, docs: {}, index: {} }, v => v && v.docs && v.index);
+  data = readJson(FILE, { version: 1, docs: {}, index: {} },
+    v => v && typeof v === 'object' && !Array.isArray(v)
+      && v.docs && typeof v.docs === 'object' && !Array.isArray(v.docs)
+      && v.index && typeof v.index === 'object' && !Array.isArray(v.index));
   data.docs = toNullProto(data.docs);
   data.index = toNullProto(data.index);
+  // P3 条目级清洗：顶层类型对不代表条目合法——docs 值非对象、index 值非字符串数组
+  // 会让 search/reindex 在 Set/includes 上崩。坏条目剔除，好条目原样保留。
+  for (const k of Object.keys(data.docs)) {
+    const d = data.docs[k];
+    if (!d || typeof d !== 'object' || Array.isArray(d)) delete data.docs[k];
+  }
+  for (const k of Object.keys(data.index)) {
+    const arr = data.index[k];
+    if (!Array.isArray(arr)) { delete data.index[k]; continue; }
+    const clean = arr.filter(x => typeof x === 'string');
+    if (clean.length) data.index[k] = clean; else delete data.index[k];
+  }
 }
 
 // 分词：中英文混排通用。中文 → 相邻 2 字组（覆盖绝大多数短语查询）；英文/数字 → 小写词（≥2 字符）。
@@ -41,7 +56,9 @@ function tokenize(text) {
 // 文章引擎接入（M-A3）：传 src = article.md 路径 + key = 文章目录路径——
 // key 用目录是为了渲染层按媒体条目 path 直接命中搜索徽标；docs 里记 src 供 snippet 读原文
 // 返回 { indexed, skipped, removed }
-function reindex(entries) {
+function reindex(entries, opts = {}) {
+  // P3：opts.prune=false（上游扫描不完整时）只增量更新、不做全量摘除——
+  // 残缺 entries 会把没扫到但仍存在的文稿误摘；完整扫描时才 prune 清僵尸。
   let indexed = 0, skipped = 0, removed = 0;
   const want = new Set();
   for (const e of (entries || [])) {
@@ -81,9 +98,11 @@ function reindex(entries) {
     data.docs[key] = rec;
     indexed++;
   }
-  // 媒体已删除/移动的文稿：从索引摘除
-  for (const p of Object.keys(data.docs)) {
-    if (!want.has(p) || !fs.existsSync(p)) { removeDoc(p); removed++; }
+  // 媒体已删除/移动的文稿：从索引摘除（仅完整扫描 prune 时）
+  if (opts.prune !== false) {
+    for (const p of Object.keys(data.docs)) {
+      if (!want.has(p) || !fs.existsSync(p)) { removeDoc(p); removed++; }
+    }
   }
   if (indexed || removed) flush();
   return { indexed, skipped, removed };
@@ -92,6 +111,7 @@ function reindex(entries) {
 function removeDoc(p) {
   if (!data.docs[p]) return;
   for (const tk of Object.keys(data.index)) {
+    if (!Array.isArray(data.index[tk])) { delete data.index[tk]; continue; }
     const arr = data.index[tk].filter(x => x !== p);
     if (arr.length) data.index[tk] = arr; else delete data.index[tk];
   }

@@ -8,6 +8,7 @@
 //   known/lastSeen/goneSeen 恢复防「换机误报删帖、重复下载」；来源索引随包防「来源对照断裂」。
 const fs = require('fs');
 const path = require('path');
+const { stripBom } = require('./jsonfile');   // P3：BOM JSON 不判损坏（与 jsonfile 同口径）
 
 const BUNDLE_VERSION = 2;
 
@@ -68,7 +69,7 @@ function parseBundle(text, { maxBytes } = {}) {
   const bytes = Buffer.byteLength(String(text || ''), 'utf8');
   if (bytes > cap) return { ok: false, reason: '迁移包过大（' + bytes + ' > ' + cap + ' 字节），已拒绝' };
   try {
-    const bundle = JSON.parse(text);
+    const bundle = JSON.parse(stripBom(String(text || '')));
     if (!bundle || typeof bundle !== 'object' || Array.isArray(bundle)) return { ok: false, reason: '迁移包不是 JSON 对象' };
     return { ok: true, bundle };
   } catch (e) { return { ok: false, reason: '迁移包 JSON 解析失败: ' + e.message }; }
@@ -146,13 +147,20 @@ function extractIncrement(sub) {
   return Object.keys(inc).length ? inc : null;
 }
 // 3.2 来源索引字段白名单+类型长度钳制；URL 只收 http(s) 并剥敏感/跟踪 query
-const SENSITIVE_Q = /^(utm_|token|access_token|auth|sign|signature|expires|key|secret|password|session|cookie|xsec_token)/i;
+// P3：敏感参数精确名匹配（仅 utm_ 真前缀族走前缀）——旧全前缀正则误删 author/keynote/signal
+// 等内容参数；且旧实现保留 URL 内嵌凭据（user:pass@）随包迁移、fragment 里的 token 也不剥。
+const SENSITIVE_EXACT = new Set(['token', 'access_token', 'refresh_token', 'id_token', 'auth', 'authorization',
+  'sign', 'signature', 'expires', 'expiry', 'key', 'api_key', 'apikey', 'secret', 'client_secret',
+  'password', 'passwd', 'session', 'sessionid', 'session_id', 'cookie', 'xsec_token']);
+const isSensitiveParam = k => { const l = String(k).toLowerCase(); return SENSITIVE_EXACT.has(l) || l.startsWith('utm_'); };
 function cleanUrl(v) {
   if (typeof v !== 'string' || v.length > 2048) return null;
   try {
     const u = new URL(v);
     if (!['https:', 'http:'].includes(u.protocol)) return null;
-    for (const k of [...u.searchParams.keys()]) if (SENSITIVE_Q.test(k)) u.searchParams.delete(k);
+    u.username = ''; u.password = '';   // 内嵌凭据不随包
+    u.hash = '';                          // fragment 可能带 token
+    for (const k of [...u.searchParams.keys()]) if (isSensitiveParam(k)) u.searchParams.delete(k);
     return u.toString();
   } catch (e) { return null; }
 }
@@ -192,11 +200,11 @@ function collect(paths) {
   try {
     if (typeof paths.flushBefore === 'function') { try { paths.flushBefore(); } catch (e) {} }
     let settings = {};
-    try { settings = JSON.parse(fs.readFileSync(paths.settingsFile, 'utf-8')); }
+    try { settings = JSON.parse(stripBom(fs.readFileSync(paths.settingsFile, 'utf-8'))); }
     catch (e) { if (!e || e.code !== 'ENOENT') throw new Error('设置文件读取失败: ' + e.message); }
     // 3.2 导出读失败如实报错，不静默导空（ENOENT=尚无数据可空，损坏/权限=报错）
     const readOptional = (file, label) => {
-      try { return JSON.parse(fs.readFileSync(file, 'utf-8')); }
+      try { return JSON.parse(stripBom(fs.readFileSync(file, 'utf-8'))); }
       catch (e) {
         if (e && e.code === 'ENOENT') return null;
         throw new Error(label + '读取失败: ' + e.message);
@@ -219,7 +227,8 @@ function collect(paths) {
     }
     const bundle = buildBundle({
       settings: cleanSettingsForBundle(settings),
-      subs: subs.map(s => {
+      // P3：null/非对象条目逐条剔除并计数显形——旧实现解构 null 直接抛，整包导出失败
+      subs: subs.filter(s => s && typeof s === 'object' && !Array.isArray(s)).map(s => {
         // 轻量化：known/goneSeen/goneEvents 是增量比对与删帖账本核心要带上；瞬时失败计数不带
         const { failStreak, ...rest } = s;
         return rest;
@@ -230,10 +239,13 @@ function collect(paths) {
     });
     // P2：导出体积与导入上限统一（MAX_BUNDLE_BYTES）——超限明示警告，自家包不再被自家导入拒绝而无提示
     const bundleBytes = Buffer.byteLength(JSON.stringify(bundle), 'utf8');
-    const warning = bundleBytes > MAX_BUNDLE_BYTES
-      ? '迁移包体积 ' + Math.round(bundleBytes / 1048576) + 'MB 超过导入上限 ' + Math.round(MAX_BUNDLE_BYTES / 1048576) + 'MB，导入时将被拒绝——建议导出时不含来源索引，或先清理订阅增量账本'
-      : undefined;
-    return { ok: true, bundle, bundleBytes, ...(warning ? { warning } : {}), counts: { subs: bundle.subs.length, settings: Object.keys(bundle.settings).length, sourceIndex: sourceIndex ? Object.keys(sourceIndex).length : 0, sourceManifest: sourceManifest ? Object.keys(sourceManifest).length : 0 } };
+    const warnings = [];
+    if (bundleBytes > MAX_BUNDLE_BYTES)
+      warnings.push('迁移包体积 ' + Math.round(bundleBytes / 1048576) + 'MB 超过导入上限 ' + Math.round(MAX_BUNDLE_BYTES / 1048576) + 'MB，导入时将被拒绝——建议导出时不含来源索引，或先清理订阅增量账本');
+    const subsSkippedInvalid = subs.length - bundle.subs.length;
+    if (subsSkippedInvalid) warnings.push('订阅文件里有 ' + subsSkippedInvalid + ' 条损坏记录（非对象）已剔除，其余正常导出');
+    const warning = warnings.length ? warnings.join('；') : undefined;
+    return { ok: true, bundle, bundleBytes, ...(warning ? { warning } : {}), counts: { subs: bundle.subs.length, subsSkippedInvalid, settings: Object.keys(bundle.settings).length, sourceIndex: sourceIndex ? Object.keys(sourceIndex).length : 0, sourceManifest: sourceManifest ? Object.keys(sourceManifest).length : 0 } };
   } catch (e) { return { ok: false, reason: '读取配置失败: ' + e.message }; }
 }
 
@@ -368,6 +380,15 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
       if (!url) continue;
       clean[id] = { archiveId: typeof m.archiveId === 'string' && m.archiveId.length <= 2048 ? m.archiveId : id, url, via: m.via === 'sub' ? 'sub' : 'task', subId: typeof m.subId === 'string' ? m.subId.slice(0, 100) : null, title: typeof m.title === 'string' ? m.title.slice(0, 300) : '', capturedAt: Math.min(Math.max(Number(m.capturedAt) || 0, 0), Date.now() + 86400000), expectedKnown: m.expectedFiles ? true : !!m.expectedKnown, expectedFiles: Math.min(Math.max(Number(m.expectedFiles) || 0, 0), 100000) || null, actualFiles: Math.min(Math.max(Number(m.actualFiles) || 0, 0), 100000), files: m.files.filter(f => f && typeof f === 'object' && safeRp(f.rp)) /* 绝对 rp 无法安全相对化：计入 errors */.slice(0, 5000).map(f => ({ rp: f.rp, size: Math.min(Math.max(Number(f.size) || 0, 0), 1e13) || null, verifiedAt: Math.min(Math.max(Number(f.verifiedAt) || 0, 0), Date.now() + 86400000) || null, sha256: typeof f.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(f.sha256) ? f.sha256 : null })) };
     }
+    // P3：绝对路径/穿越 rp 被 safeRp 剔除必须显形——旧实现注释写「计入 errors」但代码没计，
+    // 用户换机后清单文件静默少一截无从知晓。
+    let droppedRp = 0;
+    for (const id of Object.keys(sm).slice(0, 2000)) {
+      const m = sm[id];
+      if (!m || typeof m !== 'object' || typeof m.url !== 'string' || !Array.isArray(m.files) || !cleanUrl(m.url)) continue;
+      droppedRp += m.files.filter(f => !(f && typeof f === 'object' && safeRp(f.rp))).length;
+    }
+    if (droppedRp) out.errors.push('归档清单有 ' + droppedRp + ' 个文件路径为绝对路径或不安全相对路径，已跳过（清单其余部分正常恢复，媒体文件本体不在迁移包内）');
     if (Object.keys(clean).length) out.sourceManifest = clean;
   }
   return { ok: true, ...out };

@@ -1318,10 +1318,20 @@ class DownloadQueue {
   }
 
   pushThrottled() {
-    if (this._lastPush && Date.now() - this._lastPush < 300) { this._dirty = true; return; }
+    // P3：节流窗内的更新必须排尾随定时器——旧实现只标 _dirty、等下一次非节流调用才补推，
+    // 下载收尾后若再无输出，最后一次进度/状态更新永远到不了渲染层（界面停在旧值）。
+    const wait = this._lastPush ? 300 - (Date.now() - this._lastPush) : 0;
+    if (wait > 0) {
+      this._dirty = true;
+      if (!this._pushTimer) {
+        this._pushTimer = setTimeout(() => { this._pushTimer = null; if (this._dirty) { this._dirty = false; this.pushThrottled(); } }, wait + 20);
+        if (this._pushTimer.unref) this._pushTimer.unref();
+      }
+      return;
+    }
     this._lastPush = Date.now();
+    this._dirty = false;
     this.push();
-    if (this._dirty) { this._dirty = false; setTimeout(() => this.pushThrottled(), 350); }
   }
 }
 

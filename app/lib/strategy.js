@@ -260,6 +260,7 @@ function accountSummary(kindOf) {
   return out;
 }
 
+let _successStreak = {};
 // 失败：failures++；连续超阈值 → 熔断 + 档位升级
 function reportFailure(url, isRateLimit) {
   const key = stateKey(url);
@@ -272,6 +273,7 @@ function reportFailure(url, isRateLimit) {
   const levels = (m && m.backoffLevels) ? m.backoffLevels : FALLBACK.backoffLevels;
   const st = state._hosts[key] || (state._hosts[key] = { level: 0, failures: 0, breakerUntil: 0 });
   st.failures = (st.failures || 0) + 1;
+  _successStreak[key] = 0;   // P3：失败必须打断成功连击——旧实现连击不清零，成功成功失败成功即降档，退避被虚假连击提前解除
   if (isRateLimit) st.level = Math.min((st.level || 0) + 1, levels.length - 1);
   if (st.failures >= threshold) {
     st.breakerUntil = Date.now() + cooldown;
@@ -287,8 +289,7 @@ function reportFailure(url, isRateLimit) {
   return st;
 }
 
-// 成功：failures 清零；连续成功缓降档位
-let _successStreak = {};
+// 成功：failures 清零；连续成功缓降档位（_successStreak 声明在 reportFailure 之前，失败清零用）
 function reportSuccess(url) {
   const key = stateKey(url);
   const st = state._hosts[key];

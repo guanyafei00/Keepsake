@@ -39,13 +39,20 @@ function _reportSaveError(e) {
 }
 
 // 跟踪/敏感参数剥离（archiveId 规范化 + 迁移包 URL 清洗共用口径）
-const TRACKING_PARAMS = /^(utm_|spm|from|ref|referrer|share_|fbclid|gclid|yclid|mc_|igshid|xsec_token|token|access_token|auth|sign|signature|expires|key|secret|password|session|cookie)/i;
+// P3：敏感/跟踪参数精确名匹配（仅 utm_/share_/mc_ 三个真前缀族走前缀）——旧全前缀正则
+// 会误删 author（auth 前缀）/keynote（key）/signal（sign）等内容参数，archiveId 随之漂移。
+const TRACKING_EXACT = new Set(['spm', 'from', 'ref', 'referrer', 'fbclid', 'gclid', 'yclid', 'igshid',
+  'xsec_token', 'token', 'access_token', 'refresh_token', 'id_token', 'auth', 'authorization',
+  'sign', 'signature', 'expires', 'expiry', 'key', 'api_key', 'apikey', 'secret', 'client_secret',
+  'password', 'passwd', 'session', 'sessionid', 'session_id', 'cookie']);
+const isTrackingParam = k => { const l = String(k).toLowerCase(); return TRACKING_EXACT.has(l) || /^(utm_|share_|mc_)/.test(l); };
 function normalizeArchiveUrl(url) {
   const raw = String(url || '').trim();
   try {
     const u = new URL(raw);
     u.hash = '';
-    for (const k of [...u.searchParams.keys()]) if (TRACKING_PARAMS.test(k)) u.searchParams.delete(k);
+    u.username = ''; u.password = '';   // P3：URL 内嵌凭据不进 archiveId/索引
+    for (const k of [...u.searchParams.keys()]) if (isTrackingParam(k)) u.searchParams.delete(k);
     u.searchParams.sort();
     return u.toString();
   } catch (e) { return raw; }
@@ -65,6 +72,19 @@ function configure({ file, manifestFile, outDir, debounceMs }) {
   }
   if (outDir !== undefined) OUTDIR = outDir;
   map = FILE ? readJson(FILE, {}, v => v && typeof v === 'object' && !Array.isArray(v)) : {};
+  // P3 条目级清洗：顶层是对象不代表条目合法——null/数组/字符串条目会让 _writeIndex 排序、
+  // recordArchive 合并直接 TypeError。坏条目剔除（文件本身另有 .bak 兜底），好条目原样保留。
+  for (const k of Object.keys(map)) {
+    const r = map[k];
+    if (!r || typeof r !== 'object' || Array.isArray(r)) delete map[k];
+    else if (r.snap !== undefined && (!r.snap || typeof r.snap !== 'object' || Array.isArray(r.snap))) delete r.snap;
+  }
+  for (const k of Object.keys(manifests)) {
+    const m = manifests[k];
+    if (!m || typeof m !== 'object' || Array.isArray(m)) { delete manifests[k]; continue; }
+    m.files = (Array.isArray(m.files) ? m.files : []).filter(f => f && typeof f === 'object' && typeof f.rp === 'string' && f.rp);
+    if (!Number.isFinite(Number(m.capturedAt))) m.capturedAt = 0;
+  }
   let fixed = 0;
   for (const k of Object.keys(map)) {
     const r = map[k];
@@ -80,7 +100,7 @@ function _writeIndex() {
   try {
     const keys = Object.keys(map);
     if (keys.length > MAX) {
-      keys.sort((a, b) => (map[a].at || 0) - (map[b].at || 0));
+      keys.sort((a, b) => ((map[a] || {}).at || 0) - ((map[b] || {}).at || 0));
       const drop = keys.slice(0, keys.length - MAX);
       for (const k of drop) delete map[k];
       _evictedIndex += drop.length;
@@ -96,7 +116,7 @@ function _writeManifests() {
   try {
     const keys = Object.keys(manifests);
     if (keys.length > MAX_ARCHIVES) {
-      keys.sort((a, b) => (manifests[a].capturedAt || 0) - (manifests[b].capturedAt || 0));
+      keys.sort((a, b) => ((manifests[a] || {}).capturedAt || 0) - ((manifests[b] || {}).capturedAt || 0));
       const drop = keys.slice(0, keys.length - MAX_ARCHIVES);
       for (const k of drop) delete manifests[k];
       _evictedArchives += drop.length;
@@ -136,7 +156,11 @@ function record(files, meta) {
   let dirty = false;
   for (const f of list) {
     if (!f || typeof f !== 'string') continue;
+    // P3：重记同一文件（重试/补下）不得抹掉既有 snap（封面/文案/时长快照，buildSnap 异步补存）——
+    // meta 未带 snap 时保留旧值；带了才以新为准。
+    const prev = map[f];
     map[f] = { ...meta, archiveId: meta && meta.url ? archiveIdOf(meta) : (meta && meta.archiveId) || null, at: Date.now() };
+    if ((!meta || meta.snap === undefined) && prev && prev.snap) map[f].snap = prev.snap;
     dirty = true;
   }
   if (dirty) _schedule('index');
@@ -243,7 +267,8 @@ function recordArchive(files, meta) {
   if (meta.title && !m.title) m.title = String(meta.title).slice(0, 300);
   if (meta.subId && !m.subId) m.subId = meta.subId;
   if (m.via === 'task' && meta.via === 'sub') m.via = 'sub';
-  const byRp = new Map(m.files.map(f => [f.rp, f]));
+  if (!Array.isArray(m.files)) m.files = [];   // P3：存量清单 files 坏类型不崩合并
+  const byRp = new Map(m.files.filter(f => f && typeof f.rp === 'string').map(f => [f.rp, f]));
   for (const abs of expandFiles(files)) {
     const rp = toRp(abs);
     let size = null, verifiedAt = null;
@@ -323,7 +348,8 @@ function restoreManifests(obj) {
         expectedFiles: inc.expectedFiles ? inc.expectedFiles : null };
       n++; continue;
     }
-    const byRp = new Map(cur.files.map(f => [f.rp, f]));
+    if (!Array.isArray(cur.files)) cur.files = [];   // P3 同上
+    const byRp = new Map(cur.files.filter(f => f && typeof f.rp === 'string').map(f => [f.rp, f]));
     for (const f of inc.files) {
       if (!f || !f.rp) continue;
       const prev = byRp.get(f.rp);
