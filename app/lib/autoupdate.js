@@ -207,6 +207,10 @@ const ENGINE_ALLOW = {
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/bili-probe-macos(-x64|-arm64)?$/,
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/bili-probe-macos(-x64|-arm64)?$/
   ],
+  'whisper': [   // macOS 转写引擎：Keepsake CI 从 whisper.cpp 官方源码构建（MIT），manifest sha256 硬闸
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/whisper-macos(-x64|-arm64)?$/,
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/whisper-macos(-x64|-arm64)?$/
+  ],
   'ffmpeg.exe': [
     /^https:\/\/www\.gyan\.dev\/ffmpeg\/builds\/(packages\/)?ffmpeg-[^\/]+\.zip$/,
     /^https:\/\/github\.com\/BtbN\/FFmpeg-Builds\/releases\/download\/[^\/]+\/ffmpeg-[^\/]+win64[^\/]*\.zip$/

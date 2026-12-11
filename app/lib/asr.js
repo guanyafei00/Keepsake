@@ -11,7 +11,13 @@ const fs = require('fs');
 const https = require('https');
 const urlMod = require('url');   // 注意：勿用变量名 url——downloadModel 里的下载地址字符串曾遮蔽此模块，302 重定向时 url.resolve 必炸
 
-let BIN = null;          // bin 目录（含 whisper-cli.exe + ffmpeg.exe）
+let BIN = null;          // bin 目录（win 随包 whisper/whisper-cli.exe + ffmpeg.exe；mac 首启下载到 engines/whisper/whisper-cli）
+
+// whisper-cli 落点：bin/whisper/whisper-cli（win 随包、mac engines_boot 首启下载，布局一致）
+function cliPath(binDir, platform) {
+  return path.join(binDir || '', 'whisper', (platform || process.platform) === 'win32' ? 'whisper-cli.exe' : 'whisper-cli');
+}
+function engineReady() { return !!(BIN && fs.existsSync(cliPath(BIN))); }
 let MODELS_DIR = null;
 let PERSIST = null;      // 持久化回调（settings.set），存 active 模型
 let activeModelId = null;
@@ -293,8 +299,10 @@ function transcribe(mediaPath, opts = {}) {
     const wav = path.join(MODELS_DIR, 'tmp-' + Date.now() + '.wav');
     const base = mediaPath.replace(/\.[^.]+$/, '');
     const ffmpeg = path.join(BIN, exe('ffmpeg'));
-    const cli = path.join(BIN, 'whisper', exe('whisper-cli'));
-    if (!fs.existsSync(cli)) return reject(new Error('whisper-cli.exe 缺失'));
+    const cli = cliPath(BIN);
+    if (!fs.existsSync(cli)) return reject(new Error(process.platform === 'darwin'
+      ? '转写引擎尚未就绪（首启下载中或下载失败，重启软件可重试）'
+      : 'whisper-cli.exe 缺失'));
 
     fs.mkdirSync(MODELS_DIR, { recursive: true });
     // 1) ffmpeg 提 16kHz 单声道 wav（whisper 要求）。加超时——挂死的 ffmpeg 不再永久卡住转写队列
@@ -364,4 +372,4 @@ function transcribe(mediaPath, opts = {}) {
   });
 }
 
-module.exports = { configure, MODELS, MIRRORS, setMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue };
+module.exports = { configure, MODELS, MIRRORS, setMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady };

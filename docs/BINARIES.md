@@ -2,7 +2,7 @@
 
 随安装包分发的二进制逐项登记：名称 / 版本 / 来源 / 构建方式 / SHA-256 / 许可证。
 更新任一二进制时同步更新本表哈希；版本未知项标注待回填，不得留空冒充已知。
-mac 引擎资产（gallery-dl/ffmpeg/bili-probe 双架构）由 CI 生成 `binary-manifest.json`
+mac 引擎资产（gallery-dl/ffmpeg/bili-probe/whisper 双架构）由 CI 生成 `binary-manifest.json`
 随 Release 资产发布，字段与本表一致。
 
 ## Windows 随包（app/resources/bin）
