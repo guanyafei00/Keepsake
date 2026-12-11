@@ -109,6 +109,7 @@ function extractIncrement(sub) {
   if (sourceDeleted !== undefined) inc.sourceDeleted = sourceDeleted;
   const checked = cleanInt(sub.checked, 0, 1e6);
   if (checked !== undefined) inc.checked = checked;
+  if (typeof sub.baselined === 'boolean') inc.baselined = sub.baselined;   // P1-6 基线标记随迁移包走
   const lastCheck = cleanInt(sub.lastCheck, 0, Date.now() + 86400000);
   if (lastCheck !== undefined) inc.lastCheck = lastCheck;
   return Object.keys(inc).length ? inc : null;
