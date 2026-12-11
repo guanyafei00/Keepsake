@@ -113,7 +113,8 @@ jobs:
       - name: Install dependencies (dmg-license 已锁 optionalDependencies 精确版本)
         working-directory: app
         run: npm ci
-      # universal dmg（Intel+M 一包）；identity null + CSC_IDENTITY_AUTO_DISCOVERY=false
+      # 分架构 dmg（x64=Intel / arm64=Apple Silicon 各一包，单包约 universal 的一半；
+      # 不再出 universal）；identity null + CSC_IDENTITY_AUTO_DISCOVERY=false
       # = ad-hoc 签名不公证（拍板不买 Apple Developer，用户首开右键→打开）
       - name: Build dmg
         working-directory: app
@@ -129,7 +130,9 @@ jobs:
         working-directory: app
         run: |
           cd dist
-          ls *.dmg >/dev/null   # 无 dmg 直接红，不产空校验文件
+          # 双架构 dmg 必须齐全（缺一/多出 universal 直接红，不产残缺校验文件）
+          ls *-x64.dmg *-arm64.dmg >/dev/null
+          test "$(ls *.dmg | wc -l | tr -d ' ')" = "2" || { echo 'FAIL: dmg 应恰好双架构两份'; ls *.dmg; exit 1; }
           shasum -a 256 *.dmg > SHA256SUMS-mac.txt
           cat SHA256SUMS-mac.txt
       - name: Upload artifacts

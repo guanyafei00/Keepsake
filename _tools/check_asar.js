@@ -47,6 +47,13 @@ function checkConfig() {
   const fails = [];
   for (const want of ['main.js', 'preload.js', 'index.html', 'mcp-entry.js', 'fonts/**/*', 'lib/**/*'])
     if (!files.includes(want)) fails.push(`build.files 缺 "${want}"（现: ${files.join(', ') || '空'}）`);
+  // 安装包体积机制（分架构+最大压缩）：mac 恰 [x64,arm64] 双 dmg、禁 universal 回潮；
+  // compression maximum（electron-builder 顶层，win nsis/mac dmg 同吃）
+  const macArch = pkg.build && pkg.build.mac && pkg.build.mac.target && pkg.build.mac.target[0] && pkg.build.mac.target[0].arch;
+  if (JSON.stringify(macArch) !== '["x64","arm64"]')
+    fails.push(`mac target arch 须为 ["x64","arm64"] 分架构（现: ${JSON.stringify(macArch)}）`);
+  if (!pkg.build || pkg.build.compression !== 'maximum')
+    fails.push(`build.compression 须为 "maximum"（现: ${pkg.build && pkg.build.compression}）`);
   // 生产依赖由 electron-builder 按 dependencies 自动收集；断言它仍声明在 dependencies 而非 dev
   if (!(pkg.dependencies && pkg.dependencies['@mozilla/readability']))
     fails.push('@mozilla/readability 不在 dependencies，打包不会收集');
