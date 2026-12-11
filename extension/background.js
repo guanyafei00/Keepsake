@@ -48,10 +48,10 @@ async function hmacHex(key, msg) {
 async function rediscoverPort() {
   const { deviceKey } = await get(['deviceKey']);
   if (!deviceKey) return null;
-  const nonce = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
-  const expect = await hmacHex(deviceKey, 'keepsake-bridge-v1:' + nonce);
   for (let i = 0; i <= SCAN_PORTS; i++) {
     const port = 7357 + i;
+    const nonce = [...crypto.getRandomValues(new Uint8Array(16))].map(b => b.toString(16).padStart(2, '0')).join('');
+    const expect = await hmacHex(deviceKey, 'keepsake-bridge-v2:' + port + ':' + self.location.origin + ':' + nonce);
     try {
       const res = await fetch('http://127.0.0.1:' + port + '/identity', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -60,7 +60,7 @@ async function rediscoverPort() {
       const j = await res.json().catch(() => null);
       if (res.status === 200 && j && j.ok && j.app === 'keepsake-bridge'
           && Array.isArray(j.proofs) && j.proofs.some(p => p && p.proof === expect)) {
-        const baseUrl = 'http://127.0.0.1:' + (Number.isFinite(j.port) ? j.port : port);
+        const baseUrl = 'http://127.0.0.1:' + port;   // 只信扫描端口，不采信响应体 port（防中继）
         await set({ baseUrl });
         return baseUrl;
       }

@@ -1,6 +1,12 @@
 // 主进程纯函数（4.2 渐进拆分第一步）：无 Electron 依赖，可单测
-function isAppIndexUrl(url) {
-  try { const u = new URL(url); return u.protocol === 'file:' && !u.hostname && decodeURIComponent(u.pathname).replace(/\\/g, '/').endsWith('/index.html'); } catch (e) { return false; }
+function isAppIndexUrl(url, appIndexPath) {
+  try {
+    const u = new URL(url);
+    if (u.protocol !== 'file:' || u.hostname) return false;
+    const p = decodeURIComponent(u.pathname).replace(/\\/g, '/').replace(/^\/([A-Za-z]:)/, '$1');
+    if (appIndexPath) return p.toLowerCase() === String(appIndexPath).replace(/\\/g, '/').toLowerCase();
+    return p.endsWith('/index.html');
+  } catch (e) { return false; }
 }
 function settingsDto(all) {
   const c = { ...(all || {}) };

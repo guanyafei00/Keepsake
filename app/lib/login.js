@@ -120,8 +120,9 @@ async function logout(userData) {
     cred.ensureTempDir(userData);
     const cur = fs.existsSync(cookieFile(userData)) ? fs.readFileSync(cookieFile(userData), 'utf-8') : '';
     cred.atomicWrite0600(cookieFile(userData), cred.stripDomain(cur, 'bilibili.com'));
-    cred.collect(userData, { forceFiles: ['cookies.txt'] });
-  } catch (e) {}
+    const _cr = cred.collect(userData, { forceFiles: ['cookies.txt'] });
+    if (_cr && _cr.errors && _cr.errors.length) return { ok: false, reason: '凭据收编失败，登出未完成: ' + _cr.errors[0].reason };
+  } catch (e) { return { ok: false, reason: String(e.message || e) }; }
   try { fs.unlinkSync(path.join(userData, 'cookies.txt')); } catch (e) {}
   try {
     const { session } = electron();

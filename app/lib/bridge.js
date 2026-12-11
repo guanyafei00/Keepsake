@@ -160,7 +160,7 @@ async function handle(req, res) {
     for (const d of devices()) {
       try {
         const plain = codec().decrypt(d.keyEnc);
-        if (plain) proofs.push({ deviceId: d.id, proof: crypto.createHmac('sha256', plain).update('keepsake-bridge-v1:' + nonce).digest('hex') });
+        if (plain) proofs.push({ deviceId: d.id, proof: crypto.createHmac('sha256', plain).update('keepsake-bridge-v2:' + _port + ':' + (origin || '') + ':' + nonce).digest('hex') });
       } catch (e) {}
     }
     return done(200, { ok: true, app: 'keepsake-bridge', port: _port, proofs });

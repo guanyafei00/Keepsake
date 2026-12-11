@@ -285,6 +285,7 @@ async function ensureEngines(binDir, onProgress) {
         const sumsUrl = `https://github.com/yt-dlp/yt-dlp/releases/download/${tag}/SHA2-256SUMS`;
         let expect = null;
         for (const cand of MIRRORS.map(m => m + sumsUrl)) {
+          if (cand !== sumsUrl) continue;   // SUMS 只许直连官方
           try { const r = await fetch(cand, HDRS); if (r.ok) { expect = parseSums(await r.text(), 'yt-dlp_macos'); if (expect) break; } } catch (e) {}
         }
         if (!expect) throw new Error('官方 SHA2-256SUMS 拉取失败，拒绝安装未校验的 yt-dlp');
