@@ -102,6 +102,31 @@ async function resolvePublicHost(hostname, lookupImpl) {
   return list;
 }
 
+// 已校验地址钉住：Node 连接时不再二次解析，DNS 重绑定窗口关闭（SNI/证书仍按 hostname）
+function pinnedLookup(addrs) {
+  return (hostname, o, cb) => {
+    if (typeof o === 'function') { cb = o; o = {}; }
+    if (o && o.all) return cb(null, addrs);
+    const want = o && o.family ? addrs.find(a => a.family === o.family) : addrs[0];
+    const pick = want || addrs[0];
+    cb(null, pick.address, pick.family);
+  };
+}
+
+// 直链下载每跳闸（复审 P1）：与封面同款逐跳校验下沉到下载本身——
+// normalizeMediaUrl（https-only/http 公网升 https/userinfo 拒/内网字面量拒）
+// + resolvePublicHost（DNS 全地址公网）+ 连接钉住已校验 IP。重定向由调用方
+// 跟随、每跳重新调用本函数，故 302 到内网/DNS 重绑定都在连接前被拒。
+// 返回 req（调用方挂 error/timeout/destroy）；校验失败抛错且不发任何请求。
+async function guardedMediaGet(url, opts = {}, onResponse) {
+  const normalized = normalizeMediaUrl(url);
+  if (!normalized) throw new Error('媒体直链未通过安全校验（非 https 公网地址），已拒绝下载');
+  const u = new URL(normalized);
+  const addrs = await resolvePublicHost(u.hostname, opts.lookupImpl);
+  const getImpl = opts.getImpl || require('https').get;
+  return getImpl(normalized, { headers: opts.headers || {}, lookup: pinnedLookup(addrs) }, onResponse);
+}
+
 // 封面拉取转 dataURL：逐跳校验（协议/host/DNS）+ 连接钉住已校验 IP（custom lookup），
 // 5s 超时 + 2MB 上限 + 重定向 ≤6 + 只收 image/*。失败抛错，调用方降级无图。
 async function fetchPublicImageDataUrl(url, opts = {}, redirects = 0) {
@@ -113,19 +138,12 @@ async function fetchPublicImageDataUrl(url, opts = {}, redirects = 0) {
   const mod = u.protocol === 'https:' ? require('https') : require('http');
   const getImpl = opts.getImpl || mod.get.bind(mod);
   return new Promise((resolve, reject) => {
-    // 钉住已校验地址：Node 连接时不再二次解析，DNS 重绑定窗口关闭（SNI/证书仍按 hostname）
-    const pinnedLookup = (hostname, o, cb) => {
-      if (typeof o === 'function') { cb = o; o = {}; }
-      if (o && o.all) return cb(null, addrs);
-      const want = o && o.family ? addrs.find(a => a.family === o.family) : addrs[0];
-      const pick = want || addrs[0];
-      cb(null, pick.address, pick.family);
-    };
+    const lookup = pinnedLookup(addrs);
     let req;
     try {
       req = getImpl(u.href, {
         headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0 Safari/537.36' },
-        lookup: pinnedLookup,
+        lookup,
       }, res => {
         if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
           res.resume();
@@ -154,4 +172,4 @@ async function fetchPublicImageDataUrl(url, opts = {}, redirects = 0) {
   });
 }
 
-module.exports = { isPrivateIPv4, isPrivateIPv6, expandIPv6, isPrivateHost, normalizeMediaUrl, resolvePublicHost, fetchPublicImageDataUrl };
+module.exports = { isPrivateIPv4, isPrivateIPv6, expandIPv6, isPrivateHost, normalizeMediaUrl, resolvePublicHost, fetchPublicImageDataUrl, guardedMediaGet, pinnedLookup };

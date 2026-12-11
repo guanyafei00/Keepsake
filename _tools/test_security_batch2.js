@@ -47,8 +47,9 @@ const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
     const preloadSrc = read('app/lib/embed_preload.js');
     t('P1-2 旧标记轮询已除（无 __ksArchiveReq/__ksCopyUrl/轮询）',
       !embedSrc.includes('__ksArchiveReq') && !embedSrc.includes('__ksCopyUrl') && !embedSrc.includes('_startPoll'));
-    t('P1-2 preload: contextBridge + 一次性 nonce + isTrusted 武装',
-      preloadSrc.includes('contextBridge') && preloadSrc.includes('nonce') && preloadSrc.includes('isTrusted')
+    t('P1-2 preload: closed shadow 浮条 + 一次性 nonce + isTrusted（无主世界 bridge，复审 P2）',
+      preloadSrc.includes("attachShadow({ mode: 'closed' })") && !preloadSrc.includes('exposeInMainWorld')
+      && preloadSrc.includes('nonce') && preloadSrc.includes('isTrusted')
       && embedSrc.includes('embed_preload.js') && embedSrc.includes('ks-embed:action'));
     const { EmbedBrowserManager } = require(path.join(APP, 'lib', 'embed_browser'));
     const mgr = new EmbedBrowserManager();

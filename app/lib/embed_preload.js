@@ -1,38 +1,160 @@
-// 受控浏览器 preload（审查第二批 P1-2）：归档/复制标记不可伪造通道。
-// 旧实现靠页面主世界 window.__ksArchiveReq/__ksCopyUrl 标记轮询——白名单页面任意脚本
-// 都能无点击置标记触发归档/劫持剪贴板。新通道三重闸：
-//   ① 一次性 nonce：主进程经 IPC 只发给本 preload（闭包内，页面不可见），每次动作后轮换；
-//   ② 可信点击武装：preload 在隔离世界 capture 监听 click，只有 isTrusted 的真实用户
-//      点击落在浮条按钮上才武装对应动作（1.5s 内有效、一次一发）——页面脚本调用
-//      bridge 或伪造 click（isTrusted=false）都过不了；
-//   ③ 复制不传 URL：主进程直接取窗口当前 URL，页面无从塞任意链接进剪贴板。
-const { contextBridge, ipcRenderer } = require('electron');
+// 受控浏览器 preload（审查第二批 P1-2 + 复审 P2 点击劫持）：
+// 浮条/信任条由 preload 隔离世界创建在 closed shadow DOM 内——页面主世界
+// 拿不到按钮节点、改不了 shadow 内样式，也没有 contextBridge 通道可直调。
+// 页面至多能动 host 元素本身（放大/透明/移位/移除），三重防篡改兜底：
+//   ① MutationObserver 监听 host 属性与移除，立即恢复样式/重新挂载；
+//   ② 点击时几何校验：按钮/host 尺寸、缩放比、祖先链 opacity/visibility、
+//      点击点顶层元素必须是 host——全屏透明层形态一律拒绝触发；
+//   ③ 一次性 nonce 只发给本 preload，主进程另查 senderFrame（见 embed_browser）。
+// 复制不传 URL：主进程直接取窗口当前 URL，页面无从塞任意链接进剪贴板。
+const { ipcRenderer } = require('electron');
 
 let nonce = null;
-let armed = null;   // { type: 'archive'|'copy', at: number }
+let siteKey = null;
 
 ipcRenderer.on('ks-embed:init', (_e, data) => {
   if (data && typeof data.nonce === 'string') nonce = data.nonce;
+  if (data && typeof data.siteKey === 'string') siteKey = data.siteKey;
+  ensureBars();
 });
-
-const BTN_TYPE = { 'keepsake-bar-btn': 'archive', 'keepsake-bar-copy': 'copy' };
-try {
-  document.addEventListener('click', (ev) => {
-    if (!ev.isTrusted) return;
-    const t = ev.target && ev.target.closest ? ev.target.closest('#keepsake-bar-btn,#keepsake-bar-copy') : null;
-    if (t && BTN_TYPE[t.id]) armed = { type: BTN_TYPE[t.id], at: Date.now() };
-  }, true);
-} catch (e) {}
 
 function act(type) {
   if (!nonce) return false;
-  if (!armed || armed.type !== type || Date.now() - armed.at > 1500) return false;
-  armed = null;   // 一次点击只发一发
   ipcRenderer.send('ks-embed:action', { type, nonce });
   return true;
 }
 
-contextBridge.exposeInMainWorld('__ksEmbed', {
-  archive: () => act('archive'),
-  copy: () => act('copy'),
-});
+// 几何防劫持校验（与 embed_browser.isSaneBarGeometry 同口径，沙箱 preload 不能
+// require 本地模块故此处内联一份，改动须两处同步）：按钮被页面拉成全屏/透明/
+// 缩放时 rect 与布局尺寸脱钩或祖先链透明，点击不触发动作。
+function isSaneBarGeometry(btn, host, ev) {
+  try {
+    const br = btn.getBoundingClientRect();
+    const hr = host.getBoundingClientRect();
+    if (!(br.width >= 40 && br.width <= 280 && br.height >= 20 && br.height <= 60)) return false;
+    if (!(hr.width > 0 && hr.width <= Math.max(640, window.innerWidth + 2) && hr.height > 0 && hr.height <= 120)) return false;
+    if (btn.offsetWidth && Math.abs(br.width / btn.offsetWidth - 1) > 0.15) return false;
+    if (btn.offsetHeight && Math.abs(br.height / btn.offsetHeight - 1) > 0.15) return false;
+    let el = host;
+    while (el && el !== document.documentElement) {
+      const cs = getComputedStyle(el);
+      if (parseFloat(cs.opacity) < 0.99 || cs.visibility !== 'visible' || cs.display === 'none') return false;
+      el = el.parentElement;
+    }
+    if (ev && (ev.clientX < br.left || ev.clientX > br.right || ev.clientY < br.top || ev.clientY > br.bottom)) return false;
+    if (ev && document.elementFromPoint(ev.clientX, ev.clientY) !== host) return false;
+    return true;
+  } catch (e) { return false; }
+}
+
+const HOST_STYLE = {
+  bar: 'position:fixed;left:12px;bottom:70px;z-index:2147483647;display:block;opacity:1;visibility:visible;transform:none;margin:0;padding:0;border:none;background:transparent;pointer-events:auto',
+  trust: 'position:fixed;top:0;left:0;right:0;z-index:2147483647;display:block;opacity:1;visibility:visible;transform:none;margin:0;padding:0;border:none;background:transparent;pointer-events:auto',
+};
+
+function guardHost(host, kind) {
+  let restoring = false;
+  const restore = () => {
+    if (restoring) return;
+    restoring = true;
+    try {
+      if (host.style.cssText !== HOST_STYLE[kind]) host.style.cssText = HOST_STYLE[kind];
+      if (!host.isConnected && document.body) document.body.appendChild(host);
+    } catch (e) {}
+    restoring = false;
+  };
+  try {
+    new MutationObserver(restore).observe(host, { attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
+    const watch = () => {
+      try {
+        if (document.body) new MutationObserver(restore).observe(document.body, { childList: true });
+        new MutationObserver(restore).observe(document.documentElement, { childList: true });
+      } catch (e) {}
+    };
+    if (document.body) watch();
+    else document.addEventListener('DOMContentLoaded', watch, { once: true });
+  } catch (e) {}
+}
+
+function makeHost(id, kind) {
+  const host = document.createElement('div');
+  host.id = id;
+  host.style.cssText = HOST_STYLE[kind];
+  const shadow = host.attachShadow({ mode: 'closed' });   // 页面不可达 shadow 内部
+  guardHost(host, kind);
+  return { host, shadow };
+}
+
+let barHost = null;
+function ensureToolbar() {
+  if (barHost && barHost.isConnected) return;
+  if (!document.body) return;
+  const { host, shadow } = makeHost('keepsake-bar-host', 'bar');
+  barHost = host;
+  const bar = document.createElement('div');
+  bar.style.cssText = 'display:flex;gap:8px;align-items:center;background:rgba(20,24,32,.92);color:#fff;padding:8px 12px;border-radius:10px;font:600 13px/1.4 system-ui,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.35)';
+  const btn = document.createElement('button');
+  btn.textContent = '📥 归档当前内容';
+  btn.style.cssText = 'border:none;background:#38bdf8;color:#04283a;font-weight:700;padding:6px 12px;border-radius:8px;cursor:pointer;font:inherit';
+  btn.addEventListener('click', (ev) => {
+    if (!ev.isTrusted || !isSaneBarGeometry(btn, host, ev)) return;
+    if (act('archive')) {
+      btn.textContent = '📥 处理中…';
+      setTimeout(() => { btn.textContent = '📥 归档当前内容'; }, 2500);
+    }
+  });
+  bar.appendChild(btn);
+  const cp = document.createElement('button');
+  cp.textContent = '🔗 复制链接';
+  cp.style.cssText = 'border:none;background:rgba(255,255,255,.14);color:#fff;font-weight:600;padding:6px 12px;border-radius:8px;cursor:pointer;font:inherit';
+  cp.addEventListener('click', (ev) => {
+    if (!ev.isTrusted || !isSaneBarGeometry(cp, host, ev)) return;
+    act('copy');
+  });
+  bar.appendChild(cp);
+  const tip = document.createElement('span');
+  tip.textContent = '播放后点此一键归档';
+  tip.style.cssText = 'font-size:11px;opacity:.75';
+  bar.appendChild(tip);
+  shadow.appendChild(bar);
+  document.body.appendChild(host);
+}
+
+// B 级登录信任条（抖音受控窗）：同款 closed shadow，页面无法伪造/放大劫持「完成」。
+let trustHost = null;
+function ensureTrustBar() {
+  if (siteKey !== 'douyin') return;
+  if (trustHost && trustHost.isConnected) return;
+  if (!document.body) return;
+  const { host, shadow } = makeHost('keepsake-trust-host', 'trust');
+  trustHost = host;
+  const bar = document.createElement('div');
+  bar.style.cssText = 'display:flex;gap:8px;align-items:center;background:#17181c;color:#e8e8ec;padding:9px 14px;font:500 13px/1.4 system-ui,sans-serif;border-bottom:1px solid rgba(255,255,255,.12)';
+  const lk = document.createElement('span'); lk.textContent = '🔒';
+  const hostName = document.createElement('b'); hostName.textContent = 'douyin.com';
+  hostName.style.cssText = 'font-weight:700;color:#fff;flex:none';
+  const tip = document.createElement('span');
+  tip.textContent = '· 登录只保存在这台电脑的 Keepsake 里，用于高清归档；登录完成后点「完成」';
+  tip.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;opacity:.8';
+  const mkBtn = (label, bg, color) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.style.cssText = 'border:none;background:' + bg + ';color:' + color + ';font-weight:600;padding:5px 12px;border-radius:8px;cursor:pointer;font:inherit';
+    b.addEventListener('click', (ev) => {
+      if (!ev.isTrusted || !isSaneBarGeometry(b, host, ev)) return;
+      window.close();
+    });
+    return b;
+  };
+  bar.appendChild(lk); bar.appendChild(hostName); bar.appendChild(tip);
+  bar.appendChild(mkBtn('取消', 'rgba(255,255,255,.12)', '#fff'));
+  bar.appendChild(mkBtn('完成', '#007AFF', '#fff'));
+  shadow.appendChild(bar);
+  document.body.appendChild(host);
+}
+
+function ensureBars() {
+  try { ensureToolbar(); ensureTrustBar(); } catch (e) {}
+}
+if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', ensureBars, { once: true });
+else ensureBars();

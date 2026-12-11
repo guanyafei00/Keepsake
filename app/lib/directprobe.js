@@ -9,6 +9,7 @@
 // headers 携带下载请求必需的 UA/Referer（与探测窗口同环境，CDN 防盗链对齐）。
 const path = require('path');
 const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
+const { normalizeMediaUrl } = require('./netguard');   // 复审 P1：截获/页面直链过 SSRF 闸
 
 const MEDIA_URL_RE = /\.(mp4|m3u8|flv)(\?|$)|douyinvod\.com|bytecdn\.cn|zjcdn\.com\/aweme|kwaicdn\.com|gifshow\.com|yximgs\.com|appdirtybyte|finder\.video\.qq\.com|sns-video/i;
 const IMG_RE = /\.(jpg|jpeg|png|webp|heic|gif|ico|svg|css|js|woff2?|ts|json)(\?|$)/i;
@@ -90,7 +91,17 @@ function parseXhsState(state, wantId) {
 }
 
 // 归一化成功结果（补 headers，保证契约字段齐整）
+// 复审 P1：截获 URL（webRequest/页面 __INITIAL_STATE__，均可被页面污染）统一过闸——
+// 视频直链被拒整单失败（不降级收封面），图组过滤内网项、全拒失败；下载侧每跳另有复检。
 function okResult(site, kind, { url = null, urls = null, title = null, uploader = null, vid = null, coverUrl = null, ua = '', referer = '' } = {}) {
+  if (kind === 'video') {
+    url = url ? normalizeMediaUrl(url) : null;
+    if (!url) return { ok: false, error: '截获的媒体直链未通过安全校验（非 https 公网地址），已拒绝' };
+  }
+  if (kind === 'images') {
+    urls = (Array.isArray(urls) ? urls : []).map(u => normalizeMediaUrl(u)).filter(Boolean);
+    if (!urls.length) return { ok: false, error: '截获的图片直链未通过安全校验（非 https 公网地址），已拒绝' };
+  }
   return {
     ok: true, site, kind, url, urls,
     title: title || null, uploader: uploader || null, vid: vid || null, coverUrl,
@@ -232,7 +243,8 @@ function _probeGeneric(pageUrl, { BrowserWindow, timeoutMs = 25000, site = 'dire
       win.webContents.session.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, cb) => {
         if (!details.url || IMG_RE.test(details.url)) return cb({});
         if (MEDIA_URL_RE.test(details.url)) {
-          if (!mediaUrl || /mp4/i.test(details.url)) mediaUrl = details.url;   // mp4 优先（比 m3u8 免合并）
+          const gated = normalizeMediaUrl(details.url);   // 复审 P1：截获即过闸，内网流不占位
+          if (gated && (!mediaUrl || /mp4/i.test(gated))) mediaUrl = gated;   // mp4 优先（比 m3u8 免合并）
         }
         cb({});
       });
@@ -279,4 +291,4 @@ function directOutPath({ outDir, site, uploader, title, vid, kind = 'video' }) {
   return path.join(String(outDir), sanitizeName(site, 'other'), up, tt + suffix + (kind === 'images' ? '' : '.mp4'));
 }
 
-module.exports = { probe, sanitizeName, siteOf, vidOf, parseXhsState, pickXhsImage, directOutPath, MEDIA_URL_RE, IMG_RE, UA_MOBILE, UA_XHS };
+module.exports = { probe, sanitizeName, siteOf, vidOf, parseXhsState, pickXhsImage, directOutPath, okResult, MEDIA_URL_RE, IMG_RE, UA_MOBILE, UA_XHS };
