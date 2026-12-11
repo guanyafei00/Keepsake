@@ -8,7 +8,7 @@
 //   GitHub 资产直连失败自动切换国内镜像（ghproxy 系）。
 // 不覆盖：yt-dlp（win 随包附带）、bili-probe（win 随包附带；mac 2026-12-09 起由本模块从
 // Keepsake Release 装 CI 自建版——mac 安装包不带任何二进制，此前 B 站订阅在 Mac 恒失败的真因）、
-// whisper-cli（MIT，随包附带）
+// whisper-cli（MIT；win 随包附带，mac 由本模块从 Keepsake Release 装 CI 自建版，落 bin/whisper/whisper-cli）
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
@@ -41,6 +41,8 @@ const STABLE_ASSETS = {
   'ffmpeg-macos-arm64': { engine: 'ffmpeg', asset: 'ffmpeg-macos-arm64' },
   'bili-probe-macos-x64': { engine: 'bili-probe', asset: 'bili-probe-macos-x64' },
   'bili-probe-macos-arm64': { engine: 'bili-probe', asset: 'bili-probe-macos-arm64' },
+  'whisper-macos-x64': { engine: 'whisper', asset: 'whisper-macos-x64' },
+  'whisper-macos-arm64': { engine: 'whisper', asset: 'whisper-macos-arm64' },
   'yt-dlp.exe': { engine: 'yt-dlp.exe', asset: 'yt-dlp.exe' },
   'gallery-dl.exe': { engine: 'gallery-dl.exe', asset: 'gallery-dl.exe' },
 };
@@ -249,17 +251,19 @@ async function ensureEngines(binDir, onProgress) {
   const isMac = process.platform === 'darwin';
   if (!isWin && !isMac) return { skip: true };
   const exeName = n => isWin ? n + '.exe' : n;
-  const all = isMac ? ['yt-dlp', 'ffmpeg', 'gallery-dl', 'bili-probe'] : ['gallery-dl', 'ffmpeg'];
+  const all = isMac ? ['yt-dlp', 'ffmpeg', 'gallery-dl', 'bili-probe', 'whisper'] : ['gallery-dl', 'ffmpeg'];
 
   // 需要的引擎清单：mac 四件套（bili-probe 是 B 站订阅检查的专用探针，2026-12-09 实锤 mac
   // 从未提供过它——B 站订阅在 Mac 上检查恒 ENOENT 失败→「需关注」误报的真因）；
   // win 只补 gallery-dl + ffmpeg（yt-dlp/bili-probe 随包）
   // 判缺失四连：①文件不存在 ②空文件（中断残骸）③无执行位（mac，v0.3.11 落盘 0644 实锤）
   // ④跑不动（arm64 包落在 Intel 上 X_OK 照样过但 exec format error 实锤 → spawn --version 探测，15s 超时兜底）
-  const probeArgs = { 'yt-dlp': ['--version'], 'gallery-dl': ['--version'], 'ffmpeg': ['-version'], 'bili-probe': ['--version'] };
+  const probeArgs = { 'yt-dlp': ['--version'], 'gallery-dl': ['--version'], 'ffmpeg': ['-version'], 'bili-probe': ['--version'], 'whisper': ['--help'] };
+  // whisper 落点与 asr.js 约定一致：bin/whisper/whisper-cli（win 随包同布局）；其余引擎平铺 binDir
+  const enginePath = n => n === 'whisper' ? path.join(binDir, 'whisper', 'whisper-cli') : path.join(binDir, exeName(n));
   const need = [];
   for (const n of all) {
-    const p = path.join(binDir, exeName(n));
+    const p = enginePath(n);
     let missing = !fs.existsSync(p);
     if (!missing) {
       try { if (fs.statSync(p).size < 1024 * 512) missing = true; } catch (e) { missing = true; }
@@ -398,12 +402,35 @@ async function ensureEngines(binDir, onProgress) {
         await dl(srcUrl, dest, (rc, tt) => onProgress && onProgress(n, rc, tt), { expectSha: expect.sha });
         fs.chmodSync(dest, 0o755);
         installedAs = 'bili-probe-macos-' + ARCH_KEY + '(' + expect.ver + ')';
+      } else if (n === 'whisper') {
+        // mac 转写引擎（win 随包 whisper/whisper-cli.exe；mac 安装包不带二进制）。
+        // Keepsake CI 从 whisper.cpp 官方源码 tag 构建双架构静态版（MIT，纯 CPU 无 Metal 依赖），
+        // ① whisper-mac.json manifest（per-arch + sha256 硬闸）② engine-stable.json 兜底；
+        // 落点 bin/whisper/whisper-cli 与 asr.js 的 cli 路径约定一致。
+        const ARCH_KEY = process.arch === 'arm64' ? 'arm64' : 'x64';
+        const dest = path.join(binDir, 'whisper', 'whisper-cli');
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
+        let expect = null, srcUrl = null;
+        try {
+          const m = await fetchManifestJson(base + '/whisper-mac.json');
+          const ent = m && m[ARCH_KEY];
+          if (ent && ent.asset === 'whisper-macos-' + ARCH_KEY && ent.sha256 && m.version) { expect = { sha: ent.sha256, ver: m.version }; srcUrl = base + '/' + ent.asset; }
+        } catch (e) {}
+        if (!expect) {
+          try { const c = await fetchStableEntry('whisper-macos-' + ARCH_KEY); expect = { sha: c.sha256, ver: c.version }; srcUrl = c.url; } catch (e) {}
+        }
+        if (!expect) throw new Error('whisper 清单（whisper-mac.json）与固定清单均不可得，拒绝安装未校验的二进制；稍后重启重试');
+        if (!autoupdate.validateEngineUrl('whisper', srcUrl, 'stable')) throw new Error('whisper 来源不在 allowlist，拒绝安装');
+        await dl(srcUrl, dest, (rc, tt) => onProgress && onProgress(n, rc, tt), { expectSha: expect.sha });
+        fs.chmodSync(dest, 0o755);
+        installedAs = 'whisper-macos-' + ARCH_KEY + '(' + expect.ver + ')';
       }
       // mac 装后两道收尾（2026-12-09 实锤链）：① xattr/codesign 加固（无签名/隔离属性在部分
       // macOS 配置下 exec 被拒）② 装后探测——文件就位 ≠ 能跑，跑不动要当场报错而非等下次启动
       if (isMac) {
-        await macHarden(path.join(binDir, exeName(n)));
-        const okRun = await quickProbe(path.join(binDir, exeName(n)), probeArgs[n] || ['--version'], 30000);
+        await macHarden(enginePath(n));
+        const okRun = await quickProbe(enginePath(n), probeArgs[n] || ['--version'], 30000);
         if (!okRun) throw new Error('已下载并校验，但安装后探测失败（本机无法执行该二进制）——请截图报错反馈');
       }
       out.installed.push(installedAs);

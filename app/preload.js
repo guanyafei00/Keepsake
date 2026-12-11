@@ -111,6 +111,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   settingsSetNotifyRemote: (cfg) => ipcRenderer.invoke('settings:setNotifyRemote', cfg),   // 2026-12-04 通知渠道增强
   notifyTestPush: () => ipcRenderer.invoke('notify:testPush'),
   settingsSetAutoSubtitle: (on) => ipcRenderer.invoke('settings:setAutoSubtitle', { on }),   // 自动字幕总开关（S2）
+  settingsSetSrtKeep: (keep) => ipcRenderer.invoke('settings:setSrtKeep', { keep }),   // 双语字幕保留选项
   settingsSetUi: (ui) => ipcRenderer.invoke('settings:setUi', ui),   // U6 外观（theme/accent/layout）
   appVersion: () => ipcRenderer.invoke('app:version'),
   appCheckUpdate: () => ipcRenderer.invoke('app:checkUpdate'),
@@ -141,6 +142,9 @@ contextBridge.exposeInMainWorld('keepsake', {
   asrDeleteModel: (id) => ipcRenderer.invoke('asr:deleteModel', { id }),
   asrTranscribe: (filePath) => ipcRenderer.invoke('asr:transcribe', { filePath }),
   asrBatch: (paths) => ipcRenderer.invoke('asr:batch', { paths }),
+  asrQueueState: () => ipcRenderer.invoke('asr:queueState'),
+  asrQueuePause: (paused) => ipcRenderer.invoke('asr:queuePause', { paused }),
+  asrQueueCancel: (id) => ipcRenderer.invoke('asr:queueCancel', { id }),
   srtTranslate: (filePath) => ipcRenderer.invoke('srt:translate', { filePath }),
   srtBurn: (filePath) => ipcRenderer.invoke('srt:burn', { filePath }),
   onLibJob: (cb) => evBind('lib:job', cb),
@@ -153,6 +157,8 @@ contextBridge.exposeInMainWorld('keepsake', {
   offAsrDownloadProgress: (cb) => evUnbind('asr:downloadProgress', cb),
   onAsrDone: (cb) => evBind('asr:done', cb),
   offAsrDone: (cb) => evUnbind('asr:done', cb),
+  onAsrQueue: (cb) => evBind('asr:queue', cb),
+  offAsrQueue: (cb) => evUnbind('asr:queue', cb),
   onAsrError: (cb) => evBind('asr:error', cb),
   offAsrError: (cb) => evUnbind('asr:error', cb),
   openLogin: () => ipcRenderer.invoke('login:open'),

@@ -7,6 +7,7 @@
 const fs = require('fs');
 const fsp = fs.promises;   // #22：全量改用 Promise 版 fs，彻底避免同步 IO 阻塞 IPC 主线程
 const path = require('path');
+const subtitles = require('./subtitles');
 
 let OUTDIR = null;
 let SOURCE_GET = null;   // 来源索引 getter（main.js 注入）：path → { url, via, subId, title }，可空
@@ -113,8 +114,10 @@ async function walk(dir, base, out, ctx) {
         kind: fileKind(path.extname(ent.name)),
         // U2：该媒体是否有可总结的文本源（同名 .txt/.srt/.md 或目录内 note.md）——给渲染层挂 ✨ 用
         hasText: (() => {
-          const stem = ent.name.replace(/\.[^.]+$/, '').toLowerCase();
-          return textNames.has('note.md') || textNames.has(stem + '.txt') || textNames.has(stem + '.srt') || textNames.has(stem + '.md');
+          const stem = ent.name.replace(/\.[^.]+$/, '');
+          // 官方字幕带语言后缀（.zh-Hans.srt/.en.srt）同样算文本源，与 subtitles 统一判定
+          return textNames.has('note.md') || textNames.has(stem.toLowerCase() + '.txt') || textNames.has(stem.toLowerCase() + '.md')
+            || [...textNames].some(n => subtitles.classifySubtitleName(stem, n));
         })()
       });
     }

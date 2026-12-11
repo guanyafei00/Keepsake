@@ -82,3 +82,133 @@ assert(subsSrc.includes('Object.assign(s, _before)'), 'subs.update rollback');
 const setSrc = fs.readFileSync(path.join(__dirname, '..', 'app/lib/settings.js'), 'utf-8');
 assert(setSrc.includes('data = _before'), 'settings.set rollback');
 console.log('review_fixes re-review: passed');
+// 转写优化包：字幕优先 / 超时估算 / 低优先级 / 队列取消暂停
+const asr = require('../app/lib/asr');
+const mediaF = path.join(tmp, 'v.mp4'); fs.writeFileSync(mediaF, 'x');
+assert(!asr.shouldSkipAutoTranscribe(mediaF), 'no srt -> transcribe');
+fs.writeFileSync(path.join(tmp, 'v.srt'), '1\n00:00:00,000 --> 00:00:01,000\nhi\n');
+assert(asr.hasSubtitle(mediaF) && asr.shouldSkipAutoTranscribe(mediaF), 'srt exists -> skip auto');
+assert(!asr.shouldSkipAutoTranscribe(mediaF, { force: true }), 'manual force retranscribes');
+assert.strictEqual(asr.transcribeTimeoutMs(null), 30 * 60 * 1000, 'unknown duration fallback 30m');
+assert.strictEqual(asr.transcribeTimeoutMs(600), 30 * 60 * 1000, 'short media floor 30m');
+assert.strictEqual(asr.transcribeTimeoutMs(3600), 2 * 3600 * 1000, '1h media -> 2h timeout');
+assert.strictEqual(asr.transcribeTimeoutMs(10 * 3600), 4 * 3600 * 1000, 'timeout capped 4h');
+let prioArg = null;
+const fakeOs = { constants: { priority: { PRIORITY_BELOW_NORMAL: 10 } }, setPriority: (pid, p) => { prioArg = [pid, p]; } };
+assert(asr.applyLowPriority({ pid: 123 }, fakeOs) && prioArg[0] === 123 && prioArg[1] === 10, 'low priority applied');
+assert(!asr.applyLowPriority({}, fakeOs), 'no pid -> no-op');
+(async () => {
+  const ran = [];
+  let release;
+  const gate = new Promise(r => { release = r; });
+  const tq = asr.createTranscribeQueue(async item => { ran.push(item.mediaPath); if (item.mediaPath === 'a.mp4') await gate; return { ok: item.mediaPath }; });
+  const p1 = tq.enqueue('a.mp4', 'task');
+  const p2 = tq.enqueue('b.mp4', 'task');
+  const p3 = tq.enqueue('c.mp4', 'task');
+  await new Promise(r => setImmediate(r));
+  let st = tq.state();
+  assert(st.current && st.current.name === 'a.mp4' && st.pendingCount === 2, 'queue state current+pending');
+  assert(tq.cancel(p2.id), 'cancel pending');
+  assert.deepStrictEqual(await p2.promise, { cancelled: true });
+  assert(!tq.cancel(p1.id), 'running item not cancellable');
+  tq.setPaused(true);
+  release();
+  assert.deepStrictEqual(await p1.promise, { ok: 'a.mp4' });
+  await new Promise(r => setTimeout(r, 20));
+  assert.deepStrictEqual(ran, ['a.mp4'], 'paused queue does not start next');
+  assert(tq.state().paused && tq.state().pendingCount === 1, 'paused state visible');
+  tq.setPaused(false);
+  assert.deepStrictEqual(await p3.promise, { ok: 'c.mp4' });
+  assert.deepStrictEqual(ran, ['a.mp4', 'c.mp4'], 'resume drains queue, cancelled skipped');
+  console.log('review_fixes asr-opt: passed');
+})().catch(e => { console.error(e); process.exit(1); });
+// mac whisper 引擎（2026-12-11）：manifest 资产名 / stable 枚举 / allowlist / asr mac 路径
+assert(eb.manifestExpect({ version: 'v1.7.4', arm64: { asset: 'whisper-macos-arm64', sha256: 'x' } }, 'arm64', 'whisper-macos-'));
+assert(eb.manifestExpect({ version: 'v1.7.4', x64: { asset: 'whisper-macos-x64', sha256: 'x' } }, 'x64', 'whisper-macos-'));
+assert(!eb.manifestExpect({ version: 'v1.7.4', arm64: { asset: 'ffmpeg-macos-arm64', sha256: 'x' } }, 'arm64', 'whisper-macos-'));
+assert(srcEb.includes("ent.asset === 'whisper-macos-' + ARCH_KEY"), 'whisper manifest asset check');
+assert(srcEb.includes("'whisper']") || srcEb.includes("'whisper'"), 'whisper in mac boot list');
+assert(eb.STABLE_ASSETS['whisper-macos-arm64'].engine === 'whisper');
+assert(eb.STABLE_ASSETS['whisper-macos-x64'].asset === 'whisper-macos-x64');
+const au = require('../app/lib/autoupdate');
+assert(au.validateEngineUrl('whisper', 'https://github.com/guanyafei00/Keepsake/releases/latest/download/whisper-macos-arm64', 'stable'));
+assert(au.validateEngineUrl('whisper', 'https://github.com/guanyafei00/Keepsake/releases/download/v0.4.2/whisper-macos-x64', 'stable'));
+assert(!au.validateEngineUrl('whisper', 'https://evil.example.com/whisper-macos-arm64', 'stable'));
+assert.strictEqual(asr.cliPath('/engines', 'darwin'), path.join('/engines', 'whisper', 'whisper-cli'));
+assert.strictEqual(asr.cliPath('/bin', 'win32'), path.join('/bin', 'whisper', 'whisper-cli.exe'));
+const idxSrc = fs.readFileSync(path.join(__dirname, '..', 'app/index.html'), 'utf-8');
+assert(!idxSrc.includes('macOS 暂不支持本地转写') && !idxSrc.includes('mac-asr-note'), 'mac asr entry open');
+const wfSrc = fs.readFileSync(path.join(__dirname, '..', '.github/workflows/gallery-dl-mac.yml'), 'utf-8');
+assert(wfSrc.includes('WHISPER_VERSION') && wfSrc.includes('whisper-mac.json') && wfSrc.includes('dist/whisper-macos-x64'), 'CI builds whisper assets');
+// arm64 Metal 加速 / x64 纯 CPU：METAL 变量按架构分流且着色器库内嵌，otool 硬闸正反断言都在
+assert(wfSrc.includes('if [ "$ARCH" = "arm64" ]; then METAL=ON; else METAL=OFF; fi'), 'metal per-arch switch');
+assert(wfSrc.includes('-DGGML_METAL="$METAL"') && wfSrc.includes('-DGGML_METAL_EMBED_LIBRARY="$METAL"'), 'metal + embed library options');
+assert(!wfSrc.includes('-DGGML_METAL=OFF'), 'no hardcoded metal off');
+assert(wfSrc.includes("grep -q 'Metal.framework'") && wfSrc.includes('whisper x64 unexpectedly links Metal'), 'otool metal gates');
+assert(wfSrc.includes('[arm64 Metal]') && wfSrc.includes('[x64 CPU-only]'), 'manifest build labels per arch');
+console.log('review_fixes mac-whisper: passed');
+// 官方字幕识别（2026-12-11）：语言后缀字幕算已有字幕、中文优先、双语产物排最后、非语言后缀不误判
+{
+  const subtitles = require('../app/lib/subtitles');
+  const d = path.join(tmp, 'offsub'); fs.mkdirSync(d, { recursive: true });
+  const media = path.join(d, 'vid.mp4'); fs.writeFileSync(media, 'x');
+  assert(!asr.hasSubtitle(media), 'no subtitle yet');
+  fs.writeFileSync(path.join(d, 'vid.extra.srt'), 'not a lang suffix');
+  assert(!asr.hasSubtitle(media), 'non-lang suffix not mistaken as subtitle');
+  fs.writeFileSync(path.join(d, 'vid.en.srt'), '1\n00:00:00,000 --> 00:00:01,000\nhello official\n');
+  assert(asr.hasSubtitle(media) && asr.shouldSkipAutoTranscribe(media), 'official en subtitle skips auto transcribe');
+  assert.strictEqual(asr.findSubtitle(media).lang, 'en');
+  fs.writeFileSync(path.join(d, 'vid.zh-Hans.srt'), '1\n00:00:00,000 --> 00:00:01,000\n官方中文字幕内容\n');
+  assert.strictEqual(asr.findSubtitle(media).name, 'vid.zh-Hans.srt', 'chinese official preferred');
+  fs.writeFileSync(path.join(d, 'vid.zh.srt'), 'bilingual');
+  assert.strictEqual(asr.findSubtitle(media).name, 'vid.zh-Hans.srt', 'bilingual product ranked last');
+  assert.strictEqual(subtitles.classifySubtitleName('vid', 'vid.zh.srt').kind, 'bilingual');
+  assert.strictEqual(subtitles.classifySubtitleName('vid', 'vid.en.zh.srt').kind, 'bilingual');
+  assert.strictEqual(subtitles.classifySubtitleName('vid', 'vid.zh-only.srt').kind, 'zh');
+  assert(!subtitles.classifySubtitleName('vid', 'other.en.srt'), 'other media subtitle not matched');
+  // textindex：只有官方字幕（无 .txt）也能进全文检索（MCP library_query 同源）
+  const ti = require('../app/lib/textindex');
+  ti.configure({ file: path.join(d, 'ti.json') });
+  const rr = ti.reindex([{ path: media, key: media, title: 'vid', up: 'u' }]);
+  assert.strictEqual(rr.indexed, 1, 'official subtitle indexed');
+  assert.strictEqual(ti.search('官方中文').length, 1, 'official subtitle searchable');
+  ti.reindex([]);
+  console.log('review_fixes official-subtitle: passed');
+}
+// 双语字幕保留选项（2026-12-11）：四种 keep 的文件去留 + 官方后缀源产物命名 + 设置归一化
+(async () => {
+  const srtLib = require('../app/lib/srt');
+  const fake = async prompt => prompt.split('\n').map(l => { const m = /^(\d+)\|/.exec(l); return m ? m[1] + '|译文' + m[1] : ''; }).filter(Boolean).join('\n');
+  const mk = name => { const d = path.join(tmp, name); fs.mkdirSync(d, { recursive: true });
+    const media = path.join(d, 'vid.mp4'); fs.writeFileSync(media, 'x');
+    const src = path.join(d, 'vid.en.srt');
+    fs.writeFileSync(src, '1\n00:00:00,000 --> 00:00:01,000\nhello\n\n2\n00:00:01,000 --> 00:00:02,000\nworld\n');
+    return { d, media, src }; };
+  { const { d, media, src } = mk('keep-all');
+    const r = await srtLib.translateSrt(src, { translator: fake, mediaPath: media });
+    assert.strictEqual(r.keep, 'all'); assert.strictEqual(r.removed.length, 0, 'all keeps everything');
+    assert(fs.existsSync(src) && fs.existsSync(path.join(d, 'vid.zh.srt')) && fs.existsSync(path.join(d, 'vid.zh-only.srt')), 'all three files present');
+    assert(fs.readFileSync(path.join(d, 'vid.zh.srt'), 'utf-8').includes('hello'), 'bilingual has original');
+    assert(!fs.readFileSync(path.join(d, 'vid.zh-only.srt'), 'utf-8').includes('hello'), 'zh-only has no original'); }
+  { const { d, media, src } = mk('keep-bi');
+    const r = await srtLib.translateSrt(src, { translator: fake, mediaPath: media, keep: 'bilingual' });
+    assert(fs.existsSync(path.join(d, 'vid.zh.srt')) && !fs.existsSync(src) && !fs.existsSync(path.join(d, 'vid.zh-only.srt')), 'bilingual only'); }
+  { const { d, media, src } = mk('keep-zh');
+    const r = await srtLib.translateSrt(src, { translator: fake, mediaPath: media, keep: 'zh' });
+    assert.strictEqual(r.outFile, path.join(d, 'vid.zh-only.srt'));
+    assert(fs.existsSync(r.outFile) && !fs.existsSync(src) && !fs.existsSync(path.join(d, 'vid.zh.srt')), 'zh only'); }
+  { const { d, media, src } = mk('keep-orig');
+    const r = await srtLib.translateSrt(src, { translator: fake, mediaPath: media, keep: 'original' });
+    assert(fs.existsSync(src) && !fs.existsSync(path.join(d, 'vid.zh.srt')) && !fs.existsSync(path.join(d, 'vid.zh-only.srt')), 'original only'); }
+  assert.strictEqual(srtLib.normKeep('bogus'), 'all', 'bad keep falls back to all (no deletion)');
+  // 设置归一化 + 公开 DTO 带 srtKeep
+  settings.set({ srtKeep: 'zh' }); assert.strictEqual(settings.get().srtKeep, 'zh');
+  settings.set({ srtKeep: 'bogus' }); assert.strictEqual(settings.get().srtKeep, 'all');
+  assert(settings.PUBLIC_KEYS.includes('srtKeep'), 'srtKeep in public DTO');
+  // 双语转写必须走统一转写队列，不直调 asr.transcribe（防并发两个 whisper）
+  const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'app/main.js'), 'utf-8');
+  const tOne = mainSrc.slice(mainSrc.indexOf('async function translateOne'), mainSrc.indexOf('// 烧字幕'));
+  assert(tOne.includes('enqueueTranscribe(mediaPath'), 'translate routes via transcribe queue');
+  assert(!tOne.includes('asr.transcribe('), 'translate does not call transcribe directly');
+  console.log('review_fixes srt-keep: passed');
+})().catch(e => { console.error(e); process.exit(1); });
