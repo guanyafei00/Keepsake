@@ -878,13 +878,17 @@ app.whenReady().then(() => {
   // 来源索引：任务完成 → 记录产出文件 ↔ 来源链接/订阅标记（媒体库溯源用；老文件无记录，UI 不显示徽标）
   // 注意：必须挂在 queue 创建之后——先前误放创建前，queue 为 null，whenReady 直接炸掉窗口都出不来（实测翻车 2026-10-10）
   queue.onDone = it => {
-    if (it.status === 'done') {   // partial 不全量记 known：无法区分成功条目时靠重试补齐，记了会永久漏
+    // 复审第二批 P2：partial/error/held（部分失败）也落账，但只记对账命中的
+    // 已产出条目——旧实现只认 done，range 一条 404 全批 error、已产出条目
+    // 每轮重复入队无限循环。失败条目不记 known，下轮检查单独 fresh 重入队。
+    if (['done', 'partial', 'error', 'held'].includes(it.status)) {
       // P1-5：gdl range 任务落账前按产出文件名对账——序号漂移下到的实物与 knownIds
       // 对不上时只记命中的，未命中下轮仍 fresh 按新序号重入队（旧实现全量记 = 永久漏）。
-      // 非 range 任务（单帖 URL）无漂移，维持全量记。
-      const knownToMark = ids => (it.engine === 'gallery-dl' && it._range)
-        ? reconcileKnownIds(ids, [...(Array.isArray(it._files) ? it._files : []), ...(Array.isArray(it.outputFiles) ? it.outputFiles : []), ...(it.filePath ? [it.filePath] : [])], it._producedIds)
-        : ids;
+      // 非 range 任务 done（单帖 URL）无漂移，维持全量记；非 done 一律对账记。
+      const outFiles = [...(Array.isArray(it._files) ? it._files : []), ...(Array.isArray(it.outputFiles) ? it.outputFiles : []), ...(it.filePath ? [it.filePath] : [])];
+      const knownToMark = ids => (it.status === 'done' && !(it.engine === 'gallery-dl' && it._range))
+        ? ids
+        : reconcileKnownIds(ids, outFiles, it._producedIds);
       if (it._subId && Array.isArray(it._knownIds)) { try { subs.markKnown(it._subId, knownToMark(it._knownIds)); } catch (e) {} }
       if (Array.isArray(it._knownExtra)) for (const ex of it._knownExtra) { try { subs.markKnown(ex.subId, knownToMark(ex.ids)); } catch (e) {} }
     }
@@ -1066,13 +1070,14 @@ app.whenReady().then(() => {
         last = await enginesBoot.ensureEngines(enginesDir, (engine, received, total) => {   // P1-10 落 userData/engines（win/mac 一致）
           // boot 引擎下载进度 → 复用 engine:progress 通道（UI 引擎卡在视野用行内条，不在视野落全局 chip）
           if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine, received, total, pct: total ? Math.round(received / total * 100) : null });
-        });
+        }, { bundledDir: binDir() });   // 复审第二批 P2：坏 userData 副本隔离后回退随包好版（全部引擎自愈）
         if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine: '_boot_clear', done: true });   // boot 结束清全局 chip
       }
       catch (e) { last = { ok: false, boot: String(e.message || e).slice(0, 120) }; continue; }
       // Linux 等不支持的平台 ensureEngines 返回 {skip:true}（无 ok 字段）——直接当成功收场，
       // 别空转重试 3 分钟再弹「下载失败（空原因）」的误导 toast
       if (last && (last.ok || last.skip)) {
+        if (last.healed && last.healed.length) toastMsg('已隔离损坏的本地引擎副本（' + last.healed.join('、') + '），已回退随包版本');
         if (last.installed && last.installed.length) {
           log.info('boot', 'engines installed: ' + last.installed.join(', '));
           console.log(`[boot] ${process.platform} engines installed:`, last.installed.join(', '));
@@ -1081,7 +1086,7 @@ app.whenReady().then(() => {
         return;
       }
     }
-    const bad = last ? Object.keys(last).filter(k => !['ok', 'installed', 'fresh', 'skip'].includes(k)).map(k => k + ': ' + last[k]).join('; ') : '未知原因';
+    const bad = last ? Object.keys(last).filter(k => !['ok', 'installed', 'fresh', 'skip', 'healed'].includes(k)).map(k => k + ': ' + last[k]).join('; ') : '未知原因';
     console.warn('[boot] engines fail after retries:', bad);
     toastMsg('组件联网下载失败（' + bad.slice(0, 80) + '）。重启软件可重试；也可到 设置 → 下载引擎 手动更新对应引擎，或「从本地文件安装」');
   })();
@@ -1464,9 +1469,10 @@ app.whenReady().then(() => {
       });
       if (mb.response !== 1) return { ok: false, reason: '已取消' };
       const setterErrors = [];   // settingsSetter 内校验失败的键经此上报（apply 的 errors 数组此时还没返回）
+      const needRestart = [];    // 复审第二批 P2：导入后无法热生效的项明示需重启，不再 toast 谎报全生效
       let droppedOutDir = false;
       const out = await backup.apply(bundle, {
-        settingsSetter: patch => {
+        settingsSetter: async patch => {
           const p = { ...patch };
           // outDir 导入前先过目录校验，失败剔除该键（不写坏目录）
           if (p.outDir !== undefined) {
@@ -1493,6 +1499,33 @@ app.whenReady().then(() => {
             library.configure({ outDir: p.outDir, sourceGet: pp => source.get(pp) });
             try { if (_oldOutDir && _oldOutDir !== p.outDir) source.remapOutDir(_oldOutDir, p.outDir); } catch(e) {}
           }
+          // 复审第二批 P2：导入设置逐项热生效——旧实现 proxy/cookieBrowser/biliLine/
+          // autoCbz/clipboardWatch/autoStart/asrMirror/bridge 只落盘不 apply，
+          // toast 却报导入完成，实际要重启才生效且无任何提示。现与各 settings:set*
+          // 通道同口径逐项 apply；其余键（notify*/autoSummary/closeAction/
+          // wereadEnabled/mcp*/engineAutoUpdate/updateUrl/autoSubtitle/srtKeep/
+          // backfillParallel/ui）均在使用点实时读 settings.get() 或渲染层
+          // loadSettings 刷新，落盘即生效，无需额外 apply。
+          const cur = settings.get();
+          if (p.proxy !== undefined) { configure({ proxy: cur.proxy }); identify.setProxy(cur.proxy); subs.setProxy(cur.proxy); }
+          if (p.cookieBrowser !== undefined) { setCookieBrowser(cur.cookieBrowser); subs.setCookieBrowser(cur.cookieBrowser); }
+          if (p.biliLine !== undefined) { setBiliLine(cur.biliLine); subs.setBiliLine(cur.biliLine); }
+          if (p.autoCbz !== undefined) setAutoCbz(cur.autoCbz);
+          if (p.clipboardWatch !== undefined) applyClipboardWatch(!!cur.clipboardWatch);
+          if (p.asrMirror !== undefined) asr.setMirror(cur.asrMirror);
+          if (p.autoStart !== undefined) {
+            applyAutoStart();
+            if (!app.isPackaged) needRestart.push('autoStart（开发模式未注册系统自启，正式版导入即生效）');
+          }
+          if (p.bridgeOn !== undefined || p.bridgePort !== undefined) {
+            try {
+              await bridge.stop();
+              if (cur.bridgeOn) {
+                const br = await bridge.start();
+                if (!br.ok) setterErrors.push('bridge: 已导入开启状态但启动失败（' + (br.reason || '未知') + '），请在设置页重试');
+              }
+            } catch (e) { setterErrors.push('bridge: 热生效失败（' + e.message + '），重启后按导入设置生效'); needRestart.push('bridge'); }
+          }
           return _sr;
         },
         subsAdd: (url, name, extra, increment) => {
@@ -1510,7 +1543,7 @@ app.whenReady().then(() => {
           const applyMp = target => {   // P2：mp 回溯断点/fakeid 随包恢复（update 白名单不管这些字段，直写后 save）
             if (!extra) return;
             let dirty = false;
-            for (const k of ['mpFakeid', 'mpBackfillBegin', 'mpBackfillTotal', 'mpBackfillAdded', 'mpBackfillSkipped', 'mpBackfillScanned', 'mpBackfillDone']) {
+            for (const k of ['mpFakeid', 'mpBackfillBegin', 'mpBackfillTotal', 'mpBackfillAdded', 'mpBackfillSkipped', 'mpBackfillScanned', 'mpBackfillPageOffset', 'mpBackfillDone']) {
               if (extra[k] !== undefined) { target[k] = extra[k]; dirty = true; }
             }
             if (dirty) { try { subs.save(); } catch (e) {} }
@@ -1537,6 +1570,7 @@ app.whenReady().then(() => {
       if (out.ok) {
         if (droppedOutDir) out.settingsApplied = Math.max(0, out.settingsApplied - 1);   // 被剔除的键不计入成功数
         if (setterErrors.length) out.errors.push(...setterErrors);
+        if (needRestart.length) out.needRestart = needRestart;   // 渲染层 toast 明示需重启项
         // A3：来源索引随包恢复（本机已有键保留，只补缺失）——换机后来源对照不断
         if (out.sourceIndex) { try { const n = source.restoreAll(out.sourceIndex, { remapFrom: bs.outDir || null, remapTo: settings.get().outDir }); if (n) log.info('backup', `来源索引恢复 ${n} 条`); } catch (e) { out.errors.push('来源索引恢复失败: ' + e.message); } }
         if (out.sourceManifest) { try { const m = source.restoreManifests(out.sourceManifest); if (m) log.info('backup', `归档清单恢复 ${m} 个档案（A2）`); } catch (e) { out.errors.push('归档清单恢复失败: ' + e.message); } }
@@ -2796,6 +2830,7 @@ app.whenReady().then(() => {
       total: st ? st.total : (real && real.mpBackfillTotal) || 0,
       added: st ? st.added : (real && real.mpBackfillAdded) || 0,
       skipped: st ? st.skipped : (real && real.mpBackfillSkipped) || 0,
+      scanned: st ? st.scanned : (real && real.mpBackfillScanned) || 0,
       done: !!(real && real.mpBackfillDone),
     };
   }
@@ -2805,6 +2840,7 @@ app.whenReady().then(() => {
   function mpBackfillPersist(real, st) {
     real.mpBackfillBegin = st.begin; real.mpBackfillTotal = st.total;
     real.mpBackfillAdded = st.added; real.mpBackfillSkipped = st.skipped; real.mpBackfillScanned = st.scanned;
+    real.mpBackfillPageOffset = st.pageOffset || 0;   // 复审第二批 P2：页内已扫偏移随断点持久化
     try { subs.save(); } catch (e) {}
   }
   async function runMpBackfill(real) {
@@ -2817,6 +2853,7 @@ app.whenReady().then(() => {
       added: real.mpBackfillDone ? 0 : (real.mpBackfillAdded || 0),
       skipped: real.mpBackfillDone ? 0 : (real.mpBackfillSkipped || 0),
       scanned: real.mpBackfillDone ? 0 : (real.mpBackfillScanned || 0),
+      pageOffset: real.mpBackfillDone ? 0 : (real.mpBackfillPageOffset || 0),
     };
     if (real.mpBackfillDone) { real.mpBackfillDone = false; }
     _mpBackfills.set(real.id, st);
@@ -2842,16 +2879,19 @@ app.whenReady().then(() => {
         if (!page.items.length) {
           // 整页无可解析条目（全删/形态异常）：按 rawCount 推进防断点卡死同页；rawCount=0 才是真末页
           if (!(page.rawCount > 0)) break;
-          st.begin += page.rawCount;
+          st.begin += page.rawCount; st.pageOffset = 0;
           mpBackfillPersist(real, st); mpBackfillProgress(real.id);
           if (st.total && st.begin >= st.total) break;
           continue;
         }
-        // P2：cap 入队前截断——单页多篇曾整页突破 maxBackfill；截断时不推进 begin，
-        // 提高 cap 后重扫本页靠 known/活跃队列去重续跑，不漏篇
-        const remainCap = cap - st.scanned;
-        const pageItems = page.items.slice(0, Math.max(0, remainCap));
-        const capTruncated = pageItems.length < page.items.length;
+        // P2：cap 入队前截断——单页多篇曾整页突破 maxBackfill。
+        // 复审第二批 P2：scanned 只计新扫条目——旧语义截断时不推进 begin、
+        // 续跑重扫整页且 scanned 重复计已扫前缀，提高 cap 也被重复计数吃掉、
+        // 被截断篇目永远补不齐。现 pageOffset 记页内已处理条数，续跑只取
+        // offset 之后的新条目，scanned 随新条目单调增长，提高 cap 可继续补齐。
+        const win = mpadmin.capWindow(page.items, st.pageOffset, cap - st.scanned);
+        const pageItems = win.items;
+        const capTruncated = win.truncated;
         const plan = mpadmin.planBackfillItems(pageItems, {
           mpId: real.mpId, knownIds: real.known || [],
           queuedUrls: [...queue.items.values()].filter(x => ['queued', 'downloading', 'held'].includes(x.status)).map(x => x.url),   // 只认活跃任务：error/canceled/done 旧任务不得永久挡住重入队
@@ -2866,16 +2906,18 @@ app.whenReady().then(() => {
           });
           if (t && t.duplicate) st.skipped++; else st.added++;
         }
-        st.scanned += pageItems.length;
-        if (!capTruncated) st.begin += Math.max(page.rawCount || 0, 1);   // begin 是发布单元偏移（多图文一页多篇，按 rawCount 推进防漏页）；cap 截断不推进，续跑重扫本页
+        st.scanned += pageItems.length;   // 只计本轮新扫条目（capWindow 已跳过已扫前缀）
+        st.pageOffset = win.pageDone ? 0 : win.nextOffset;
+        if (!capTruncated) st.begin += Math.max(page.rawCount || 0, 1);   // begin 是发布单元偏移（多图文一页多篇，按 rawCount 推进防漏页）；cap 截断不推进，续跑靠 pageOffset 接续本页
         // rawCount 是 publish_list 条数；begin 按发布单元推进，与社区实现一致（待实测校准）
         mpBackfillPersist(real, st);
         mpBackfillProgress(real.id);
         if (st.total && st.begin >= st.total) break;
         if ((page.rawCount || 0) < mpadmin.PAGE_COUNT && !page.total) break;   // 无 total 时短页即末页
       }
-      const finished = !st.paused && st.scanned < cap && (!st.total || st.begin >= st.total);   // cap 截停不算完成，断点保留可续
-      if (finished) { real.mpBackfillDone = true; real.mpBackfillBegin = 0; try { subs.save(); } catch (e) {} }
+      // cap 截停不算完成，断点保留可续；恰好扫到末页且 cap 用满也算完成（旧条件 scanned<cap 恒假永不完成）
+      const finished = !st.paused && !st.pageOffset && ((st.total && st.begin >= st.total) || (st.scanned < cap && !st.total));
+      if (finished) { real.mpBackfillDone = true; real.mpBackfillBegin = 0; real.mpBackfillPageOffset = 0; try { subs.save(); } catch (e) {} }
       return { ok: true, paused: st.paused, finished, ...mpBackfillSnapshot(real.id) };
     } finally {
       st.running = false;

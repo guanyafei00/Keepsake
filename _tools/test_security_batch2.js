@@ -202,10 +202,12 @@ const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
       && eb.localEngineSpec('evil.exe', 'win32') === null
       && eb.localEngineSpec('..\\..\\ffmpeg.exe', 'win32').base === 'ffmpeg');
     const destDir = path.join(tmp, 'bin'); fs.mkdirSync(destDir, { recursive: true });
-    const fakeExe = path.join(tmp, 'gallery-dl.exe'); fs.writeFileSync(fakeExe, 'FAKEBIN');
+    // 复审第二批 P2：导入先探测校验——源文件须真能跑（脚本+填充过大小闸），选错文件拒覆盖
+    const fakeExe = path.join(tmp, 'gallery-dl.exe');
+    fs.writeFileSync(fakeExe, '#!/bin/sh\nexit 0\n' + '#'.repeat(600 * 1024)); fs.chmodSync(fakeExe, 0o755);
     const inst = await eb.installLocalEngine({ engine: 'gallery-dl.exe', src: fakeExe, destDir, platform: 'win32' });
     t('P2 本地导入复制落盘+回 sha256/pin 命中如实',
-      inst.ok && fs.readFileSync(inst.dest, 'utf8') === 'FAKEBIN'
+      inst.ok && fs.readFileSync(inst.dest, 'utf8').startsWith('#!/bin/sh')
       && /^[0-9a-f]{64}$/.test(inst.sha256) && inst.pinMatch === false && fs.existsSync(fakeExe));
     const zipSrc = path.join(tmp, 'gdl.zip'); fs.writeFileSync(zipSrc, 'ZIP');
     const zipRej = await eb.installLocalEngine({ engine: 'gallery-dl.exe', src: zipSrc, destDir, platform: 'win32' });

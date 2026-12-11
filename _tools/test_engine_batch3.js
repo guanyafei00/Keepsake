@@ -180,7 +180,9 @@ const big = (dir, name, fill = 'x') => {
 
     // ---------- P1-10 手动导入落点 ----------
     await ok('P1-10 installLocalEngine 落 destDir（engines）+ sha 回传', async () => {
-      const src = big(tmp, 'my-gallery-dl.exe', 'm');
+      // 复审第二批 P2：导入先探测——源文件须是真能跑的二进制（脚本+填充过大小闸）
+      const src = path.join(tmp, 'my-gallery-dl.exe');
+      fs.writeFileSync(src, '#!/bin/sh\nexit 0\n' + '#'.repeat(600 * 1024)); fs.chmodSync(src, 0o755);
       const destDir = path.join(tmp, 'import-engines');
       const r = await boot.installLocalEngine({ engine: 'gallery-dl', src, destDir, platform: 'win32' });
       assert.strictEqual(r.ok, true);
