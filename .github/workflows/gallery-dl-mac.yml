@@ -217,9 +217,17 @@ jobs:
         run: |
           TAG="${{ inputs.release_tag }}"
           if [ -z "$TAG" ]; then TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName); fi
-          for A in gallery-dl-macos gallery-dl-macos-x64 gallery-dl-macos-arm64 ffmpeg-macos ffmpeg-macos-x64 ffmpeg-macos-arm64 gallery-dl-mac.json ffmpeg-mac.json bili-probe-macos-x64 bili-probe-macos-arm64 bili-probe-mac.json; do
-            ID=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq ".assets[] | select(.name==\"$A\") | .id" 2>/dev/null || true)
-            if [ -n "$ID" ]; then gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$ID"; fi
-          done
+          # draft release 用 releases/tags/<tag> 接口查不到（404，2026-12-11 v0.4.0 实锤：
+          # 错误 JSON 被当资产 ID 导致删除报错）。改从 release 列表按 tag_name 找 id，
+          # 列表接口对有权限的 token 包含 draft；ID 只接受纯数字，防错误输出混入。
+          REL_ID=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name==\"$TAG\") | .id" 2>/dev/null | head -1 || true)
+          case "$REL_ID" in ''|*[!0-9]*) REL_ID="" ;; esac
+          if [ -n "$REL_ID" ]; then
+            for A in gallery-dl-macos gallery-dl-macos-x64 gallery-dl-macos-arm64 ffmpeg-macos ffmpeg-macos-x64 ffmpeg-macos-arm64 gallery-dl-mac.json ffmpeg-mac.json bili-probe-macos-x64 bili-probe-macos-arm64 bili-probe-mac.json binary-manifest.json; do
+              ID=$(gh api "repos/$GITHUB_REPOSITORY/releases/$REL_ID/assets?per_page=100" --jq ".[] | select(.name==\"$A\") | .id" 2>/dev/null | head -1 || true)
+              case "$ID" in ''|*[!0-9]*) ID="" ;; esac
+              if [ -n "$ID" ]; then gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$ID"; fi
+            done
+          fi
           gh release upload "$TAG" dist/gallery-dl-macos-x64 dist/gallery-dl-macos-arm64 dist/gallery-dl-mac.json dist/ffmpeg-macos-x64 dist/ffmpeg-macos-arm64 dist/ffmpeg-mac.json dist/bili-probe-macos-x64 dist/bili-probe-macos-arm64 dist/bili-probe-mac.json dist/binary-manifest.json --repo "$GITHUB_REPOSITORY" --clobber
           echo "uploaded to release $TAG"
