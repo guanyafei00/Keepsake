@@ -147,3 +147,31 @@ assert(!wfSrc.includes('-DGGML_METAL=OFF'), 'no hardcoded metal off');
 assert(wfSrc.includes("grep -q 'Metal.framework'") && wfSrc.includes('whisper x64 unexpectedly links Metal'), 'otool metal gates');
 assert(wfSrc.includes('[arm64 Metal]') && wfSrc.includes('[x64 CPU-only]'), 'manifest build labels per arch');
 console.log('review_fixes mac-whisper: passed');
+// 官方字幕识别（2026-12-11）：语言后缀字幕算已有字幕、中文优先、双语产物排最后、非语言后缀不误判
+{
+  const subtitles = require('../app/lib/subtitles');
+  const d = path.join(tmp, 'offsub'); fs.mkdirSync(d, { recursive: true });
+  const media = path.join(d, 'vid.mp4'); fs.writeFileSync(media, 'x');
+  assert(!asr.hasSubtitle(media), 'no subtitle yet');
+  fs.writeFileSync(path.join(d, 'vid.extra.srt'), 'not a lang suffix');
+  assert(!asr.hasSubtitle(media), 'non-lang suffix not mistaken as subtitle');
+  fs.writeFileSync(path.join(d, 'vid.en.srt'), '1\n00:00:00,000 --> 00:00:01,000\nhello official\n');
+  assert(asr.hasSubtitle(media) && asr.shouldSkipAutoTranscribe(media), 'official en subtitle skips auto transcribe');
+  assert.strictEqual(asr.findSubtitle(media).lang, 'en');
+  fs.writeFileSync(path.join(d, 'vid.zh-Hans.srt'), '1\n00:00:00,000 --> 00:00:01,000\n官方中文字幕内容\n');
+  assert.strictEqual(asr.findSubtitle(media).name, 'vid.zh-Hans.srt', 'chinese official preferred');
+  fs.writeFileSync(path.join(d, 'vid.zh.srt'), 'bilingual');
+  assert.strictEqual(asr.findSubtitle(media).name, 'vid.zh-Hans.srt', 'bilingual product ranked last');
+  assert.strictEqual(subtitles.classifySubtitleName('vid', 'vid.zh.srt').kind, 'bilingual');
+  assert.strictEqual(subtitles.classifySubtitleName('vid', 'vid.en.zh.srt').kind, 'bilingual');
+  assert.strictEqual(subtitles.classifySubtitleName('vid', 'vid.zh-only.srt').kind, 'zh');
+  assert(!subtitles.classifySubtitleName('vid', 'other.en.srt'), 'other media subtitle not matched');
+  // textindex：只有官方字幕（无 .txt）也能进全文检索（MCP library_query 同源）
+  const ti = require('../app/lib/textindex');
+  ti.configure({ file: path.join(d, 'ti.json') });
+  const rr = ti.reindex([{ path: media, key: media, title: 'vid', up: 'u' }]);
+  assert.strictEqual(rr.indexed, 1, 'official subtitle indexed');
+  assert.strictEqual(ti.search('官方中文').length, 1, 'official subtitle searchable');
+  ti.reindex([]);
+  console.log('review_fixes official-subtitle: passed');
+}

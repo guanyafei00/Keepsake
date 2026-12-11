@@ -528,7 +528,8 @@ app.whenReady().then(() => {
     const mediaPath = item.mediaPath, source = item.source;
     // 字幕优先：自动转写（订阅/全局兜底/批量）已有同名 .srt 直接跳过；手动点转写 force 重转
     if (asr.shouldSkipAutoTranscribe(mediaPath, { force: source === 'manual' })) {
-      const r = { skipped: true, srt: asr.subtitlePath(mediaPath), txt: null };
+      const foundSub = asr.findSubtitle(mediaPath);
+      const r = { skipped: true, srt: foundSub ? foundSub.path : asr.subtitlePath(mediaPath), txt: null };
       if (win && !win.isDestroyed()) win.webContents.send('asr:done', { filePath: mediaPath, ...r });
       if (settings.get().autoSummary) {
         const aiMd = mediaPath.replace(/\.[^.]+$/, '') + '.ai.md';
@@ -725,8 +726,7 @@ app.whenReady().then(() => {
         if (t.status !== 'done' || !t.filePath || t._transcribed) continue;
         let needTranscribe = !!t._transcribe;
         if (autoSubFallback && /\.(mp4|mkv|webm|mov|avi|flv|m4a|mp3|wav)$/i.test(t.filePath)) {
-          const srt = t.filePath.replace(/\.[^.]+$/, '') + '.srt';
-          if (!fs.existsSync(srt)) needTranscribe = true;   // 无字幕 → 兜底转写
+          if (!asr.hasSubtitle(t.filePath)) needTranscribe = true;   // 无任何字幕（含官方语言后缀）→ 兜底转写
         }
         if (needTranscribe) {
           t._transcribed = true;   // 防重复
@@ -1459,8 +1459,12 @@ app.whenReady().then(() => {
     if (isDir) return null;
     const base = p.replace(/\.[^.\\/]+$/, '');
     const dir = path.dirname(p);
+    // 转写稿 .txt 优先；其次字幕（官方语言后缀中文优先 / 原始 .srt，双语产物排最后防重复行）
+    const sub = asr.findSubtitle(p);
     const cands = [
-      base + '.txt', base + '.srt', base + '.md',   // 转写稿 / 视频同名 note.md
+      base + '.txt',
+      ...(sub ? [sub.path] : []),
+      base + '.md',                                   // 视频同名 note.md
       path.join(dir, 'note.md'),                      // 图组 note.md（图片所在目录）
     ];
     return cands.find(isFile) || null;
@@ -1943,7 +1947,8 @@ app.whenReady().then(() => {
       if (frames.length) parts.push('关键帧:\n' + frames.map(f => '- ' + f).join('\n') + '\n（能读本地文件的 AI 工具可直接打开这些路径看画面）');
       // 文字稿优先级：同名 .txt（转写产物）→ .srt → 目录 note.md（小红书/X 原文案）→ 同名 .md
       let script = '', scriptSrc = '';
-      for (const cand of [filePath.replace(/\.[^.]+$/, '') + '.txt', filePath.replace(/\.[^.]+$/, '') + '.srt', path.join(path.dirname(filePath), 'note.md'), filePath.replace(/\.[^.]+$/, '') + '.md']) {
+      const _sub = asr.findSubtitle(filePath);
+      for (const cand of [filePath.replace(/\.[^.]+$/, '') + '.txt', ...(_sub ? [_sub.path] : []), path.join(path.dirname(filePath), 'note.md'), filePath.replace(/\.[^.]+$/, '') + '.md']) {
         try { if (fs.existsSync(cand) && fs.statSync(cand).size > 0) { script = fs.readFileSync(cand, 'utf-8'); scriptSrc = cand; break; } } catch (err) {}
       }
       if (script) parts.push('文字稿/原文（来自 ' + scriptSrc + '）:\n\n' + script.slice(0, 8000));
@@ -2863,7 +2868,7 @@ app.whenReady().then(() => {
       const resolved = insideOutDir(p);
       if (!resolved || !fs.existsSync(resolved)) continue;
       if (!/\.(mp4|mkv|webm|mov|avi|flv|m4a|mp3|wav)$/i.test(resolved)) continue;
-      if (fs.existsSync(resolved.replace(/\.[^.]+$/, '') + '.srt')) { skipped++; continue; }
+      if (asr.hasSubtitle(resolved)) { skipped++; continue; }   // 官方语言后缀字幕也算已有
       enqueueTranscribe(resolved, 'batch');
       added++;
     }
