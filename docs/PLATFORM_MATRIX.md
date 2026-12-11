@@ -10,18 +10,15 @@ README、Release Notes 与发布预检（`_tools/check_release.js`）以本矩�
 | 下载引擎 gallery-dl | 首启下载（官方源+SHA-256） | 首启下载（Keepsake CI 双架构构建+manifest 校验） | 首启下载（Keepsake CI 双架构构建+manifest 校验） |
 | FFmpeg | 首启下载 | 首启下载（双架构静态构建+manifest 校验） | 首启下载（双架构静态构建+manifest 校验） |
 | B 站检查探针 bili-probe | 随包分发 | 首启下载（Keepsake CI 构建+manifest 校验） | 首启下载（Keepsake CI 构建+manifest 校验） |
-| 本地转写（whisper.cpp） | 支持（随包 whisper-cli，模型另行下载） | **暂不支持（明确降级，见下）** | **暂不支持（明确降级，见下）** |
+| 本地转写（whisper.cpp） | 支持（随包 whisper-cli，模型另行下载） | 支持（首启下载 Keepsake CI 双架构构建+manifest 校验，模型另行下载） | 支持（首启下载 Keepsake CI 双架构构建+manifest 校验，模型另行下载） |
 | 自动更新 | 支持（签名清单） | 支持（签名清单，mac 清单） | 支持（签名清单，mac 清单） |
 | MCP（`--mcp` stdio） | 支持 | 支持 | 支持 |
 | 浏览器扩展桥 | 支持 | 支持 | 支持 |
 
-## macOS 转写降级说明（2.5 拍板：明确降级，不假装可用）
+## macOS 转写说明（2026-12-11 补齐；此前 2.5 明确降级）
 
-当前 macOS 安装包**不含 whisper-cli**，首启下载链也不提供 mac 版转写引擎，
-因此 macOS 上本地转写**不可用**：转写入口应隐藏或禁用并注明「macOS 暂不支持本地转写」，
-不得出现点击后才报「whisper-cli 缺失」的路径。Windows 转写不受影响。
-补齐 mac 转写（Intel/Apple Silicon 双架构 whisper + manifest + SHA-256 + 首启下载链）
-为后续专项；落地时先更新本矩阵，再开放入口与文案。
-
-> 应用内入口的隐藏/禁用属渲染层改动（`app/index.html`/`app/lib/asr.js`），
-> 本矩阵与 README 先行声明，代码侧配合项见修复简报 2.5 报告。
+macOS 安装包不含 whisper-cli，首启由 engines_boot 从 Keepsake Release 下载
+CI 自建双架构版（whisper-macos-x64/-arm64 + whisper-mac.json，manifest + SHA-256
+硬闸，落 `engines/whisper/whisper-cli`）。构建为纯 CPU 静态版（关 Metal，
+无 GPU 环境可跑；Apple Silicon 不吃 Metal 加速）。引擎未就绪时入口保留，
+界面提示下载中/失败可重启重试，不出现点击才报缺失的路径。

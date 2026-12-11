@@ -9,6 +9,9 @@
 #   - 资产 bili-probe-macos-x64 / bili-probe-macos-arm64 + bili-probe-mac.json → mac B 站检查探针
 #     （2026-12-09 实锤：mac 安装包不带任何二进制且 boot 不装探针，B 站订阅在 Mac 上检查恒 ENOENT
 #     失败→「需关注」误报。PyInstaller 构建 app/tools/bili_probe.py，纯标准库）
+#   - 资产 whisper-macos-x64 / whisper-macos-arm64 + whisper-mac.json → mac 本地转写引擎
+#     （whisper.cpp 官方源码 tag 构建，MIT；纯 CPU 静态链接、关 Metal，无 GPU 环境可跑；
+#     此前 mac 无 whisper-cli，本地转写明确降级——知识库文本源在 Mac 上断链，2026-12-11 补齐）
 # GPL 合规：gallery-dl 为 GPL-3.0，构建自公开源码 tag，源码获取方式随 manifest 的 source 字段明示。
 # 触发：手动 dispatch / 每月 1 日定时 / 发布流水线 workflow_call（4.4 自动挂资产）。版本全部锁定见 env。
 # 注意：每次新 Release 发布后要重跑一次本 workflow（资产挂在 latest Release 上，新 Release 不自动继承）。
@@ -39,6 +42,7 @@ env:
   PYTHON_VERSION: '3.12.12'
   PIP_VERSION: '26.3.1'
   PYINSTALLER_VERSION: '6.22.3'
+  WHISPER_VERSION: 'v1.7.4'
 
 permissions:
   contents: write
@@ -162,6 +166,46 @@ jobs:
           ./dist/ffmpeg-macos-arm64 -version | head -1
           ./dist/ffmpeg-macos-x64 -version | head -1
 
+
+      - name: Build whisper-cli binaries (per-arch, CPU-only static)
+        run: |
+          # whisper.cpp 官方源码 tag 构建：BUILD_SHARED_LIBS=OFF 静态链接、GGML_METAL=OFF 纯 CPU
+          # （无 GPU/虚拟机可跑，代价是 Apple Silicon 不吃 Metal 加速）；GGML_NATIVE=OFF 防 runner
+          # 指令集漂移（x64 交叉构建尤其）。x64 在 arm runner 上用 clang -arch x86_64 交叉编译，
+          # 产物经 Rosetta 冒烟。部署目标 11.0（Big Sur+，arm64 本就 11.0 起）。
+          git clone --depth 1 --branch "${WHISPER_VERSION}" https://github.com/ggml-org/whisper.cpp.git whisper-src
+          git -C whisper-src rev-parse HEAD > whisper-commit.txt
+          for ARCH in arm64 x86_64; do
+            cmake -S whisper-src -B "whisper-build-$ARCH" \
+              -DCMAKE_BUILD_TYPE=Release \
+              -DCMAKE_OSX_ARCHITECTURES="$ARCH" \
+              -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0 \
+              -DBUILD_SHARED_LIBS=OFF \
+              -DGGML_METAL=OFF \
+              -DGGML_NATIVE=OFF \
+              -DWHISPER_BUILD_TESTS=OFF \
+              -DWHISPER_BUILD_EXAMPLES=ON
+            cmake --build "whisper-build-$ARCH" --config Release -j "$(sysctl -n hw.ncpu)" --target whisper-cli
+          done
+          mkdir -p dist
+          cp whisper-build-arm64/bin/whisper-cli dist/whisper-macos-arm64
+          cp whisper-build-x86_64/bin/whisper-cli dist/whisper-macos-x64
+          chmod +x dist/whisper-macos-arm64 dist/whisper-macos-x64
+          A1=$(python3 -c "import struct;d=open('dist/whisper-macos-arm64','rb').read(8);print(struct.unpack('<I',d[4:8])[0]&0x00ffffff)")
+          A2=$(python3 -c "import struct;d=open('dist/whisper-macos-x64','rb').read(8);print(struct.unpack('<I',d[4:8])[0]&0x00ffffff)")
+          echo "whisper arm64 cputype=$A1, x64 cputype=$A2"
+          [ "$A1" = "12" ] || { echo "FAIL: whisper arm64 wrong arch"; exit 1; }
+          [ "$A2" = "7" ] || { echo "FAIL: whisper x64 wrong arch"; exit 1; }
+          # 静态链接硬闸：除系统库外不许有动态依赖（dlopen 的 ggml 后端同理不许残留）
+          for F in dist/whisper-macos-arm64 dist/whisper-macos-x64; do
+            echo "== otool -L $F"; otool -L "$F"
+            if otool -L "$F" | tail -n +2 | grep -vE '/usr/lib/|/System/Library/' | grep -q .; then
+              echo "FAIL: $F has non-system dynamic deps"; exit 1
+            fi
+          done
+          ./dist/whisper-macos-arm64 --help >/dev/null && echo "whisper arm64 --help OK"
+          arch -x86_64 ./dist/whisper-macos-x64 --help >/dev/null && echo "whisper x64 --help OK (Rosetta)"
+
       - name: Write manifests
         run: |
           SHA64=$(shasum -a 256 dist/gallery-dl-macos-x64 | awk '{print $1}')
@@ -170,13 +214,16 @@ jobs:
           SHAFFA=$(shasum -a 256 dist/ffmpeg-macos-arm64 | awk '{print $1}')
           SHABPX=$(shasum -a 256 dist/bili-probe-macos-x64 | awk '{print $1}')
           SHABPA=$(shasum -a 256 dist/bili-probe-macos-arm64 | awk '{print $1}')
+          SHAWHX=$(shasum -a 256 dist/whisper-macos-x64 | awk '{print $1}')
+          SHAWHA=$(shasum -a 256 dist/whisper-macos-arm64 | awk '{print $1}')
+          WHCOMMIT=$(cat whisper-commit.txt)
           VER="${{ steps.tag.outputs.tag }}"
           COMMIT=$(cat src-commit.txt)
           KSCOMMIT=$(git rev-parse --short HEAD 2>/dev/null || echo "${GITHUB_SHA::8}")   # bili-probe 溯源用 Keepsake 自身 commit（src-commit.txt 是 gallery-dl 的，别混）
           DAY=$(date -u +%F)
-          python3 - "$VER" "$SHA64" "$SHAARM" "$SHAFFX" "$SHAFFA" "$SHABPX" "$SHABPA" "$COMMIT" "$DAY" "$KSCOMMIT" <<'PYEOF'
+          python3 - "$VER" "$SHA64" "$SHAARM" "$SHAFFX" "$SHAFFA" "$SHABPX" "$SHABPA" "$COMMIT" "$DAY" "$KSCOMMIT" "$WHISPER_VERSION" "$SHAWHX" "$SHAWHA" "$WHCOMMIT" <<'PYEOF'
           import json, sys
-          ver, sha64, shaarm, shaffx, shaffa, shabpx, shabpa, commit, day, kscommit = sys.argv[1:11]
+          ver, sha64, shaarm, shaffx, shaffa, shabpx, shabpa, commit, day, kscommit, whver, shawhx, shawha, whcommit = sys.argv[1:15]
           gdl = {
               "version": ver,
               "x64":   {"asset": "gallery-dl-macos-x64",   "sha256": sha64},
@@ -209,6 +256,17 @@ jobs:
               "build": "PyInstaller onefile from app/tools/bili_probe.py (pinned toolchain, see workflow env)",
               "note": "mac B站检查探针 per-arch builds (pure stdlib); version = build date",
           }
+          wh = {
+              "version": whver,
+              "x64":   {"asset": "whisper-macos-x64",   "sha256": shawhx},
+              "arm64": {"asset": "whisper-macos-arm64", "sha256": shawha},
+              "built": day,
+              "source": "https://github.com/ggml-org/whisper.cpp/releases/tag/" + whver,
+              "commit": whcommit,
+              "license": "MIT",
+              "build": "cmake Release static CPU-only (GGML_METAL=OFF, GGML_NATIVE=OFF, deployment target 11.0) built by Keepsake CI from upstream tag",
+              "note": "mac local transcription engine per-arch builds; lands at bin/whisper/whisper-cli via engines_boot",
+          }
           binaries = {"generated": day, "binaries": [
               {"name": "gallery-dl-macos-x64", "version": ver, "source": gdl["source"], "build": gdl["build"], "sha256": sha64, "license": "GPL-3.0"},
               {"name": "gallery-dl-macos-arm64", "version": ver, "source": gdl["source"], "build": gdl["build"], "sha256": shaarm, "license": "GPL-3.0"},
@@ -216,12 +274,15 @@ jobs:
               {"name": "ffmpeg-macos-arm64", "version": "6.1.1", "source": ff["source"], "build": ff["build"], "sha256": shaffa, "license": "GPL-3.0"},
               {"name": "bili-probe-macos-x64", "version": bp["version"], "source": bp["source"], "build": bp["build"], "sha256": shabpx, "license": "MIT (Keepsake)"},
               {"name": "bili-probe-macos-arm64", "version": bp["version"], "source": bp["source"], "build": bp["build"], "sha256": shabpa, "license": "MIT (Keepsake)"},
+              {"name": "whisper-macos-x64", "version": whver, "source": wh["source"], "build": wh["build"], "sha256": shawhx, "license": "MIT"},
+              {"name": "whisper-macos-arm64", "version": whver, "source": wh["source"], "build": wh["build"], "sha256": shawha, "license": "MIT"},
           ]}
           with open("dist/binary-manifest.json", "w") as f: json.dump(binaries, f, indent=2)
           with open("dist/gallery-dl-mac.json", "w") as f: json.dump(gdl, f, indent=2)
           with open("dist/ffmpeg-mac.json", "w") as f: json.dump(ff, f, indent=2)
           with open("dist/bili-probe-mac.json", "w") as f: json.dump(bp, f, indent=2)
-          print(json.dumps(gdl, indent=2)); print(json.dumps(ff, indent=2)); print(json.dumps(bp, indent=2))
+          with open("dist/whisper-mac.json", "w") as f: json.dump(wh, f, indent=2)
+          print(json.dumps(gdl, indent=2)); print(json.dumps(ff, indent=2)); print(json.dumps(bp, indent=2)); print(json.dumps(wh, indent=2))
           PYEOF
 
       - name: Upload to latest Keepsake release (replace stale assets)
@@ -236,11 +297,11 @@ jobs:
           REL_ID=$(gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name==\"$TAG\") | .id" 2>/dev/null | head -1 || true)
           case "$REL_ID" in ''|*[!0-9]*) REL_ID="" ;; esac
           if [ -n "$REL_ID" ]; then
-            for A in gallery-dl-macos gallery-dl-macos-x64 gallery-dl-macos-arm64 ffmpeg-macos ffmpeg-macos-x64 ffmpeg-macos-arm64 gallery-dl-mac.json ffmpeg-mac.json bili-probe-macos-x64 bili-probe-macos-arm64 bili-probe-mac.json binary-manifest.json; do
+            for A in gallery-dl-macos gallery-dl-macos-x64 gallery-dl-macos-arm64 ffmpeg-macos ffmpeg-macos-x64 ffmpeg-macos-arm64 gallery-dl-mac.json ffmpeg-mac.json bili-probe-macos-x64 bili-probe-macos-arm64 bili-probe-mac.json whisper-macos-x64 whisper-macos-arm64 whisper-mac.json binary-manifest.json; do
               ID=$(gh api "repos/$GITHUB_REPOSITORY/releases/$REL_ID/assets?per_page=100" --jq ".[] | select(.name==\"$A\") | .id" 2>/dev/null | head -1 || true)
               case "$ID" in ''|*[!0-9]*) ID="" ;; esac
               if [ -n "$ID" ]; then gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$ID"; fi
             done
           fi
-          gh release upload "$TAG" dist/gallery-dl-macos-x64 dist/gallery-dl-macos-arm64 dist/gallery-dl-mac.json dist/ffmpeg-macos-x64 dist/ffmpeg-macos-arm64 dist/ffmpeg-mac.json dist/bili-probe-macos-x64 dist/bili-probe-macos-arm64 dist/bili-probe-mac.json dist/binary-manifest.json --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG" dist/gallery-dl-macos-x64 dist/gallery-dl-macos-arm64 dist/gallery-dl-mac.json dist/ffmpeg-macos-x64 dist/ffmpeg-macos-arm64 dist/ffmpeg-mac.json dist/bili-probe-macos-x64 dist/bili-probe-macos-arm64 dist/bili-probe-mac.json dist/whisper-macos-x64 dist/whisper-macos-arm64 dist/whisper-mac.json dist/binary-manifest.json --repo "$GITHUB_REPOSITORY" --clobber
           echo "uploaded to release $TAG"
