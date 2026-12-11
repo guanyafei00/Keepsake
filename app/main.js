@@ -1100,7 +1100,7 @@ app.whenReady().then(() => {
       let highestSeen = null; try { highestSeen = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'),'update-highest.json'),'utf-8')).version; } catch(e) {}
       const ar = updateSign.checkAntiRollback(j, { currentVersion: app.getVersion(), highestSeen });
       if (!ar.ok) { _verifiedUpdate = null; return { ok: false, reason: ar.reason }; }
-      try { fs.writeFileSync(path.join(app.getPath('userData'),'update-highest.json'), JSON.stringify({ version: ar.highestSeen })); } catch(e) {}
+      try { atomicWrite(path.join(app.getPath('userData'),'update-highest.json'), JSON.stringify({ version: ar.highestSeen })); } catch(e) { log.warn('update', 'highestSeen 落盘失败: ' + e.message); }
     }
     _verifiedUpdate = hasUpdate ? { version: remote, url: j.url || '', sha256: j.sha256 || '' } : null;
     return { ok: true, hasUpdate, version: remote, current: app.getVersion(), url: j.url || '', notes: j.notes || '', page: j.page || '', sha256: j.sha256 || '' };
@@ -1249,7 +1249,7 @@ app.whenReady().then(() => {
       enable: !!cfg.enable,
       channel: ['serverchan', 'pushplus', 'webhook'].includes(cfg.channel) ? cfg.channel : cur.channel || 'serverchan',
       token: typeof cfg.token === 'string' && cfg.token ? secure.encryptSecret(cfg.token.trim()) : (typeof cfg.token === 'string' && !cfg.token ? '' : cur.token || ''),
-      webhookUrl: typeof cfg.webhookUrl === 'string' ? cfg.webhookUrl.trim() : (cur.webhookUrl || ''),
+      webhookUrl: (typeof cfg.webhookUrl === 'string' && !cfg.webhookUrl.includes('…')) ? cfg.webhookUrl.trim() : (cur.webhookUrl || ''),
       events: { ...(cur.events || {}) },
     };
     for (const k of ['gone', 'subNew', 'queueDone', 'subPaused']) if (cfg.events && cfg.events[k] !== undefined) next.events[k] = !!cfg.events[k];
@@ -1334,7 +1334,7 @@ app.whenReady().then(() => {
         filters: [{ name: 'Keepsake 迁移包', extensions: ['json'] }],
       });
       if (r.canceled || !r.filePath) return { ok: false, reason: '已取消' };
-      const bundle = backup.collect({ includeSourceIndex: opts.includeSourceIndex !== false, settingsFile: path.join(app.getPath('userData'), 'settings.json'), subsFile: path.join(app.getPath('userData'), 'subs.json'), sourceIndexFile: path.join(app.getPath('userData'), 'source-index.json'), manifestFile: path.join(app.getPath('userData'), 'archive-manifest.json') });
+      const bundle = backup.collect({ flushBefore: () => { try { source.flush(); } catch (e) {} }, includeSourceIndex: opts.includeSourceIndex !== false, settingsFile: path.join(app.getPath('userData'), 'settings.json'), subsFile: path.join(app.getPath('userData'), 'subs.json'), sourceIndexFile: path.join(app.getPath('userData'), 'source-index.json'), manifestFile: path.join(app.getPath('userData'), 'archive-manifest.json') });
       if (!bundle.ok) return bundle;
       atomicWrite(r.filePath, JSON.stringify(bundle.bundle, null, 2));   // tmp+rename，磁盘满不再留半截 JSON
       log.info('backup', `导出迁移包 → ${r.filePath}（${bundle.counts.subs} 个订阅）`);
@@ -1489,13 +1489,16 @@ app.whenReady().then(() => {
   // 封面图拉取转 dataURL（#41 确认卡片）：CSP img-src 只许 self/data:，远程图必须在主进程转 base64。
   // 5s 超时 + 2MB 上限 + 重定向跳数 ≤6（与 subs.js fetchFeed 同守卫），失败抛错由调用方降级为无图卡片——绝不阻塞确认卡片弹出
   function fetchCoverDataUrl(url, redirects = 0) {
+    try { const u = new URL(String(url)); const h = u.hostname.toLowerCase();
+      if (!['http:', 'https:'].includes(u.protocol) || h === 'localhost' || /^127\.|^10\.|^192\.168\.|^172\.(1[6-9]|2\d|3[01])\.|^169\.254\.|^0\.|^\[?::1\]?$/.test(h)) return Promise.reject(new Error('封面地址为内网/非法，已拒绝'));
+    } catch (e) { return Promise.reject(e); }
     return new Promise((resolve, reject) => {
       if (redirects > 6) return reject(new Error('封面重定向次数过多'));
       const mod = String(url).startsWith('https') ? require('https') : require('http');
       const req = mod.get(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0 Safari/537.36' } }, res => {
         if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
           res.resume();
-          const next = new URL(url, res.headers.location).href;
+          const next = new URL(res.headers.location, url).href;
           fetchCoverDataUrl(next, redirects + 1).then(resolve, reject);   // 跟随重定向（CDN 缩略图常 302），跳数受限防循环
           return;
         }
@@ -1643,7 +1646,9 @@ app.whenReady().then(() => {
   });
   // 网络代理（YouTube 等被墙站点必需）：即时生效于探针/下载引擎/订阅检查
   ipcMain.handle('settings:setProxy', (e, { proxy }) => {
-    const p = String(proxy || '').trim();
+    let p = String(proxy || '').trim();
+    try { const nu = new URL(p), ou = new URL(settings.get().proxy || '');
+      if (p && !nu.username && ou.username && nu.host === ou.host) { nu.username = ou.username; nu.password = ou.password; p = nu.toString(); } } catch (e) {}
     if (p && !/^https?:\/\/\S+|^socks5:\/\/\S+/i.test(p)) return { ok: false, reason: '格式示例：http://127.0.0.1:7890 或 socks5://127.0.0.1:7890' };
     settings.set({ proxy: p });
     configure({ proxy: p });
@@ -2116,7 +2121,7 @@ app.whenReady().then(() => {
     const ALLOW_HOSTS = ['bilibili.com', 'x.com', 'twitter.com', 'youtube.com', 'pixiv.net', 'weibo.com',
       'danbooru.donmai.us', 'gelbooru.com', 'yande.re', 'konachan.com', 'konachan.net', 'artstation.com',
       'deviantart.com', 'imgur.com', 'flickr.com', 'tumblr.com', 'reddit.com', 'tiktok.com', 'instagram.com',
-      'github.com', 'gist.github.com'];   // github.com：更新弹窗「去 GitHub 下载」用
+      'github.com', 'gist.github.com', 'xiaohongshu.com', 'xhslink.com', 'douyin.com', 'iesdouyin.com', 'kuaishou.com', 'zhihu.com', 'weixin.qq.com', 'mp.weixin.qq.com', 'channels.weixin.qq.com'];   // github.com：更新弹窗「去 GitHub 下载」用
     const host = u.hostname.toLowerCase();
     const ok = ALLOW_HOSTS.some(h => host === h || host.endsWith('.' + h)) || /^pinterest\.\w+$/.test(host);
     if (!ok) return { ok: false, reason: '非白名单链接' };
@@ -2141,6 +2146,7 @@ app.whenReady().then(() => {
     let st = null;
     try { st = fs.statSync(resolved); } catch { return { ok: false, reason: '文件不存在' }; }
     if (!st.isFile()) return { ok: false, reason: '不是文件' };
+    if (/\.(exe|bat|cmd|ps1|vbs|js|jse|wsf|msi|dll|com|scr|sh|app|dmg|pkg)$/i.test(resolved)) return { ok: false, reason: '可执行文件不直接打开，请用「打开文件夹」定位' };
     return shell.openPath(resolved).then(err => err ? { ok: false, reason: err } : { ok: true });
   });
 

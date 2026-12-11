@@ -69,7 +69,7 @@ function audit(entry) {
   try {
     const f = path.join(_cfg.userData, 'bridge-calls.jsonl');
     try { if (fs.statSync(f).size > 1024 * 1024) { try { fs.unlinkSync(f + '.1'); } catch (e) {} fs.renameSync(f, f + '.1'); } } catch (e) {}
-    fs.appendFileSync(f, JSON.stringify(Object.assign({ at: Date.now() }, entry)) + '\n');
+    fs.appendFile(f, JSON.stringify(Object.assign({ at: Date.now() }, entry)) + '\n', () => {});   // 异步审计，不阻塞主进程
   } catch (e) {}
 }
 
@@ -128,7 +128,7 @@ function deviceForKey(key, origin) {
     let plain = '';
     try { plain = codec().decrypt(d.keyEnc); } catch (e) { continue; }
     if (plain && safeEq(key, plain)) {
-      if (d.origin && origin && d.origin !== origin) return { device: d, originMismatch: true };
+      if (!d.origin || !origin || d.origin !== origin) return { device: d, originMismatch: true };   // null-origin 旧设备不再复活，须重新配对
       return { device: d };
     }
   }
@@ -152,12 +152,15 @@ async function handle(req, res) {
   // ---- POST /identity：无凭据身份挑战（扩展端口自愈先验明正身，绝不先发 deviceKey）----
   // 服务端用各设备 key 对 nonce 做 HMAC，扩展本地算期望值比对；proof 不泄露 key。
   if (req.method === 'POST' && urlPath === '/identity') {
+    const idKey = 'identity|' + (origin || '') + '|' + (req.socket && req.socket.remoteAddress || '');
+    if (pairRateLimited(idKey)) return done(429, { ok: false, error: '请求过频' });
+    pairFail(idKey);
     const body = await readBody(req);
     const nonce = body && String(body.nonce || '');
     if (!/^[0-9a-f]{16,128}$/i.test(nonce)) return done(400, { ok: false, error: 'nonce 格式错误' });
     migrateLegacy();
     const proofs = [];
-    for (const d of devices()) {
+    for (const d of devices().filter(x => x.origin && origin && x.origin === origin)) {
       try {
         const plain = codec().decrypt(d.keyEnc);
         if (plain) proofs.push({ deviceId: d.id, proof: crypto.createHmac('sha256', plain).update('keepsake-bridge-v2:' + _port + ':' + (origin || '') + ':' + nonce).digest('hex') });
@@ -243,8 +246,10 @@ async function handle(req, res) {
 }
 
 /** 启动回环 HTTP 服务（已开着就复用）。端口冲突自动 +1，实际端口写回 settings.bridgePort。 */
+let _starting = null;
 function start() {
-  return new Promise((resolve) => {
+  if (_starting) return _starting;
+  _starting = new Promise((resolve) => {
     if (_srv) return resolve({ ok: true, port: _port, reused: true });
     if (!_cfg || !_cfg.getSettings || !_cfg.setSettings || !_cfg.onAdd || !_cfg.statusFn || !_cfg.userData) {
       return resolve({ ok: false, reason: 'bridge 未配置（configure 缺回调）' });
@@ -270,7 +275,8 @@ function start() {
       });
     };
     tryListen();
-  });
+  }).finally(() => { _starting = null; });
+  return _starting;
 }
 
 function stop() {

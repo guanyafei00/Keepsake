@@ -30,7 +30,9 @@ function fileKind(ext) {
 async function readArticleEntry(dir, rel) {
   try {
     try { await fsp.access(path.join(dir, 'index.html')); } catch { return null; }   // index.html 不存在直接跳过
-    const meta = JSON.parse(await fsp.readFile(path.join(dir, 'meta.json'), 'utf-8'));
+    let meta;
+    try { meta = JSON.parse(await fsp.readFile(path.join(dir, 'meta.json'), 'utf-8')); }
+    catch (e) { meta = JSON.parse(await fsp.readFile(path.join(dir, 'meta.json.bak'), 'utf-8')); }
     if (!meta || meta.kind !== 'keepsake-article') return null;
     let size = 0;
     for (const f of ['index.html', 'article.md', 'meta.json']) {

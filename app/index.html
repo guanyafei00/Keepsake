@@ -2527,7 +2527,7 @@ function renderConfirmCard(card) {
     : '<button class="btn-dl" style="padding:8px 18px" onclick="doConfirmAdd()">开始下载</button>';
   openModal('确认下载', `
     <div style="display:flex;gap:14px;align-items:flex-start">
-      ${card.cover ? `<img src="${escAttr(card.cover)}" style="width:180px;height:112px;object-fit:cover;border-radius:var(--r-md);background:var(--panel2);flex-shrink:0" onerror="this.style.display='none'">` : ''}
+      ${card.cover ? `<img src="${escHtmlAttr(card.cover)}" style="width:180px;height:112px;object-fit:cover;border-radius:var(--r-md);background:var(--panel2);flex-shrink:0" onerror="this.style.display='none'">` : ''}
       <div style="flex:1;min-width:0">
         <div style="font-weight:700;font-size:14px;word-break:break-all">${titleLine}</div>
         <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-top:6px">${badge}${metaBits.length ? ' · ' + metaBits.join(' · ') : ''}</div>
@@ -2654,7 +2654,7 @@ function renderTaskRow(t) {
   const note = t.status==='held' ? '站点限流冷却，约 ' + heldMin(t.heldRemainMs||0) + ' 分钟后自动再试' : probing ? '正在读取视频信息…' : t.error ? (errLineHtml(t) || esc(translateError(t.error))) : '';
   const titleTip = taskTimeline(t).replace(/<[^>]+>/g,' ').replace(/\s+/g,' ');
   const bar = (t.status==='downloading'||t.status==='held') && pct > 0 ? `<div class="row-progress"><i style="transform:scaleX(${Math.min(100,Math.max(2,pct))/100});${t.status==='held'?'background:var(--sem-warn);':''}"></i></div>` : '';
-  return `<div class="ks-row queue-row" data-task-id="${escAttr(t.id)}"><span class="slot-22"><input type="checkbox" data-task-check="${escAttr(t.id)}" ${selectedTaskIds.has(t.id)?'checked':''} aria-label="选择 ${escAttr(prettyTaskTitle(t))}"><span class="tico">${engIcon(t.engine)}</span></span><span class="row-title" title="${escAttr(prettyTaskTitle(t))}${titleTip}">${esc(prettyTaskTitle(t))} ${srcIc(t.url)}</span><span class="row-meta">${esc(engName(t.engine))} · ${esc(site || '—')} · ${esc(t.sizeText || '—')} · 重试 ${retryN}${options ? ' · ' + esc(options) : ''}${note ? ' · <span style="color:var(--sem-warn)">' + note + '</span>' : ''}</span><span class="row-status"><span class="tag ${tone}">${esc(tagTxt)}</span></span><span class="row-actions">${ops}${folder}${cbzFolder}</span>${bar}</div>`;
+  return `<div class="ks-row queue-row" data-task-id="${escAttr(t.id)}"><span class="slot-22"><input type="checkbox" data-task-check="${escAttr(t.id)}" ${selectedTaskIds.has(t.id)?'checked':''} aria-label="选择 ${escAttr(prettyTaskTitle(t))}"><span class="tico">${engIcon(t.engine)}</span></span><span class="row-title" title="${escHtmlAttr(prettyTaskTitle(t))}${titleTip}">${esc(prettyTaskTitle(t))} ${srcIc(t.url)}</span><span class="row-meta">${esc(engName(t.engine))} · ${esc(site || '—')} · ${esc(t.sizeText || '—')} · 重试 ${retryN}${options ? ' · ' + esc(options) : ''}${note ? ' · <span style="color:var(--sem-warn)">' + note + '</span>' : ''}</span><span class="row-status"><span class="tag ${tone}">${esc(tagTxt)}</span></span><span class="row-actions">${ops}${folder}${cbzFolder}</span>${bar}</div>`;
 }
 function syncTaskSelection() {
   const visible = visibleTaskList(), ids = new Set(visible.map(t=>t.id));
@@ -2967,7 +2967,7 @@ async function showIgnoredList() {
   try { list = await window.keepsake.ignoredList() || []; } catch (e) {}
   const body = list.length
     ? `<div class="inset-group" style="max-height:320px;overflow:auto">${list.map(it => `
-        <div class="ks-row"><span class="row-title" title="${escAttr(it.url)}">${esc(it.title || it.url)}</span>
+        <div class="ks-row"><span class="row-title" title="${escHtmlAttr(it.url)}">${esc(it.title || it.url)}</span>
         <span class="row-meta">${esc(it.at ? timeAgo(it.at) + '忽略' : '')}</span><span class="row-gone"></span><span class="row-status"></span>
         <span class="row-actions"><button type="button" class="ks-btn" onclick="unignoreUrl('${escAttr(it.url)}')">解除</button></span></div>`).join('')}</div>`
     : '<div class="rv-state"><div class="rv-state__title">忽略名单是空的</div><div class="rv-state__desc">任务卡上点「忽略」后，被忽略的链接会出现在这里。</div></div>';
@@ -3210,7 +3210,7 @@ function renderTrans() {
     const tone=r.state==='done'?'ok':r.state==='error'?'err':['running','preparing'].includes(r.state)?'run':'';
     const action=r.state==='error'?`<button class="rv-btn rv-btn--sm" onclick="transcribeFile('${escAttr(p)}')">重试</button>`:r.g?`<button class="rv-btn rv-btn--sm" onclick="openFileDrawer('${escAttr(r.g.key)}','${escAttr(p)}')">${r.state==='done'?'查看':'详情'}</button>`:`<button class="rv-btn rv-btn--sm" onclick="openPath('${escAttr(p)}')">定位文件</button>`;
     const author=r.g?`${esc(r.g.uploader||'—')}<div class="rv-meta">${esc(siteLabel(r.g.site))}</div>`:'—';
-    return `<tr data-trans-path="${escAttr(p)}"><td><div class="rv-titlecell" title="${escAttr(p)}">${esc(r.f.name)}</div><div class="rv-meta">${esc(author.replace(/<[^>]*>/g,''))}</div></td><td>${esc(transModelLabel(r))}</td><td><span class="rv-pill rv-pill--${tone}">${esc(state)}</span></td><td class="rv-r rv-num">${transDuration(r.f)}</td><td>${esc(transOutputLabel(r))}</td><td>${action}</td></tr>`;
+    return `<tr data-trans-path="${escAttr(p)}"><td><div class="rv-titlecell" title="${escHtmlAttr(p)}">${esc(r.f.name)}</div><div class="rv-meta">${esc(author.replace(/<[^>]*>/g,''))}</div></td><td>${esc(transModelLabel(r))}</td><td><span class="rv-pill rv-pill--${tone}">${esc(state)}</span></td><td class="rv-r rv-num">${transDuration(r.f)}</td><td>${esc(transOutputLabel(r))}</td><td>${action}</td></tr>`;
   };
   el.innerHTML=`<div class="rv-tbl-wrap"><table class="rv-tbl rv-tbl--trans" aria-label="转写文稿"><thead><tr><th>条目</th><th>模型</th><th>状态</th><th class="rv-r">时长</th><th>输出</th><th>操作</th></tr></thead><tbody>${shown.map(tr).join('')}</tbody></table></div>`+(rows.length>200?`<div class="lib-more">仅展示最新 200 条，另有 ${rows.length-200} 条未显示</div>`:'');
 }
@@ -3527,7 +3527,7 @@ async function saveUpdateUrl() {
 async function checkAppUpdate() {
   const el = $('appUpdateResult');
   el.textContent = '检查中…';
-  const r = await window.keepsake.appCheckUpdate();
+  const r = await window.keepsake.appCheckUpdate().catch(e => ({ ok: false, reason: '检查失败：' + String((e && e.message) || e) }));
   if (!r.ok) { el.textContent = r.reason; return; }
   if (!r.hasUpdate) { el.textContent = `已是最新（${r.current}）`; return; }
   window._pendingAppUpdate = { url: r.url, sha256: r.sha256 || '' };   // 签名清单的哈希，安装前核对
@@ -4150,14 +4150,14 @@ function editSubOpts(id) {
     <div style="display:flex;flex-direction:column;gap:12px;font-size:13px">
       <div>
         <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:5px">订阅名称（最多 40 字；改名后队列里的历史任务标题同步更新）</div>
-        <input id="soName" value="${escAttr(s.name || '')}" placeholder="如：徐珺大哥" style="width:100%;box-sizing:border-box;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
+        <input id="soName" value="${escHtmlAttr(s.name || '')}" placeholder="如：徐珺大哥" style="width:100%;box-sizing:border-box;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
       </div>
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soPaused" ${s.userPaused ? 'checked' : ''}> ⏸ 暂停此订阅（不自动检查、不自动下载，已下载文件保留）</label>
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soTranscribe" ${s.autoTranscribe ? 'checked' : ''}> 新下载自动转写（下载完成即后台转写出字幕和文稿）</label>
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soSubs" ${s.autoSubs ? 'checked' : ''}> 新下载抓官方字幕（B站/YouTube 等有字幕源才有效；拿不到不阻塞下载）</label>
       <div>
         <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:5px">分组（留空 = 未分组，最多 20 字）</div>
-        <input id="soGroup" value="${escAttr(s.group || '')}" placeholder="如：追更 / 学习 / 保存" style="width:100%;box-sizing:border-box;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
+        <input id="soGroup" value="${escHtmlAttr(s.group || '')}" placeholder="如：追更 / 学习 / 保存" style="width:100%;box-sizing:border-box;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
       </div>
       <div>
         <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:5px">${s.kind === 'weread' ? '检查频率（公众号追更下限 30 分钟，间隔越长越稳）' : '检查频率（间隔越长越省请求，也更稳）'}</div>
@@ -4510,7 +4510,7 @@ async function fetchAiModels() {
     if (Array.isArray(ids) && ids.length) {
       const cur = $('aiModel').value.trim();
       const sel = $('aiModelSel');
-      sel.innerHTML = ids.map(id => `<option value="${escAttr(id)}">${esc(id)}</option>`).join('');
+      sel.innerHTML = ids.map(id => `<option value="${escHtmlAttr(id)}">${esc(id)}</option>`).join('');
       sel.onchange = () => { $('aiModel').value = sel.value; };   // 选下拉即同步到 input（save 读 input）
       sel.style.display = 'block';
       $('aiModel').style.display = 'none';
@@ -5171,7 +5171,7 @@ function toggleLibSort() { libSortAsc=!libSortAsc; const b=$('rvLibSort');if(b)b
 function libFacetHTML(items) {
   const base = libGroup ? items.filter(it=>it.g.key===libGroup) : items;
   const tally = fn => {const m=new Map();base.forEach(it=>{const k=fn(it);if(k)m.set(k,(m.get(k)||0)+1);});return [...m].sort((a,b)=>a[0].localeCompare(b[0],'zh-CN'));};
-  const row = (key,label,pairs) => `<h2>${label}</h2>${pairs.map(([name,n])=>`<button class="rv-facet__item" data-facet-key="${key}" data-facet-value="${escAttr(name)}" aria-pressed="${libFacets[key]===name?'true':'false'}" onclick="libFacetSet('${key}','${libFacets[key]===name?'':escAttr(name)}')"><span>${esc(name)}</span><b class="rv-num">${n}</b></button>`).join('')}`;
+  const row = (key,label,pairs) => `<h2>${label}</h2>${pairs.map(([name,n])=>`<button class="rv-facet__item" data-facet-key="${key}" data-facet-value="${escHtmlAttr(name)}" aria-pressed="${libFacets[key]===name?'true':'false'}" onclick="libFacetSet('${key}','${libFacets[key]===name?'':escAttr(name)}')"><span>${esc(name)}</span><b class="rv-num">${n}</b></button>`).join('')}`;
   const tags=[];
   if(base.some(it=>it.f.hasText))tags.push(['有文稿',base.filter(it=>it.f.hasText).length]);
   if(base.some(it=>it.manual))tags.push(['手动保存',base.filter(it=>it.manual).length]);
@@ -5238,7 +5238,7 @@ function renderLibrary() {
   list.sort((a,b)=>libSortAsc?((a.f.mtime||0)-(b.f.mtime||0)):((b.f.mtime||0)-(a.f.mtime||0)));
   const LIMIT=400, shown=list.slice(0,LIMIT);
   const count=$('rvLibResult');if(count)count.textContent=`${list.length} / ${items.length} 条`;
-  const author=$('rvLibAuthor');if(author){const names=[...new Set(items.map(it=>it.g.uploader||'—'))].sort((a,b)=>a.localeCompare(b,'zh-CN'));author.innerHTML='<option value="">全部作者</option>'+names.map(n=>`<option value="${escAttr(n)}" ${libFacets.author===n?'selected':''}>${esc(n)}</option>`).join('');}
+  const author=$('rvLibAuthor');if(author){const names=[...new Set(items.map(it=>it.g.uploader||'—'))].sort((a,b)=>a.localeCompare(b,'zh-CN'));author.innerHTML='<option value="">全部作者</option>'+names.map(n=>`<option value="${escHtmlAttr(n)}" ${libFacets.author===n?'selected':''}>${esc(n)}</option>`).join('');}
   if(!items.length){el.innerHTML=rvLibEmpty('还没有本地档案','粘贴链接收一条，或添加订阅自动追更。');return;}
   if(!shown.length){el.innerHTML=rvLibEmpty('没有符合条件的档案','清空筛选即可回到全部。','resetLibFilters()','清空筛选');return;}
   const date=f=>{if(!f.mtime)return '—';const d=new Date(f.mtime);return isNaN(d)?'—':d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');};
@@ -5246,7 +5246,7 @@ function renderLibrary() {
   const row=it=>{
     const {g,f,manual}=it, stem=f.name.replace(/\.[^.]+$/, '');
     const tags = (f.hasText?'<span class="tag ok">文稿</span>':'') + (manual?'<span class="tag neutral">手动</span>':(!['video','image','article'].includes(f.kind)?'<span class="tag neutral">仅文件名</span>':''));
-    return `<div class="ks-row file-row${libSelSet.has(f.path)?' sel':''}" role="button" tabindex="0" title="${escAttr(f.name)} · 点开详情抽屉" onclick="openFileDrawer('${escAttr(g.key)}','${escAttr(f.path)}')" onkeydown="if(event.key==='Enter'){this.click()}"><span class="slot-22"><label style="display:grid;place-items:center;margin:0" onclick="event.stopPropagation()"><input type="checkbox" ${libSelSet.has(f.path)?'checked':''} onchange="toggleLibSel('${escAttr(f.path)}',this,this)" onclick="event.stopPropagation()" title="多选"></label><span class="ico">${ico(f.kind==='video'?'video':f.kind==='image'?'image':'doc',14)}</span></span><span class="row-title" title="${escAttr(stem)}">${esc(stem)}</span><span class="row-meta">${esc(it.f.sizeText||'—')} · ${date(f)}</span><span class="row-gone"></span><span class="row-status">${tags}</span><span class="row-actions"><button type="button" class="ks-btn" onclick="event.stopPropagation();openMediaFile('${escAttr(f.path)}','${escAttr(f.kind)}')">打开</button><button type="button" class="ks-btn" onclick="event.stopPropagation();openPath('${escAttr(f.path)}')" title="打开所在文件夹">目录</button></span></div>`;
+    return `<div class="ks-row file-row${libSelSet.has(f.path)?' sel':''}" role="button" tabindex="0" title="${escHtmlAttr(f.name)} · 点开详情抽屉" onclick="openFileDrawer('${escAttr(g.key)}','${escAttr(f.path)}')" onkeydown="if(event.key==='Enter'){this.click()}"><span class="slot-22"><label style="display:grid;place-items:center;margin:0" onclick="event.stopPropagation()"><input type="checkbox" ${libSelSet.has(f.path)?'checked':''} onchange="toggleLibSel('${escAttr(f.path)}',this,this)" onclick="event.stopPropagation()" title="多选"></label><span class="ico">${ico(f.kind==='video'?'video':f.kind==='image'?'image':'doc',14)}</span></span><span class="row-title" title="${escHtmlAttr(stem)}">${esc(stem)}</span><span class="row-meta">${esc(it.f.sizeText||'—')} · ${date(f)}</span><span class="row-gone"></span><span class="row-status">${tags}</span><span class="row-actions"><button type="button" class="ks-btn" onclick="event.stopPropagation();openMediaFile('${escAttr(f.path)}','${escAttr(f.kind)}')">打开</button><button type="button" class="ks-btn" onclick="event.stopPropagation();openPath('${escAttr(f.path)}')" title="打开所在文件夹">目录</button></span></div>`;
   };
   // 网格卡（瀑布流）：封面 16:10 cover 裁切——图片用自身；视频用归档快照封面（snap.cover 抽帧，P1-7）；
   // 无快照的老数据降级为类型图标卡（§7 数据前提约定）；标题两行省略
@@ -5257,7 +5257,7 @@ function renderLibrary() {
     const thumb=cover
       ?`<img loading="lazy" alt="" src="${localImgUrl(cover)}" onerror="this.remove()">`
       :`${ico(f.kind==='video'?'video':'doc',26)}`;
-    return `<div class="lib-card" role="button" tabindex="0" title="${escAttr(f.name)} · 点开详情抽屉" onclick="openFileDrawer('${escAttr(g.key)}','${escAttr(f.path)}')" onkeydown="if(event.key==='Enter'){this.click()}"><div class="lib-card__thumb">${thumb}</div><div class="lib-card__body"><div class="lib-card__name">${esc(stem)}</div><div class="lib-card__meta">${esc(f.sizeText||'—')} · ${date(f)}</div></div></div>`;
+    return `<div class="lib-card" role="button" tabindex="0" title="${escHtmlAttr(f.name)} · 点开详情抽屉" onclick="openFileDrawer('${escAttr(g.key)}','${escAttr(f.path)}')" onkeydown="if(event.key==='Enter'){this.click()}"><div class="lib-card__thumb">${thumb}</div><div class="lib-card__body"><div class="lib-card__name">${esc(stem)}</div><div class="lib-card__meta">${esc(f.sizeText||'—')} · ${date(f)}</div></div></div>`;
   };
   const listHtml=arr=>libGrid?'<div class="lib-grid">'+arr.map(it=>card(it)).join('')+'</div>':'<div class="inset-group">'+arr.map(it=>row(it)).join('')+'</div>';
   if(libView==='only'){
@@ -5527,6 +5527,7 @@ function fmtBytes(b) {
   return b + ' B';
 }
 // 补双引号转义（HTML 属性逃逸），单引号/反斜杠转 JS 字符串层
+function escHtmlAttr(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
 function escAttr(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
 function toggleGroup(key) { expandedKey = expandedKey === key ? null : key; renderLibrary(); }
 async function openPath(p) {
@@ -5675,7 +5676,8 @@ async function logoutBili() {
 refreshLoginBadge();
 
 let _lastBfRender = 0;   // v4 §5.1：订阅卡回溯进度重绘节流
-window.keepsake.onQueue(snap => { items = snap; render(); refreshInterruptBanner();
+let _queuePushSeen = false;
+window.keepsake.onQueue(snap => { _queuePushSeen = true; items = snap; render(); refreshInterruptBanner();
   // 回溯进度在队列任务上（subBackfillState 推算）：有回溯任务且在订阅主页时限时节流重绘，卡上 pct 实时推进
   const hasBf = snap.some(t => t._subId && String(t.title || '').startsWith('[订阅回溯]') && ['queued', 'downloading'].includes(t.status));
   if (hasBf && libView === 'subs') {
@@ -5704,7 +5706,7 @@ async function dismissInterrupted() {
   if (r && r.ok) toast('已忽略中断任务——之后可在「已完成 / 失败」列表点 ⟳ 恢复');
 }
 window.keepsake.onInterrupted(d => { if (d && d.count) toast('上次未正常退出，有 ' + d.count + ' 个任务未完成——点顶部横幅恢复'); });
-window.keepsake.snapshot().then(s => { items = s; render(); refreshInterruptBanner(); });
+window.keepsake.snapshot().then(s => { if (!_queuePushSeen) { items = s; render(); refreshInterruptBanner(); } });
 // 侧栏角标首刷（用户反馈：不点开订阅/媒体库就看不到现有数量）
 // 订阅数立即取（读 json 秒回）；媒体库后台静默全扫一次（大目录不卡界面，扫完角标自然更新）
 window.keepsake.subsList().then(async list => { subsItems = list || []; await refreshSubsObservability(); refreshNavCounts(); renderSubs(); }).catch(() => {});
@@ -6129,7 +6131,7 @@ function renderQuickPreview() {
     ${media}
     <div style="display:flex;gap:14px;align-items:center;color:var(--text-secondary);font-size:13px">
       <button type="button" class="ks-btn" onclick="qpNav(-1)">← 上一个</button>
-      <span class="qp-name" title="${escAttr(it.f.path)}">${esc(it.f.name)} · ${_qpIdx + 1}/${_qpList.length}</span>
+      <span class="qp-name" title="${escHtmlAttr(it.f.path)}">${esc(it.f.name)} · ${_qpIdx + 1}/${_qpList.length}</span>
       <button type="button" class="ks-btn" onclick="qpNav(1)">下一个 →</button>
     </div></div>`;
 }
@@ -6178,7 +6180,7 @@ function openFileDrawer(gKey, p) {
   $('libDrawerBody').innerHTML = `
     <h2 class="d-title">${esc(f.name)}</h2>
     <div class="d-origin-line">${siteSvg(g.site)} ${esc(g.uploader)} · ${esc(siteLabel(g.site))}</div>
-    <div class="rv-drawer__path" title="${escAttr(f.path)}">${esc(f.path)}</div>
+    <div class="rv-drawer__path" title="${escHtmlAttr(f.path)}">${esc(f.path)}</div>
     <div class="rv-drawer__tabs" role="tablist" aria-label="详情类型">
       <button type="button" class="rv-drawer__tab" role="tab" data-drawer-tab="file" aria-selected="true" onclick="setDrawerTab('file')">文件</button>
       <button type="button" class="rv-drawer__tab" role="tab" data-drawer-tab="text" aria-selected="${f.hasText?'true':'false'}" onclick="setDrawerTab('text')">文稿${f.hasText?'':' · 无'}</button>
@@ -6208,10 +6210,11 @@ function openFileDrawer(gKey, p) {
 
 async function fillArchiveRow(p) {
   const el = $('dRowArchive');
+  if (el) el.dataset.forPath = p;
   if (!el) return;
   try {
     const r = await keepsake.archiveGetByPath(p);
-    if (!$('dRowArchive')) return;   // 抽屉已被重开/关闭，旧结果丢弃
+    if (!$('dRowArchive') || $('dRowArchive').dataset.forPath !== p) return;   // 抽屉已切换文件，旧结果丢弃
     const m = r && r.manifest;
     if (!m) { el.innerHTML = '<span class="k">归档清单</span><span class="v" style="opacity:.65">未记录（来源索引建立前的老文件）</span>'; return; }
     const cap = m.capturedAt ? _fmtWhen(m.capturedAt) : '—';
@@ -6284,7 +6287,7 @@ function openLibDrawer(key) {
     <div class="d-filelist">${files.map((f, i) => `
       <div class="d-file">
         <span class="df-ic">${dfThumb(f)}</span>
-        <span class="df-name" title="${escAttr(f.path)}">${esc(f.name)}</span>
+        <span class="df-name" title="${escHtmlAttr(f.path)}">${esc(f.name)}</span>
         <span class="df-type">${kindZh(f.kind)}</span>
         <span class="df-ops">${dFileOps(f)}</span>
         <span class="df-meta">${f.sizeText || ''} · ${timeAgo(f.mtime)}</span>

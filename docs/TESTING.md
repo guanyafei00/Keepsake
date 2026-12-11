@@ -17,26 +17,26 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/test_security_batch.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_main_helpers.js` | unit | 否 | 否 | 无 | 全平台 | 秒级 | 是 |
 | `_tools/test_main_index_contract.js` | unit | 否 | 否 | 无 | 全平台 | 秒级 | 是 |
-| `_tools/test_c6_autosummary.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
-| `_tools/test_check_gap.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `_tools/test_c6_autosummary.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_check_gap.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_credfile.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
-| `_tools/test_douyin.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
-| `_tools/test_douyincapture.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
-| `_tools/test_gap02_state.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `_tools/test_douyin.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_douyincapture.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_gap02_state.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_gates_contract.js` | contract | 否 | 否 | 无（跑门禁脚本） | 全平台 | 秒级 | 是 |
 | `_tools/test_gone_states.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
-| `_tools/test_kuaishou_sub.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `_tools/test_kuaishou_sub.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_mcp.js` | unit | 否 | 否 | 临时 userData | 全平台 | 秒级 | 是 |
-| `_tools/test_mech_upgrade.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `_tools/test_mech_upgrade.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_notify.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
-| `_tools/test_platform_expand.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `_tools/test_platform_expand.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_queue_trio.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
 | `_tools/test_risk_tiers.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_subgroup_kind.js` | integration | 否 | 否 | 临时目录 | 需 Playwright | 分钟级 | 否 |
-| `_tools/test_timeline.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `_tools/test_timeline.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_unit.js` | manual | 否 | 否 | 无（运行器） | 全平台 | 随 unit 集 | 否 |
-| `_tools/test_urlnorm.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
-| `_tools/test_zhihu_bili.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 否 |
+| `_tools/test_urlnorm.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_zhihu_bili.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `app/test/secure.test.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `app/test/strategy.test.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `app/tools/e2e/feature-test.js` | integration | 否 | 否 | 隔离 userData | Win/mac | 分钟级 | 否 |
