@@ -521,37 +521,46 @@ app.whenReady().then(() => {
   asr.restoreActive(settings.get().asrModel);   // 恢复上次选的默认模型
   if (settings.get().asrMirror) asr.setMirror(settings.get().asrMirror);   // 恢复持久化的模型下载源
 
-  // 转写串行队列：同一时间只跑一个 whisper，避免 CPU 打爆
-  let asrChain = Promise.resolve();
+  // 转写串行队列：同一时间只跑一个 whisper，避免 CPU 打爆；状态经 asr:queue 事件暴露，可暂停/取消待转项
   const _asrDownloading = new Set();
   const _asrCanceling = new Set();   // cancelDownload 关闭旧 stream / 清理 .part 时禁止同 id 重新启动下载
-  function enqueueTranscribe(mediaPath, source) {
-    asrChain = asrChain.then(() => asr.transcribe(mediaPath, {
-      onProgress: pct => { if (win && !win.isDestroyed()) win.webContents.send('asr:progress', { filePath: mediaPath, pct, source }); },
-      onPhase: phase => { if (win && !win.isDestroyed()) win.webContents.send('asr:phase', { filePath: mediaPath, phase, source }); }
-    })).then(r => {
+  const asrQueue = asr.createTranscribeQueue(async (item, setProgress) => {
+    const mediaPath = item.mediaPath, source = item.source;
+    // 字幕优先：自动转写（订阅/全局兜底/批量）已有同名 .srt 直接跳过；手动点转写 force 重转
+    if (asr.shouldSkipAutoTranscribe(mediaPath, { force: source === 'manual' })) {
+      const foundSub = asr.findSubtitle(mediaPath);
+      const r = { skipped: true, srt: foundSub ? foundSub.path : asr.subtitlePath(mediaPath), txt: null };
       if (win && !win.isDestroyed()) win.webContents.send('asr:done', { filePath: mediaPath, ...r });
-      if (win && !win.isDestroyed()) win.webContents.send('library:changed');
-      // 自动摘要链尾：转写产出 .txt 后视频终于有文本源，autoSummary 开着就自动接上（补下载时立即可摘的 .srt/.md 场景）
       if (settings.get().autoSummary) {
         const aiMd = mediaPath.replace(/\.[^.]+$/, '') + '.ai.md';
         if (aiTextSource(mediaPath) && !fs.existsSync(aiMd)) enqueueSummary(mediaPath);
       }
-      // 即时 textindex.reindex 已移除——library:scan 里的 reindex 用媒体库分组的
-      // g.uploader 作权威 up；此处按父目录猜 up 在三级目录结构下会错记且 mtime 不变永不修正
-      // 通知分支补 win 存活守卫（对齐同块其余分支）
+      return r;
+    }
+    try {
+      const r = await asr.transcribe(mediaPath, {
+        onProgress: pct => { setProgress(pct, null); if (win && !win.isDestroyed()) win.webContents.send('asr:progress', { filePath: mediaPath, pct, source }); },
+        onPhase: phase => { setProgress(null, phase); if (win && !win.isDestroyed()) win.webContents.send('asr:phase', { filePath: mediaPath, phase, source }); }
+      });
+      if (win && !win.isDestroyed()) win.webContents.send('asr:done', { filePath: mediaPath, ...r });
+      if (win && !win.isDestroyed()) win.webContents.send('library:changed');
+      // 自动摘要链尾：转写产出 .txt 后视频终于有文本源，autoSummary 开着就自动接上
+      if (settings.get().autoSummary) {
+        const aiMd = mediaPath.replace(/\.[^.]+$/, '') + '.ai.md';
+        if (aiTextSource(mediaPath) && !fs.existsSync(aiMd)) enqueueSummary(mediaPath);
+      }
       if (win && !win.isDestroyed() && (!win.isVisible() || win.isMinimized()) && Notification.isSupported()) {
         const n = new Notification({ title: '转写完成 ✓', body: path.basename(mediaPath), silent: false });
         n.on('click', () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); } });
         n.show();
       }
       return r;
-    }).catch(e => {
+    } catch (e) {
       if (win && !win.isDestroyed()) win.webContents.send('asr:error', { filePath: mediaPath, reason: e.message });
       return null;
-    });
-    return asrChain;
-  }
+    }
+  }, state => { if (win && !win.isDestroyed()) win.webContents.send('asr:queue', state); });
+  function enqueueTranscribe(mediaPath, source) { return asrQueue.enqueue(mediaPath, source).promise; }
 
   // 归档后自动 AI 总结（2026-12-02 主理人拍板：默认关，设置「任务与磁盘」卡开关）：
   // AI 串行链（同 asrChain 思路，防并发打爆接口）；文本源复用 U1 的 aiTextSource（.txt/.srt/.md），
@@ -596,27 +605,36 @@ app.whenReady().then(() => {
     return srtChain;
   }
   async function translateOne(mediaPath) {
-    const base = mediaPath.replace(/\.[^.]+$/, '');
-    const srtPath = base + '.srt';
-    if (!fs.existsSync(srtPath)) {
-      jobState(mediaPath, 'running', '尚无字幕，先本地转写…');
-      await asr.transcribe(mediaPath, { onProgress: pct => jobState(mediaPath, 'running', `转写 ${pct}%`) });
+    // 源字幕：优先原文类（官方语言后缀/转写 .srt），双语/中文产物不作翻译源防重复翻译
+    const subs = require('./lib/subtitles').listSubtitles(mediaPath);
+    let srcSub = subs.find(x => x.kind === 'official' || x.kind === 'plain') || null;
+    if (!srcSub) {
+      jobState(mediaPath, 'running', '尚无字幕，先本地转写（排队中）…');
+      // 走统一转写队列串行，禁止直调 transcribe 与队列并发两个 whisper
+      const tr = await enqueueTranscribe(mediaPath, 'srt');
+      if (!tr || tr.cancelled) throw new Error('转写未完成（已取消或失败），双语字幕中止');
+      srcSub = require('./lib/subtitles').listSubtitles(mediaPath).find(x => x.kind === 'official' || x.kind === 'plain') || null;
+      if (!srcSub) throw new Error('转写未产出字幕文件，双语字幕中止');
     }
     jobState(mediaPath, 'running', '翻译中…');
-    const r = await srtLib.translateSrt(srtPath, {
+    const r = await srtLib.translateSrt(srcSub.path, {
       translator: async (prompt, hint) => ai.run('srtTranslate', hint ? hint + prompt : prompt),
       onProgress: (d, t) => jobState(mediaPath, 'running', `翻译 ${d}/${t} 条`),
+      keep: settings.get().srtKeep || 'all',   // 用户自主选择保留哪版（默认全部保留）
+      mediaPath,
     });
     jobState(mediaPath, 'done', r.outFile);
-    log.info('srt', `双语字幕完成 ${r.blocks} 条 → ${r.outFile}`);
-    toastMsg('双语字幕已生成 ✓ ' + path.basename(r.outFile));
+    log.info('srt', `双语字幕完成 ${r.blocks} 条 → ${r.outFile}（keep=${r.keep}，清理 ${r.removed.length} 个）`);
+    toastMsg('双语字幕已生成 ✓ ' + path.basename(r.outFile) + (r.removed.length ? `（已按设置清理 ${r.removed.length} 个字幕文件）` : ''));
+    if (win && !win.isDestroyed()) win.webContents.send('library:changed');
     return r;
   }
   // 烧字幕：优先双语 .zh.srt，否则原 .srt；ffmpeg 硬字幕（libx264 重编码 + 音频直拷）
   function burnSubs(videoPath) {
     return new Promise((resolve, reject) => {
       const base = videoPath.replace(/\.[^.]+$/, '');
-      const srt = [base + '.zh.srt', base + '.srt'].find(f => fs.existsSync(f));
+      const foundSub = asr.findSubtitle(videoPath);
+      const srt = [base + '.zh.srt', base + '.zh-only.srt'].find(f => fs.existsSync(f)) || (foundSub && foundSub.path);
       if (!srt) return reject(new Error('该文件还没有字幕，先点 🌐 生成双语字幕'));
       const out = base + '.burned.mp4';
       // subtitles filter 转义：\ → /，: → \:（Windows 盘符），' → \'（filter 引号串）
@@ -717,8 +735,7 @@ app.whenReady().then(() => {
         if (t.status !== 'done' || !t.filePath || t._transcribed) continue;
         let needTranscribe = !!t._transcribe;
         if (autoSubFallback && /\.(mp4|mkv|webm|mov|avi|flv|m4a|mp3|wav)$/i.test(t.filePath)) {
-          const srt = t.filePath.replace(/\.[^.]+$/, '') + '.srt';
-          if (!fs.existsSync(srt)) needTranscribe = true;   // 无字幕 → 兜底转写
+          if (!asr.hasSubtitle(t.filePath)) needTranscribe = true;   // 无任何字幕（含官方语言后缀）→ 兜底转写
         }
         if (needTranscribe) {
           t._transcribed = true;   // 防重复
@@ -1303,6 +1320,11 @@ app.whenReady().then(() => {
     return { ok: true, autoSubtitle: r.autoSubtitle };
   });
   // 归档后自动 AI 总结（2026-12-02 立项，默认关）：开→新归档有文本源时自动生成 .ai.md
+  // 双语字幕保留选项（all/bilingual/zh/original，默认 all 不删文件）
+  ipcMain.handle('settings:setSrtKeep', (e, { keep }) => {
+    const r = settings.set({ srtKeep: String(keep || 'all') });
+    return { ok: true, srtKeep: r.srtKeep };
+  });
   ipcMain.handle('settings:setAutoSummary', (e, { on }) => {
     const r = settings.set({ autoSummary: !!on });
     return { ok: true, autoSummary: r.autoSummary };
@@ -1451,8 +1473,12 @@ app.whenReady().then(() => {
     if (isDir) return null;
     const base = p.replace(/\.[^.\\/]+$/, '');
     const dir = path.dirname(p);
+    // 转写稿 .txt 优先；其次字幕（官方语言后缀中文优先 / 原始 .srt，双语产物排最后防重复行）
+    const sub = asr.findSubtitle(p);
     const cands = [
-      base + '.txt', base + '.srt', base + '.md',   // 转写稿 / 视频同名 note.md
+      base + '.txt',
+      ...(sub ? [sub.path] : []),
+      base + '.md',                                   // 视频同名 note.md
       path.join(dir, 'note.md'),                      // 图组 note.md（图片所在目录）
     ];
     return cands.find(isFile) || null;
@@ -1935,7 +1961,8 @@ app.whenReady().then(() => {
       if (frames.length) parts.push('关键帧:\n' + frames.map(f => '- ' + f).join('\n') + '\n（能读本地文件的 AI 工具可直接打开这些路径看画面）');
       // 文字稿优先级：同名 .txt（转写产物）→ .srt → 目录 note.md（小红书/X 原文案）→ 同名 .md
       let script = '', scriptSrc = '';
-      for (const cand of [filePath.replace(/\.[^.]+$/, '') + '.txt', filePath.replace(/\.[^.]+$/, '') + '.srt', path.join(path.dirname(filePath), 'note.md'), filePath.replace(/\.[^.]+$/, '') + '.md']) {
+      const _sub = asr.findSubtitle(filePath);
+      for (const cand of [filePath.replace(/\.[^.]+$/, '') + '.txt', ...(_sub ? [_sub.path] : []), path.join(path.dirname(filePath), 'note.md'), filePath.replace(/\.[^.]+$/, '') + '.md']) {
         try { if (fs.existsSync(cand) && fs.statSync(cand).size > 0) { script = fs.readFileSync(cand, 'utf-8'); scriptSrc = cand; break; } } catch (err) {}
       }
       if (script) parts.push('文字稿/原文（来自 ' + scriptSrc + '）:\n\n' + script.slice(0, 8000));
@@ -2814,7 +2841,7 @@ app.whenReady().then(() => {
   setInterval(checkBiliCookie, 24 * 3600 * 1000);
 
   // ===== 本地转写（Whisper，照 VidBee 方法：模型自选下载 + 镜像切换）=====
-  ipcMain.handle('asr:models', () => ({ models: asr.listModels(), mirrors: asr.MIRRORS, activeModel: asr.anyModel() }));
+  ipcMain.handle('asr:models', () => ({ models: asr.listModels(), mirrors: asr.MIRRORS, activeModel: asr.anyModel(), engineReady: asr.engineReady() }));
   ipcMain.handle('asr:setMirror', (e, { id }) => { asr.setMirror(id); settings.set({ asrMirror: id }); return { ok: true }; });   // 镜像选择持久化，重启不再退回默认
   // 设默认转写模型（已下载的模型可互相切换）
   ipcMain.handle('asr:setModel', (e, { id }) => {
@@ -2855,7 +2882,7 @@ app.whenReady().then(() => {
       const resolved = insideOutDir(p);
       if (!resolved || !fs.existsSync(resolved)) continue;
       if (!/\.(mp4|mkv|webm|mov|avi|flv|m4a|mp3|wav)$/i.test(resolved)) continue;
-      if (fs.existsSync(resolved.replace(/\.[^.]+$/, '') + '.srt')) { skipped++; continue; }
+      if (asr.hasSubtitle(resolved)) { skipped++; continue; }   // 官方语言后缀字幕也算已有
       enqueueTranscribe(resolved, 'batch');
       added++;
     }
@@ -2863,6 +2890,10 @@ app.whenReady().then(() => {
     else toastMsg(skipped ? '该组全部文件都已有字幕' : '没有可转写的媒体文件');
     return { ok: true, added, skipped };
   });
+  // 转写队列状态/控制：待转数、当前文件与进度；取消只作用于待转项，暂停不中断正在转的
+  ipcMain.handle('asr:queueState', () => asrQueue.state());
+  ipcMain.handle('asr:queuePause', (e, { paused }) => ({ ok: true, paused: asrQueue.setPaused(!!paused), state: asrQueue.state() }));
+  ipcMain.handle('asr:queueCancel', (e, { id }) => ({ ok: asrQueue.cancel(Number(id)), state: asrQueue.state() }));
   // 阶段一：双语字幕——无 SRT 自动先转写，再分块翻译合成中英对照（走用户已配置的 AI key）
   ipcMain.handle('srt:translate', (e, { filePath }) => {
     const resolved = insideOutDir(filePath);

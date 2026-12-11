@@ -2,15 +2,23 @@
 // 流程：媒体文件 → ffmpeg 提 16kHz 单声道 wav → whisper-cli 输出 SRT + TXT（同目录）
 // 模型源：默认 hf-mirror.com（国内直连），可切官方 HuggingFace。模型下载后完全离线可用。
 const { spawn } = require('child_process');
+const os = require('os');
 const path = require('path');
 
 // 平台化引擎文件名：win 加 .exe，mac/linux 裸名
 function exe(n) { return process.platform === 'win32' ? n + '.exe' : n; }
 const fs = require('fs');
 const https = require('https');
-const urlMod = require('url');   // 注意：勿用变量名 url——downloadModel 里的下载地址字符串曾遮蔽此模块，302 重定向时 url.resolve 必炸
+const urlMod = require('url');
+const subtitles = require('./subtitles');   // 注意：勿用变量名 url——downloadModel 里的下载地址字符串曾遮蔽此模块，302 重定向时 url.resolve 必炸
 
-let BIN = null;          // bin 目录（含 whisper-cli.exe + ffmpeg.exe）
+let BIN = null;          // bin 目录（win 随包 whisper/whisper-cli.exe + ffmpeg.exe；mac 首启下载到 engines/whisper/whisper-cli）
+
+// whisper-cli 落点：bin/whisper/whisper-cli（win 随包、mac engines_boot 首启下载，布局一致）
+function cliPath(binDir, platform) {
+  return path.join(binDir || '', 'whisper', (platform || process.platform) === 'win32' ? 'whisper-cli.exe' : 'whisper-cli');
+}
+function engineReady() { return !!(BIN && fs.existsSync(cliPath(BIN))); }
 let MODELS_DIR = null;
 let PERSIST = null;      // 持久化回调（settings.set），存 active 模型
 let activeModelId = null;
@@ -172,6 +180,117 @@ async function cancelDownload(id) {
   return true;
 }
 
+// 字幕优先：已有任意字幕（官方语言后缀 .zh-Hans.srt/.en.srt、转写产物 .srt、双语产物）时
+// 自动转写应跳过，省 CPU。手动转写走 force，不受此限（用户明确要求重转）。
+function subtitlePath(mediaPath) { return String(mediaPath).replace(/\.[^.]+$/, '') + '.srt'; }
+function hasSubtitle(mediaPath) { return subtitles.hasSubtitle(mediaPath); }
+function findSubtitle(mediaPath) { return subtitles.findSubtitle(mediaPath); }
+function shouldSkipAutoTranscribe(mediaPath, opts = {}) { return !opts.force && hasSubtitle(mediaPath); }
+
+// 转写超时按媒体时长估算：max(30 分钟, 时长×2)，上限 4 小时；时长未知回退 30 分钟。
+function transcribeTimeoutMs(durationSec) {
+  const d = Number(durationSec);
+  if (!isFinite(d) || d <= 0) return 30 * 60 * 1000;
+  return Math.min(4 * 3600 * 1000, Math.max(30 * 60 * 1000, Math.round(d * 2 * 1000)));
+}
+
+// 低优先级运行子进程：os.setPriority 跨平台（Win BELOW_NORMAL / POSIX nice+10），
+// 失败（权限/平台不支持）保持原样，不阻塞转写。
+function applyLowPriority(child, osImpl) {
+  const o = osImpl || os;
+  try {
+    if (child && child.pid && o.setPriority && o.constants && o.constants.priority) {
+      o.setPriority(child.pid, o.constants.priority.PRIORITY_BELOW_NORMAL);
+      return true;
+    }
+  } catch (e) { /* 降优先级失败不影响转写 */ }
+  return false;
+}
+
+// 读媒体时长（秒）：优先 ffprobe，缺失时 ffmpeg -i 解析 Duration 行；都失败返回 null。
+function probeDurationSec(mediaPath) {
+  return new Promise(resolve => {
+    const ffprobe = path.join(BIN || '', exe('ffprobe'));
+    const useProbe = BIN && fs.existsSync(ffprobe);
+    const cmd = useProbe ? ffprobe : path.join(BIN || '', exe('ffmpeg'));
+    const args = useProbe
+      ? ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', mediaPath]
+      : ['-i', mediaPath];
+    let out = '', done = false;
+    const finish = v => { if (!done) { done = true; resolve(v); } };
+    let child;
+    try { child = spawn(cmd, args, { windowsHide: true }); } catch (e) { return finish(null); }
+    const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (e) {} finish(null); }, 15 * 1000);
+    child.stdout.on('data', d => { out += d; });
+    child.stderr.on('data', d => { out += d; });
+    child.on('error', () => { clearTimeout(timer); finish(null); });
+    child.on('close', () => {
+      clearTimeout(timer);
+      if (useProbe) {
+        const v = parseFloat(String(out).trim());
+        return finish(isFinite(v) && v > 0 ? v : null);
+      }
+      const m = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(out);
+      finish(m ? (+m[1]) * 3600 + (+m[2]) * 60 + parseFloat(m[3]) : null);
+    });
+  });
+}
+
+// 转写串行队列（可暂停/取消待转项）：run(item, setProgress) 执行单项，
+// onChange(state) 在入队/开始/进度/完成/取消/暂停时回调，供 IPC 暴露状态。
+function createTranscribeQueue(run, onChange) {
+  const pending = [];
+  let current = null, paused = false, seq = 0, pumping = false;
+  const snapshot = () => ({
+    paused,
+    pendingCount: pending.length,
+    pending: pending.map(i => ({ id: i.id, mediaPath: i.mediaPath, name: path.basename(i.mediaPath), source: i.source })),
+    current: current ? { id: current.id, mediaPath: current.mediaPath, name: path.basename(current.mediaPath), source: current.source, pct: current.pct, phase: current.phase } : null,
+  });
+  const emit = () => { if (onChange) { try { onChange(snapshot()); } catch (e) {} } };
+  async function pump() {
+    if (pumping) return;
+    pumping = true;
+    try {
+      while (!paused && pending.length) {
+        current = pending.shift();
+        current.status = 'running';
+        emit();
+        try {
+          const r = await run(current, (pct, phase) => {
+            if (pct != null) current.pct = pct;
+            if (phase) current.phase = phase;
+            emit();
+          });
+          current._resolve(r);
+        } catch (e) { current._reject(e); }
+        current = null;
+        emit();
+      }
+    } finally { pumping = false; }
+  }
+  return {
+    enqueue(mediaPath, source) {
+      const item = { id: ++seq, mediaPath, source: source || 'task', status: 'pending', pct: null, phase: null };
+      const promise = new Promise((resolve, reject) => { item._resolve = resolve; item._reject = reject; });
+      pending.push(item);
+      emit();
+      pump();
+      return { id: item.id, promise };
+    },
+    cancel(id) {
+      const i = pending.findIndex(x => x.id === id);
+      if (i < 0) return false;   // 正在转的不取消（whisper 无安全中断点），只取消待转项
+      const [item] = pending.splice(i, 1);
+      item._resolve({ cancelled: true });
+      emit();
+      return true;
+    },
+    setPaused(v) { paused = !!v; emit(); if (!paused) pump(); return paused; },
+    state: snapshot,
+  };
+}
+
 // 转写：媒体文件 → 16k wav → whisper-cli → 同目录 SRT + TXT
 // onProgress(pct) 来自 whisper-cli 的 -pp 进度输出
 function transcribe(mediaPath, opts = {}) {
@@ -182,35 +301,41 @@ function transcribe(mediaPath, opts = {}) {
     const wav = path.join(MODELS_DIR, 'tmp-' + Date.now() + '.wav');
     const base = mediaPath.replace(/\.[^.]+$/, '');
     const ffmpeg = path.join(BIN, exe('ffmpeg'));
-    const cli = path.join(BIN, 'whisper', exe('whisper-cli'));
-    if (!fs.existsSync(cli)) return reject(new Error('whisper-cli.exe 缺失'));
+    const cli = cliPath(BIN);
+    if (!fs.existsSync(cli)) return reject(new Error(process.platform === 'darwin'
+      ? '转写引擎尚未就绪（首启下载中或下载失败，重启软件可重试）'
+      : 'whisper-cli.exe 缺失'));
 
     fs.mkdirSync(MODELS_DIR, { recursive: true });
     // 1) ffmpeg 提 16kHz 单声道 wav（whisper 要求）。加超时——挂死的 ffmpeg 不再永久卡住转写队列
     if (opts.onPhase) { try { opts.onPhase('ffmpeg'); } catch (e) {} }   // 抽取阶段：无百分比，UI 显示「准备中…」
+    const durationP = probeDurationSec(mediaPath).catch(() => null);   // 与抽音并行读时长，算转写超时
     const ff = spawn(ffmpeg, ['-y', '-i', mediaPath, '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wav], { windowsHide: true });
+    applyLowPriority(ff);
     let ffErr = '';
     const ffTimer = setTimeout(() => { try { ff.kill('SIGKILL'); } catch (e) {} }, 10 * 60 * 1000);   // 10 分钟足够提完几个小时的音轨
     ff.stderr.on('data', d => ffErr += d);
     ff.on('error', e => { clearTimeout(ffTimer); reject(e); });
-    ff.on('close', code => {
+    ff.on('close', async code => {
       clearTimeout(ffTimer);
       if (code !== 0) {
         try { fs.unlinkSync(wav); } catch (e) {}   // 提取失败不残留临时 wav
         return reject(new Error('音频提取失败: ' + ffErr.slice(-150)));
       }
+      const timeoutMs = transcribeTimeoutMs(await durationP);
       // 2) whisper-cli 转写（-pp 进度；-osrt -otxt 双输出到媒体同目录）
       const args = ['-m', mp, '-f', wav, '-l', opts.language || 'auto', '-pp', '-osrt', '-otxt', '-of', base];
       if (opts.language && opts.language !== 'auto') args.push('--prompt', '以下是普通话的句子。');   // 中文提示提升断句
       if (opts.onPhase) { try { opts.onPhase('whisper'); } catch (e) {} }   // whisper 阶段：开始有百分比进度
       const child = spawn(cli, args, { windowsHide: true });
+      applyLowPriority(child);   // whisper 低优先级：用户用电脑时不抢资源，闲时慢慢转
       let out = '', err = '', stdoutProgressBuffer = '', stderrProgressBuffer = '', lastPct = 0;
-      // 转写总超时 30 分钟——超长文件/CPU 过载导致的挂死不再永久占住串行队列
+      // 转写超时按时长估算（max(30 分钟, 时长×2)，上限 4 小时）——长讲座不被误杀，挂死不永久占队列
       const wTimer = setTimeout(() => {
         try { child.kill('SIGKILL'); } catch (e) {}
         try { fs.unlinkSync(wav); } catch (e) {}
-        reject(new Error('转写超时（30 分钟未完成，文件过长或 CPU 过载）'));
-      }, 30 * 60 * 1000);
+        reject(new Error(`转写超时（${Math.round(timeoutMs / 60000)} 分钟未完成，文件过长或 CPU 过载）`));
+      }, timeoutMs);
       const onProg = pct => { if (pct > lastPct && opts.onProgress) { lastPct = pct; opts.onProgress(pct); } };
       const readProgress = (chunk, stream) => {
         let buffer = stream === 'stderr' ? stderrProgressBuffer : stdoutProgressBuffer;
@@ -249,4 +374,4 @@ function transcribe(mediaPath, opts = {}) {
   });
 }
 
-module.exports = { configure, MODELS, MIRRORS, setMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel };
+module.exports = { configure, MODELS, MIRRORS, setMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady };
