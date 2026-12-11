@@ -56,7 +56,7 @@ function judgeGone(sub, items, nowMs, opts = {}) {
   }
   const gs = {};
   for (const id of Object.keys(sub.goneSeen || {})) gs[id] = _normGsEntry(sub.goneSeen[id], nowMs);
-  const partial = items.length < (sub.lastSeen || []).length * 0.6;
+  const partial = !!items.partial || items.length < (sub.lastSeen || []).length * 0.6;   // P2：引擎明示部分失败（gdl code!==0 残缺清单）同样冻结 gone 证据
   if (partial) {
     // 部分返回轮证据冻结：不计数不累加（调用方同时不得覆盖 lastSeen 基线）
     const suspected = {};
@@ -282,7 +282,8 @@ function restoreIncrement(id, patch) {
   if (patch.sourceDeleted !== undefined) s.goneCountFloor = Math.max(s.goneCountFloor || 0, Number(patch.sourceDeleted) || 0);
   deriveGoneState(s);
   const saved = save();
-  return { ok: true, saved: saved.ok, reason: saved.reason };
+  // P2：落盘失败必须报 ok:false——旧实现恒 ok:true，导入摘要谎报增量已恢复
+  return { ok: !!saved.ok, saved: saved.ok, reason: saved.ok ? undefined : ('增量状态保存失败: ' + (saved.reason || '未知')) };
 }
 // 删帖派生状态：账本 append-only（含 retracted 撤销事件），最新事件决定当前状态
 function deriveGoneState(s) {
@@ -342,7 +343,7 @@ function expireObserve(now) {
   const t = now || Date.now();
   const cleared = [];
   for (const s of subs) {
-    if (s.observe && s.observeUntil && t >= s.observeUntil) {
+    if (s.observe && (!s.observeUntil || t >= s.observeUntil)) {   // P2：无到期时间的存量 observe 一并解除，不永久卡档
       s.observe = false; s.observeUntil = 0; s.observeFreshCount = 0; s.observeSince = 0;
       cleared.push(s.id);
     }
@@ -354,13 +355,24 @@ function get(id) { return subs.find(s => s.id === id); }
 
 // （cookieHeader 已移除：全项目无调用的死代码，
 
-function getJson(url, headers = {}) {
+function getJson(url, headers = {}, timeoutMs = 15000) {
   return new Promise((resolve, reject) => {
-    https.get(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36', 'Referer': 'https://www.bilibili.com/', ...headers } }, res => {
+    let settled = false;
+    const fail = e => { if (!settled) { settled = true; reject(e); } };
+    const req = https.get(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36', 'Referer': 'https://www.bilibili.com/', ...headers } }, res => {
       let d = '';
-      res.on('data', c => d += c);
-      res.on('end', () => { try { resolve(JSON.parse(d)); } catch (e) { reject(new Error('bad json: ' + d.slice(0, 80))); } });
-    }).on('error', reject);
+      res.on('data', c => { d += c; if (d.length > 5 * 1024 * 1024) { req.destroy(); fail(new Error('响应过大，已中止')); } });
+      res.on('end', () => { if (!settled) { settled = true; try { resolve(JSON.parse(d)); } catch (e) { reject(new Error('bad json: ' + d.slice(0, 80))); } } });
+      res.on('error', fail);
+    });
+    req.on('error', fail);
+    // P2：socket 空闲超时 + 总超时——socket 超时在连接建立前不生效（实测不可达地址挂数分钟），
+    // 总计时器兜底连接阶段，无超时请求不得把整条检查链永久卡死
+    const totalTimer = setTimeout(() => { req.destroy(); fail(new Error('请求超时（' + timeoutMs + 'ms 无响应）')); }, timeoutMs);
+    if (totalTimer.unref) totalTimer.unref();
+    const clearTotal = () => clearTimeout(totalTimer);
+    req.on('error', clearTotal);
+    req.setTimeout(timeoutMs, () => { req.destroy(); fail(new Error('请求超时（' + timeoutMs + 'ms 无响应）')); });
   });
 }
 
@@ -664,7 +676,13 @@ function update(id, patch) {
   let renamed = null;
   for (const k of UPDATABLE) {
     if (patch[k] === undefined) continue;
-    if (k === 'userPaused' || k === 'autoTranscribe' || k === 'autoSubs' || k === 'observe') s[k] = !!patch[k];
+    if (k === 'observe') {
+      s.observe = !!patch[k];
+      // P2：导入 observe 曾无 observeUntil 永久卡观察档——开启时无未来到期即重置到次日零点，关闭即清
+      if (s.observe) { if (!s.observeUntil || s.observeUntil <= Date.now()) { const d = new Date(); d.setHours(24, 0, 0, 0); s.observeUntil = d.getTime(); } if (!s.observeSince) s.observeSince = Date.now(); }
+      else { s.observeUntil = 0; s.observeSince = 0; s.observeFreshCount = 0; }
+    }
+    else if (k === 'userPaused' || k === 'autoTranscribe' || k === 'autoSubs') s[k] = !!patch[k];
     else if (k === 'group') s[k] = String(patch[k] || '').trim().slice(0, 20);
     else if (k === 'name') {
       // 手动改名（用户反馈：订阅 N 挂着难看还没法改）。空名/全空白拒绝，不静默吞
@@ -954,6 +972,9 @@ function fetchViaGdl(url, maxItems = 20) {
         // 退出码非 0 且无内容 = 拉取失败，绝不能当「空清单」把存量全判成删帖
         if (code !== 0) return reject(new Error('gallery-dl 退出码 ' + code + '（网络波动或 cookie 失效，下轮重试）'));
       }
+      // P2：有内容但退出码非 0 = 部分失败残缺清单——标 partial，judgeGone 冻结删帖判定
+      // （fresh 仍可入队下载，缺失条目不累加 gone 证据、不覆盖 lastSeen 基线）
+      if (code !== 0) items.partial = true;
       resolve(items);
     });
   });
@@ -1170,4 +1191,4 @@ function itemUrl(sub, it) {
   return null;
 }
 
-module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError };
+module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl };

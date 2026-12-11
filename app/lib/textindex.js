@@ -59,7 +59,7 @@ function reindex(entries) {
     let st = null, text = '', isName = false;
     try { st = fs.statSync(src); } catch (e2) {
       if (e.nameCorpus) { isName = true; text = e.nameCorpus; st = { mtimeMs: 0, size: 0 }; }
-      else continue;   // 无正文、无文件名候选的媒体跳过
+      else { want.delete(key); continue; }   // P2：正文已删——移出 want，下方清理摘除僵尸条目（key 为目录时 existsSync 挡不住）
     }
     const doc = data.docs[key];
     if (doc && doc.mtime === st.mtimeMs) { skipped++; continue; }
@@ -67,7 +67,7 @@ function reindex(entries) {
       try { text = fs.readFileSync(src, 'utf-8'); } catch (e2) {
         // 正文读取失败也允许文件名兜底（读取竞态/权限），但不用正文的 mtime
         if (e.nameCorpus) { isName = true; text = e.nameCorpus; st = { mtimeMs: 0, size: 0 }; }
-        else continue;
+        else { want.delete(key); continue; }   // P2：同上，读失败无兜底不留僵尸
       }
     }
     removeDoc(key);   // 先摘除旧 token

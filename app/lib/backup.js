@@ -11,11 +11,42 @@ const path = require('path');
 
 const BUNDLE_VERSION = 2;
 
-// settings 恢复白名单（防导入包注入未知键）。补 minFreeMB（#70① 新增设置项）
-const SETTINGS_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'aiUrl', 'aiKey', 'aiModel', 'asrMirror', 'minFreeMB', 'maxConcurrent', 'rateLimitMB'];
+// settings 恢复白名单（防导入包注入未知键）。P2 扩全：与 settings.PUBLIC_KEYS + closeAction/
+// notifyRemote（脱敏）对齐——旧白名单仅 10 键，apply 里的校验代码大半成死代码，换机大半设置回默认。
+// 仍不迁移：aiKey/notifyRemote.token（密文跨机不可解）、bridge 设备密钥/配对码（本机凭据）。
+const SETTINGS_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'aiUrl', 'aiModel', 'asrMirror', 'minFreeMB', 'maxConcurrent', 'rateLimitMB',
+  'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled',
+  'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'updateUrl', 'proxy', 'autoStart', 'autoSummary',
+  'closeAction', 'notifyRemote'];
 // A3：aiKey 永不随包（导出剔除 + 导入剔除双闸）。settings.json 里它是 safeStorage 密文，
 // 跨机器解不开——导出只会得到一串废密文，导入还会被当明文 key 配给 AI（换机 AI 必坏的根因）
 const NO_MIGRATE_KEYS = ['aiKey'];
+// 代理 URL 剥凭据（密码不随包明文迁移，换机重填）；解析失败返回原值由导入侧再钳
+function stripProxyCreds(v) {
+  if (typeof v !== 'string' || !v) return v;
+  try { const u = new URL(v); if (u.username || u.password) { u.username = ''; u.password = ''; return u.toString(); } } catch (e) {}
+  return v;
+}
+// notifyRemote 脱敏：token（密文）剔除，webhookUrl 可能含密钥路径同样不随包
+function cleanNotifyRemote(v) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const out = { enable: !!v.enable, channel: ['serverchan', 'pushplus', 'webhook'].includes(v.channel) ? v.channel : 'serverchan' };
+  if (v.events && typeof v.events === 'object') {
+    out.events = {};
+    for (const k of ['gone', 'subNew', 'queueDone', 'subPaused']) if (v.events[k] !== undefined) out.events[k] = !!v.events[k];
+  }
+  return out;
+}
+function cleanSettingsForBundle(settings) {
+  const out = {};
+  for (const k of SETTINGS_KEYS) {
+    if (!settings || settings[k] === undefined) continue;
+    if (k === 'notifyRemote') { const nr = cleanNotifyRemote(settings[k]); if (nr) out[k] = nr; }
+    else if (k === 'proxy') out[k] = stripProxyCreds(settings[k]);
+    else out[k] = settings[k];
+  }
+  return out;
+}
 
 function buildBundle({ settings, subs, sourceIndex, sourceManifest, includeSourceIndex }) {
   const cleanSettings = Object.fromEntries(Object.entries(settings || {}).filter(([k]) => !NO_MIGRATE_KEYS.includes(k)));
@@ -187,7 +218,7 @@ function collect(paths) {
       }
     }
     const bundle = buildBundle({
-      settings: Object.fromEntries(SETTINGS_KEYS.filter(k => settings[k] !== undefined).map(k => [k, settings[k]])),
+      settings: cleanSettingsForBundle(settings),
       subs: subs.map(s => {
         // 轻量化：known/goneSeen/goneEvents 是增量比对与删帖账本核心要带上；瞬时失败计数不带
         const { failStreak, ...rest } = s;
@@ -197,7 +228,12 @@ function collect(paths) {
       ...(sourceManifest ? { sourceManifest } : {}),
       includeSourceIndex: paths.includeSourceIndex,
     });
-    return { ok: true, bundle, counts: { subs: bundle.subs.length, settings: Object.keys(bundle.settings).length, sourceIndex: sourceIndex ? Object.keys(sourceIndex).length : 0, sourceManifest: sourceManifest ? Object.keys(sourceManifest).length : 0 } };
+    // P2：导出体积与导入上限统一（MAX_BUNDLE_BYTES）——超限明示警告，自家包不再被自家导入拒绝而无提示
+    const bundleBytes = Buffer.byteLength(JSON.stringify(bundle), 'utf8');
+    const warning = bundleBytes > MAX_BUNDLE_BYTES
+      ? '迁移包体积 ' + Math.round(bundleBytes / 1048576) + 'MB 超过导入上限 ' + Math.round(MAX_BUNDLE_BYTES / 1048576) + 'MB，导入时将被拒绝——建议导出时不含来源索引，或先清理订阅增量账本'
+      : undefined;
+    return { ok: true, bundle, bundleBytes, ...(warning ? { warning } : {}), counts: { subs: bundle.subs.length, settings: Object.keys(bundle.settings).length, sourceIndex: sourceIndex ? Object.keys(sourceIndex).length : 0, sourceManifest: sourceManifest ? Object.keys(sourceManifest).length : 0 } };
   } catch (e) { return { ok: false, reason: '读取配置失败: ' + e.message }; }
 }
 
@@ -227,13 +263,37 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
     } catch (e) {}
     if (!okUrl) { delete patch.aiUrl; out.errors.push('aiUrl: 非 https（http 仅限 localhost），已拒绝导入该项'); }
   }
-  for (const k of ['minFreeMB', 'maxConcurrent', 'rateLimitMB']) {
+  for (const k of ['minFreeMB', 'maxConcurrent', 'rateLimitMB', 'backfillParallel', 'bridgePort']) {
     if (patch[k] !== undefined && !Number.isFinite(Number(patch[k]))) { delete patch[k]; out.errors.push(k + ': 类型非法，已跳过'); }
   }
   for (const k of ['notifyDone', 'autoCbz', 'autoSubtitle', 'clipboardWatch', 'wereadEnabled', 'autoStart', 'autoSummary', 'mcpOn', 'bridgeOn', 'engineAutoUpdate']) if (patch[k] !== undefined) patch[k] = !!patch[k];
-  for (const k of ['cookieBrowser', 'biliLine', 'notifyMode', 'aiModel', 'updateUrl']) if (patch[k] !== undefined && typeof patch[k] !== 'string') { delete patch[k]; out.errors.push(k + ': 类型非法，已跳过'); }
-  if (patch.proxy !== undefined && typeof patch.proxy !== 'string') delete patch.proxy;
-  if (Object.keys(patch).length) { settingsSetter(patch); out.settingsApplied = Object.keys(patch).length; }
+  for (const k of ['cookieBrowser', 'biliLine', 'notifyMode', 'aiModel', 'updateUrl', 'asrMirror', 'srtKeep', 'closeAction']) if (patch[k] !== undefined && typeof patch[k] !== 'string') { delete patch[k]; out.errors.push(k + ': 类型非法，已跳过'); }
+  // P2 扩白名单配套钳制：枚举/对象型设置逐个校验，坏值剔除不落盘
+  if (patch.notifyMode !== undefined && !['each', 'batch'].includes(patch.notifyMode)) delete patch.notifyMode;
+  if (patch.srtKeep !== undefined && !['all', 'bilingual', 'zh', 'original'].includes(patch.srtKeep)) delete patch.srtKeep;
+  if (patch.closeAction !== undefined && !['minimize', 'exit'].includes(patch.closeAction)) delete patch.closeAction;
+  if (patch.asrMirror !== undefined && !['mirror', 'hf'].includes(patch.asrMirror)) delete patch.asrMirror;
+  if (patch.cookieBrowser !== undefined && !['', 'chrome', 'edge', 'firefox', 'brave'].includes(patch.cookieBrowser)) delete patch.cookieBrowser;
+  if (patch.biliLine !== undefined && !['', 'baidu', 'tencent', 'aliyun', 'wscloud', 'huawei'].includes(patch.biliLine)) delete patch.biliLine;
+  if (patch.ui !== undefined) {
+    const ui = (patch.ui && typeof patch.ui === 'object' && !Array.isArray(patch.ui)) ? patch.ui : null;
+    if (!ui) delete patch.ui;
+    else patch.ui = { theme: ['light', 'dark', 'auto'].includes(ui.theme) ? ui.theme : 'light', accent: ['brand', 'purple', 'green'].includes(ui.accent) ? ui.accent : 'brand', motionReduce: !!ui.motionReduce, opacitySolid: !!ui.opacitySolid };
+  }
+  if (patch.mcpTools !== undefined) {
+    if (!patch.mcpTools || typeof patch.mcpTools !== 'object' || Array.isArray(patch.mcpTools)) delete patch.mcpTools;
+    else { const mt = {}; for (const k of Object.keys(patch.mcpTools).slice(0, 50)) if (/^[a-z0-9_]{1,40}$/i.test(k)) mt[k] = !!patch.mcpTools[k]; patch.mcpTools = mt; }
+  }
+  if (patch.notifyRemote !== undefined) { const nr = cleanNotifyRemote(patch.notifyRemote); if (nr) patch.notifyRemote = nr; else delete patch.notifyRemote; }
+  if (patch.proxy !== undefined && typeof patch.proxy !== 'string') delete patch.proxy; else if (patch.proxy) patch.proxy = stripProxyCreds(patch.proxy);
+  if (Object.keys(patch).length) {
+    const sr = settingsSetter(patch);
+    // P2：settings 保存失败中止导入——旧实现忽略失败继续重映射索引，索引与设置分叉
+    if (sr && (sr._saveOk === false || sr.ok === false)) {
+      return { ok: false, reason: '设置保存失败，导入已中止（订阅与索引未动）: ' + (sr._saveError || sr.reason || '未知'), ...out, settingsApplied: 0 };
+    }
+    out.settingsApplied = Object.keys(patch).length;
+  }
   // 2) 订阅按 URL 合并（URL 已存在的跳过；导入包里的 URL 必须能被当前版本分类，失败的记 errors 不中断）
   // subs 非数组按空清单处理并报错
   let subsIn = bundle.subs;
@@ -242,6 +302,25 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
     subsIn = [];
   }
   const existing = new Set((subsUrls || []).map(u => String(u).trim()));
+  // P2：公众号与普通订阅共用同一套属性恢复（旧实现 weread 只带 3 字段，autoSubs/latestN/
+  // maxBackfill/intervalMin/observe 全丢）；mp 回溯断点字段一并钳制透传
+  const buildExtra = sub => {
+    const extra = {};
+    if (sub.autoTranscribe !== undefined) extra.autoTranscribe = !!sub.autoTranscribe;
+    if (sub.autoSubs !== undefined) extra.autoSubs = !!sub.autoSubs;
+    if (sub.observe !== undefined) extra.observe = !!sub.observe;
+    if (sub.latestN !== undefined) { const n = cleanInt(sub.latestN, 0, 100); if (n !== undefined) extra.latestN = n; }
+    if (sub.maxBackfill !== undefined && [0, 10, 20, 50, 100].includes(Number(sub.maxBackfill))) extra.maxBackfill = Number(sub.maxBackfill);
+    if (typeof sub.group === 'string') extra.group = sub.group.slice(0, 20);
+    if (sub.intervalMin !== undefined && [0, 10, 30, 60].includes(Number(sub.intervalMin))) extra.intervalMin = Number(sub.intervalMin);
+    if (sub.userPaused !== undefined) extra.userPaused = !!sub.userPaused;
+    if (typeof sub.mpFakeid === 'string' && sub.mpFakeid.length <= 100) extra.mpFakeid = sub.mpFakeid;
+    for (const k of ['mpBackfillBegin', 'mpBackfillTotal', 'mpBackfillAdded', 'mpBackfillSkipped', 'mpBackfillScanned']) {
+      const n = cleanInt(sub[k], 0, 1000000); if (n !== undefined) extra[k] = n;
+    }
+    if (sub.mpBackfillDone !== undefined) extra.mpBackfillDone = !!sub.mpBackfillDone;
+    return extra;
+  };
   if (subsIn.length > 5000) { out.errors.push('订阅条数超上限 5000，已截断'); subsIn = subsIn.slice(0, 5000); }
   for (const sub of subsIn) {
     try {
@@ -249,12 +328,10 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
       const url = String(sub.url || '').trim().slice(0, 2048);
       if (typeof sub.name === 'string') sub.name = sub.name.slice(0, 100);
       if (sub.kind === 'weread' && sub.mpId && typeof subsAddWeread === 'function') {
-        const extra0 = {};
-        if (sub.autoTranscribe !== undefined) extra0.autoTranscribe = !!sub.autoTranscribe;
-        if (typeof sub.group === 'string') extra0.group = sub.group.slice(0, 20);
-        if (sub.userPaused !== undefined) extra0.userPaused = !!sub.userPaused;
-        const rw = subsAddWeread(sub, extra0, extractIncrement(sub));
-        if (rw && rw.ok) out.subsAdded++; else if (rw && /已在订阅/.test(rw.reason || '')) out.subsSkipped++;
+        const rw = subsAddWeread(sub, buildExtra(sub), extractIncrement(sub));
+        if (rw && rw.ok) out.subsAdded++;
+        else if (rw && rw.merged) out.subsMerged++;   // P2：已有公众号合并增量，不再跳过丢连续性
+        else if (rw && /已在订阅/.test(rw.reason || '')) out.subsSkipped++;
         else out.errors.push((sub.name || '公众号') + ': ' + ((rw && rw.reason) || '添加失败').slice(0, 60));
         continue;
       }
@@ -268,17 +345,8 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
         } else out.subsSkipped++;
         continue;
       }
-      // 分组/频率/暂停/自动转写随包恢复（未带字段的旧包不受影响）
-      const extra = {};
-      if (sub.autoTranscribe !== undefined) extra.autoTranscribe = !!sub.autoTranscribe;
-      // 3.2 全量属性白名单恢复（类型钳制）
-      if (sub.autoSubs !== undefined) extra.autoSubs = !!sub.autoSubs;
-      if (sub.observe !== undefined) extra.observe = !!sub.observe;
-      if (sub.latestN !== undefined) { const n = cleanInt(sub.latestN, 0, 100); if (n !== undefined) extra.latestN = n; }
-      if (sub.maxBackfill !== undefined && [0, 10, 20, 50, 100].includes(Number(sub.maxBackfill))) extra.maxBackfill = Number(sub.maxBackfill);
-      if (typeof sub.group === 'string') extra.group = sub.group.slice(0, 20);
-      if (sub.intervalMin !== undefined && [0, 10, 30, 60].includes(Number(sub.intervalMin))) extra.intervalMin = Number(sub.intervalMin);
-      if (sub.userPaused !== undefined) extra.userPaused = !!sub.userPaused;
+      // 分组/频率/暂停/自动转写随包恢复（未带字段的旧包不受影响；与 weread 共用 buildExtra）
+      const extra = buildExtra(sub);
       // A3：增量状态（known/lastSeen/goneSeen/删帖账本）单独走第 4 参——update 白名单不管这些内部字段
       const increment = extractIncrement(sub);
       const r = subsAdd(url, sub.name || undefined, extra, increment);
@@ -305,4 +373,4 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
   return { ok: true, ...out };
 }
 
-module.exports = { collect, apply, buildBundle, parseBundle, cleanSourceIndex, cleanUrl, safeRp, extractIncrement, SETTINGS_KEYS, NO_MIGRATE_KEYS, MAX_BUNDLE_BYTES };
+module.exports = { collect, apply, buildBundle, parseBundle, cleanSourceIndex, cleanUrl, safeRp, extractIncrement, cleanSettingsForBundle, stripProxyCreds, cleanNotifyRemote, SETTINGS_KEYS, NO_MIGRATE_KEYS, MAX_BUNDLE_BYTES };
