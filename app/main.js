@@ -404,7 +404,13 @@ app.whenReady().then(() => {
     () => settings.get().aiKey,
     (enc) => settings.set({ aiKey: enc })
   );
-  try { fs.unlinkSync(path.join(userData, 'settings.json.bak')); } catch (e) {}
+  try {   // .bak 只在确认含明文密钥时删，不每启动无条件删（保留正常备份恢复价值）
+    const _bak = path.join(userData, 'settings.json.bak');
+    const _bj = JSON.parse(fs.readFileSync(_bak, 'utf-8'));
+    const _plainKey = _bj.aiKey && !String(_bj.aiKey).startsWith('enc:v1:');
+    const _plainProxy = /:\/\/[^/@]+:[^/@]+@/.test(String(_bj.proxy || ''));
+    if (_plainKey || _plainProxy) fs.unlinkSync(_bak);
+  } catch (e) {}
   const sc = settings.get();
   let _aiKey = ''; try { _aiKey = secure.decryptSecret(sc.aiKey); } catch (e) { console.warn('[boot] aiKey 解密失败，按空 Key 启动:', e.message); }
   ai.configure({ url: sc.aiUrl, key: _aiKey, model: sc.aiModel });   // BYOK：OpenAI 兼容接口
@@ -817,7 +823,10 @@ app.whenReady().then(() => {
   // 来源索引：任务完成 → 记录产出文件 ↔ 来源链接/订阅标记（媒体库溯源用；老文件无记录，UI 不显示徽标）
   // 注意：必须挂在 queue 创建之后——先前误放创建前，queue 为 null，whenReady 直接炸掉窗口都出不来（实测翻车 2026-10-10）
   queue.onDone = it => {
-    if (it._subId && Array.isArray(it._knownIds)) { try { subs.markKnown(it._subId, it._knownIds); } catch (e) {} }
+    if (it.status === 'done') {   // partial 不全量记 known：无法区分成功条目时靠重试补齐，记了会永久漏
+      if (it._subId && Array.isArray(it._knownIds)) { try { subs.markKnown(it._subId, it._knownIds); } catch (e) {} }
+      if (Array.isArray(it._knownExtra)) for (const ex of it._knownExtra) { try { subs.markKnown(ex.subId, ex.ids); } catch (e) {} }
+    }
     const files = (Array.isArray(it._files) && it._files.length) ? it._files : (it.filePath ? [it.filePath] : []);
     if (!files.length) return;
     source.record(files, { url: it.url, via: it._subId ? 'sub' : 'task', subId: it._subId || null, title: it.title });   // via 按 _subId 判定（_subs 是字幕选项，此前误用导致订阅内容混进手动添加视图）
@@ -920,7 +929,7 @@ app.whenReady().then(() => {
     if (raw.status === 'downloading') { raw.status = 'queued'; raw.error = '应用退出中断，已自动重排'; raw.progress = 0; restoredN++; }
     if (raw.status === 'held') raw.status = 'queued';
     if (raw.status === 'queued') {
-      const item = queue.add(raw._pageUrl || raw.url, { engine: raw.engine, title: raw.title, _range: raw._range, _subs: raw._subs, _audio: raw._audio, _transcribe: raw._transcribe, _subId: raw._subId, _knownIds: raw._knownIds, _pageUrl: raw._pageUrl });
+      const item = queue.add(raw._pageUrl || raw.url, { engine: raw.engine, title: raw.title, _range: raw._range, _subs: raw._subs, _audio: raw._audio, _transcribe: raw._transcribe, _subId: raw._subId, _knownIds: raw._knownIds, _knownExtra: raw._knownExtra, _pageUrl: raw._pageUrl });
       item.filePath = raw.filePath; item.fileCount = raw.fileCount;
       restoredN++;   // 未完成续跑（用户反馈）：排队任务也计入恢复数
     } else {
@@ -1377,6 +1386,7 @@ app.whenReady().then(() => {
             else { const v = settings.validateDir(p.outDir); if (!v.ok) { delete p.outDir; droppedOutDir = true; setterErrors.push('outDir: 目录不可写（' + v.reason + '），已保留当前下载目录'); } }
           }
           if (p.aiUrl !== undefined && p.aiUrl !== settings.get().aiUrl) p.aiKey = ''; // 接口变更清空本机 Key，防改道带 Key
+          const _oldOutDir = settings.get().outDir;   // 换目录前保存旧值，供存量索引重映射
           settings.set(p);
           if (p.aiUrl !== undefined || p.aiKey !== undefined || p.aiModel !== undefined) {
             const c = settings.get(); ai.configure({ url: c.aiUrl, key: secure.decryptSecret(c.aiKey), model: c.aiModel });
@@ -1391,7 +1401,7 @@ app.whenReady().then(() => {
           if (p.outDir !== undefined) {
             configure({ outDir: p.outDir });
             library.configure({ outDir: p.outDir, sourceGet: pp => source.get(pp) });
-            try { source.remapOutDir(settings.get().outDir === p.outDir ? null : null, p.outDir); } catch(e) {}
+            try { if (_oldOutDir && _oldOutDir !== p.outDir) source.remapOutDir(_oldOutDir, p.outDir); } catch(e) {}
           }
         },
         subsAdd: (url, name, extra, increment) => {
@@ -2060,7 +2070,7 @@ app.whenReady().then(() => {
     let ok = true;
     for (const f of files) {
       const s = path.join(legacy, f), d = path.join(userData, f);
-      if (fs.existsSync(s) && (!fs.existsSync(d) || fs.statSync(s).size !== fs.statSync(d).size)) {
+      if (fs.existsSync(s) && !fs.existsSync(d)) {   // 目标已存在一律不覆盖现行数据（半拷贝靠 tmp+rename+校验防，不靠覆盖）；DGO 先迁=新代优先
         try { const tmp = d + '.migtmp'; fs.copyFileSync(s, tmp); if (fs.statSync(tmp).size !== fs.statSync(s).size) throw new Error('size mismatch'); if (f.endsWith('.json')) JSON.parse(fs.readFileSync(tmp, 'utf-8')); fs.renameSync(tmp, d); }
         catch (e) { console.warn('[migrate] copy fail:', f, e.message); ok = false; }
       }
@@ -2726,13 +2736,14 @@ app.whenReady().then(() => {
     return { ok: true, added, skipped, total: r.total, media: r.media };
   }
   async function drainBackfills() {
+    const blocked = [];   // 本轮被挡 id：循环结束后放回，本轮不再处理，防同步死循环
     while (_pendingBackfills.length && _runningBackfills < MAX_BACKFILL_PARALLEL()) {
       const id = _pendingBackfills.shift();
       const real = subs.get(id);
       if (!real) continue;
       delete real._pendingBackfill;
       if (win && !win.isDestroyed()) win.webContents.send('subs:changed', subs.list());
-      if (real.userPaused || real.paused || real.observe || strategy.isBreakered(real.url) || strategy.budgetExceeded(real.url, real.kind)) { real._pendingBackfill = true; try{subs.save();}catch(e){} if (!_pendingBackfills.includes(id)) _pendingBackfills.push(id); setTimeout(() => drainBackfills(), 60000); continue; }
+      if (real.userPaused || real.paused || real.observe || strategy.isBreakered(real.url) || strategy.budgetExceeded(real.url, real.kind)) { real._pendingBackfill = true; try{subs.save();}catch(e){} if (!blocked.includes(id)) blocked.push(id); continue; }
       _runningBackfills++;
       (async () => {
         try { toastMsg('开始回溯：' + real.name + '（并发 ' + _runningBackfills + '/' + MAX_BACKFILL_PARALLEL() + '）'); await _runBackfillNow(real); }
@@ -2740,6 +2751,7 @@ app.whenReady().then(() => {
         finally { _runningBackfills--; drainBackfills(); }   // 腾出位子给排队的回溯
       })();
     }
+    if (blocked.length) { for (const id of blocked) if (!_pendingBackfills.includes(id)) _pendingBackfills.push(id); setTimeout(() => drainBackfills(), 60000); }
   }
   async function runBackfill(real) {
     // R3：回溯吃熔断+每日回溯预算（双倍权重）——熔断触发时回溯立即挂起而非继续（§3.3-③）
