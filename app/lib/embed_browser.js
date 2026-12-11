@@ -190,7 +190,7 @@ const TOOLBAR_JS = `(function(){
     btn.id = 'keepsake-bar-btn';
     btn.textContent = '📥 归档当前内容';
     btn.style.cssText = 'border:none;background:#38bdf8;color:#04283a;font-weight:700;padding:6px 12px;border-radius:8px;cursor:pointer';
-    btn.onclick = function() {
+    btn.onclick = function(ev) { if (!ev.isTrusted) return;
       window.__ksArchiveReq = true;
       btn.textContent = '📥 处理中…';
       setTimeout(function() { var b = document.getElementById('keepsake-bar-btn'); if (b) b.textContent = '归档当前内容'; }, 2500);
@@ -201,7 +201,7 @@ const TOOLBAR_JS = `(function(){
     var cp = document.createElement('button');
     cp.textContent = '🔗 复制链接';
     cp.style.cssText = 'border:none;background:rgba(255,255,255,.14);color:#fff;font-weight:600;padding:6px 12px;border-radius:8px;cursor:pointer';
-    cp.onclick = function() { window.__ksCopyUrl = location.href; };
+    cp.onclick = function(ev) { if (!ev.isTrusted) return; window.__ksCopyUrl = location.href; };
     bar.appendChild(cp);
     var tip = document.createElement('span');
     tip.textContent = '播放后点此一键归档';
@@ -412,6 +412,7 @@ class EmbedBrowserManager {
    * 其余页（笔记等）原样复制。写剪贴板在主进程做，页面内无权限依赖。 */
   copyCurrent(siteKey, url) {
     let out = String(url || '');
+    if (!isAllowedUrl(siteKey, out)) return;
     try {
       const u = new URL(out);
       if (/^\/user\/profile\/[\w-]+$/.test(u.pathname)) out = u.origin + u.pathname;

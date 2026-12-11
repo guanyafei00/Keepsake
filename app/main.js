@@ -145,7 +145,7 @@ let win = null;
 // 3.1 IPC sender 纵深防御：只接受主窗口主 frame
 const _ipcHandle = ipcMain.handle.bind(ipcMain);
 ipcMain.handle = (channel, fn) => _ipcHandle(channel, (e, ...args) => {
-  if (!win || win.isDestroyed() || e.sender !== win.webContents || (e.senderFrame && e.senderFrame !== win.webContents.mainFrame)) return { ok: false, reason: 'IPC sender rejected' };
+  if (!win || win.isDestroyed() || e.sender !== win.webContents || (e.senderFrame && e.senderFrame !== win.webContents.mainFrame) || (e.senderFrame && e.senderFrame.url && !isAppIndexUrl(e.senderFrame.url, require('path').join(__dirname, 'index.html')))) return { ok: false, reason: 'IPC sender rejected' };
   return fn(e, ...args);
 });
 function settingsDto() { return settings.publicGet ? settings.publicGet() : _settingsDto(settings.get()); }
@@ -310,8 +310,9 @@ function createWindow() {
     setTimeout(() => { console.error('[capture] watchdog 90s 强制退出'); app.exit(1); }, 90000);
   }
   // 导航锁（渲染层失守也不许导航去外站——preload 不在外部页面重新注入，IPC 暴露面收住
-  win.webContents.on('will-navigate', (e, url) => { if (!isAppIndexUrl(url)) e.preventDefault(); });
-  try { win.webContents.on('will-frame-navigate', (e) => { if (!isAppIndexUrl(e.url)) e.preventDefault(); }); } catch(e) {}
+  const _appIndex = require('path').join(__dirname, 'index.html');
+  win.webContents.on('will-navigate', (e, url) => { if (!isAppIndexUrl(url, _appIndex)) e.preventDefault(); });
+  try { win.webContents.on('will-frame-navigate', (e) => { if (!isAppIndexUrl(e.url, _appIndex)) e.preventDefault(); }); } catch(e) {}
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   try { win.webContents.session.setPermissionRequestHandler((_wc,_perm,cb)=>cb(false)); } catch(e) {}
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -403,8 +404,10 @@ app.whenReady().then(() => {
     () => settings.get().aiKey,
     (enc) => settings.set({ aiKey: enc })
   );
+  try { fs.unlinkSync(path.join(userData, 'settings.json.bak')); } catch (e) {}
   const sc = settings.get();
-  ai.configure({ url: sc.aiUrl, key: secure.decryptSecret(sc.aiKey), model: sc.aiModel });   // BYOK：OpenAI 兼容接口
+  let _aiKey = ''; try { _aiKey = secure.decryptSecret(sc.aiKey); } catch (e) { console.warn('[boot] aiKey 解密失败，按空 Key 启动:', e.message); }
+  ai.configure({ url: sc.aiUrl, key: _aiKey, model: sc.aiModel });   // BYOK：OpenAI 兼容接口
   const outDir = settings.get().outDir;   // 下载目录：settings.json 可覆盖默认 userData/downloads
   fs.mkdirSync(outDir, { recursive: true });
 
@@ -1607,9 +1610,14 @@ app.whenReady().then(() => {
   });
   // 受控窗口浮条一键归档：载荷直接入队（跳过二次嗅探）
   ipcMain.handle('queue:addDirect', (e, { payload } = {}) => {
-    const p = payload || {};
+    const p0 = payload || {};
+    const p = { site: String(p0.site || 'other').slice(0, 40), kind: p0.kind === 'images' ? 'images' : 'video',
+      directUrl: typeof p0.directUrl === 'string' ? p0.directUrl : null,
+      directUrls: Array.isArray(p0.directUrls) ? p0.directUrls.filter(u => typeof u === 'string' && /^https?:\/\//i.test(u)).slice(0, 200) : null,
+      title: String(p0.title || '').slice(0, 200), uploader: String(p0.uploader || '').slice(0, 100),
+      vid: String(p0.vid || '').slice(0, 100), noteUrl: typeof p0.noteUrl === 'string' ? p0.noteUrl : null };
     const url = p.directUrl || (Array.isArray(p.directUrls) && p.directUrls[0]) || '';
-    if (!url) return { ok: false, reason: 'payload 缺少媒体直链' };
+    if (!url || !/^https?:\/\//i.test(url)) return { ok: false, reason: 'payload 缺少有效媒体直链' };
     const item = queue.add(url, { engine: 'direct', title: p.title || url, uploader: p.uploader || null, _directPayload: p });
     return { ok: !!item, id: item && item.id };
   });
@@ -1749,6 +1757,7 @@ app.whenReady().then(() => {
     return r;
   });
   ipcMain.handle('pixiv:state', () => pixivauth.pixivState(userData));
+  ipcMain.handle('pixiv:logout', async () => { const r = pixivauth.pixivLogout ? pixivauth.pixivLogout(userData) : { ok: false }; try { cred.deleteCredential(userData, 'pixiv-auth.json'); } catch (e) {} try { const ses = require('electron').session.fromPartition('persist:pixiv'); await ses.clearStorageData(); } catch (e) {} return r && r.ok !== false ? { ok: true } : r; });
 
   // ===== MCP 设置与配置片段（功能②）=====
   ipcMain.handle('settings:setMcp', (e, { on }) => { settings.set({ mcpOn: !!on }); return { ok: true, on: !!on }; });
@@ -1882,7 +1891,7 @@ app.whenReady().then(() => {
   // ===== 发给 AI（2026-11-29 功能⑤，借鉴 Captae share_video 思路 clean-room）：文字稿/原文案/关键帧组装进剪贴板 =====
   ipcMain.handle('ai:pack', async (e, { filePath }) => {
     try {
-      if (!filePath || !fs.existsSync(filePath)) return { ok: false, reason: '文件不存在' };
+      filePath = insideOutDir(filePath); if (!filePath || !fs.existsSync(filePath)) return { ok: false, reason: '只允许处理下载目录内的文件' };
       const name = path.basename(filePath);
       const stem = name.replace(/\.[^.]+$/, '');
       const isVid = /\.(mp4|mkv|webm|mov|avi|flv)$/i.test(name);
@@ -2070,7 +2079,8 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('ai:saveConfig', (e, cfg) => {
     const _k = String(cfg.key || '').trim();
-    settings.set({ aiUrl: String(cfg.url || '').trim(), ...( _k ? { aiKey: secure.encryptSecret(_k) } : {}), aiModel: String(cfg.model || '').trim() });
+    const _newUrl = String(cfg.url || '').trim(); const _urlChanged = _newUrl !== (settings.get().aiUrl || '');
+    settings.set({ aiUrl: _newUrl, ...(_k ? { aiKey: secure.encryptSecret(_k) } : (_urlChanged ? { aiKey: '' } : {})), aiModel: String(cfg.model || '').trim() });
     const c = settings.get();
     ai.configure({ url: c.aiUrl, key: secure.decryptSecret(c.aiKey), model: c.aiModel });
     return { ok: true, ready: ai.ready() };
@@ -2856,7 +2866,7 @@ app.whenReady().then(() => {
   ipcMain.handle('lib:trash', async (e, { filePath }) => {
     const resolved = insideOutDir(filePath);
     if (!resolved) return { ok: false, reason: '只允许删除下载目录内的文件' };
-    if (!fs.existsSync(resolved)) return { ok: false, reason: '文件不存在（可能已被删除，刷新即可）' };
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) return { ok: false, reason: '只允许删除单个文件（整组删除走分组入口）' };
     try {
       await shell.trashItem(resolved);   // 回收站失败（如文件被占用）要给出明确反馈，不能静默吞掉
     } catch (err) {

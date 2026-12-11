@@ -4860,7 +4860,7 @@ const kindSvg = k => k === 'video' ? ico('video',15) : k === 'image' ? ico('imag
 const siteSvg = s => s === 'bilibili' ? ico('video',14) : s === 'youtube' ? ico('play',14) : s === 'article' ? ico('doc',14) : s === '未分类' ? ico('box',14) : ico('globe',14);
 const kindZh = k => ({ video:'视频', image:'图片', article:'文章', subtitle:'字幕' })[k] || '文件';
 const dfThumb = f => f.kind === 'image'
-  ? '<img class="df-thumb" loading="lazy" alt="" onerror="this.style.display=\'none\'" src="file:///' + encodeURI(String(f.path).replace(/\\/g, '/')) + '">'
+  ? '<img class="df-thumb" loading="lazy" alt="" onerror="this.style.display=\'none\'" src="' + localImgUrl(f.path) + '">'
   : kindSvg(f.kind);
 
 async function loadLibrary(force) {
@@ -4902,7 +4902,7 @@ function setLibKw(v) {
 
 // 本地图片 file:// 直链（sandbox 下 <img> 子资源允许 file://，主进程零改动）
 function localImgUrl(p) {
-  try { return encodeURI('file:///' + String(p).replace(/\\/g, '/')).replace(/#/g, '%23'); } catch (e) { return ''; }
+  try { return 'file:///' + String(p).replace(/\\/g, '/').replace(/^\//, '').split('/').map(seg => /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)).join('/'); } catch (e) { return ''; }
 }
 // 来源视图筛选：all / manual（手动添加视图 = 缺口①，入口在侧栏；页内另有 libKind 类型分段）
 let libView = 'subs';          // 侧栏视图：subs（订阅主页，默认）/ only（仅文件名）/ manual（手动添加）；「所有归档」入口已于 2026-11-25 撤除

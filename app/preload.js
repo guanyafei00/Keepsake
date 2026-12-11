@@ -132,6 +132,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   cookieReadBrowser: () => ipcRenderer.invoke('cookie:readBrowser'),
   pixivLogin: () => ipcRenderer.invoke('pixiv:login'),
   pixivState: () => ipcRenderer.invoke('pixiv:state'),
+  pixivLogout: () => ipcRenderer.invoke('pixiv:logout'),
   asrModels: () => ipcRenderer.invoke('asr:models'),
   asrSetMirror: (id) => ipcRenderer.invoke('asr:setMirror', { id }),
   asrDownload: (id) => ipcRenderer.invoke('asr:download', { id }),

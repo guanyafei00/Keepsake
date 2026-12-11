@@ -19,7 +19,7 @@ const UA_MOBILE = 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleW
 const UA_XHS = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 
 function sanitizeName(s, fallback = 'video') {
-  const t = String(s || '').replace(/[\\/:*?"<>|\r\n]+/g, ' ').replace(/\s+/g, ' ').trim();
+  const t = String(s || '').replace(/[\\/:*?"<>|\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^\.+$/, '');
   return (t || fallback).slice(0, 80);
 }
 
@@ -282,7 +282,7 @@ function directOutPath({ outDir, site, uploader, title, vid, kind = 'video' }) {
   const up = sanitizeName(uploader, '未分类作者');
   const tt = sanitizeName(title || vid || 'video', 'video');
   const suffix = vid ? ' [' + sanitizeName(String(vid), 'video') + ']' : '';
-  return path.join(String(outDir), site, up, tt + suffix + (kind === 'images' ? '' : '.mp4'));
+  return path.join(String(outDir), sanitizeName(site, 'other'), up, tt + suffix + (kind === 'images' ? '' : '.mp4'));
 }
 
 module.exports = { probe, sanitizeName, siteOf, vidOf, parseXhsState, pickXhsImage, directOutPath, MEDIA_URL_RE, IMG_RE, UA_MOBILE, UA_XHS };

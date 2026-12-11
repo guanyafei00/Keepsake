@@ -40,3 +40,10 @@ assert(srcEb.includes("ent.asset === 'bili-probe-macos-' + ARCH_KEY"));
 const emb = require('../app/lib/embed_browser');
 for (const [k, cfg] of Object.entries(emb.SITES)) assert(emb.isAllowedUrl(k, cfg.home), k + ' home passes lock');
 console.log('review_fixes batch2: passed');
+// batch3 security
+const mh = require('../app/lib/main_helpers');
+assert(mh.isAppIndexUrl('file:///app/index.html', '/app/index.html'));
+assert(!mh.isAppIndexUrl('file:///tmp/evil/index.html', '/app/index.html'));
+const dp = require('../app/lib/directprobe');
+assert(!dp.directOutPath({ outDir: '/tmp/out', site: '../../evil', uploader: 'a', title: 't', vid: '1' }).startsWith('/evil'));
+console.log('review_fixes batch3: passed');
