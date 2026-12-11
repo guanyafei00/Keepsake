@@ -108,9 +108,11 @@ function set(patch) {
     if (nr.webhookUrl && !isHttpsOrLocalhost(nr.webhookUrl)) nr.webhookUrl = '';
     p.notifyRemote = nr;
   }
+  const _before = JSON.parse(JSON.stringify(data));   // 保存失败回滚内存态，防内存/磁盘分叉
   Object.assign(data, p);
-  try { atomicWrite(FILE, JSON.stringify(data, null, 2)); } catch (e) { console.warn('[settings] save fail:', e.message); }
-  return get();
+  let _saveError = null;
+  try { atomicWrite(FILE, JSON.stringify(data, null, 2)); } catch (e) { _saveError = e; data = _before; console.warn('[settings] save fail:', e.message); }
+  return { ...get(), _saveOk: !_saveError, _saveError: _saveError ? _saveError.message : null };
 }
 // 目录校验：存在/可创建/可写
 function validateDir(dir) {
@@ -122,14 +124,14 @@ function validateDir(dir) {
 }
 
 // 3.1 渲染层 DTO：字段白名单，永不返回 bridgeDeviceKey/bridgeDevices/bridgePairToken/aiKey/notifyRemote.token
-const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'autoSubtitle', 'clipboardWatch', 'wereadEnabled', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'aiUrl', 'aiModel', 'updateUrl', 'proxy'];
+const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'autoSubtitle', 'clipboardWatch', 'wereadEnabled', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'aiUrl', 'aiModel', 'updateUrl', 'proxy', 'autoStart', 'autoSummary'];
 function publicGet() {
   const out = {};
   for (const k of PUBLIC_KEYS) if (data[k] !== undefined) out[k] = data[k];
   if (out.proxy) { try { const u = new URL(out.proxy); if (u.password) { u.password = ''; u.username = ''; out.proxy = u.toString(); out.hasProxyAuth = true; } } catch (e) { out.proxy = ''; } }
   out.hasAiKey = !!data.aiKey;
   const nr = data.notifyRemote || {};
-  out.notifyRemote = { enable: !!nr.enable, channel: nr.channel, webhookUrl: nr.webhookUrl || '', events: nr.events || {}, hasToken: !!nr.token };
+  out.notifyRemote = { enable: !!nr.enable, channel: nr.channel, webhookUrl: nr.webhookUrl ? (() => { try { return new URL(nr.webhookUrl).origin + '/…'; } catch (e) { return '…'; } })() : '', hasWebhook: !!nr.webhookUrl, events: nr.events || {}, hasToken: !!nr.token };
   out.bridgePaired = !!(Array.isArray(data.bridgeDevices) && data.bridgeDevices.length) || !!data.bridgeDeviceKey;
   return out;
 }

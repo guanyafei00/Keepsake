@@ -232,6 +232,7 @@ async function fetchPosted(uid, opts = {}) {
 /** 解析单条笔记页 → 媒体直链（图组/视频）。入参须带 xsec_token（主页清单/分享链接自带）。
  * 返回 { title, uploader, vid, videoUrl?, imageUrls?, headers }——headers 供 direct 引擎带对来源下载。 */
 async function resolveNote(noteUrl) {
+  const wantId = (String(noteUrl).match(/\/(?:explore|discovery\/item)\/([0-9a-fA-F]{16,})/) || [])[1] || '';
   const win = _hiddenWindow();
   try {
     const wc = win.webContents;
@@ -249,6 +250,7 @@ async function resolveNote(noteUrl) {
     }
     const raw = await wc.executeJavaScript(NOTE_META_JS, true).catch(() => '{}');
     const meta = JSON.parse(raw) || {};
+    if (wantId && meta.vid && String(meta.vid) !== wantId) { const e = new Error('笔记 ID 不匹配（页面跳转/风控），已拒绝下载错帖'); e.xhsParseEmpty = true; throw e; }
     if (!meta.videoUrl && !(Array.isArray(meta.imageUrls) && meta.imageUrls.length)) {
       const e = new Error('笔记媒体解析为空（需登录态或笔记已删除/仅文字）');
       e.xhsParseEmpty = true;

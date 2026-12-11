@@ -284,6 +284,7 @@ function verifyArchive(urlOrId, opts = {}) {
   if (!m) return null;
   const now = Date.now();
   let actual = 0, missing = 0;
+  if (!Array.isArray(m.files)) m.files = [];
   for (const f of m.files) {
     const abs = fromRp(f.rp);
     try {

@@ -3,6 +3,7 @@
 const os = require('os');
 const path = require('path');
 const subs = require('../app/lib/subs');
+try { require('fs').unlinkSync(path.join(os.tmpdir(), 'test-ks-subs.json')); } catch (e) {}
 subs.configure({ binDir: '.', cookiePath: '', file: path.join(os.tmpdir(), 'test-ks-subs.json') });
 const strategy = require('../app/lib/strategy');
 strategy.configure({ stateFile: path.join(os.tmpdir(), 'test-ks-strategy.json') });

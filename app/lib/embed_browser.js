@@ -10,6 +10,7 @@ const { UA: XHS_UA } = require('./xhs');   // 小红书前台窗与隐藏抓取�
 const SITES = {
   channels: {
     site: 'weixin_channels',          // 落盘目录名/任务 site 标签
+    hosts: ['channels.weixin.qq.com', 'weixin.qq.com', 'mp.weixin.qq.com', 'open.weixin.qq.com'],
     partition: 'persist:channels',    // 独立持久会话：隔离 Cookie，防与 B 站/小红书串扰
     home: 'https://channels.weixin.qq.com/',
     title: '微信视频号 · 受控浏览器',
@@ -189,7 +190,7 @@ const TOOLBAR_JS = `(function(){
     btn.id = 'keepsake-bar-btn';
     btn.textContent = '📥 归档当前内容';
     btn.style.cssText = 'border:none;background:#38bdf8;color:#04283a;font-weight:700;padding:6px 12px;border-radius:8px;cursor:pointer';
-    btn.onclick = function() {
+    btn.onclick = function(ev) { if (!ev.isTrusted) return;
       window.__ksArchiveReq = true;
       btn.textContent = '📥 处理中…';
       setTimeout(function() { var b = document.getElementById('keepsake-bar-btn'); if (b) b.textContent = '归档当前内容'; }, 2500);
@@ -200,7 +201,7 @@ const TOOLBAR_JS = `(function(){
     var cp = document.createElement('button');
     cp.textContent = '🔗 复制链接';
     cp.style.cssText = 'border:none;background:rgba(255,255,255,.14);color:#fff;font-weight:600;padding:6px 12px;border-radius:8px;cursor:pointer';
-    cp.onclick = function() { window.__ksCopyUrl = location.href; };
+    cp.onclick = function(ev) { if (!ev.isTrusted) return; window.__ksCopyUrl = location.href; };
     bar.appendChild(cp);
     var tip = document.createElement('span');
     tip.textContent = '播放后点此一键归档';
@@ -320,14 +321,14 @@ class EmbedBrowserManager {
       try {
         const u = details.url || '';
         if (u && !IMG_RE.test(u) && (details.resourceType === 'media' || cfg.mediaRe.test(u))) {
-          this._capture(siteKey, u, ses);
+          this._capture(siteKey, u, ses, win && !win.isDestroyed() ? win.webContents.getURL() : '');
         }
       } catch (e) {}
       cb({});
     });
   }
 
-  _capture(siteKey, url, ses) {
+  _capture(siteKey, url, ses, pageUrl) {
     const cfg = SITES[siteKey];
     const prev = this._captured[siteKey];
     if (prev && prev.mediaUrl === url) return;
@@ -336,7 +337,7 @@ class EmbedBrowserManager {
       mediaUrl: url, mediaUrls: null,
       title: (prev && prev.title) || null, uploader: (prev && prev.uploader) || null, coverUrl: null,
       headers: { 'User-Agent': ses.getUserAgent(), 'Referer': cfg.referer },
-      timestamp: Date.now(),
+      timestamp: Date.now(), pageUrl: pageUrl || '',
     };
     this._emit({ siteKey, type: 'captured', msg: '已截获媒体流：点受控窗口里的【📥 归档】即可保存' });
   }
@@ -397,6 +398,11 @@ class EmbedBrowserManager {
         noteText: meta.noteText || '', noteTime: meta.noteTime || null, noteUrl: win.webContents.getURL(),
       }, siteKey);
     }
+    if (cap && cap.mediaUrl && cap.pageUrl && (() => { try { return new URL(cap.pageUrl).pathname !== new URL(win.webContents.getURL()).pathname; } catch (e) { return false; } })()) {
+      this._captured[siteKey] = null;
+      this._emit({ siteKey, type: 'archive-fail', msg: '截获媒体属于上一页，已作废——在本页播放后重新点归档' });
+      return;
+    }
     if (cap && cap.mediaUrl) {
       return this._dispatch({
         site: cfg.site, kind: 'video', directUrl: cap.mediaUrl, directUrls: null,
@@ -411,6 +417,7 @@ class EmbedBrowserManager {
    * 其余页（笔记等）原样复制。写剪贴板在主进程做，页面内无权限依赖。 */
   copyCurrent(siteKey, url) {
     let out = String(url || '');
+    if (!isAllowedUrl(siteKey, out)) return;
     try {
       const u = new URL(out);
       if (/^\/user\/profile\/[\w-]+$/.test(u.pathname)) out = u.origin + u.pathname;

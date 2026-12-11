@@ -46,10 +46,20 @@ permissions:
 jobs:
   build-mac:
     runs-on: macos-latest
+    timeout-minutes: 60
     steps:
       - name: Checkout Keepsake (bili-probe source)
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
+      - name: Pin bili-probe source to latest release tag (schedule)
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+          echo "bili-probe source pinned to $TAG"
+          git fetch --depth 1 origin "refs/tags/$TAG:refs/tags/$TAG"
+          git checkout "$TAG" -- app/tools/bili_probe.py
       - name: Use pinned gallery-dl version
         id: tag
         run: |
@@ -64,6 +74,7 @@ jobs:
       - name: Set up x86_64 Python (conda osx-64 cross-env)
         run: |
           curl -fsSL -o miniforge.sh https://github.com/conda-forge/miniforge/releases/download/${MINIFORGE_VERSION}/Miniforge3-MacOSX-arm64.sh
+          echo "fb567612b76f4ef46de326f04425dbe381b6afc6a66c545f5043255a5ef34258  miniforge.sh" | shasum -a 256 -c -
           bash miniforge.sh -b -p "$HOME/miniforge"
           CONDA_SUBDIR=osx-64 "$HOME/miniforge/bin/conda" create -y -p "$PWD/py-x64" python=${PYTHON_VERSION}
           "$PWD/py-x64/bin/python" -c "import platform; print('python arch:', platform.machine())"
@@ -140,6 +151,8 @@ jobs:
           FFV="b6.1.1"
           curl -fsSL -o dist/ffmpeg-macos-arm64 "https://github.com/eugeneware/ffmpeg-static/releases/download/${FFV}/ffmpeg-darwin-arm64"
           curl -fsSL -o dist/ffmpeg-macos-x64  "https://github.com/eugeneware/ffmpeg-static/releases/download/${FFV}/ffmpeg-darwin-x64"
+          echo "a90e3db6a3fd35f6074b013f948b1aa45b31c6375489d39e572bea3f18336584  dist/ffmpeg-macos-arm64" | shasum -a 256 -c -
+          echo "ebdddc936f61e14049a2d4b549a412b8a40deeff6540e58a9f2a2da9e6b18894  dist/ffmpeg-macos-x64" | shasum -a 256 -c -
           chmod +x dist/ffmpeg-macos-arm64 dist/ffmpeg-macos-x64
           A1=$(python3 -c "import struct;d=open('dist/ffmpeg-macos-arm64','rb').read(8);print(struct.unpack('<I',d[4:8])[0]&0x00ffffff)")
           A2=$(python3 -c "import struct;d=open('dist/ffmpeg-macos-x64','rb').read(8);print(struct.unpack('<I',d[4:8])[0]&0x00ffffff)")

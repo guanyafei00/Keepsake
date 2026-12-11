@@ -50,6 +50,16 @@ function checkConfig() {
   // 生产依赖由 electron-builder 按 dependencies 自动收集；断言它仍声明在 dependencies 而非 dev
   if (!(pkg.dependencies && pkg.dependencies['@mozilla/readability']))
     fails.push('@mozilla/readability 不在 dependencies，打包不会收集');
+  try {
+    const crypto = require('crypto');
+    const man = JSON.parse(fs.readFileSync(path.join(APP, 'resources', 'bin-manifest.json'), 'utf8'));
+    for (const [rel, want] of Object.entries(man.files || {})) {
+      const fp = path.join(APP, 'resources', 'bin', rel);
+      if (!fs.existsSync(fp)) { fails.push('bin 缺文件 ' + rel); continue; }
+      const got = crypto.createHash('sha256').update(fs.readFileSync(fp)).digest('hex');
+      if (got !== want) fails.push('bin 哈希不符 ' + rel);
+    }
+  } catch (e) { fails.push('bin-manifest 校验失败: ' + e.message); }
   return fails;
 }
 

@@ -150,7 +150,7 @@ test('1.8 store.save/flushNow 返回结果显形', () => {
   const store = require('../app/lib/store.js');
   const d = tmp('store');
   store.configure({ userData: d });
-  store.save([{ id: '1', status: 'done' }]);
+  store.save([{ id: '1', url: 'https://example.com/x', status: 'done' }]);
   const r = store.flushNow();
   assert.strictEqual(r.ok, true);
   assert.strictEqual(store.load().length, 1);
@@ -215,7 +215,9 @@ test('3.5 known 不 500 截断', async () => {
   subs.setWereadFetcher(async () => [{ id: 'new1', type: 'feed' }]);
   const r = await subs.checkSub(s, () => true);
   assert.ok(r.ok, JSON.stringify(r));
-  assert.strictEqual(s.known.length, 601);
+  assert.strictEqual(s.known.length, 600, '入队不记 known');
+  subs.markKnown(s.id, ['new1']);
+  assert.strictEqual(s.known.length, 601, '下载成功回写 known 且不截断');
   subs.setWereadFetcher(null);
 });
 test('1.5 观察档后端：记录发现数/到期自动清/批准清零', () => {

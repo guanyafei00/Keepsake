@@ -142,7 +142,8 @@ function setZhihuFetcher(fn) { _zhihuFetch = typeof fn === 'function' ? fn : nul
 
 function configure({ binDir, cookiePath, file }) {
   BIN = binDir; COOKIE = cookiePath; FILE = file;
-  subs = readJson(FILE, [], Array.isArray);
+  subs = readJson(FILE, [], Array.isArray).filter(s => s && typeof s === 'object' && !Array.isArray(s));
+  for (const s of subs) { if (!Array.isArray(s.known)) s.known = []; }
   // 小红书订阅检查频率下限迁移（旧数据 intervalMin=0 → 30）：小红书检查走隐藏窗加载页面，
   // 10 分钟一轮风控风险高（报告评估 2026-11-19），与 weread 读书接口同红线待遇
   let migrated = false;
@@ -206,6 +207,13 @@ function save() {
 // 1.4 ID 唯一：UUID（同毫秒批量导入不撞）；存量重复 ID 在 configure 时修复
 function newSubId() { return 's' + crypto.randomUUID(); }
 function findByUrl(url) { const u = String(url || '').trim(); return subs.find(x => x.url === u) || null; }
+function markKnown(id, ids) {
+  const s = get(id); if (!s || !Array.isArray(ids) || !ids.length) return { ok: false };
+  const set = new Set(s.known || []); let n = 0;
+  for (const x of ids) if (x && !set.has(x)) { set.add(x); n++; }
+  if (n) { s.known = [...set]; save(); }
+  return { ok: true, added: n };
+}
 function list() { return subs.map(s => ({ ...s, known: undefined, knownCount: (s.known || []).length, goneSeen: undefined })); }
 // A3 迁移连续性：导入包恢复增量比对状态（known/lastSeen/goneSeen/删帖账本/计数）。
 // update 白名单不管这些内部字段；类型钳制在 backup.extractIncrement 已做，这里仅按键赋值。
@@ -250,8 +258,9 @@ function deriveGoneState(s) {
   const latest = new Map();
   for (const e of (s.goneEvents || [])) if (e && e.id) latest.set(e.id, e);
   const goneIds = [...latest.values()].filter(e => e.type !== 'retracted').map(e => e.id);
-  s.goneAt = {};
-  for (const e of latest.values()) if (e.type !== 'retracted') s.goneAt[e.id] = e.at;
+  const prevGoneAt = s.goneAt || {};
+  s.goneAt = { ...prevGoneAt };   // 导入的 goneAt 无对应事件时保留，不被账本重建抹掉
+  for (const e of latest.values()) { if (e.type !== 'retracted') s.goneAt[e.id] = e.at; else delete s.goneAt[e.id]; }
   s.sourceDeleted = Math.max(goneIds.length, s.goneCountFloor || 0);   // 历史计数下限（账本曾截断时不回退）
   s.gone = goneIds.slice(-20);
   return goneIds;
@@ -462,12 +471,13 @@ function addWeread({ mpId, biz, url, name } = {}) {
     latestN: 0, maxBackfill: 0,
   };
   subs.push(sub);
-  save();
+  const sv = save(); if (!sv.ok) { subs.pop(); return { ok: false, reason: '保存失败: ' + sv.reason }; }
   return { ok: true, sub: { ...sub, known: undefined } };
 }
 
 function add(url, name, maxBackfill) {
   const c = classify(url.trim());
+  if (c && findByUrl(c.url || url.trim())) return { ok: false, reason: '已在订阅中，未重复添加' };
   if (!c) return { ok: false, reason: '支持 B站UP主/合集/专栏、知乎用户、YouTube频道、X用户、快手主页、Pixiv/微博/Reddit/Instagram/Danbooru 等用户页（部分站点需先导入 cookie）' };
   const auto = name ? null : fallbackName(c.url, c.kind, c.handle);   // 用户没起名 → URL 兜底名（_auto 可被真名替换）
   const sub = {
@@ -486,7 +496,7 @@ function add(url, name, maxBackfill) {
     maxBackfill: normMaxBackfill(maxBackfill),   // #42：回溯条数上限（0=不限；从最新往回数，超出部分跳过）
   };
   subs.push(sub);
-  save();
+  const sv0 = save(); if (!sv0.ok) { subs.pop(); return { ok: false, reason: '保存失败: ' + sv0.reason }; }
   // 已知游客态必失败的站点：cookie 里没有该域名 → 添加时就提醒（检查只会 401/AuthenticationError）
   let warning = null;
   if ((c.kind === 'gdl' || c.kind === 'x') && !name) {
@@ -595,7 +605,7 @@ async function biliName(uid) {
 function remove(id) {
   const i = subs.findIndex(s => s.id === id);
   if (i < 0) return false;
-  subs.splice(i, 1); save(); return true;
+  const [gone] = subs.splice(i, 1); const sv = save(); if (!sv.ok) { subs.splice(i, 0, gone); return false; } return true;
 }
 
 // #70② 订阅属性更新（白名单字段，防注入未知键）
@@ -604,6 +614,7 @@ function update(id, patch) {
   const s = get(id);
   if (!s) return { ok: false, reason: '订阅不存在' };
   if (!patch || typeof patch !== 'object') return { ok: false, reason: '无效的更新内容' };
+  const _before = JSON.parse(JSON.stringify(s));   // 保存失败回滚内存态
   let renamed = null;
   for (const k of UPDATABLE) {
     if (patch[k] === undefined) continue;
@@ -612,7 +623,7 @@ function update(id, patch) {
     else if (k === 'name') {
       // 手动改名（用户反馈：订阅 N 挂着难看还没法改）。空名/全空白拒绝，不静默吞
       const n = String(patch[k] || '').trim().slice(0, 40);
-      if (!n) return { ok: false, reason: '订阅名称不能为空' };
+      if (!n) { Object.assign(s, _before); return { ok: false, reason: '订阅名称不能为空' }; }
       if (n !== s.name) { s.name = n; s._auto = false; renamed = n; }   // 用户起名后自动认领永不再覆盖
     }
     else if (k === 'intervalMin') {
@@ -632,7 +643,7 @@ function update(id, patch) {
       s[k] = normMaxBackfill(patch[k]);
     }
   }
-  save();
+  const sv = save(); if (!sv.ok) { for (const k of Object.keys(s)) delete s[k]; Object.assign(s, _before); return { ok: false, reason: '保存失败: ' + sv.reason }; }
   return { ok: true, renamed, sub: { ...s, known: undefined } };
 }
 
@@ -924,7 +935,7 @@ async function checkSub(sub, onNew) {
     items = await fetchViaGdl(sub.url, 20);
   }
   else if (sub.kind === 'gdl') items = await fetchViaGdl(sub.url, 20);
-  else if (sub.kind === 'youtube') items = await fetchViaYtDlp(sub.url);
+  else if (sub.kind === 'youtube') items = await fetchViaYtDlp(sub.url, 25);
   // RSS/Atom：HTTP 直拉 XML（公开内容，不需要浏览器窗口/cookie），解析后与 known 比对增量
   else if (sub.kind === 'rss') items = await fetchFeedItems(sub.url);
   // M-A5 公众号：读书接口拉最近文章列表（60s 节流闸内串行；失效拋 e.wereadExpired 由 main 短路不计 failStreak）
@@ -1023,13 +1034,15 @@ async function checkSub(sub, onNew) {
       if (!cutIds.has(it.id)) { known.add(it.id); continue; }
       // onNew 返回 false = 调用方判定本条未真正入队（如队列去重命中，而既有任务可能失败/被取消）。
       // 此时不记 known——下轮仍算 fresh 重查，防止增量被永久吞掉
+      // onNew 返回值语义：false=未入队不记 known；'skip'=明确跳过（纯文字/关键词）记 known；
+      // true/undefined=已入队——不立即记 known，下载成功后由 markKnown 回写，失败下轮重试
+      let nr;
       if (onNew) {
-        // onNew 可返回 Promise（小红书单条解析入队是异步的）：await 后再判 false，防「解析未完成就记 known」
-        const nr = onNew(sub, it);
-        if (nr && typeof nr.then === 'function') { if (await nr.catch(() => false) === false) continue; }
-        else if (nr === false) continue;
+        nr = onNew(sub, it);
+        if (nr && typeof nr.then === 'function') nr = await nr.catch(() => false);
+        if (nr === false) continue;
       }
-      known.add(it.id);
+      if (nr === 'skip' || !onNew) known.add(it.id);
       recorded++;
     }
     sub.known = [...known];   // 3.5 known 持久集合不截断（500 截断会让老条目复活成 fresh 重复入队）
@@ -1107,4 +1120,4 @@ function itemUrl(sub, it) {
   return null;
 }
 
-module.exports = { configure, list, get, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError };
+module.exports = { configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError };

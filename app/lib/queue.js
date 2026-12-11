@@ -236,7 +236,7 @@ class DownloadQueue {
         _range: meta._range || null,
         _playlistItems: meta._playlistItems || null,
         _subs: !!meta._subs, _audio: !!meta._audio, _transcribe: !!meta._transcribe,
-        _subId: meta._subId || null,
+        _subId: meta._subId || null, _knownIds: Array.isArray(meta._knownIds) ? meta._knownIds : null, _pageUrl: meta._pageUrl || null,
         _directPayload: meta._directPayload || null,
       };
       this.items.set(id, item);
@@ -249,6 +249,12 @@ class DownloadQueue {
     // 句柄泄漏进 IPC 序列化（spawn 子进程对象/大数组跨进程传递是事故隐患）
     for (const it of this.items.values()) {
       if (it.url === u && ['queued', 'downloading', 'held'].includes(it.status)) {
+        // duplicate 合并订阅记账：活跃任务成功后须替后来者 markKnown，否则该条目下轮重复/漏记
+        if (meta._subId && Array.isArray(meta._knownIds) && meta._knownIds.length) {
+          if (!it._subId) { it._subId = meta._subId; it._knownIds = [...meta._knownIds]; }
+          else if (it._subId === meta._subId) it._knownIds = [...new Set([...(it._knownIds || []), ...meta._knownIds])];
+          else { it._knownExtra = it._knownExtra || []; const ex = it._knownExtra.find(x => x.subId === meta._subId); if (ex) ex.ids = [...new Set([...ex.ids, ...meta._knownIds])]; else it._knownExtra.push({ subId: meta._subId, ids: [...meta._knownIds] }); }
+        }
         return {
           id: it.id, url: it.url, engine: it.engine, status: it.status,
           progress: it.progress, title: it.title, uploader: it.uploader,
@@ -268,6 +274,9 @@ class DownloadQueue {
       _playlistItems: meta._playlistItems || null,   // 功能⑨：分P挑选（yt-dlp --playlist-items 表达式，如 '1-3,5'）
       _subs: !!meta._subs, _audio: !!meta._audio, _transcribe: !!meta._transcribe,
       _subId: meta._subId || null,   // 订阅来源任务：改名后标题同步用
+      _knownIds: Array.isArray(meta._knownIds) ? meta._knownIds : null,   // 下载成功后回写订阅 known
+      _knownExtra: Array.isArray(meta._knownExtra) ? meta._knownExtra : null,   // duplicate 合并的其他订阅记账
+      _pageUrl: meta._pageUrl || null,   // direct 任务页面 URL（重启恢复重新解析，不用过期直链）
       _directPayload: meta._directPayload || null,   // #32 受控浏览器/一键归档预填充载荷（免嗅探直落；快照/落盘时剔除）
     };
     // 入队即检查熔断：该站冷却中直接挂起
@@ -493,7 +502,7 @@ class DownloadQueue {
     const hasHeld = this.order.some(i => this.items.get(i).status === 'held');
     const queuedOnBreaker = !hasHeld && this.order.some(i => {
       const it = this.items.get(i);
-      return it.status === 'queued' && strategy.isBreakered(it.url);
+      return it.status === 'queued' && (strategy.isBreakered(it.url) || strategy.budgetExceeded(it.url));
     });
     if ((hasHeld || queuedOnBreaker) && !this._heldTimer) {
       this._heldTimer = setTimeout(() => { this._heldTimer = null; this.wakeHeld(); this.tick(); this.push(); }, 30 * 1000);
@@ -525,7 +534,8 @@ class DownloadQueue {
       it.status = 'queued';
       it.error = null;
       it.progress = 0;
-      this.run(it);
+      it._watchdogRetry = true;   // 经 tick 排队：熔断/预算/优雅停止照常生效，不再直跑绕过
+      this.tick();
       this.push();
     } else {
       it.status = 'error';
@@ -553,7 +563,7 @@ class DownloadQueue {
     // 事件晚到时凭 seq 识别并丢弃，绝不误清新一轮的 timer 或把新任务打成 error
     const seq = (it._runSeq = (it._runSeq || 0) + 1);
     it._done = false;   // 新一轮 run 重置幂等守卫（重试/磁盘挂起重跑都算新 run）
-    it.status = 'downloading'; try { strategy.recordCheck(it.url); } catch(e) {} // 3.5 下载/重试计入每日预算
+    it.status = 'downloading'; if (!it._watchdogRetry) { try { strategy.recordCheck(it.url); } catch(e) {} } it._watchdogRetry = false; // 看门狗重试不重复计预算
     it._startedAt = Date.now();   // 看门狗：总时长基准（恢复的重试任务重新计时）
     it._lastOutput = Date.now();  // 看门狗：无输出判定基准
     it._probing = true;           // B 级探测阶段文案：还没拿到真实进度时任务卡显示「正在读取视频信息」（_runDirectDownload 入口清除）
@@ -848,6 +858,7 @@ class DownloadQueue {
           setTimeout(() => { if (it.status !== 'canceled' && it._wasActive === false) this.run(it); }, 50);
           return;
         }
+        if (r && r.gone) return fail(r.error || '作品不可见（已被发布者删除）');   // GONE 语义：不再回落截流
         if (r && r.needLogin) dyNote = '（抖音需登录：设置 → 本土平台受控浏览器 → 打开抖音，登录一次后高清捕获自动生效）';
         return fallbackProbe();   // 失败/skip：回落截流通道
       }).catch(() => fallbackProbe());
@@ -989,9 +1000,9 @@ class DownloadQueue {
         clearDiskTimer();
         it._directReq = null;
         if (!it._wasActive || it.status === 'canceled' || seq !== it._runSeq) return;
-        if (!it._files.includes(dest)) it._files.push(dest);
+        const finalDest = it._directFinalPath || dest; if (!it._files.includes(finalDest)) it._files.push(finalDest);
         strategy.reportSuccess(it.url);
-        done('done', { progress: 100, filePath: dest, fileCount: 1 });
+        done('done', { progress: 100, filePath: it._directFinalPath || dest, fileCount: 1 });
       },
       onErr: (msg) => fail(msg),
     });
@@ -1062,7 +1073,15 @@ class DownloadQueue {
           if (settled) { quarantine(); return; }
           if (seq !== it._runSeq) { quarantine(); return; }
           if (total && got !== total) { quarantine(); return errOnce('下载不完整: 收到 ' + got + '/' + total + ' 字节（半截已隔离）'); }
-          try { fs.renameSync(partPath, destPath); } catch (e) { quarantine(); return errOnce('落位失败: ' + e.message); }
+          try {
+            let finalPath = destPath;
+            if (fs.existsSync(destPath)) {
+              const cur = fs.statSync(destPath).size;
+              if (cur === got) { fs.unlinkSync(partPath); }
+              else { const ext = path.extname(destPath); const base = destPath.slice(0, destPath.length - ext.length); let i = 1; while (fs.existsSync(finalPath)) finalPath = base + ' (' + (++i) + ')' + ext; fs.renameSync(partPath, finalPath); }
+            } else fs.renameSync(partPath, finalPath);
+            it._directFinalPath = finalPath;
+          } catch (e) { quarantine(); return errOnce('落位失败: ' + e.message); }
           okOnce();
         });
       });
@@ -1184,13 +1203,13 @@ class DownloadQueue {
       const line = rawLine.trim();
       if (!line) continue;
       if (it.engine === 'yt-dlp') {
-        if (!line.startsWith('[') && /^[A-Za-z]:\\/.test(line)) { it.filePath = line; if (!it._files.includes(line)) it._files.push(line); continue; }
+        if (!line.startsWith('[') && (/^[A-Za-z]:\\/.test(line) || line.startsWith('/'))) { it.filePath = line; if (!it._files.includes(line)) it._files.push(line); continue; }
         // Destination/Merger 行 = 真实文件名（粘贴入队的任务标题还是 URL，下载半天不知道在下什么——
         // 拿到文件名就回填：_destPath 供「打开文件夹」用，URL 标题换成文件名）
         const dm = line.match(/^\[download\]\s+Destination:\s*(.+)$/i) || line.match(/^\[Merger\]\s+Merging formats into\s+"(.+)"$/i);
         if (dm) {
           const p0 = dm[1].trim().replace(/^["']|["']$/g, '');
-          if (/^[A-Za-z]:\\/.test(p0)) {
+          if (/^[A-Za-z]:\\/.test(p0) || p0.startsWith('/')) {
             it._destPath = p0;   // DASH 分段时这是 .f137 临时名，但目录正确，打开文件夹不受影响
             if (!it._files.includes(p0)) it._files.push(p0);
             if (/^https?:\/\//i.test(it.title || '')) {
