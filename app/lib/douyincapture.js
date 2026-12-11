@@ -10,6 +10,7 @@
 const path = require('path');
 const fs = require('fs');
 const dy = require('./douyin');
+const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
 
 const HOSTS = ['douyin.com', 'iesdouyin.com', 'snssdk.com'];
 function isAllowedUrl(url) {
@@ -97,6 +98,7 @@ function probe(url, { electron, note, statsDir } = {}) {
           javascript: true,
         },
       });
+      denySessionPermissions(win.webContents.session);
       if (pageCaptchaSeen) prevPageCaptcha = true;   // 上一页见过验证码墙：本页再见即止损
       pageCaptchaSeen = false;
       win.webContents.session.setUserAgent(UA_DESKTOP);

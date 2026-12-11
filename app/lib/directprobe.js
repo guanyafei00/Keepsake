@@ -8,6 +8,7 @@
 //   失败：{ ok:false, error }
 // headers 携带下载请求必需的 UA/Referer（与探测窗口同环境，CDN 防盗链对齐）。
 const path = require('path');
+const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
 
 const MEDIA_URL_RE = /\.(mp4|m3u8|flv)(\?|$)|douyinvod\.com|bytecdn\.cn|zjcdn\.com\/aweme|kwaicdn\.com|gifshow\.com|yximgs\.com|appdirtybyte|finder\.video\.qq\.com|sns-video/i;
 const IMG_RE = /\.(jpg|jpeg|png|webp|heic|gif|ico|svg|css|js|woff2?|ts|json)(\?|$)/i;
@@ -135,6 +136,7 @@ function _probeXiaohongshu(pageUrl, { BrowserWindow, timeoutMs = 25000 }) {
         show: false, width: 420, height: 760,
         webPreferences: { partition: 'persist:xhs', javascript: true, sandbox: true },
       });
+      denySessionPermissions(win.webContents.session);
       // UA 用 xhs.js 的同款（同分区同身份）；xhs.js 依赖 electron，懒加载防单测环境炸
       try { const { UA } = require('./xhs'); if (UA) win.webContents.session.setUserAgent(UA); else win.webContents.session.setUserAgent(UA_XHS); } catch (e) { win.webContents.session.setUserAgent(UA_XHS); }
       const readState = async () => {
@@ -224,6 +226,7 @@ function _probeGeneric(pageUrl, { BrowserWindow, timeoutMs = 25000, site = 'dire
         show: false, width: 420, height: 760,   // 手机竖屏比例：抖音/快手分享页都按 UA 出移动版
         webPreferences: { partition: 'directprobe-' + Date.now(), javascript: true, sandbox: true },
       });
+      denySessionPermissions(win.webContents.session);
       win.webContents.session.setUserAgent(UA_MOBILE);
       // 截获媒体请求：只认媒体 CDN/扩展名，排除图片静态资源
       win.webContents.session.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, cb) => {

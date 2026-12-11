@@ -23,6 +23,7 @@ const fs = require('fs');
 const crypto = require('crypto');
 function electron() { return require('electron'); }   // 惰性：纯函数可 Node 单测
 const sites = require('./article-sites');
+const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
 const { atomicWrite } = require('./jsonfile');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
@@ -306,6 +307,7 @@ function hiddenWindowOptions() {
 function createHiddenWindow() {
   const { BrowserWindow } = electron();
   const win = new BrowserWindow(hiddenWindowOptions());
+  denySessionPermissions(win.webContents.session);   // 一次性内存 partition 同样全拒
   // 页面弹窗/新窗口一律拒绝（防部分站点抓取过程中弹登录窗）
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (e, url) => { if (!/^https?:\/\//i.test(url)) e.preventDefault(); });

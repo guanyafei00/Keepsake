@@ -10,7 +10,8 @@ function exe(n) { return process.platform === 'win32' ? n + '.exe' : n; }
 const fs = require('fs');
 const https = require('https');
 const urlMod = require('url');
-const subtitles = require('./subtitles');   // 注意：勿用变量名 url——downloadModel 里的下载地址字符串曾遮蔽此模块，302 重定向时 url.resolve 必炸
+const subtitles = require('./subtitles');
+const procreg = require('./procregistry');   // 退出只杀登记 PID（P2：whisper/ffmpeg 不再按名误杀）   // 注意：勿用变量名 url——downloadModel 里的下载地址字符串曾遮蔽此模块，302 重定向时 url.resolve 必炸
 
 let BIN = null;          // bin 目录（win 随包 whisper/whisper-cli.exe + ffmpeg.exe；mac 首启下载到 engines/whisper/whisper-cli）
 
@@ -219,7 +220,7 @@ function probeDurationSec(mediaPath) {
     let out = '', done = false;
     const finish = v => { if (!done) { done = true; resolve(v); } };
     let child;
-    try { child = spawn(cmd, args, { windowsHide: true }); } catch (e) { return finish(null); }
+    try { child = procreg.register(spawn(cmd, args, { windowsHide: true })); } catch (e) { return finish(null); }
     const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (e) {} finish(null); }, 15 * 1000);
     child.stdout.on('data', d => { out += d; });
     child.stderr.on('data', d => { out += d; });
@@ -310,7 +311,7 @@ function transcribe(mediaPath, opts = {}) {
     // 1) ffmpeg 提 16kHz 单声道 wav（whisper 要求）。加超时——挂死的 ffmpeg 不再永久卡住转写队列
     if (opts.onPhase) { try { opts.onPhase('ffmpeg'); } catch (e) {} }   // 抽取阶段：无百分比，UI 显示「准备中…」
     const durationP = probeDurationSec(mediaPath).catch(() => null);   // 与抽音并行读时长，算转写超时
-    const ff = spawn(ffmpeg, ['-y', '-i', mediaPath, '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wav], { windowsHide: true });
+    const ff = procreg.register(spawn(ffmpeg, ['-y', '-i', mediaPath, '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wav], { windowsHide: true }));
     applyLowPriority(ff);
     let ffErr = '';
     const ffTimer = setTimeout(() => { try { ff.kill('SIGKILL'); } catch (e) {} }, 10 * 60 * 1000);   // 10 分钟足够提完几个小时的音轨
@@ -327,7 +328,7 @@ function transcribe(mediaPath, opts = {}) {
       const args = ['-m', mp, '-f', wav, '-l', opts.language || 'auto', '-pp', '-osrt', '-otxt', '-of', base];
       if (opts.language && opts.language !== 'auto') args.push('--prompt', '以下是普通话的句子。');   // 中文提示提升断句
       if (opts.onPhase) { try { opts.onPhase('whisper'); } catch (e) {} }   // whisper 阶段：开始有百分比进度
-      const child = spawn(cli, args, { windowsHide: true });
+      const child = procreg.register(spawn(cli, args, { windowsHide: true }));
       applyLowPriority(child);   // whisper 低优先级：用户用电脑时不抢资源，闲时慢慢转
       let out = '', err = '', stdoutProgressBuffer = '', stderrProgressBuffer = '', lastPct = 0;
       // 转写超时按时长估算（max(30 分钟, 时长×2)，上限 4 小时）——长讲座不被误杀，挂死不永久占队列
