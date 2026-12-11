@@ -8,11 +8,11 @@ Intel 选 `-x64.dmg`（「关于本机」看芯片栏）；两包功能一致，
 | 能力 | Windows | macOS Intel | macOS Apple Silicon |
 |---|---|---|---|
 | 订阅检查/增量追更 | 支持 | 支持 | 支持 |
-| 下载引擎 yt-dlp | 随包分发 | 首启下载（官方源+校验） | 首启下载（官方源+校验） |
+| 下载引擎 yt-dlp | 首启下载（官方源+校验） | 首启下载（官方源+校验） | 首启下载（官方源+校验） |
 | 下载引擎 gallery-dl | 首启下载（官方源+SHA-256） | 首启下载（Keepsake CI 双架构构建+manifest 校验） | 首启下载（Keepsake CI 双架构构建+manifest 校验） |
 | FFmpeg | 首启下载 | 首启下载（双架构静态构建+manifest 校验） | 首启下载（双架构静态构建+manifest 校验） |
-| B 站检查探针 bili-probe | 随包分发 | 首启下载（Keepsake CI 构建+manifest 校验） | 首启下载（Keepsake CI 构建+manifest 校验） |
-| 本地转写（whisper.cpp） | 支持（随包 whisper-cli，模型另行下载） | 支持（首启下载 Keepsake CI 构建+manifest 校验，纯 CPU，模型另行下载） | 支持（首启下载 Keepsake CI 构建+manifest 校验，Metal 加速，模型另行下载） |
+| B 站检查探针 bili-probe | 首启下载（Keepsake Release 资产+manifest 校验） | 首启下载（Keepsake CI 构建+manifest 校验） | 首启下载（Keepsake CI 构建+manifest 校验） |
+| 本地转写（whisper.cpp） | 支持（首启下载 Keepsake Release 资产+manifest 校验，含 DLL 全集，模型另行下载） | 支持（首启下载 Keepsake CI 构建+manifest 校验，纯 CPU，模型另行下载） | 支持（首启下载 Keepsake CI 构建+manifest 校验，Metal 加速，模型另行下载） |
 | 自动更新 | 支持（签名清单） | 支持（签名清单，mac 清单） | 支持（签名清单，mac 清单） |
 | MCP（`--mcp` stdio） | 支持 | 支持 | 支持 |
 | 浏览器扩展桥 | 支持 | 支持 | 支持 |

@@ -66,6 +66,11 @@ jobs:
         run: npx electron-builder --win nsis
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      # Win 引擎不随包：bili-probe.exe/whisper-cli.exe+DLL 与 *-win.json manifest
+      # 作为 Release 资产平铺进 dist（首启下载，manifest sha256 fail-closed；
+      # 源文件在仓库 resources/bin，生成前按 bin-manifest.json 验哈希）
+      - name: Generate win engine assets + manifests
+        run: node _tools/gen_win_engine_manifests.js app/dist
       - name: ASAR content assertion
         shell: pwsh
         run: |
@@ -78,7 +83,8 @@ jobs:
         run: |
           # 只扫顶层安装包（CI P2）：递归会把 win-unpacked 里的未发布 exe 收进来，
           # SHA256SUMS 永远验不过（下载者手里没有那些文件）
-          $files = Get-ChildItem -Path dist -File | Where-Object { $_.Extension -in '.exe', '.zip' } | Sort-Object Name
+          # 引擎资产 exe（bili-probe/whisper-cli）不进安装包校验文件，哈希在 *-win.json
+          $files = Get-ChildItem -Path dist -File | Where-Object { $_.Extension -in '.exe', '.zip' -and $_.Name -notin 'bili-probe.exe', 'whisper-cli.exe' } | Sort-Object Name
           if (-not $files) { Write-Error 'dist 顶层无安装包，SHA256SUMS 生成失败'; exit 1 }
           $lines = foreach ($f in $files) {
             $h = (Get-FileHash $f.FullName -Algorithm SHA256).Hash.ToLower()
@@ -93,6 +99,8 @@ jobs:
           name: dist-win
           path: |
             app/dist/*.exe
+            app/dist/*.dll
+            app/dist/*-win.json
             app/dist/SHA256SUMS.txt
 
   build-mac:
@@ -177,6 +185,8 @@ jobs:
           body_path: docs/release-notes/${{ github.ref_name }}.md
           files: |
             dist-all/*.exe
+            dist-all/*.dll
+            dist-all/*-win.json
             dist-all/*.dmg
             dist-all/SHA256SUMS.txt
             dist-all/SHA256SUMS-mac.txt

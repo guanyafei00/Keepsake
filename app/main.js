@@ -455,7 +455,7 @@ app.whenReady().then(() => {
 
   const enginesDir = enginesDirPath();   // 可写引擎目录：首启下载/自更新/手动导入落这里，spawn 优先取新版
   _engineResolver.configure({ enginesDir, bundledDir: binDir() });
-  // P1-10 升级迁移：旧版 win 首启下载的 gallery-dl/ffmpeg 在安装目录，搬进 engines 防升级清掉
+  // P1-10 升级迁移：旧版 win 引擎存量在安装目录（首启下载+旧随包），五件套搬进 engines 防升级清掉/免重下
   try {
     const moved = enginesBoot.migrateBundledEngines({ fromDir: binDir(), toDir: enginesDir });
     if (moved.length) log.info('boot', '引擎迁移到 userData/engines: ' + moved.join(', '));
@@ -1051,8 +1051,9 @@ app.whenReady().then(() => {
     if (n && win && !win.isDestroyed()) win.webContents.send('queue:snapshot', queue.snapshot());
   });
 
-  // 发布闸门②配套：安装包不捆绑 gallery-dl（GPL-3.0）与 ffmpeg，首启在线引导下载
-  // win：下载 gallery-dl.exe + ffmpeg.exe 到 userData/engines；mac：三件套到 userData/engines
+  // 发布闸门②配套：安装包不捆绑任何引擎（gallery-dl GPL-3.0 合规 + 安装包体积），首启在线引导下载
+  // win/mac 均五件套（yt-dlp/gallery-dl/ffmpeg/bili-probe/whisper）到 userData/engines；
+  // 已有好引擎不重复下载，离线失败逐引擎显形（下方 toast 带引擎名与错因）
   // Mac 残留清理（v0.3.10 受害用户）：旧版更新链路在 Mac 上误下载过 Windows PE 二进制
   // （engines 目录里的 *.exe，Mac 无法执行，纯垃圾 ~30MB）。命名修复后更新通道不再产生，清一次
   if (process.platform === 'darwin') {
@@ -1080,7 +1081,7 @@ app.whenReady().then(() => {
       // Linux 等不支持的平台 ensureEngines 返回 {skip:true}（无 ok 字段）——直接当成功收场，
       // 别空转重试 3 分钟再弹「下载失败（空原因）」的误导 toast
       if (last && (last.ok || last.skip)) {
-        if (last.healed && last.healed.length) toastMsg('已隔离损坏的本地引擎副本（' + last.healed.join('、') + '），已回退随包版本');
+        if (last.healed && last.healed.length) toastMsg('已隔离损坏的本地引擎副本（' + last.healed.join('、') + '），已回退备用版本');
         if (last.installed && last.installed.length) {
           log.info('boot', 'engines installed: ' + last.installed.join(', '));
           console.log(`[boot] ${process.platform} engines installed:`, last.installed.join(', '));

@@ -36,7 +36,7 @@ const script = (p, code) => {
     assert.strictEqual(r.ok, true, '好文件导入成功');
     assert.ok(!fs.readdirSync(dest).some(f => f.endsWith('.part')), '无 .part 残留');
   });
-  await aok('P2 自愈覆盖全部引擎：yt-dlp/whisper 坏副本隔离回退随包，bili-probe 无好版隔离报错，gallery-dl 交重下', async () => {
+  await aok('P2 自愈覆盖全部引擎：yt-dlp/whisper 坏副本隔离回退备用，bili-probe/gallery-dl 无好版交重下（五件套可下载）', async () => {
     const eng = path.join(tmp, 'e2'), bun = path.join(tmp, 'bun');
     script(path.join(eng, 'yt-dlp.exe'), 1); script(path.join(bun, 'yt-dlp.exe'), 0);
     script(path.join(eng, 'whisper', 'whisper-cli.exe'), 1); script(path.join(bun, 'whisper', 'whisper-cli.exe'), 0);
@@ -44,8 +44,9 @@ const script = (p, code) => {
     script(path.join(eng, 'gallery-dl.exe'), 1);
     const h = await eb._healBadCopies(eng, bun, 'win32');
     assert.deepStrictEqual(h.healed.sort(), ['whisper', 'yt-dlp']);
-    assert.deepStrictEqual(h.broken, ['bili-probe']);
-    assert.ok(!fs.existsSync(path.join(eng, 'yt-dlp.exe')), '坏副本已隔离，pick 回退随包');
+    assert.deepStrictEqual(h.broken, [], 'bili-probe 现可首启重下，不再隔离报错');
+    assert.ok(fs.existsSync(path.join(eng, 'bili-probe.exe')), '可重下引擎保留交 needEngines 覆盖');
+    assert.ok(!fs.existsSync(path.join(eng, 'yt-dlp.exe')), '坏副本已隔离，pick 回退备用');
     assert.ok(fs.readdirSync(eng).some(f => f.startsWith('yt-dlp.exe.bad-')), '隔离改名不删除');
     assert.ok(fs.existsSync(path.join(eng, 'gallery-dl.exe')), '可重下引擎保留交 needEngines 覆盖');
     const main = read('app/main.js');

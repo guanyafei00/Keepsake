@@ -20,6 +20,7 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/test_p2_batch4.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_p3_batch5.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_engine_batch3.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_installer_size.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_backup_a3.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_bridge.js` | unit | 否 | 否 | 临时目录+回环HTTP | 全平台 | 秒级 | 是 |
 | `_tools/test_core_reliability.js` | unit | 否 | 否 | 临时目录+本机HTTP | 全平台 | 秒级 | 是 |

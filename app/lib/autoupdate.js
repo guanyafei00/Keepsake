@@ -212,6 +212,16 @@ const ENGINE_ALLOW = {
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/whisper-macos(-x64|-arm64)?$/,
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/whisper-macos(-x64|-arm64)?$/
   ],
+  // win 首启下载（安装包不带引擎）：bili-probe/whisper 从 Keepsake Release 装，
+  // 资产名枚举写死（whisper 含动态链接 DLL 全集），manifest sha256 硬闸在 engines_boot
+  'bili-probe.exe': [
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/bili-probe\.exe$/,
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/bili-probe\.exe$/
+  ],
+  'whisper-cli.exe': [
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/(whisper-cli\.exe|whisper\.dll|ggml(-base|-cpu-(x64|sse42|haswell|alderlake|cannonlake|cascadelake|icelake|sandybridge|skylakex))?\.dll)$/,
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/(whisper-cli\.exe|whisper\.dll|ggml(-base|-cpu-(x64|sse42|haswell|alderlake|cannonlake|cascadelake|icelake|sandybridge|skylakex))?\.dll)$/
+  ],
   'ffmpeg.exe': [
     /^https:\/\/www\.gyan\.dev\/ffmpeg\/builds\/(packages\/)?ffmpeg-[^\/]+\.zip$/,
     /^https:\/\/github\.com\/BtbN\/FFmpeg-Builds\/releases\/download\/[^\/]+\/ffmpeg-[^\/]+win64[^\/]*\.zip$/
