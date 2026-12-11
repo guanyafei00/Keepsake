@@ -377,19 +377,19 @@ app.whenReady().then(() => {
   const userData = app.getPath('userData');
   pixivauth.installPixivProtocol();   // pixiv:// 内部协议 handler（注册privileged见文件顶部注释）
 
-  // 改名迁移：Fetchie → Keepsake（2026-10-20 品牌改名前的历史数据一次性搬入）
-  // 逐文件断点续迁 + 全成功后写标记 + 旧目录改名封存（内含明文 cookies.txt，凭证不散落）
-  try {
-    migrateLegacyDir('Fetchie', path.join(userData, '.fetchie-migrate-done'),
-      ['settings.json', 'cookies.txt', 'tasks.json', 'subs.json', 'site-state.json', 'remote-rules.json'], ['asr-models']);
-  } catch (e) { console.log('[migrate] 迁移失败(不影响启动):', e.message); }
-
   // 改名迁移 v2：DGO → Keepsake（2026-10-20 品牌改名）。除配置文件外连 asr-models/engines
   // （同盘 rename 瞬间完成，引擎免重新下载）与 Local Storage（下载选项偏好）一并迁移
   try {
     migrateLegacyDir('DGO', path.join(userData, '.keepsake-migrate-done'),
       ['settings.json', 'cookies.txt', 'tasks.json', 'subs.json', 'site-state.json', 'remote-rules.json', 'pixiv-auth.json'],
       ['asr-models', 'engines', 'Local Storage']);
+  } catch (e) { console.log('[migrate] 迁移失败(不影响启动):', e.message); }
+
+  // 改名迁移：Fetchie → Keepsake（2026-10-20 品牌改名前的历史数据一次性搬入）
+  // 逐文件断点续迁 + 全成功后写标记 + 旧目录改名封存（内含明文 cookies.txt，凭证不散落）
+  try {
+    migrateLegacyDir('Fetchie', path.join(userData, '.fetchie-migrate-done'),
+      ['settings.json', 'cookies.txt', 'tasks.json', 'subs.json', 'site-state.json', 'remote-rules.json'], ['asr-models']);
   } catch (e) { console.log('[migrate] 迁移失败(不影响启动):', e.message); }
 
   // 默认下载目录：系统「视频」文件夹下的 Keepsake（藏 AppData 用户找不到文件）。
@@ -504,7 +504,7 @@ app.whenReady().then(() => {
   library.configure({ outDir, sourceGet: p => source.get(p) });
   textindex.configure({ file: path.join(userData, 'text-index.json') });   // #70③：文稿全文检索索引
   source.configure({ file: path.join(userData, 'source-index.json'), manifestFile: path.join(userData, 'archive-manifest.json'), outDir });
-  try { source.onSaveError(r => log.warn('source', '保存失败: ' + (r.reason || ''))); subs.onSaveError(r => log.warn('subs', '保存失败: ' + (r.reason || ''))); strategy.onSaveError(r => log.warn('strategy', '保存失败: ' + (r.reason || ''))); } catch(e) {}   // 来源索引+归档清单（A2）持久化（此前从未接线：重启清零导致手动下载判定全丢、订阅角标消失）
+  try { source.onSaveError(r => log.warn('source', '保存失败: ' + (r.reason || ''))); subs.onSaveError(r => { log.warn('subs', '保存失败: ' + (r.reason || '')); toastMsg('订阅保存失败：' + (r.reason || '')); }); strategy.onSaveError(r => log.warn('strategy', '保存失败: ' + (r.reason || ''))); } catch(e) {}   // 来源索引+归档清单（A2）持久化（此前从未接线：重启清零导致手动下载判定全丢、订阅角标消失）
   asr.configure({
     binDir: binDir(), modelsDir: path.join(userData, 'asr-models'),
     onPersist: patch => settings.set(patch)   // 默认模型持久化到 settings.json
@@ -814,6 +814,7 @@ app.whenReady().then(() => {
   // 来源索引：任务完成 → 记录产出文件 ↔ 来源链接/订阅标记（媒体库溯源用；老文件无记录，UI 不显示徽标）
   // 注意：必须挂在 queue 创建之后——先前误放创建前，queue 为 null，whenReady 直接炸掉窗口都出不来（实测翻车 2026-10-10）
   queue.onDone = it => {
+    if (it._subId && Array.isArray(it._knownIds)) { try { subs.markKnown(it._subId, it._knownIds); } catch (e) {} }
     const files = (Array.isArray(it._files) && it._files.length) ? it._files : (it.filePath ? [it.filePath] : []);
     if (!files.length) return;
     source.record(files, { url: it.url, via: it._subId ? 'sub' : 'task', subId: it._subId || null, title: it.title });   // via 按 _subId 判定（_subs 是字幕选项，此前误用导致订阅内容混进手动添加视图）
@@ -916,7 +917,7 @@ app.whenReady().then(() => {
     if (raw.status === 'downloading') { raw.status = 'queued'; raw.error = '应用退出中断，已自动重排'; raw.progress = 0; restoredN++; }
     if (raw.status === 'held') raw.status = 'queued';
     if (raw.status === 'queued') {
-      const item = queue.add(raw.url, { engine: raw.engine, title: raw.title, _range: raw._range, _subs: raw._subs, _audio: raw._audio, _transcribe: raw._transcribe, _subId: raw._subId });
+      const item = queue.add(raw._pageUrl || raw.url, { engine: raw.engine, title: raw.title, _range: raw._range, _subs: raw._subs, _audio: raw._audio, _transcribe: raw._transcribe, _subId: raw._subId, _knownIds: raw._knownIds, _pageUrl: raw._pageUrl });
       item.filePath = raw.filePath; item.fileCount = raw.fileCount;
       restoredN++;   // 未完成续跑（用户反馈）：排队任务也计入恢复数
     } else {
@@ -1387,7 +1388,7 @@ app.whenReady().then(() => {
           if (p.outDir !== undefined) {
             configure({ outDir: p.outDir });
             library.configure({ outDir: p.outDir, sourceGet: pp => source.get(pp) });
-            try { source.configure({ outDir: p.outDir }); } catch(e) {}
+            try { source.remapOutDir(settings.get().outDir === p.outDir ? null : null, p.outDir); } catch(e) {}
           }
         },
         subsAdd: (url, name, extra, increment) => {
@@ -1401,13 +1402,14 @@ app.whenReady().then(() => {
           if (a.ok && increment) subs.restoreIncrement(a.sub.id, increment);
           return a; // 导入不逐条立即检查，统一走巡检调度与预算
         },
+        subsAddWeread: (sub, extra, increment) => { const a = subs.addWeread({ mpId: sub.mpId, biz: sub.biz, url: sub.url || null, name: sub.name }); if (a.ok && extra) subs.update(a.sub.id, extra); if (a.ok && increment) subs.restoreIncrement(a.sub.id, increment); return a; },
         subsUrls: subs.list().map(su => su.url), subsMerge: (url, inc) => { const ex = subs.findByUrl(url); return ex ? subs.restoreIncrement(ex.id, inc) : false; },
       });
       if (out.ok) {
         if (droppedOutDir) out.settingsApplied = Math.max(0, out.settingsApplied - 1);   // 被剔除的键不计入成功数
         if (setterErrors.length) out.errors.push(...setterErrors);
         // A3：来源索引随包恢复（本机已有键保留，只补缺失）——换机后来源对照不断
-        if (out.sourceIndex) { try { const n = source.restoreAll(out.sourceIndex); if (n) log.info('backup', `来源索引恢复 ${n} 条`); } catch (e) { out.errors.push('来源索引恢复失败: ' + e.message); } }
+        if (out.sourceIndex) { try { const n = source.restoreAll(out.sourceIndex, { remapFrom: bs.outDir || null, remapTo: settings.get().outDir }); if (n) log.info('backup', `来源索引恢复 ${n} 条`); } catch (e) { out.errors.push('来源索引恢复失败: ' + e.message); } }
         if (out.sourceManifest) { try { const m = source.restoreManifests(out.sourceManifest); if (m) log.info('backup', `归档清单恢复 ${m} 个档案（A2）`); } catch (e) { out.errors.push('归档清单恢复失败: ' + e.message); } }
         log.info('backup', `导入迁移包：设置 ${out.settingsApplied} 项，订阅 +${out.subsAdded}（跳过 ${out.subsSkipped}）`);
       }
@@ -1624,11 +1626,11 @@ app.whenReady().then(() => {
     const dir = r.filePaths[0];
     const v = settings.validateDir(dir);
     if (!v.ok) return { ok: false, reason: '目录不可写：' + v.reason };
-    const s = settings.set({ outDir: dir });
+    const _oldDir = settings.get().outDir; const s = settings.set({ outDir: dir }); if (s._saveOk === false) return { ok: false, reason: '保存失败: ' + s._saveError };
     // 即时切换新任务的输出目录（运行中任务沿用开始时的目录）。
     // 注意：必须调模块级 configure（支持 outDir/proxy/minFreeMB 热更新），不能调实例 queue.configure/reconfigure——DownloadQueue 没有实例方法
     configure({ outDir: dir });
-    library.configure({ outDir: dir, sourceGet: p => source.get(p) }); try { source.configure({ outDir: dir }); } catch(e) {}
+    library.configure({ outDir: dir, sourceGet: p => source.get(p) }); try { source.remapOutDir(_oldDir, dir); } catch(e) {}
     return { ok: true, outDir: s.outDir };
   });
   // 网络代理（YouTube 等被墙站点必需）：即时生效于探针/下载引擎/订阅检查
@@ -2044,8 +2046,9 @@ app.whenReady().then(() => {
     let ok = true;
     for (const f of files) {
       const s = path.join(legacy, f), d = path.join(userData, f);
-      if (fs.existsSync(s) && !fs.existsSync(d)) {
-        try { fs.copyFileSync(s, d); } catch (e) { console.warn('[migrate] copy fail:', f, e.message); ok = false; }
+      if (fs.existsSync(s) && (!fs.existsSync(d) || fs.statSync(s).size !== fs.statSync(d).size)) {
+        try { const tmp = d + '.migtmp'; fs.copyFileSync(s, tmp); if (fs.statSync(tmp).size !== fs.statSync(s).size) throw new Error('size mismatch'); if (f.endsWith('.json')) JSON.parse(fs.readFileSync(tmp, 'utf-8')); fs.renameSync(tmp, d); }
+        catch (e) { console.warn('[migrate] copy fail:', f, e.message); ok = false; }
       }
     }
     for (const dir of dirs) {
@@ -2155,7 +2158,7 @@ app.whenReady().then(() => {
   };
   // B 落地小红书：解析单条笔记页 → 媒体直链（图组/视频）→ direct 引擎入队（与受控窗口「📥 归档」同一 payload 形态）。
   // 解析失败/队列去重命中返回 false（不记 known，下轮重查防吞）；成功 true。
-  async function enqueueXhsNote(noteUrl, title, sub) {
+  async function enqueueXhsNote(noteUrl, title, sub, knownId) {
     let meta = null;
     try { meta = await xhs.resolveNote(noteUrl); } catch (e) { return false; }
     // 归档文本化 T1：正文全文/时间/原文链接随 payload 落到 note.md（订阅路径 meta 来自 resolveNote）
@@ -2167,7 +2170,7 @@ app.whenReady().then(() => {
         ? { ...base, kind: 'images', directUrl: null, directUrls: meta.imageUrls } : null;
     if (!payload) return false;
     const first = payload.directUrl || payload.directUrls[0];
-    const t = queue.add(first, { engine: 'direct', title, uploader: payload.uploader, _directPayload: payload, _subId: sub.id });
+    const t = queue.add(first, { engine: 'direct', title, uploader: payload.uploader, _directPayload: payload, _subId: sub.id, _knownIds: knownId ? [knownId] : null, _pageUrl: noteUrl });
     if (t && t.duplicate) return false;
     return true;
   }
@@ -2278,16 +2281,16 @@ app.whenReady().then(() => {
           if ((real.name || '').startsWith('订阅 ') || real._auto) { try { await subs.refreshName(real.id); } catch (e) {} }
           const gdlSeqs = [];   // gallery-dl 型订阅：新内容只有序号没有独立 URL，先收集再合并连续段
           const r = await subs.checkSub(real, (s, it) => {
-            if (it.type === 'text') return;   // 纯文字动态无媒体，只记录不入队
+            if (it.type === 'text') return 'skip';   // 纯文字动态无媒体，只记录不入队
             // R4 观察档：发现新增不入队（返回 false 不记 known，下轮仍算 fresh；用户「批准执行」后自然入队）
             if (real.observe) { real.observeFreshCount = (real.observeFreshCount || 0) + 1; real.observeLastSeenAt = Date.now(); subs.save(); return false; }
-            if (!kwMatch(real, it.text)) return;   // 关键词不匹配：记 known 但不入队
-            if (it.type === 'gdl') { gdlSeqs.push(it.seq); return; }
+            if (!kwMatch(real, it.text)) return 'skip';   // 关键词不匹配：记 known 但不入队
+            if (it.type === 'gdl') { gdlSeqs.push({ seq: it.seq, id: it.id }); return true; }
             // RSS feed 条目：按链接分流引擎（文章/视频/图站各自走对），不硬塞 article
             if (it.type === 'feed') {
               const url2 = subs.itemUrl(s, it);
               if (!url2) return;
-              const t2 = queue.add(url2, { engine: engineForFeedItem(url2), title: `[订阅] ${s.name} · ${(it.text || '新文章').slice(0, 40)}`, _subId: s.id, _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
+              const t2 = queue.add(url2, { engine: engineForFeedItem(url2), title: `[订阅] ${s.name} · ${(it.text || '新文章').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
               if (t2 && t2.duplicate) return false;   // 同 URL 已在队列：不记 known，下轮重查防吞
               return true;
             }
@@ -2295,34 +2298,35 @@ app.whenReady().then(() => {
             if (s.kind === 'xhs-user') {
               const url2 = subs.itemUrl(s, it);
               if (!url2) return false;
-              return enqueueXhsNote(url2, `[订阅] ${s.name} · ${xhsDate(it)}${(it.text || '新笔记').slice(0, 40)}`, s);
+              return enqueueXhsNote(url2, `[订阅] ${s.name} · ${xhsDate(it)}${(it.text || '新笔记').slice(0, 40)}`, s, it.id);
             }
             // 快手新作品：单作品页直接入队——classify 命中 DIRECT_PATTERNS 走 direct 引擎（directprobe 快手分支现成），无需预解析
             if (s.kind === 'kuaishou-user') {
               const url2 = subs.itemUrl(s, it);
               if (!url2) return false;
-              const t3 = queue.add(url2, { title: `[订阅] ${s.name} · ${(it.text || '新作品').slice(0, 40)}`, _subId: s.id, _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
+              const t3 = queue.add(url2, { title: `[订阅] ${s.name} · ${(it.text || '新作品').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
               if (t3 && t3.duplicate) return false;   // 同 URL 已在队列：不记 known，下轮重查防吞
               return true;
             }
             // 知乎/B站专栏新文章：type=article，链接走 article 引擎（identify 已判 zhihu /p/、question/answer、bilibili read/cv）
             const engine = it.type === 'video' ? 'yt-dlp' : (it.type === 'article' ? 'article' : 'gallery-dl');
             // #70④ 自动转写 / U1b 抓官方字幕：订阅开关透传到队列标记（下载完自动转写；yt-dlp 抓平台字幕）
-            const t = queue.add(subs.itemUrl(s, it), { engine, title: `[订阅] ${s.name} · ${it.text || it.type}`, _subId: s.id, _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
+            const t = queue.add(subs.itemUrl(s, it), { engine, title: `[订阅] ${s.name} · ${it.text || it.type}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
             if (t && t.duplicate) return false;   // 同 URL 任务已在队列（可能失败/被取消）→ 不记 known，下轮仍算 fresh 重查，防增量被永久吞掉
             return true;
           });
           // gdl 新内容：连续序号合并成 range 段（如 1,2,3,7 → 1-3 与 7 两段），gallery-dl 按段拉取
           if (gdlSeqs.length) {
-            gdlSeqs.sort((a, b) => a - b);
+            gdlSeqs.sort((x, y) => x.seq - y.seq);
             const runs = [];
             for (const q of gdlSeqs) {
               const last = runs[runs.length - 1];
-              if (last && q === last[1] + 1) last[1] = q; else runs.push([q, q]);
+              if (last && q.seq === last[1] + 1) { last[1] = q.seq; last[2].push(q.id); } else runs.push([q.seq, q.seq, [q.id]]);
             }
-            for (const [a, b] of runs) {
-              queue.add(real.url, { engine: 'gallery-dl', _range: a === b ? String(a) : `${a}-${b}`,
-                title: `[订阅] ${real.name} · 新内容 #${a}${b !== a ? '-' + b : ''}`, _subId: real.id, _transcribe: !!real.autoTranscribe });
+            for (const [a, b, ids] of runs) {
+              const gt = queue.add(real.url, { engine: 'gallery-dl', _range: a === b ? String(a) : `${a}-${b}`,
+                title: `[订阅] ${real.name} · 新内容 #${a}${b !== a ? '-' + b : ''}`, _subId: real.id, _knownIds: ids, _transcribe: !!real.autoTranscribe });
+              if (gt && gt.duplicate) { /* 已有活跃任务：不记 known，下轮重查 */ }
             }
           }
           real.failStreak = 0;
@@ -2712,7 +2716,7 @@ app.whenReady().then(() => {
       if (!real) continue;
       delete real._pendingBackfill;
       if (win && !win.isDestroyed()) win.webContents.send('subs:changed', subs.list());
-      if (real.userPaused || real.paused || real.observe || strategy.isBreakered(real.url) || strategy.budgetExceeded(real.url, real.kind)) { real._pendingBackfill = true; try{subs.save();}catch(e){} continue; }
+      if (real.userPaused || real.paused || real.observe || strategy.isBreakered(real.url) || strategy.budgetExceeded(real.url, real.kind)) { real._pendingBackfill = true; try{subs.save();}catch(e){} if (!_pendingBackfills.includes(id)) _pendingBackfills.push(id); setTimeout(() => drainBackfills(), 60000); continue; }
       _runningBackfills++;
       (async () => {
         try { toastMsg('开始回溯：' + real.name + '（并发 ' + _runningBackfills + '/' + MAX_BACKFILL_PARALLEL() + '）'); await _runBackfillNow(real); }

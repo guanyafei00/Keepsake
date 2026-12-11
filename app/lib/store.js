@@ -15,7 +15,7 @@ function configure({ userData }) {
 }
 function load() {
   // 必须是数组：损坏/类型不对时坏文件已被隔离为 .bad-*，返回空并让 save 重建
-  return readJson(tasksPath, [], Array.isArray);
+  return readJson(tasksPath, [], Array.isArray).filter(t => t && typeof t === 'object' && !Array.isArray(t) && t.id && t.url);
 }
 // 1s 防抖（下载高峰每次进度推送都全量同步写盘太重；flushNow 在退出前强制落盘
 function save(items) {

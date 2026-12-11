@@ -109,8 +109,9 @@ function set(patch) {
     p.notifyRemote = nr;
   }
   Object.assign(data, p);
-  try { atomicWrite(FILE, JSON.stringify(data, null, 2)); } catch (e) { console.warn('[settings] save fail:', e.message); }
-  return get();
+  let _saveError = null;
+  try { atomicWrite(FILE, JSON.stringify(data, null, 2)); } catch (e) { _saveError = e; console.warn('[settings] save fail:', e.message); }
+  return { ...get(), _saveOk: !_saveError, _saveError: _saveError ? _saveError.message : null };
 }
 // 目录校验：存在/可创建/可写
 function validateDir(dir) {

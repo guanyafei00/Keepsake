@@ -236,7 +236,7 @@ class DownloadQueue {
         _range: meta._range || null,
         _playlistItems: meta._playlistItems || null,
         _subs: !!meta._subs, _audio: !!meta._audio, _transcribe: !!meta._transcribe,
-        _subId: meta._subId || null,
+        _subId: meta._subId || null, _knownIds: Array.isArray(meta._knownIds) ? meta._knownIds : null, _pageUrl: meta._pageUrl || null,
         _directPayload: meta._directPayload || null,
       };
       this.items.set(id, item);
@@ -268,6 +268,8 @@ class DownloadQueue {
       _playlistItems: meta._playlistItems || null,   // 功能⑨：分P挑选（yt-dlp --playlist-items 表达式，如 '1-3,5'）
       _subs: !!meta._subs, _audio: !!meta._audio, _transcribe: !!meta._transcribe,
       _subId: meta._subId || null,   // 订阅来源任务：改名后标题同步用
+      _knownIds: Array.isArray(meta._knownIds) ? meta._knownIds : null,   // 下载成功后回写订阅 known
+      _pageUrl: meta._pageUrl || null,   // direct 任务页面 URL（重启恢复重新解析，不用过期直链）
       _directPayload: meta._directPayload || null,   // #32 受控浏览器/一键归档预填充载荷（免嗅探直落；快照/落盘时剔除）
     };
     // 入队即检查熔断：该站冷却中直接挂起
@@ -989,9 +991,9 @@ class DownloadQueue {
         clearDiskTimer();
         it._directReq = null;
         if (!it._wasActive || it.status === 'canceled' || seq !== it._runSeq) return;
-        if (!it._files.includes(dest)) it._files.push(dest);
+        const finalDest = it._directFinalPath || dest; if (!it._files.includes(finalDest)) it._files.push(finalDest);
         strategy.reportSuccess(it.url);
-        done('done', { progress: 100, filePath: dest, fileCount: 1 });
+        done('done', { progress: 100, filePath: it._directFinalPath || dest, fileCount: 1 });
       },
       onErr: (msg) => fail(msg),
     });
@@ -1062,7 +1064,15 @@ class DownloadQueue {
           if (settled) { quarantine(); return; }
           if (seq !== it._runSeq) { quarantine(); return; }
           if (total && got !== total) { quarantine(); return errOnce('下载不完整: 收到 ' + got + '/' + total + ' 字节（半截已隔离）'); }
-          try { fs.renameSync(partPath, destPath); } catch (e) { quarantine(); return errOnce('落位失败: ' + e.message); }
+          try {
+            let finalPath = destPath;
+            if (fs.existsSync(destPath)) {
+              const cur = fs.statSync(destPath).size;
+              if (cur === got) { fs.unlinkSync(partPath); }
+              else { const ext = path.extname(destPath); const base = destPath.slice(0, destPath.length - ext.length); let i = 1; while (fs.existsSync(finalPath)) finalPath = base + ' (' + (++i) + ')' + ext; fs.renameSync(partPath, finalPath); }
+            } else fs.renameSync(partPath, finalPath);
+            it._directFinalPath = finalPath;
+          } catch (e) { quarantine(); return errOnce('落位失败: ' + e.message); }
           okOnce();
         });
       });
