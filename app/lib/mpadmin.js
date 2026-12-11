@@ -51,7 +51,7 @@ function classifyBaseResp(json) {
   const ret = br.ret !== undefined && br.ret !== null ? Number(br.ret) : (json && json.ret !== undefined ? Number(json.ret) : 0);
   const errmsg = String(br.err_msg || br.errmsg || (json && json.errmsg) || '');
   if (!ret) return { ok: true, ret: 0, errmsg };
-  if (ret === 200013 || /freq|频率|繁忙|too fast|rate/i.test(errmsg)) return { ok: false, kind: 'risk', ret, errmsg };
+  if (ret === 200013 || /freq|频率|繁忙|too fast|rate limit/i.test(errmsg)) return { ok: false, kind: 'risk', ret, errmsg };
   if (ret === 200003 || /session|登录|失效|invalid.*token|token.*invalid/i.test(errmsg)) return { ok: false, kind: 'expired', ret, errmsg };
   return { ok: false, kind: 'error', ret, errmsg };
 }
@@ -187,7 +187,9 @@ function createDailyQuota(cap = DAILY_API_CAP, now = () => Date.now(), initial =
 let STATE_FILE = null;
 let state = { nickname: null, expired: false, riskAt: 0 };
 let quota = createDailyQuota();
-let _token = null;   // 仅驻内存，绝不落盘
+let _token = null;
+let _authGen = 0;        // 登录/登出代际：探活窗口迟到结果不得复活已登出会话
+let _probePromise = null;   // 仅驻内存，绝不落盘
 
 function configure({ userData }) {
   STATE_FILE = path.join(userData, 'mpadmin-state.json');
@@ -220,12 +222,14 @@ function extractToken(url) {
 // token 只进内存；每次进程启动首次回溯探一次，之后复用。
 function probeToken(timeoutMs = 15000) {
   if (_token) return Promise.resolve(_token);
-  return new Promise(resolve => {
+  if (_probePromise) return _probePromise;
+  const gen = _authGen;
+  _probePromise = new Promise(resolve => {
     let win = null, settled = false;
     const finish = v => {
       if (settled) return; settled = true;
       if (win && !win.isDestroyed()) { try { win.destroy(); } catch (e) {} }
-      resolve(v);
+      resolve(gen === _authGen ? v : _token);
     };
     try {
       win = new (electron().BrowserWindow)({
@@ -236,7 +240,7 @@ function probeToken(timeoutMs = 15000) {
     const check = () => {
       try {
         const t = extractToken(win.webContents.getURL());
-        if (t) { _token = t; finish(t); }
+        if (t) { if (gen === _authGen) _token = t; finish(t); }
       } catch (e) {}
     };
     win.webContents.on('did-navigate', check);
@@ -245,7 +249,8 @@ function probeToken(timeoutMs = 15000) {
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.loadURL(HOME).catch(() => finish(null));
     setTimeout(() => finish(_token), timeoutMs);
-  });
+  }).finally(() => { _probePromise = null; });
+  return _probePromise;
 }
 
 async function mpState() {
@@ -262,7 +267,7 @@ async function mpState() {
 
 async function logout() {
   closeLoginWindow();
-  _token = null;
+  _authGen++; _token = null;
   try {
     const ses = electron().session.fromPartition(PARTITION);
     await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'cachestorage'] });
@@ -280,7 +285,7 @@ function rawGet(url) {
         headers: { 'Cookie': cookie, 'User-Agent': UA, 'Referer': HOME, 'Accept': 'application/json, text/plain, */*' },
       }, res => {
         let d = '';
-        res.on('data', c => d += c);
+        res.on('data', c => { d += c; if (d.length > 2 * 1024 * 1024) { res.destroy(new Error('公众平台接口响应过大')); } });
         res.on('end', () => {
           if (res.statusCode !== 200) {
             const expired = res.statusCode === 301 || res.statusCode === 302;
@@ -310,15 +315,28 @@ function noteResultKind(kind) {
   else if (kind === 'risk') { state.riskAt = Date.now(); saveState(); }
 }
 
-// 搜号：返回 parseSearchBiz 形态；未登录先探 token，探不到判 expired 引导扫码
+// 搜号：分页拉候选直到精确命中/拉满 total/上限 4 页（同名号多时首 5 条未必含目标，
+// 只查首页会误报「关闭搜索」）。返回 parseSearchBiz 形态；未登录先探 token。
 async function searchBiz(name, _get) {
   const token = _get ? 'TEST' : await probeToken();
   if (!token) { noteResultKind('expired'); return { ok: false, kind: 'expired', reason: EXPIRED_REASON, candidates: [] }; }
-  const r = await apiGet(ENDPOINTS.searchBiz(name, token), _get);
-  if (!r.ok) { noteResultKind(r.kind); return { ok: false, kind: r.kind, reason: r.reason, candidates: [] }; }
-  const parsed = parseSearchBiz(r.json);
-  if (!parsed.ok) noteResultKind(parsed.kind);
-  return parsed;
+  const merged = [];
+  for (let pageNo = 0; pageNo < 4; pageNo++) {
+    const r = await apiGet(ENDPOINTS.searchBiz(name, token, pageNo * 5, 5), _get);
+    if (!r.ok) { noteResultKind(r.kind); return { ok: false, kind: r.kind, reason: r.reason, candidates: merged }; }
+    const parsed = parseSearchBiz(r.json);
+    if (!parsed.ok) {
+      if (parsed.kind === 'search-closed' && merged.length) break;
+      noteResultKind(parsed.kind); return parsed;
+    }
+    if (state.expired) { state.expired = false; saveState(); }
+    merged.push(...parsed.candidates);
+    if (pickCandidate(merged, name)) break;
+    if (merged.length >= (parsed.total || merged.length)) break;
+    if (parsed.candidates.length < 5) break;
+  }
+  if (!merged.length) return { ok: false, kind: 'search-closed', reason: SEARCH_CLOSED_REASON, candidates: [] };
+  return { ok: true, candidates: merged, total: merged.length };
 }
 
 // 拉一页历史列表：返回 parsePublishPage 形态
@@ -371,14 +389,14 @@ function openLoginWindow() {
         if (!win || win.isDestroyed()) { finish({ ok: false, reason: '登录窗口已关闭' }); return; }
         const t = extractToken(win.webContents.getURL());
         if (t) {
-          _token = t;
+          _authGen++; _token = t;
           state.expired = false; state.riskAt = 0; saveState();
           finish({ ok: true });
           closeLoginWindow();
         }
       } catch (e) { /* 瞬时失败等下一轮 */ }
     }, 1000);
-    bail = setTimeout(() => { if (!settled) finish({ ok: false, reason: '登录超时（5 分钟未完成扫码），请重试' }); closeLoginWindow(); }, 5 * 60 * 1000);
+    bail = setTimeout(() => { if (!settled) { finish({ ok: false, reason: '登录超时（5 分钟未完成扫码），请重试' }); if (_loginWin === win) closeLoginWindow(); } }, 5 * 60 * 1000);
   });
 }
 

@@ -98,5 +98,21 @@ console.log('mpadmin plan: passed');
   const r2 = subs.recordGone('w1', [knownId]);
   assert.strictEqual(r2.added, 0, 'no duplicate ledger entry');
   console.log('mpadmin recordGone: passed');
+  // ---- 复审修复：searchBiz 分页找精确命中（首 5 条无目标不误报关闭搜索）----
+  mp.configure({ userData: tmp });
+  let calls = 0;
+  const fakeGet = async url => {
+    calls++;
+    const begin = Number((url.match(/begin=(\d+)/) || [])[1] || 0);
+    const list = begin === 0
+      ? Array.from({ length: 5 }, (_, i) => ({ fakeid: 'F' + i, nickname: '半山书房分号' + i, alias: '' }))
+      : [{ fakeid: 'TARGET', nickname: '半山书房', alias: '' }];
+    return { ok: true, json: { base_resp: { ret: 0 }, total: 6, list } };
+  };
+  const sr = await mp.searchBiz('半山书房', fakeGet);
+  assert(sr.ok && mp.pickCandidate(sr.candidates, '半山书房').fakeid === 'TARGET', 'search paginates to exact match');
+  assert.strictEqual(calls, 2);
+  assert.strictEqual(mp.classifyBaseResp({ base_resp: { ret: -1, err_msg: 'operate too often' } }).kind, 'error', 'rate substring must not false-positive risk');
+  console.log('mpadmin search pagination: passed');
   console.log('mpadmin: all passed');
 })().catch(e => { console.error(e); process.exit(1); });
