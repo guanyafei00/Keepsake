@@ -1900,6 +1900,16 @@
         <input type="checkbox" id="autoSubtitleChk" onchange="saveAutoSubtitle(this.checked)">
         <span class="note">开启后，新下载的视频自动抓平台官方字幕；若没有字幕则本地转写出 .srt 兜底（whisper 串行、较吃 CPU，默认关闭）。媒体库文件操作里点转写图标即可单独转写</span>
       </div>
+      <div class="row" style="margin:12px 0 0">
+        <label>双语字幕保留</label>
+        <select id="srtKeepSel" onchange="saveSrtKeep(this.value)" style="max-width:280px">
+          <option value="all">全部保留（原文 + 双语 + 中文版）</option>
+          <option value="bilingual">只留双语版</option>
+          <option value="zh">只留中文版</option>
+          <option value="original">只留原文</option>
+        </select>
+        <span class="note">生成双语字幕后按此清理未保留的字幕文件；默认全部保留、不删文件</span>
+      </div>
       </div><div class="ck-col">
       <div class="row" style="margin:12px 0 0">
         <label>自动 AI 总结</label>
@@ -3496,6 +3506,7 @@ async function loadSettings() {
   $('backfillParallelSel').value = String(Math.min(6, Math.max(1, s.backfillParallel || 3)));
   $('autoCbzChk').checked = !!s.autoCbz;
   $('autoSubtitleChk').checked = !!s.autoSubtitle;
+  if ($('srtKeepSel')) $('srtKeepSel').value = ['all','bilingual','zh','original'].includes(s.srtKeep) ? s.srtKeep : 'all';
   $('autoSummaryChk').checked = !!s.autoSummary;
   $('clipChk').checked = !!s.clipboardWatch;
   loadAiConfig();
@@ -3891,6 +3902,12 @@ async function saveAutoCbz(on) {
 async function saveAutoSubtitle(on) {
   await window.keepsake.settingsSetAutoSubtitle(on);
   toast(on ? '已开启：新视频自动抓字幕，无字幕则本地转写 ✓' : '已关闭自动字幕');
+}
+// 双语字幕保留选项：生成后按选择清理未保留版本，默认全部保留
+async function saveSrtKeep(keep) {
+  const r = await window.keepsake.settingsSetSrtKeep(keep);
+  const names = { all: '全部保留', bilingual: '只留双语版', zh: '只留中文版', original: '只留原文' };
+  toast('双语字幕保留已设为：' + (names[r.srtKeep] || r.srtKeep) + ' ✓');
 }
 // 归档后自动 AI 总结（默认关）：有文本源才跑，产物 .ai.md
 async function saveAutoSummary(on) {

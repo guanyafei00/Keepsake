@@ -605,27 +605,36 @@ app.whenReady().then(() => {
     return srtChain;
   }
   async function translateOne(mediaPath) {
-    const base = mediaPath.replace(/\.[^.]+$/, '');
-    const srtPath = base + '.srt';
-    if (!fs.existsSync(srtPath)) {
-      jobState(mediaPath, 'running', '尚无字幕，先本地转写…');
-      await asr.transcribe(mediaPath, { onProgress: pct => jobState(mediaPath, 'running', `转写 ${pct}%`) });
+    // 源字幕：优先原文类（官方语言后缀/转写 .srt），双语/中文产物不作翻译源防重复翻译
+    const subs = require('./lib/subtitles').listSubtitles(mediaPath);
+    let srcSub = subs.find(x => x.kind === 'official' || x.kind === 'plain') || null;
+    if (!srcSub) {
+      jobState(mediaPath, 'running', '尚无字幕，先本地转写（排队中）…');
+      // 走统一转写队列串行，禁止直调 transcribe 与队列并发两个 whisper
+      const tr = await enqueueTranscribe(mediaPath, 'srt');
+      if (!tr || tr.cancelled) throw new Error('转写未完成（已取消或失败），双语字幕中止');
+      srcSub = require('./lib/subtitles').listSubtitles(mediaPath).find(x => x.kind === 'official' || x.kind === 'plain') || null;
+      if (!srcSub) throw new Error('转写未产出字幕文件，双语字幕中止');
     }
     jobState(mediaPath, 'running', '翻译中…');
-    const r = await srtLib.translateSrt(srtPath, {
+    const r = await srtLib.translateSrt(srcSub.path, {
       translator: async (prompt, hint) => ai.run('srtTranslate', hint ? hint + prompt : prompt),
       onProgress: (d, t) => jobState(mediaPath, 'running', `翻译 ${d}/${t} 条`),
+      keep: settings.get().srtKeep || 'all',   // 用户自主选择保留哪版（默认全部保留）
+      mediaPath,
     });
     jobState(mediaPath, 'done', r.outFile);
-    log.info('srt', `双语字幕完成 ${r.blocks} 条 → ${r.outFile}`);
-    toastMsg('双语字幕已生成 ✓ ' + path.basename(r.outFile));
+    log.info('srt', `双语字幕完成 ${r.blocks} 条 → ${r.outFile}（keep=${r.keep}，清理 ${r.removed.length} 个）`);
+    toastMsg('双语字幕已生成 ✓ ' + path.basename(r.outFile) + (r.removed.length ? `（已按设置清理 ${r.removed.length} 个字幕文件）` : ''));
+    if (win && !win.isDestroyed()) win.webContents.send('library:changed');
     return r;
   }
   // 烧字幕：优先双语 .zh.srt，否则原 .srt；ffmpeg 硬字幕（libx264 重编码 + 音频直拷）
   function burnSubs(videoPath) {
     return new Promise((resolve, reject) => {
       const base = videoPath.replace(/\.[^.]+$/, '');
-      const srt = [base + '.zh.srt', base + '.srt'].find(f => fs.existsSync(f));
+      const foundSub = asr.findSubtitle(videoPath);
+      const srt = [base + '.zh.srt', base + '.zh-only.srt'].find(f => fs.existsSync(f)) || (foundSub && foundSub.path);
       if (!srt) return reject(new Error('该文件还没有字幕，先点 🌐 生成双语字幕'));
       const out = base + '.burned.mp4';
       // subtitles filter 转义：\ → /，: → \:（Windows 盘符），' → \'（filter 引号串）
@@ -1311,6 +1320,11 @@ app.whenReady().then(() => {
     return { ok: true, autoSubtitle: r.autoSubtitle };
   });
   // 归档后自动 AI 总结（2026-12-02 立项，默认关）：开→新归档有文本源时自动生成 .ai.md
+  // 双语字幕保留选项（all/bilingual/zh/original，默认 all 不删文件）
+  ipcMain.handle('settings:setSrtKeep', (e, { keep }) => {
+    const r = settings.set({ srtKeep: String(keep || 'all') });
+    return { ok: true, srtKeep: r.srtKeep };
+  });
   ipcMain.handle('settings:setAutoSummary', (e, { on }) => {
     const r = settings.set({ autoSummary: !!on });
     return { ok: true, autoSummary: r.autoSummary };

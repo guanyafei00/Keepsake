@@ -175,3 +175,40 @@ console.log('review_fixes mac-whisper: passed');
   ti.reindex([]);
   console.log('review_fixes official-subtitle: passed');
 }
+// 双语字幕保留选项（2026-12-11）：四种 keep 的文件去留 + 官方后缀源产物命名 + 设置归一化
+(async () => {
+  const srtLib = require('../app/lib/srt');
+  const fake = async prompt => prompt.split('\n').map(l => { const m = /^(\d+)\|/.exec(l); return m ? m[1] + '|译文' + m[1] : ''; }).filter(Boolean).join('\n');
+  const mk = name => { const d = path.join(tmp, name); fs.mkdirSync(d, { recursive: true });
+    const media = path.join(d, 'vid.mp4'); fs.writeFileSync(media, 'x');
+    const src = path.join(d, 'vid.en.srt');
+    fs.writeFileSync(src, '1\n00:00:00,000 --> 00:00:01,000\nhello\n\n2\n00:00:01,000 --> 00:00:02,000\nworld\n');
+    return { d, media, src }; };
+  { const { d, media, src } = mk('keep-all');
+    const r = await srtLib.translateSrt(src, { translator: fake, mediaPath: media });
+    assert.strictEqual(r.keep, 'all'); assert.strictEqual(r.removed.length, 0, 'all keeps everything');
+    assert(fs.existsSync(src) && fs.existsSync(path.join(d, 'vid.zh.srt')) && fs.existsSync(path.join(d, 'vid.zh-only.srt')), 'all three files present');
+    assert(fs.readFileSync(path.join(d, 'vid.zh.srt'), 'utf-8').includes('hello'), 'bilingual has original');
+    assert(!fs.readFileSync(path.join(d, 'vid.zh-only.srt'), 'utf-8').includes('hello'), 'zh-only has no original'); }
+  { const { d, media, src } = mk('keep-bi');
+    const r = await srtLib.translateSrt(src, { translator: fake, mediaPath: media, keep: 'bilingual' });
+    assert(fs.existsSync(path.join(d, 'vid.zh.srt')) && !fs.existsSync(src) && !fs.existsSync(path.join(d, 'vid.zh-only.srt')), 'bilingual only'); }
+  { const { d, media, src } = mk('keep-zh');
+    const r = await srtLib.translateSrt(src, { translator: fake, mediaPath: media, keep: 'zh' });
+    assert.strictEqual(r.outFile, path.join(d, 'vid.zh-only.srt'));
+    assert(fs.existsSync(r.outFile) && !fs.existsSync(src) && !fs.existsSync(path.join(d, 'vid.zh.srt')), 'zh only'); }
+  { const { d, media, src } = mk('keep-orig');
+    const r = await srtLib.translateSrt(src, { translator: fake, mediaPath: media, keep: 'original' });
+    assert(fs.existsSync(src) && !fs.existsSync(path.join(d, 'vid.zh.srt')) && !fs.existsSync(path.join(d, 'vid.zh-only.srt')), 'original only'); }
+  assert.strictEqual(srtLib.normKeep('bogus'), 'all', 'bad keep falls back to all (no deletion)');
+  // 设置归一化 + 公开 DTO 带 srtKeep
+  settings.set({ srtKeep: 'zh' }); assert.strictEqual(settings.get().srtKeep, 'zh');
+  settings.set({ srtKeep: 'bogus' }); assert.strictEqual(settings.get().srtKeep, 'all');
+  assert(settings.PUBLIC_KEYS.includes('srtKeep'), 'srtKeep in public DTO');
+  // 双语转写必须走统一转写队列，不直调 asr.transcribe（防并发两个 whisper）
+  const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'app/main.js'), 'utf-8');
+  const tOne = mainSrc.slice(mainSrc.indexOf('async function translateOne'), mainSrc.indexOf('// 烧字幕'));
+  assert(tOne.includes('enqueueTranscribe(mediaPath'), 'translate routes via transcribe queue');
+  assert(!tOne.includes('asr.transcribe('), 'translate does not call transcribe directly');
+  console.log('review_fixes srt-keep: passed');
+})().catch(e => { console.error(e); process.exit(1); });
