@@ -76,7 +76,7 @@ const t = (name, cond) => { if (cond) { pass++; console.log('PASS ' + name); } e
     t('P1-5 部分命中只记命中', JSON.stringify(rec(['a.jpg', 'b.jpg'], ['/out/b.jpg', '/out/c.jpg'])) === '["b.jpg"]');
     t('P1-5 windows 清洗/目录差异归一命中',
       rec(['twitter/user/123_标题: test.jpeg'], ['D:\\out\\twitter\\user\\123_标题_ test.jpg']).length === 1);
-    t('P1-5 无产出记录维持全记（防无限重入队）', rec(['a.jpg'], []).length === 1);
+    t('P1-5 无产出记录不记 known（下轮重试，防漂移漏下）', rec(['a.jpg'], []).length === 0);
 
     // parseOutput：gdl 新下文件绝对路径行须捕获（对账前提）
     const fake = { engine: 'gallery-dl', status: 'downloading', _files: [], fileCount: 0, progress: 0, error: null };

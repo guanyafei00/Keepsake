@@ -228,15 +228,33 @@ function normFileKey(p) {
   if (ext === 'jpeg') ext = 'jpg';
   return stem ? stem + '.' + ext : '';
 }
-function reconcileKnownIds(knownIds, outputFiles) {
+function reconcileKnownIds(knownIds, outputFiles, producedIds) {
   const ids = Array.isArray(knownIds) ? knownIds : [];
   const outs = (Array.isArray(outputFiles) ? outputFiles : []).filter(Boolean);
-  // 无产出记录却 done：全被 gallery-dl 跳过（已存在）且未打印、或产出捕获缺失。
-  // 此时对账无据，维持旧语义全记——否则每轮重入队同一 range 无限空转烧预算。
-  if (!outs.length) return [...ids];
+  const produced = new Set(Array.isArray(producedIds) ? producedIds : []);
+  // 无产出记录却 done（全被跳过且未打印/捕获缺失）：无据不记 known——未命中条目下轮
+  // 检查仍 fresh、按新序号重入队，届时 gallery-dl 会打印已存在跳过行（# 路径）被捕获记账。
+  // 旧语义全记会在序号漂移时把没下到的条目永久吞掉（残留子情形，本批消除）。
+  if (!outs.length && !produced.size) return [];
   const keys = new Set(outs.map(normFileKey).filter(Boolean));
-  if (!keys.size) return [...ids];
-  return ids.filter(id => keys.has(normFileKey(id)));
+  return ids.filter(id => produced.has(id) || keys.has(normFileKey(id)));
+}
+// 产出文件 → 条目 id 映射记录：gdl 打印产出行时即与任务 knownIds（含 duplicate 合并的
+// _knownExtra）按归一化文件名对账，命中记 _producedIds + _outputMap，随任务快照落盘，
+// 重启/重试后对账仍有据，不依赖 _files 捕获是否完整。
+function recordProduced(it, file) {
+  if (!it || !file) return;
+  const key = normFileKey(file);
+  if (!key) return;
+  const cand = [...(Array.isArray(it._knownIds) ? it._knownIds : []),
+    ...(Array.isArray(it._knownExtra) ? it._knownExtra.flatMap(x => (x && Array.isArray(x.ids)) ? x.ids : []) : [])];
+  for (const id of cand) {
+    if (normFileKey(id) !== key) continue;
+    if (!Array.isArray(it._producedIds)) it._producedIds = [];
+    if (!it._producedIds.includes(id)) it._producedIds.push(id);
+    if (!it._outputMap || typeof it._outputMap !== 'object') it._outputMap = {};
+    it._outputMap[id] = file;
+  }
 }
 // P1-4 去重键：同 URL 但引擎/range/分P/音频/字幕任一不同 = 不同下载意图，
 // 不得合并记账（旧 range 下完会把新文件 id 记 known 永久漏下），须各建任务。
@@ -292,6 +310,10 @@ class DownloadQueue {
         _subs: !!meta._subs, _audio: !!meta._audio, _transcribe: !!meta._transcribe,
         _subId: meta._subId || null, _knownIds: Array.isArray(meta._knownIds) ? meta._knownIds : null, _pageUrl: meta._pageUrl || null,
         _directPayload: meta._directPayload || null,
+        _producedIds: Array.isArray(meta._producedIds) ? [...meta._producedIds] : [],
+        _outputMap: (meta._outputMap && typeof meta._outputMap === 'object') ? { ...meta._outputMap } : {},
+        outputFiles: Array.isArray(meta.outputFiles) ? [...meta.outputFiles] : [],
+        _files: [],
       };
       this.items.set(id, item);
       this.order.push(id);
@@ -332,6 +354,10 @@ class DownloadQueue {
       _knownExtra: Array.isArray(meta._knownExtra) ? meta._knownExtra : null,   // duplicate 合并的其他订阅记账
       _pageUrl: meta._pageUrl || null,   // direct 任务页面 URL（重启恢复重新解析，不用过期直链）
       _directPayload: meta._directPayload || null,   // #32 受控浏览器/一键归档预填充载荷（免嗅探直落；快照/落盘时剔除）
+      _producedIds: Array.isArray(meta._producedIds) ? [...meta._producedIds] : [],   // gdl 产出↔条目映射（对账记 known 的据，随快照落盘）
+      _outputMap: (meta._outputMap && typeof meta._outputMap === 'object') ? { ...meta._outputMap } : {},
+      outputFiles: Array.isArray(meta.outputFiles) ? [...meta.outputFiles] : [],
+      _files: [],
     };
     // 入队即检查熔断：该站冷却中直接挂起
     if (strategy.isBreakered(item.url)) {
@@ -1305,6 +1331,7 @@ class DownloadQueue {
           it.fileCount++;
           it.filePath = line.startsWith('# ') ? line.slice(2).trim() : (absPath || path.join(OUTDIR, line.slice(2)));
           if (!it._files.includes(it.filePath)) it._files.push(it.filePath);
+          recordProduced(it, it.filePath);   // 产出↔条目映射即时记录（对账据，不等 done）
           it.progress = Math.min(99, it.fileCount * 10);
           it._probing = false;
         }
@@ -1344,4 +1371,4 @@ function engineState() {
   return { ready: missing.length === 0, missing };
 }
 
-module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, reconcileKnownIds, normFileKey, sameDownloadIntent, isRiskError, sameFileHash };   // isRateLimitError：#46③ 词边界单测用
+module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, reconcileKnownIds, recordProduced, normFileKey, sameDownloadIntent, isRiskError, sameFileHash };   // isRateLimitError：#46③ 词边界单测用

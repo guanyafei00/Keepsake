@@ -25,6 +25,7 @@ const NO_MIGRATE_KEYS = ['aiKey'];
 // 代理 URL 剥凭据（密码不随包明文迁移，换机重填）；解析失败返回原值由导入侧再钳
 function stripProxyCreds(v) {
   if (typeof v !== 'string' || !v) return v;
+  if (v.startsWith('enc:v1:')) return '';   // 落盘密文跨机不可解，绝不随包（导出读的是 settings.json 磁盘态）
   try { const u = new URL(v); if (u.username || u.password) { u.username = ''; u.password = ''; return u.toString(); } } catch (e) {}
   return v;
 }
@@ -297,7 +298,9 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
     else { const mt = {}; for (const k of Object.keys(patch.mcpTools).slice(0, 50)) if (/^[a-z0-9_]{1,40}$/i.test(k)) mt[k] = !!patch.mcpTools[k]; patch.mcpTools = mt; }
   }
   if (patch.notifyRemote !== undefined) { const nr = cleanNotifyRemote(patch.notifyRemote); if (nr) patch.notifyRemote = nr; else delete patch.notifyRemote; }
-  if (patch.proxy !== undefined && typeof patch.proxy !== 'string') delete patch.proxy; else if (patch.proxy) patch.proxy = stripProxyCreds(patch.proxy);
+  if (patch.proxy !== undefined && typeof patch.proxy !== 'string') delete patch.proxy;
+  else if (patch.proxy && String(patch.proxy).startsWith('enc:v1:')) { delete patch.proxy; out.errors.push('proxy: 密文不随迁移包迁移，已忽略——请在新机器重填代理'); }
+  else if (patch.proxy) patch.proxy = stripProxyCreds(patch.proxy);
   if (Object.keys(patch).length) {
     const sr = settingsSetter(patch);
     // P2：settings 保存失败中止导入——旧实现忽略失败继续重映射索引，索引与设置分叉

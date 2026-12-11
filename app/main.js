@@ -422,9 +422,12 @@ app.whenReady().then(() => {
     const _bak = path.join(userData, 'settings.json.bak');
     const _bj = JSON.parse(fs.readFileSync(_bak, 'utf-8'));
     const _plainKey = _bj.aiKey && !String(_bj.aiKey).startsWith('enc:v1:');
-    const _plainProxy = /:\/\/[^/@]+:[^/@]+@/.test(String(_bj.proxy || ''));
-    if (_plainKey || _plainProxy) fs.unlinkSync(_bak);
+    const _plainProxy = _bj.proxy && !String(_bj.proxy).startsWith('enc:v1:') && /:\/\/[^/@]+:[^/@]+@/.test(String(_bj.proxy));
+    const _nr = _bj.notifyRemote || {};
+    const _plainNotify = [_nr.token, _nr.webhookUrl].some(v => v && !String(v).startsWith('enc:v1:'));
+    if (_plainKey || _plainProxy || _plainNotify) fs.unlinkSync(_bak);
   } catch (e) {}
+  for (const e of settings.secretErrors()) log.warn('boot', e.field + ': ' + e.reason);
   const sc = settings.get();
   let _aiKey = ''; try { _aiKey = secure.decryptSecret(sc.aiKey); } catch (e) { console.warn('[boot] aiKey 解密失败，按空 Key 启动:', e.message); }
   ai.configure({ url: sc.aiUrl, key: _aiKey, model: sc.aiModel });   // BYOK：OpenAI 兼容接口
@@ -880,7 +883,7 @@ app.whenReady().then(() => {
       // 对不上时只记命中的，未命中下轮仍 fresh 按新序号重入队（旧实现全量记 = 永久漏）。
       // 非 range 任务（单帖 URL）无漂移，维持全量记。
       const knownToMark = ids => (it.engine === 'gallery-dl' && it._range)
-        ? reconcileKnownIds(ids, [...(Array.isArray(it._files) ? it._files : []), ...(it.filePath ? [it.filePath] : [])])
+        ? reconcileKnownIds(ids, [...(Array.isArray(it._files) ? it._files : []), ...(Array.isArray(it.outputFiles) ? it.outputFiles : []), ...(it.filePath ? [it.filePath] : [])], it._producedIds)
         : ids;
       if (it._subId && Array.isArray(it._knownIds)) { try { subs.markKnown(it._subId, knownToMark(it._knownIds)); } catch (e) {} }
       if (Array.isArray(it._knownExtra)) for (const ex of it._knownExtra) { try { subs.markKnown(ex.subId, knownToMark(ex.ids)); } catch (e) {} }
@@ -987,7 +990,7 @@ app.whenReady().then(() => {
     if (raw.status === 'downloading') { raw.status = 'queued'; raw.error = '应用退出中断，已自动重排'; raw.progress = 0; restoredN++; }
     if (raw.status === 'held') raw.status = 'queued';
     if (raw.status === 'queued') {
-      const item = queue.add(raw._pageUrl || raw.url, { engine: raw.engine, title: raw.title, _range: raw._range, _playlistItems: raw._playlistItems, _subs: raw._subs, _audio: raw._audio, _transcribe: raw._transcribe, _subId: raw._subId, _knownIds: raw._knownIds, _knownExtra: raw._knownExtra, _pageUrl: raw._pageUrl });   // _playlistItems 补传（P2：重启丢分P挑选变全量）
+      const item = queue.add(raw._pageUrl || raw.url, { engine: raw.engine, title: raw.title, _range: raw._range, _playlistItems: raw._playlistItems, _subs: raw._subs, _audio: raw._audio, _transcribe: raw._transcribe, _subId: raw._subId, _knownIds: raw._knownIds, _knownExtra: raw._knownExtra, _pageUrl: raw._pageUrl, _producedIds: raw._producedIds, _outputMap: raw._outputMap, outputFiles: raw.outputFiles });   // 产出映射透传：重启后对账仍有据   // _playlistItems 补传（P2：重启丢分P挑选变全量）
       item.filePath = raw.filePath; item.fileCount = raw.fileCount;
       restoredN++;   // 未完成续跑（用户反馈）：排队任务也计入恢复数
     } else {
@@ -1329,13 +1332,13 @@ app.whenReady().then(() => {
     settings.set({ notifyDone: on !== false, notifyMode: mode === 'batch' ? 'batch' : 'each' });
     return { ok: true };
   });
-  // 远程推送设置（2026-12-04 通知渠道增强）：token 落盘前 DPAPI 加密（同 aiKey 机制，密文进 settings.json）
+  // 远程推送设置（2026-12-04 通知渠道增强）：token/webhookUrl 由 settings 落盘加密（enc:v1:），内存明文
   ipcMain.handle('settings:setNotifyRemote', (e, cfg = {}) => {
     const cur = settings.get().notifyRemote || {};
     const next = {
       enable: !!cfg.enable,
       channel: ['serverchan', 'pushplus', 'webhook'].includes(cfg.channel) ? cfg.channel : cur.channel || 'serverchan',
-      token: typeof cfg.token === 'string' && cfg.token ? secure.encryptSecret(cfg.token.trim()) : (typeof cfg.token === 'string' && !cfg.token ? '' : cur.token || ''),
+      token: typeof cfg.token === 'string' && cfg.token ? cfg.token.trim() : (typeof cfg.token === 'string' && !cfg.token ? '' : cur.token || ''),
       webhookUrl: (typeof cfg.webhookUrl === 'string' && !cfg.webhookUrl.includes('…')) ? cfg.webhookUrl.trim() : (cur.webhookUrl || ''),
       events: { ...(cur.events || {}) },
     };
@@ -1751,7 +1754,9 @@ app.whenReady().then(() => {
     configure({ proxy: p });
     identify.setProxy(p);
     subs.setProxy(p);
-    return { ok: true, proxy: p };
+    let _pubProxy = p, _hasAuth = false;
+    try { const u = new URL(p); if (u.password) { _hasAuth = true; u.password = ''; u.username = ''; _pubProxy = u.toString(); } } catch (e) {}
+    return { ok: true, proxy: _pubProxy, hasProxyAuth: _hasAuth };   // 回包不带代理凭据明文
   });
 
   // ===== Cookie 管理（多站点通用，Netscape 格式合并导入；R1.4b 后明文只在临时区，退出即收编加密）=====
