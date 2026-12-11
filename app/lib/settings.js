@@ -56,6 +56,8 @@ function configure({ file, defaultOutDir }) {
   // 自动字幕总开关（S2 附加）：开→新下载默认抓官方字幕，下载后无字幕则本地 whisper 兜底转写；
   // 默认关——whisper 串行吃 CPU，交给用户显式开启。与订阅各自的 autoSubs/autoTranscribe 独立叠加。
   if (data.autoSubtitle === undefined) data.autoSubtitle = false; else data.autoSubtitle = !!data.autoSubtitle;
+  // 双语字幕保留选项（all 默认全留不删文件 / bilingual 只留双语 / zh 只留中文 / original 只留原文）
+  if (!['all', 'bilingual', 'zh', 'original'].includes(data.srtKeep)) data.srtKeep = 'all';
   // 剪贴板监听（复制链接自动填入输入框；#40 起默认开——主进程已带引擎过滤+24h 去重+焦点门控，
   // 且只填输入框绝不自动入队，打扰风险已收敛）
   if (data.clipboardWatch === undefined) data.clipboardWatch = false; else data.clipboardWatch = !!data.clipboardWatch;   // 3.4 默认关，首次启用由 UI 明示
@@ -90,6 +92,7 @@ function set(patch) {
   if (p.autoCbz !== undefined) p.autoCbz = !!p.autoCbz;
   if (p.mcpOn !== undefined) p.mcpOn = !!p.mcpOn;   // R1.7 MCP 总开关（默认关：AI 治理，开是用户主动行为）
   if (p.autoSubtitle !== undefined) p.autoSubtitle = !!p.autoSubtitle;
+  if (p.srtKeep !== undefined && !['all', 'bilingual', 'zh', 'original'].includes(p.srtKeep)) p.srtKeep = 'all';
   if (p.clipboardWatch !== undefined) p.clipboardWatch = !!p.clipboardWatch;
   if (p.wereadEnabled !== undefined) p.wereadEnabled = !!p.wereadEnabled;
   // U6 外观：写路径与 configure 同规则（局部 merge，坏值归一化）
@@ -124,7 +127,7 @@ function validateDir(dir) {
 }
 
 // 3.1 渲染层 DTO：字段白名单，永不返回 bridgeDeviceKey/bridgeDevices/bridgePairToken/aiKey/notifyRemote.token
-const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'autoSubtitle', 'clipboardWatch', 'wereadEnabled', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'aiUrl', 'aiModel', 'updateUrl', 'proxy', 'autoStart', 'autoSummary'];
+const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'aiUrl', 'aiModel', 'updateUrl', 'proxy', 'autoStart', 'autoSummary'];
 function publicGet() {
   const out = {};
   for (const k of PUBLIC_KEYS) if (data[k] !== undefined) out[k] = data[k];

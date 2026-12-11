@@ -100,10 +100,18 @@ async function translateChunk(blocks, translator, sysHint) {
   return blocks.map((_, i) => map.get(i + 1));
 }
 
-// 主入口：读 srtPath → 分块翻译 → 写双语 srtPath.replace(/\.srt$/i, '.zh.srt')
-// translator(prompt, sysHint) → Promise<string>；onProgress(done, total)
-async function translateSrt(srtPath, { translator, onProgress } = {}) {
+// 双语字幕保留选项：all=原文+双语+中文版全留（默认，不删任何文件）/ bilingual=只留双语版 /
+// zh=只留中文版 / original=只留原文。清理只删本次相关的三种字幕文件，不碰其他文件。
+const SRT_KEEP = ['all', 'bilingual', 'zh', 'original'];
+function normKeep(keep) { return SRT_KEEP.includes(keep) ? keep : 'all'; }
+
+// 主入口：读 srtPath → 分块翻译 → 按 keep 写/清理双语版（<stem>.zh.srt）与中文版（<stem>.zh-only.srt）
+// translator(prompt, sysHint) → Promise<string>；onProgress(done, total)；
+// mediaPath 给定时 stem 取媒体名（官方字幕 vid.en.srt 的双语产物落 vid.zh.srt，与烧字幕约定一致）；
+// 未给时从字幕名推 stem（剥 .srt 与语言后缀）。
+async function translateSrt(srtPath, { translator, onProgress, keep, mediaPath } = {}) {
   if (!translator) throw new Error('缺少翻译器');
+  const keepMode = normKeep(keep);
   const blocks = parseSrt(fs.readFileSync(srtPath, 'utf-8'));
   if (!blocks.length) throw new Error('SRT 里没有有效字幕（时间轴/文本缺失）');
   const chunks = chunkBlocks(blocks);
@@ -117,10 +125,32 @@ async function translateSrt(srtPath, { translator, onProgress } = {}) {
     done = offset;
     if (onProgress) onProgress(done, blocks.length);
   }
+  let stem;
+  if (mediaPath) stem = String(mediaPath).replace(/\.[^.\\/]+$/, '');
+  else {
+    stem = String(srtPath).replace(/\.srt$/i, '');
+    stem = stem.replace(/\.[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/, m => (m.toLowerCase() === '.zh' ? m : ''));
+  }
+  const bilingualFile = stem + '.zh.srt';
+  const zhFile = stem + '.zh-only.srt';
   const bi = blocks.map((b, i) => ({ idx: b.idx, time: b.time, text: [...b.text, translated[i]] }));
-  const outFile = srtPath.replace(/\.srt$/i, '') + '.zh.srt';
-  fs.writeFileSync(outFile, formatSrt(bi), 'utf-8');
-  return { ok: true, outFile, blocks: blocks.length };
+  const zhOnly = blocks.map((b, i) => ({ idx: b.idx, time: b.time, text: [translated[i]] }));
+  fs.writeFileSync(bilingualFile, formatSrt(bi), 'utf-8');
+  fs.writeFileSync(zhFile, formatSrt(zhOnly), 'utf-8');
+  // 按保留选项清理：all 不删；其余删掉未保留的版本（含既有旧产物与原文源字幕）
+  const keepSet = new Set(
+    keepMode === 'all' ? [srtPath, bilingualFile, zhFile]
+    : keepMode === 'bilingual' ? [bilingualFile]
+    : keepMode === 'zh' ? [zhFile]
+    : [srtPath]);
+  const removed = [], removeErrors = [];
+  for (const f of [srtPath, bilingualFile, zhFile]) {
+    if (keepSet.has(f)) continue;
+    try { if (fs.existsSync(f)) { fs.unlinkSync(f); removed.push(f); } }
+    catch (e) { removeErrors.push(f + ': ' + e.message); }
+  }
+  const outFile = keepMode === 'zh' ? zhFile : keepMode === 'original' ? srtPath : bilingualFile;
+  return { ok: true, outFile, bilingualFile, zhFile, sourceFile: srtPath, removed, removeErrors, blocks: blocks.length, keep: keepMode };
 }
 
-module.exports = { parseSrt, formatSrt, chunkBlocks, buildPrompt, parseReplies, translateSrt };
+module.exports = { parseSrt, formatSrt, chunkBlocks, buildPrompt, parseReplies, translateSrt, SRT_KEEP, normKeep };
