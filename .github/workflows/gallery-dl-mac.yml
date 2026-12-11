@@ -55,17 +55,15 @@ env:
 permissions:
   contents: read
 
-# 并发锁（CI P2 + 复审第三批 P3）：按目标 tag 分组——旧单一组下 GitHub
-# 只保留一个排队 run，第三个 run 进组会取消排队中的发布 run（发布资产
-# 静默缺席）。发布流水线带 release_tag 进专属组，定时/手动无 tag 进
-# latest 组，互不取消；同 tag 手动与发布仍同组串行防同时替换资产。
-concurrency:
-  group: gallery-dl-mac-assets-${{ inputs.release_tag || 'latest' }}
-  cancel-in-progress: false
-
 jobs:
   build-mac:
-    # job 级同组并发（workflow_call 时顶层 concurrency 语义以 job 级为准双保险）
+    # 并发锁（CI P2 + 复审第三批 P3 + 本批 P1 死锁修复）：按目标 tag 分组——
+    # 旧单一组下 GitHub 只保留一个排队 run，第三个 run 进组会取消排队中的
+    # 发布 run（发布资产静默缺席）。发布流水线带 release_tag 进专属组，
+    # 定时/手动无 tag 进 latest 组，互不取消；同 tag 手动与发布仍同组串行
+    # 防同时替换资产。只留 job 级：顶层与 job 层同组名时 run 先占顶层组、
+    # job 再等同一组，GitHub 判定自等待死锁（job 永久 queued），故顶层块已删；
+    # workflow_call/schedule/dispatch 三路都经此 job 级组串行。
     concurrency:
       group: gallery-dl-mac-assets-${{ inputs.release_tag || 'latest' }}
       cancel-in-progress: false

@@ -54,8 +54,12 @@ const big = p => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeF
     let moved = eb.migrateBundledEngines({ fromDir: from, toDir: to, platform: 'win32', probeVersion: probe({ src: '1.30.0', dest: '1.32.0' }) });
     assert.deepStrictEqual(moved, [], '源旧不覆盖新版');
     assert.strictEqual(fs.readFileSync(path.join(to, 'gallery-dl.exe'))[0], 'n'.charCodeAt(0));
+    // P3 完成标记：指纹未变跳过探测——版本变化必伴随文件变化，模拟重装新版（改 mtime）后才重查
+    let touchN = 0; const touchSrc = () => { const t = new Date(Date.now() + (++touchN) * 60000); fs.utimesSync(path.join(from, 'gallery-dl.exe'), t, t); };
+    touchSrc();
     moved = eb.migrateBundledEngines({ fromDir: from, toDir: to, platform: 'win32', probeVersion: probe({ src: '1.33.0', dest: '1.32.0' }) });
     assert.deepStrictEqual(moved, ['gallery-dl'], '源新替换旧版');
+    touchSrc();
     moved = eb.migrateBundledEngines({ fromDir: from, toDir: to, platform: 'win32', probeVersion: () => null });
     assert.deepStrictEqual(moved, [], '版本探不到保守不覆盖');
   });

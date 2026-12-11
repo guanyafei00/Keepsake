@@ -54,6 +54,20 @@ function isPrivateIPv6(ip) {
   const v4Of = () => [g[6] >> 8, g[6] & 255, g[7] >> 8, g[7] & 255].join('.');
   // IPv4-mapped ::ffff:a.b.c.d 与 IPv4-compatible ::a.b.c.d（含 ::1/:: 本体走 v4 判定）
   if (g.slice(0, 5).every(x => x === 0) && (g[5] === 0xffff || g[5] === 0)) return isPrivateIPv4(v4Of());
+  const v4OfGroups = (hi, lo) => [hi >> 8, hi & 255, lo >> 8, lo & 255].join('.');
+  // P3 嵌入 IPv4 段判定：翻译/隧道前缀把 v4 藏进 v6，字面量看是公网 v6、
+  // 实际落点是嵌入的 v4——嵌入私网必须拒（SSRF 绕过面）。
+  // NAT64 well-known 64:ff9b::/96：末 32 位即目标 v4，按 v4 判定
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g.slice(2, 6).every(x => x === 0)) return isPrivateIPv4(v4Of());
+  // NAT64 local-use 64:ff9b:1::/48（RFC 8215）：本地翻译段、嵌入位置随前缀
+  // 长度变，整段非公网目的地，直接拒
+  if (g[0] === 0x0064 && g[1] === 0xff9b && g[2] === 0x0001) return true;
+  // 6to4 2002::/16：g[1..2] 即站点 v4，按 v4 判定
+  if (g[0] === 0x2002) return isPrivateIPv4(v4OfGroups(g[1], g[2]));
+  // Teredo 2001:0000::/32：g[2..3] 为服务器 v4，末 32 位为客户端外部 v4
+  // 的按位取反（XOR ffffffff）——任一嵌入私网即拒
+  if (g[0] === 0x2001 && g[1] === 0x0000)
+    return isPrivateIPv4(v4OfGroups(g[2], g[3])) || isPrivateIPv4(v4OfGroups(g[6] ^ 0xffff, g[7] ^ 0xffff));
   if ((g[0] & 0xffc0) === 0xfe80) return true;                // fe80::/10 链路本地
   if ((g[0] & 0xfe00) === 0xfc00) return true;                // fc00::/7 ULA
   if ((g[0] & 0xff00) === 0xff00) return true;                // 组播

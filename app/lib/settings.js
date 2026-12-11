@@ -4,7 +4,7 @@
 // 旧明文启动时一次性迁移加密并 scrub .bak 明文残留。aiKey 沿用旧语义（内存即密文）。
 const fs = require('fs');
 const path = require('path');
-const { atomicWrite, readJson, stripBom } = require('./jsonfile');
+const { atomicWrite, readJson, stripBom, degradedFiles } = require('./jsonfile');
 const secure = require('./secure');
 
 function isHttpsOrLocalhost(u) {
@@ -135,6 +135,8 @@ function configure({ file, defaultOutDir }) {
   // 剪贴板监听（复制链接自动填入输入框；#40 起默认开——主进程已带引擎过滤+24h 去重+焦点门控，
   // 且只填输入框绝不自动入队，打扰风险已收敛）
   if (data.clipboardWatch === undefined) data.clipboardWatch = false; else data.clipboardWatch = !!data.clipboardWatch;   // 3.4 默认关，首次启用由 UI 明示
+  // P2：updateUrl 只收 https（http 仅 localhost）；存量坏值洗空回预置更新源，不带病发请求
+  if (data.updateUrl !== undefined && data.updateUrl !== '' && !isHttpsOrLocalhost(data.updateUrl)) data.updateUrl = '';
   // 公众号追更总开关（M-A5；默认开——仅控制 weread 相关 IPC 与订阅检查入口，不影响其他订阅）
   if (data.wereadEnabled === undefined) data.wereadEnabled = true; else data.wereadEnabled = !!data.wereadEnabled;
   // U6 外观设置（主题 light/dark/auto；强调色 brand/purple/green）
@@ -179,6 +181,8 @@ function set(patch) {
   if (p.autoSubtitle !== undefined) p.autoSubtitle = !!p.autoSubtitle;
   if (p.srtKeep !== undefined && !['all', 'bilingual', 'zh', 'original'].includes(p.srtKeep)) p.srtKeep = 'all';
   if (p.clipboardWatch !== undefined) p.clipboardWatch = !!p.clipboardWatch;
+  // P2：updateUrl 写入校验——非 https（localhost 例外）拒绝并保留旧值，不落盘坏源
+  if (p.updateUrl !== undefined && p.updateUrl !== '' && !isHttpsOrLocalhost(p.updateUrl)) p.updateUrl = data.updateUrl || '';
   if (p.wereadEnabled !== undefined) p.wereadEnabled = !!p.wereadEnabled;
   // U6 外观：写路径与 configure 同规则（局部 merge，坏值归一化）
   if (p.ui !== undefined) {
@@ -248,6 +252,10 @@ function publicGet() {
   const nr = data.notifyRemote || {};
   out.notifyRemote = { enable: !!nr.enable, channel: nr.channel, webhookUrl: nr.webhookUrl ? (() => { try { return new URL(nr.webhookUrl).origin + '/…'; } catch (e) { return '…'; } })() : '', hasWebhook: !!nr.webhookUrl || !!_preservedCipher['notifyRemote.webhookUrl'], events: nr.events || {}, hasToken: !!nr.token || !!_preservedCipher['notifyRemote.token'] };
   if (_secretErrors.length) out.secretErrors = secretErrors();   // 解密失败显形（字段名+原因，无密钥本体）
+  // P2 degraded 死锁显形：数据文件只读保护状态透传设置页横幅（文件名+原因+状态，
+  // 全路径供人工处置定位；均为本机路径，无密钥内容）
+  const _deg = degradedFiles();
+  if (_deg.length) out.degradedFiles = _deg.map(x => ({ name: path.basename(x.file), file: x.file, reason: x.reason, state: x.state, quarantined: x.quarantined }));
   out.bridgePaired = !!(Array.isArray(data.bridgeDevices) && data.bridgeDevices.length) || !!data.bridgeDeviceKey;
   return out;
 }

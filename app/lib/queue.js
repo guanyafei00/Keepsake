@@ -294,6 +294,32 @@ function recordProduced(it, file) {
 }
 // P1-4 去重键：同 URL 但引擎/range/分P/音频/字幕任一不同 = 不同下载意图，
 // 不得合并记账（旧 range 下完会把新文件 id 记 known 永久漏下），须各建任务。
+// P2 direct payload 指纹：同 URL（直链首图相同）但载荷不同（图组不同/签名
+// 不同/文案不同）是不同下载意图——旧去重只比引擎/range 等，第二个载荷被
+// duplicate 吞掉、图组永远下不全。稳定序列化（键序无关）+ sha256，只存
+// 哈希不存载荷本体（headers 可能含凭据）；随快照落盘，重启恢复后仍可比对
+// （_directPayload 本体不落盘，指纹是恢复任务唯一的载荷身份）。
+function stableStringify(v, seen) {
+  if (v === null || v === undefined) return 'null';
+  if (typeof v !== 'object') return JSON.stringify(v);
+  seen = seen || new Set();
+  if (seen.has(v)) return '"<circular>"';
+  seen.add(v);
+  const out = Array.isArray(v)
+    ? '[' + v.map(x => stableStringify(x, seen)).join(',') + ']'
+    : '{' + Object.keys(v).sort().filter(k => v[k] !== undefined)
+        .map(k => JSON.stringify(k) + ':' + stableStringify(v[k], seen)).join(',') + '}';
+  seen.delete(v);
+  return out;
+}
+function directPayloadFingerprint(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  return require('crypto').createHash('sha256').update(stableStringify(payload)).digest('hex');
+}
+function intentFingerprint(x) {
+  if (!x) return null;
+  return directPayloadFingerprint(x._directPayload) || x._directFingerprint || null;
+}
 function sameDownloadIntent(it, meta) {
   const norm = v => (v === undefined || v === null || v === '' ? null : String(v));
   // 复审第三批 P3：①漏转写标记——同 URL 一条要转写一条不要曾被合并，
@@ -306,7 +332,8 @@ function sameDownloadIntent(it, meta) {
     && norm(it._playlistItems) === norm(meta._playlistItems)
     && !!it._audio === !!meta._audio
     && !!it._subs === !!meta._subs
-    && !!it._transcribe === !!meta._transcribe;
+    && !!it._transcribe === !!meta._transcribe
+    && intentFingerprint(it) === intentFingerprint(meta);   // P2：direct payload 不同各建任务（一方有载荷一方无亦不同）
 }
 
 // 3.5 队列产出对账（纯函数）：持久化任务的 outputFiles 与文件系统核对，供启动补 source/manifest
@@ -379,6 +406,7 @@ class DownloadQueue {
         _subs: !!meta._subs, _audio: !!meta._audio, _transcribe: !!meta._transcribe,
         _subId: meta._subId || null, _knownIds: Array.isArray(meta._knownIds) ? meta._knownIds : null, _pageUrl: meta._pageUrl || null,
         _directPayload: meta._directPayload || null,
+        _directFingerprint: directPayloadFingerprint(meta._directPayload),
         _producedIds: Array.isArray(meta._producedIds) ? [...meta._producedIds] : [],
         _outputMap: (meta._outputMap && typeof meta._outputMap === 'object') ? { ...meta._outputMap } : {},
         outputFiles: Array.isArray(meta.outputFiles) ? [...meta.outputFiles] : [],
@@ -423,6 +451,7 @@ class DownloadQueue {
       _knownExtra: Array.isArray(meta._knownExtra) ? meta._knownExtra : null,   // duplicate 合并的其他订阅记账
       _pageUrl: meta._pageUrl || null,   // direct 任务页面 URL（重启恢复重新解析，不用过期直链）
       _directPayload: meta._directPayload || null,   // #32 受控浏览器/一键归档预填充载荷（免嗅探直落；快照/落盘时剔除）
+      _directFingerprint: directPayloadFingerprint(meta._directPayload),   // P2 载荷指纹随快照落盘（本体不落盘）
       _producedIds: Array.isArray(meta._producedIds) ? [...meta._producedIds] : [],   // gdl 产出↔条目映射（对账记 known 的据，随快照落盘）
       _outputMap: (meta._outputMap && typeof meta._outputMap === 'object') ? { ...meta._outputMap } : {},
       outputFiles: Array.isArray(meta.outputFiles) ? [...meta.outputFiles] : [],
@@ -1467,4 +1496,4 @@ function engineState() {
   return { ready: missing.length === 0, missing };
 }
 
-module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, reconcileKnownIds, recordProduced, normFileKey, sameDownloadIntent, isRiskError, sameFileHash };   // isRateLimitError：#46③ 词边界单测用
+module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, reconcileKnownIds, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash };   // isRateLimitError：#46③ 词边界单测用

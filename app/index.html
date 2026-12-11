@@ -1724,6 +1724,7 @@
   <div class="page" id="page-settings">
     <!-- 1:1 preview：页内大标题与搜索撤（标题在顶栏 viewHeading），顶部 seg 四段切换，组内 inset-group 平铺 -->
     <div id="secretErrorsBanner" hidden style="margin:10px 0;padding:10px 14px;border:1px solid var(--sem-warn,#c90);border-radius:var(--r-md,10px);font-size:13px;line-height:1.7"></div>
+    <div id="degradedBanner" hidden style="margin:10px 0;padding:10px 14px;border:1px solid var(--sem-warn,#c90);border-radius:var(--r-md,10px);font-size:13px;line-height:1.7"></div>
     <div id="rvSetNavHost"></div><div class="rv-state" id="rvSetEmpty" hidden><div class="rv-state__title">没有匹配的设置项</div><div class="rv-state__desc">换个关键词，或清空搜索查看全部设置。</div></div>
     <div class="card">
       <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-palette"></use></svg> 外观 <span class="rec">主题 · 强调色</span></h3>
@@ -3518,6 +3519,21 @@ async function loadSettings() {
         : '';
     }
   }
+  // P2 degraded 死锁显形：数据文件只读保护（保存被拒）此前无 UI 提示。
+  // 横幅点名文件+原因并给处置入口（恢复备份/解除保护后自动重启重新加载）。
+  {
+    const banner = $('degradedBanner');
+    const deg = Array.isArray(s.degradedFiles) ? s.degradedFiles : [];
+    if (banner) {
+      banner.hidden = !deg.length;
+      banner.innerHTML = deg.length
+        ? '<b>⚠ 有 ' + deg.length + ' 个数据文件处于只读保护</b>（读取失败，为防覆盖原数据已禁止保存，相关设置/订阅改动暂时存不上）：<br>'
+          + deg.map(d => '· ' + esc(d.name || '') + '：' + esc(d.reason || '') + (d.state === 'recovered-pending-restart' ? '（已恢复，重启后生效）' : '')).join('<br>')
+          + '<br><button type="button" class="btn-mini" onclick="recoverDegradedUi()">尝试恢复并重启</button>'
+          + ' <span class="hint">将优先用备份文件恢复（损坏现场另存 .bad 保留），恢复后自动重启重新加载；恢复不了会如实报错、不动原文件。</span>'
+        : '';
+    }
+  }
   currentUi = s.ui || currentUi; applyUiAppearance(currentUi);
   $('uiThemeSel').value = currentUi.theme || 'light';
   $('uiAccentSel').value = currentUi.accent || 'brand';
@@ -3600,9 +3616,15 @@ async function doImport() {
   try { await loadSubs(); } catch (e) {}
   libDirty = true; scheduleLibRefresh();
 }
+async function recoverDegradedUi() {
+  if (!confirm('尝试恢复只读保护中的数据文件？\n将优先用备份恢复（损坏现场另存 .bad 保留），成功后 Keepsake 自动重启重新加载。')) return;
+  const r = await window.keepsake.recoverDegraded().catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  toast(r && r.ok ? '数据文件已恢复，正在重启…' : '恢复失败：' + ((r && r.reason) || '未知原因') + '（原文件未动，可按横幅路径人工处理）');
+  if (!r || !r.ok) loadSettings();
+}
 async function saveUpdateUrl() {
-  await window.keepsake.setUpdateUrl($('updateUrlInput').value.trim());
-  toast('更新源已保存');
+  const r = await window.keepsake.setUpdateUrl($('updateUrlInput').value.trim());
+  toast(r && r.ok === false ? (r.reason || '更新源未保存') : '更新源已保存');
 }
 async function checkAppUpdate() {
   const el = $('appUpdateResult');

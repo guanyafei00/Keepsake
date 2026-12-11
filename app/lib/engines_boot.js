@@ -363,7 +363,7 @@ async function healBadCopies(binDir, bundledDir, platform = process.platform) {
 function probeVersionSync(p, n) {
   try {
     const { execFileSync } = require('child_process');
-    const out = execFileSync(p, PROBE_ARGS[n] || ['--version'], { windowsHide: true, timeout: 30000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const out = execFileSync(p, PROBE_ARGS[n] || ['--version'], { windowsHide: true, timeout: 5000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
     const m = /(\d+(?:\.\d+)+)/.exec(String(out || ''));
     return m ? m[1] : null;
   } catch (e) {
@@ -380,10 +380,31 @@ function cmpVersionStr(a, b) {
   }
   return 0;
 }
+// P3 完成标记：迁移比版本是同步探测（每引擎源+目标各 spawn 一次），旧实现
+// 每次启动都全量重探、单探超时 30s，引擎卡死时启动可被拖数分钟。现超时降
+// 5s，并以源/目标文件指纹（size+mtime）记完成标记：指纹未变直接跳过探测；
+// 安装目录换新版或 userData 引擎被更新（指纹变化）才重查一轮。任一搬运
+// 失败不写标记，下启重试。
+const MIGRATE_MARKER = '.bundled-migrate.json';
+function migrateFingerprint(fromDir, toDir) {
+  const stat = f => { try { const st = fs.statSync(f); return st.size + ':' + Math.round(st.mtimeMs); } catch (e) { return '-'; } };
+  const parts = [];
+  for (const n of ['gallery-dl', 'ffmpeg', 'yt-dlp', 'bili-probe'])
+    parts.push(n, stat(path.join(fromDir, n + '.exe')), stat(path.join(toDir, n + '.exe')));
+  for (const f of WIN_WHISPER_FILES)
+    parts.push('whisper/' + f, stat(path.join(fromDir, 'whisper', f)), stat(path.join(toDir, 'whisper', f)));
+  return parts.join('|');
+}
 function migrateBundledEngines({ fromDir, toDir, platform = process.platform, probeVersion } = {}) {
   const moved = [];
   if (platform !== 'win32' || !fromDir || !toDir || path.resolve(fromDir) === path.resolve(toDir)) return moved;
   try { fs.mkdirSync(toDir, { recursive: true }); } catch (e) { return moved; }
+  const markerFile = path.join(toDir, MIGRATE_MARKER);
+  try {
+    const marker = JSON.parse(fs.readFileSync(markerFile, 'utf8'));
+    if (marker && marker.fingerprint === migrateFingerprint(fromDir, toDir)) return moved;   // 已查过且源/目标未变，跳过同步探测
+  } catch (e) { /* 无标记/标记损坏：正常走一轮 */ }
+  let failed = false;
   const probe = probeVersion || probeVersionSync;
   for (const n of ['gallery-dl', 'ffmpeg', 'yt-dlp', 'bili-probe']) {
     const src = path.join(fromDir, n + '.exe');
@@ -408,7 +429,7 @@ function migrateBundledEngines({ fromDir, toDir, platform = process.platform, pr
       const fd = fs.openSync(part, 'r'); fs.fsyncSync(fd); fs.closeSync(fd);
       fs.renameSync(part, dest);
       moved.push(n);
-    } catch (e) { try { fs.unlinkSync(dest + '.part'); } catch (e2) {} }
+    } catch (e) { failed = true; try { fs.unlinkSync(dest + '.part'); } catch (e2) {} }
   }
   // whisper 子目录整套搬（exe+DLL 全集枚举，缺任一目标文件才搬、只搬枚举内文件）
   try {
@@ -427,7 +448,11 @@ function migrateBundledEngines({ fromDir, toDir, platform = process.platform, pr
       }
       moved.push('whisper');
     }
-  } catch (e) { /* 搬运失败不阻断，needEngines 下载兜底 */ }
+  } catch (e) { failed = true; /* 搬运失败不阻断，needEngines 下载兜底 */ }
+  if (!failed) {
+    // 标记记搬运后指纹（目标已被拷贝更新），下启指纹一致即跳过
+    try { fs.writeFileSync(markerFile, JSON.stringify({ v: 1, at: new Date().toISOString(), fingerprint: migrateFingerprint(fromDir, toDir) })); } catch (e) {}
+  }
   return moved;
 }
 
@@ -739,4 +764,4 @@ function manifestExpect(m, arch, prefix) {
   if (ent && ent.asset === prefix + arch && ent.sha256 && m.version) return { sha: ent.sha256, ver: m.version, asset: ent.asset };
   return null;
 }
-module.exports = { ensureEngines, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce };
+module.exports = { ensureEngines, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, MIGRATE_MARKER, _migrateFingerprint: migrateFingerprint, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce };
