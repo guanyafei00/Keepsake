@@ -134,6 +134,9 @@ function sanitizeSubName(name) {
 
 let COOKIE = null;
 let BIN = null;
+const { createResolver } = require('./engine_paths');   // P1-10 统一 pick（engines 优先）
+const _resolver = createResolver();
+function pickEngine(name) { return _resolver.pick(name); }
 let FILE = null;
 let PROXY = null;
 let GDL_CFG = null;   // gallery-dl 配置：stdout/stderr 强制 UTF-8（否则韩/日/emoji 被内部替换成字面 '???',环境变量救不回）
@@ -154,8 +157,9 @@ function setKsFetcher(fn) { _ksFetch = typeof fn === 'function' ? fn : null; }
 let _zhihuFetch = null;
 function setZhihuFetcher(fn) { _zhihuFetch = typeof fn === 'function' ? fn : null; }
 
-function configure({ binDir, cookiePath, file }) {
+function configure({ binDir, cookiePath, file, enginesDir }) {
   BIN = binDir; COOKIE = cookiePath; FILE = file;
+  _resolver.configure({ bundledDir: binDir, enginesDir: enginesDir || null });
   subs = readJson(FILE, [], Array.isArray).filter(s => s && typeof s === 'object' && !Array.isArray(s));
   for (const s of subs) { if (!Array.isArray(s.known)) s.known = []; }
   // 小红书订阅检查频率下限迁移（旧数据 intervalMin=0 → 30）：小红书检查走隐藏窗加载页面，
@@ -598,7 +602,7 @@ function gdlName(url) {
     args.push(url);
     // #46⑤ gallery-dl -K 输出容错解码（中文环境旁路输出可能吐 GBK）
     const dec = new TolerantDecoder();
-    const child = procreg.register(spawn(path.join(BIN, exe('gallery-dl')), args, { windowsHide: true }));
+    const child = procreg.register(spawn(pickEngine(exe('gallery-dl')), args, { windowsHide: true }));
     let buf = Buffer.alloc(0);
     const timer = setTimeout(() => child.kill('SIGKILL'), 60000);
     child.stdout.on('data', d => { buf = Buffer.concat([buf, d]); });
@@ -740,7 +744,7 @@ function fetchBiliDynamic(uid, pages = 1) {
     args.push(String(pages));
     // 探针内部已 reconfigure UTF-8 输出
     const dec = new TextDecoder('utf-8');
-    const child = procreg.register(spawn(path.join(BIN, exe('bili-probe')), args, { windowsHide: true }));
+    const child = procreg.register(spawn(pickEngine(exe('bili-probe')), args, { windowsHide: true }));
     let out = '', err = '';
     // 全量翻页可能几百页（每页 1.5s 间隔+请求耗时），给足 15 分钟
     const timer = setTimeout(() => child.kill('SIGKILL'), pages === 'all' ? 15 * 60000 : (pages > 1 ? 120000 : 40000));
@@ -895,7 +899,7 @@ function fetchViaYtDlp(url, maxItems = 5) {
     // 编码：yt-dlp 已强制 --encoding utf-8，但 ffmpeg/OS 层中文报错可能吐 GBK → TolerantDecoder（#46⑤）；
     // 全量/大量条目清单超时放宽（X 时间线 200 条约需数分钟）
     const dec = new TolerantDecoder();
-    const child = procreg.register(spawn(path.join(BIN, exe('yt-dlp')), args, { windowsHide: true }));
+    const child = procreg.register(spawn(pickEngine(exe('yt-dlp')), args, { windowsHide: true }));
     let buf = Buffer.alloc(0), err = '';
     const timer = setTimeout(() => child.kill('SIGKILL'),
       maxItems === 0 ? 10 * 60000 : (maxItems > 20 ? 5 * 60000 : 60000));
@@ -925,7 +929,7 @@ function fetchViaGdl(url, maxItems = 20) {
     args.push(...gdlProxyArgs(PROXY, COOKIE ? path.dirname(COOKIE) : null));
     args.push(url);
     const dec = new TolerantDecoder();   // 配置文件已强制 gallery-dl 输出 UTF-8；GBK 回退保险（#46⑤）
-    const child = procreg.register(spawn(path.join(BIN, exe('gallery-dl')), args, { windowsHide: true }));
+    const child = procreg.register(spawn(pickEngine(exe('gallery-dl')), args, { windowsHide: true }));
     let buf = Buffer.alloc(0), err = '';
     const timer = setTimeout(() => child.kill('SIGKILL'), maxItems > 20 ? 5 * 60000 : 120000);
     child.stdout.on('data', d => { buf = Buffer.concat([buf, d]); });

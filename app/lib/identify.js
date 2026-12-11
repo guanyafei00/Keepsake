@@ -8,9 +8,11 @@ const { ytDlpProxyArgs } = require('./proxyargs');   // 带凭据代理不进 ar
 const procreg = require('./procregistry');   // 退出只杀登记 PID（P2）
 
 let BIN = path.join(__dirname, '..', 'resources', 'bin');
+const { createResolver } = require('./engine_paths');   // P1-10 统一 pick（engines 优先）
+const _resolver = createResolver({ bundledDir: BIN });
 let COOKIE_PATH = path.join(__dirname, '..', 'resources', 'cookies.txt');
 let PROXY = null;
-function setBinDir(dir) { BIN = dir; }
+function setBinDir(dir, enginesDir) { BIN = dir; _resolver.configure({ bundledDir: dir, enginesDir: enginesDir || null }); }
 function setCookiePath(p) { COOKIE_PATH = p; }   // 登录后识别探针也带上 cookie
 function setProxy(p) { PROXY = p || null; }
 
@@ -119,7 +121,7 @@ function probe(url, timeoutMs = 30000) {
     args.push(url.trim());
     let out = '';
     const dec = new TolerantDecoder();   // yt-dlp 已强制 --encoding utf-8；GBK 回退保险（#46⑤）
-    const child = procreg.register(spawn(path.join(BIN, process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp'), args, { windowsHide: true }));
+    const child = procreg.register(spawn(_resolver.pick(process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp'), args, { windowsHide: true }));
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
     child.stdout.on('data', d => { out += dec.decode(d, { stream: true }); });
     child.on('error', e => { clearTimeout(timer); resolve({ engine: 'yt-dlp', ok: false, reason: String(e) }); });

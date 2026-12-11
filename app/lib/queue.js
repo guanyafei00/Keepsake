@@ -13,6 +13,8 @@ const { normalize: urlNorm } = require('./urlnorm');   // 忽略名单用保守�
 const { atomicWrite, readJson } = require('./jsonfile');
 const { ytDlpProxyArgs, gdlProxyArgs } = require('./proxyargs');   // 带凭据代理不进 argv（P3）
 const procreg = require('./procregistry');   // 退出只杀登记 PID（P2）
+const { createResolver } = require('./engine_paths');   // P1-10 统一 pick 优先级（engines 优先、随包回退）
+const _resolver = createResolver();
 
 let BIN = path.join(__dirname, '..', 'resources', 'bin');
 let ENGINES = null;   // 可写引擎目录（userData/engines）：自更新落这里；spawn 时优先取新版
@@ -69,12 +71,14 @@ function errCodeOf(msg) {
 
 function configure({ binDir, cookiePath, outDir, userDataDir, proxy, minFreeMB, enginesDir, watchdogTotalMin, watchdogStallMin, maxConcurrent, rateLimitMB }) {
   if (binDir) BIN = binDir;
+  _resolver.configure({ bundledDir: BIN, enginesDir: enginesDir || ENGINES });
   if (cookiePath) COOKIE = cookiePath;
   if (outDir) OUTDIR = outDir;
   if (userDataDir) USERDATA_DIR = userDataDir;
   if (proxy !== undefined) PROXY = proxy || null;   // 空串清除
   if (minFreeMB !== undefined) MIN_FREE_MB = Math.max(0, Number(minFreeMB) || 0);
   if (enginesDir) ENGINES = enginesDir;
+  _resolver.configure({ bundledDir: BIN, enginesDir: ENGINES });
   if (watchdogTotalMin !== undefined) WATCHDOG_TOTAL_MIN = Math.max(0, Number(watchdogTotalMin) || 0);   // 0=关闭
   if (watchdogStallMin !== undefined) WATCHDOG_STALL_MIN = Math.max(0, Number(watchdogStallMin) || 0);   // 0=关闭
   // 并发热更新：调小立即生效（tick 读模块级值）；调大需外层触发 tick 补位
@@ -154,11 +158,8 @@ let WATCHDOG_TOTAL_MIN = 240;   // 下载总时长上限（分钟）：超时杀
 let WATCHDOG_STALL_MIN = 15;    // 连续无输出判定（分钟）：引擎网络挂死防永久占用队列；0=关闭
 const WATCHDOG_MAX_RETRIES = 2;   // 看门狗触发后自动重试上限：真挂死最多重试 2 次，仍失败才最终标 error（不误杀正常长任务）
 
-// 引擎解析：userData/engines 有自更新新版优先，否则用随包 resources/bin
-function pick(name) {
-  if (ENGINES) { const p = path.join(ENGINES, name); if (fs.existsSync(p)) return p; }
-  return path.join(BIN, name);
-}
+// 引擎解析（P1-10 统一口径，见 lib/engine_paths）：userData/engines 优先，随包回退
+function pick(name) { return _resolver.pick(name); }
 
 // statfs 在部分环境不可用时返回 null（= 跳过检测，绝不能因检测失败阻断下载）
 function freeMBFor(dir) {

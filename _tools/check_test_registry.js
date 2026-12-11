@@ -20,24 +20,34 @@ function parseRegistry() {
 }
 
 function testFilesOnDisk() {
+  // P3 假绿修复：递归扫描（旧版只扫顶层，子目录新测试不登记也过；且漏 test-*.js 在 _tools、
+  // *.test.js 在 app/tools 等形态）。node_modules 与 qa-state 等产物目录跳过。
   const out = [];
-  const scan = (dir, re) => {
+  const SKIP = new Set(['node_modules', 'qa-state', '.git', 'dist']);
+  const walk = dir => {
     const abs = path.join(ROOT, dir);
     if (!fs.existsSync(abs)) return;
-    for (const f of fs.readdirSync(abs)) if (re.test(f)) out.push(dir + '/' + f);
+    for (const ent of fs.readdirSync(abs, { withFileTypes: true })) {
+      if (ent.isDirectory()) { if (!SKIP.has(ent.name)) walk(dir + '/' + ent.name); }
+      else if (/^(test[_-].*|.*\.test)\.js$/.test(ent.name)) out.push(dir + '/' + ent.name);
+    }
   };
-  scan('_tools', /^test_.*\.js$/);
-  scan('app/test', /\.test\.js$/);
-  scan('test', /\.test\.js$/);
-  scan('app/tools', /^test-.*\.js$/);
-  scan('app/tools/e2e', /\.js$/);
+  for (const d of ['_tools', 'app/test', 'test', 'app/tools']) walk(d);
+  // e2e harness 全部 js 都是测试/运行器（旧口径保留）
+  const e2e = path.join(ROOT, 'app/tools/e2e');
+  if (fs.existsSync(e2e)) for (const f of fs.readdirSync(e2e))
+    if (/\.js$/.test(f) && !out.includes('app/tools/e2e/' + f)) out.push('app/tools/e2e/' + f);
   return out.sort();
 }
 
 const rows = parseRegistry();
 if (!rows) { console.error('FAIL: 缺 docs/TESTING.md 测试分类登记表'); process.exit(1); }
 const fails = [];
-const registered = new Map(rows.map(r => [r.path, r]));
+const registered = new Map();
+for (const r of rows) {
+  if (registered.has(r.path)) fails.push(`登记表重复行: ${r.path}（P3：重复登记会掩盖类别/阻断口径冲突）`);
+  registered.set(r.path, r);
+}
 for (const f of testFilesOnDisk())
   if (!registered.has(f)) fails.push(`未登记测试脚本: ${f}（先在 docs/TESTING.md 分类再提交）`);
 for (const r of rows) {
@@ -46,8 +56,11 @@ for (const r of rows) {
     if (!r[k]) fails.push(`${r.path}: 登记字段 ${k} 为空`);
   if ((r.category === 'live' || r.network === '是') && r.blocking === '是')
     fails.push(`${r.path}: 联网/live 测试不得阻断发布（只许手动/定时）`);
-  if (r.blocking === '是' && !fs.existsSync(path.join(ROOT, r.path)))
-    fails.push(`${r.path}: 阻断发布的测试文件不存在`);
+  if (!['是', '否'].includes(r.blocking)) fails.push(`${r.path}: 阻断发布字段非法 "${r.blocking}"（须 是/否）`);
+  if (!['是', '否', '可选'].includes(r.network)) fails.push(`${r.path}: 联网字段非法 "${r.network}"（须 是/否/可选）`);
+  // 全部登记行都必须真实存在（P3：旧版只查阻断行，非阻断行指向已删文件也假绿）
+  if (!fs.existsSync(path.join(ROOT, r.path)))
+    fails.push(`${r.path}: 登记的测试文件不存在`);
 }
 for (const want of ['_tools/test_gone_states.js', '_tools/test_backup_a3.js',
                     '_tools/test_archive_manifest.js', '_tools/test_risk_tiers.js']) {

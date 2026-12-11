@@ -14,6 +14,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
 const autoupdate = require('./autoupdate');   // 1.2 boot/update 共用 ENGINE_ALLOW
+const { withEngineLock } = require('./engine_lock');   // P2 per-engine 互斥（与更新/手动导入共用）
 const updateSign = require('./update_sign');
 
 const HDRS = { headers: { 'User-Agent': 'Keepsake/0.1 (github release bootstrap)' } };
@@ -242,41 +243,83 @@ function macHarden(p) {
   });
 }
 
+const PROBE_ARGS = { 'yt-dlp': ['--version'], 'gallery-dl': ['--version'], 'ffmpeg': ['-version'], 'bili-probe': ['--version'], 'whisper': ['--help'] };
+// 平台引擎清单：mac 五件套（安装包不带二进制）；win 只补 gallery-dl + ffmpeg（yt-dlp/bili-probe/whisper 随包）
+function platformEngines(platform) {
+  return platform === 'darwin' ? ['yt-dlp', 'ffmpeg', 'gallery-dl', 'bili-probe', 'whisper']
+    : platform === 'win32' ? ['gallery-dl', 'ffmpeg'] : [];
+}
+function engineFilePath(binDir, n, platform) {
+  // whisper 落点与 asr.js 约定一致：bin/whisper/whisper-cli；其余引擎平铺 binDir
+  return n === 'whisper' ? path.join(binDir, 'whisper', 'whisper-cli')
+    : path.join(binDir, platform === 'win32' ? n + '.exe' : n);
+}
+// 单引擎缺失判定四连：①文件不存在 ②空/过小（中断残骸）③无执行位（非 win）
+// ④跑不动（spawn 探测）。P2：win 已存引擎此前跳过④，损坏（截断/错架构/被杀软隔离
+// 成空壳）永不自愈——现 win 同跑 quickProbe（30s 容 PyInstaller 冷启动，防误判重下循环）
+async function engineMissing(binDir, n, platform) {
+  const p = engineFilePath(binDir, n, platform);
+  if (!fs.existsSync(p)) return true;
+  try { if (fs.statSync(p).size < 1024 * 512) return true; } catch (e) { return true; }
+  if (platform !== 'win32') {
+    try { fs.accessSync(p, fs.constants.X_OK); } catch (e) { return true; }
+  }
+  return !(await quickProbe(p, PROBE_ARGS[n] || ['--version'], 30000));
+}
+async function needEngines(binDir, platform) {
+  const need = [];
+  for (const n of platformEngines(platform)) {
+    if (await engineMissing(binDir, n, platform)) need.push(n);
+  }
+  return need;
+}
+
+// P1-10 升级迁移：旧版 win 把首启下载的 gallery-dl/ffmpeg 落在安装目录，升级重装即清掉。
+// 新版落点改 userData/engines 后，boot 先把安装目录里存量的这两件搬进 engines（只搬
+// 安装包不捆绑、用户下载来的两件；yt-dlp/bili-probe/whisper 随包更新，搬了反而用旧版
+// 遮蔽新随包版）。目标已存在不覆盖；.part+rename 原子落盘；源文件不删（安装目录可能只读，
+// 且留作回退）。返回实际搬运名单。
+function migrateBundledEngines({ fromDir, toDir, platform = process.platform } = {}) {
+  const moved = [];
+  if (platform !== 'win32' || !fromDir || !toDir || path.resolve(fromDir) === path.resolve(toDir)) return moved;
+  try { fs.mkdirSync(toDir, { recursive: true }); } catch (e) { return moved; }
+  for (const n of ['gallery-dl', 'ffmpeg']) {
+    const src = path.join(fromDir, n + '.exe');
+    const dest = path.join(toDir, n + '.exe');
+    try {
+      if (fs.existsSync(dest) || !fs.existsSync(src) || fs.statSync(src).size < 1024 * 512) continue;
+      const part = dest + '.part';
+      fs.copyFileSync(src, part);
+      const fd = fs.openSync(part, 'r'); fs.fsyncSync(fd); fs.closeSync(fd);
+      fs.renameSync(part, dest);
+      moved.push(n);
+    } catch (e) { try { fs.unlinkSync(dest + '.part'); } catch (e2) {} }
+  }
+  return moved;
+}
+
 async function ensureEngines(binDir, onProgress) {
   // onProgress(engine, received, total)：boot 下载进度透传给 UI（2026-12-09 统一进度条）
+  // binDir 语义（P1-10）：调用方必须传可写落点 userData/engines（win/mac 一致），
+  // 不再传安装目录——装到 Program Files 时安装目录只读，首启下载必失败
   fs.mkdirSync(binDir, { recursive: true });
-  try { for (const f of fs.readdirSync(binDir)) if (f.endsWith('.part')) fs.unlinkSync(path.join(binDir, f)); } catch (e) {}
+  // 只清陈旧 .part（>1h，崩溃残骸）；新鲜 .part 可能是并发更新/导入正在写的暂存（P2 互斥外围）
+  try { for (const f of fs.readdirSync(binDir)) { const fp = path.join(binDir, f); if (f.endsWith('.part') && Date.now() - fs.statSync(fp).mtimeMs > 3600000) fs.unlinkSync(fp); } } catch (e) {}
   const out = { ok: true, installed: [] };
   const isWin = process.platform === 'win32';
   const isMac = process.platform === 'darwin';
   if (!isWin && !isMac) return { skip: true };
   const exeName = n => isWin ? n + '.exe' : n;
-  const all = isMac ? ['yt-dlp', 'ffmpeg', 'gallery-dl', 'bili-probe', 'whisper'] : ['gallery-dl', 'ffmpeg'];
-
-  // 需要的引擎清单：mac 四件套（bili-probe 是 B 站订阅检查的专用探针，2026-12-09 实锤 mac
-  // 从未提供过它——B 站订阅在 Mac 上检查恒 ENOENT 失败→「需关注」误报的真因）；
-  // win 只补 gallery-dl + ffmpeg（yt-dlp/bili-probe 随包）
-  // 判缺失四连：①文件不存在 ②空文件（中断残骸）③无执行位（mac，v0.3.11 落盘 0644 实锤）
-  // ④跑不动（arm64 包落在 Intel 上 X_OK 照样过但 exec format error 实锤 → spawn --version 探测，15s 超时兜底）
-  const probeArgs = { 'yt-dlp': ['--version'], 'gallery-dl': ['--version'], 'ffmpeg': ['-version'], 'bili-probe': ['--version'], 'whisper': ['--help'] };
-  // whisper 落点与 asr.js 约定一致：bin/whisper/whisper-cli（win 随包同布局）；其余引擎平铺 binDir
-  const enginePath = n => n === 'whisper' ? path.join(binDir, 'whisper', 'whisper-cli') : path.join(binDir, exeName(n));
-  const need = [];
-  for (const n of all) {
-    const p = enginePath(n);
-    let missing = !fs.existsSync(p);
-    if (!missing) {
-      try { if (fs.statSync(p).size < 1024 * 512) missing = true; } catch (e) { missing = true; }
-    }
-    if (!missing && !isWin) {
-      try { fs.accessSync(p, fs.constants.X_OK); } catch (e) { missing = true; }
-      if (!missing) missing = !(await quickProbe(p, probeArgs[n] || ['--version'], isMac ? 30000 : 15000));
-    }
-    if (missing) need.push(n);
-  }
+  const probeArgs = PROBE_ARGS;
+  const enginePath = n => engineFilePath(binDir, n, process.platform);
+  const need = await needEngines(binDir, process.platform);
   if (!need.length) return { ok: true, fresh: false };
 
   for (const n of need) {
+    // P2 per-engine 互斥：与引擎更新/手动导入/另一轮 ensureEngines 串行同一引擎，
+    // 锁内复检缺失（排队期间可能已被另一路装好，装好了就跳过不重复下载）
+    await withEngineLock(n, async () => {
+    if (!(await engineMissing(binDir, n, process.platform))) return;
     let installedAs = n;
     try {
       if (n === 'yt-dlp') {
@@ -428,16 +471,16 @@ async function ensureEngines(binDir, onProgress) {
       }
       // mac 装后两道收尾（2026-12-09 实锤链）：① xattr/codesign 加固（无签名/隔离属性在部分
       // macOS 配置下 exec 被拒）② 装后探测——文件就位 ≠ 能跑，跑不动要当场报错而非等下次启动
-      if (isMac) {
-        await macHarden(enginePath(n));
-        const okRun = await quickProbe(enginePath(n), probeArgs[n] || ['--version'], 30000);
-        if (!okRun) throw new Error('已下载并校验，但安装后探测失败（本机无法执行该二进制）——请截图报错反馈');
-      }
+      if (isMac) await macHarden(enginePath(n));
+      // 装后探测双平台（P2：win 此前不探，装上跑不动的引擎要等任务失败才暴露）
+      const okRun = await quickProbe(enginePath(n), probeArgs[n] || ['--version'], 30000);
+      if (!okRun) throw new Error('已下载并校验，但安装后探测失败（本机无法执行该二进制）——请截图报错反馈');
       out.installed.push(installedAs);
     } catch (e) {
       out.ok = false;
       out[n] = String(e.message || e).slice(0, 160);
     }
+    });
   }
   return out;
 }
@@ -460,7 +503,11 @@ function localEngineSpec(name, platform = process.platform) {
 // 安装用户自选引擎文件：zip 仅 ffmpeg（pin 哈希硬闸 + keepSource 不删原包）；
 // 二进制原样复制（.part 原子落盘），回 sha256 与 pin 命中情况供 UI/日志明示。
 // 手动导入的信任锚是用户亲自选文件，故非 pin 版本不硬拒——但哈希如实回传不装哑巴。
-async function installLocalEngine({ engine, src, destDir, platform = process.platform }) {
+function installLocalEngine(args) {
+  // P2 per-engine 互斥：与更新/首启下载共用同一把锁，防 .part 暂存互踩
+  return withEngineLock(args && args.engine, () => installLocalEngineInner(args));
+}
+async function installLocalEngineInner({ engine, src, destDir, platform = process.platform }) {
   const spec = localEngineSpec(engine, platform);
   if (!spec) return { ok: false, reason: '引擎不在枚举内（只许 ' + LOCAL_ENGINE_BASES.join(' / ') + '）' };
   if (!src || !fs.existsSync(src)) return { ok: false, reason: '所选文件不存在' };
@@ -494,4 +541,4 @@ function manifestExpect(m, arch, prefix) {
   if (ent && ent.asset === prefix + arch && ent.sha256 && m.version) return { sha: ent.sha256, ver: m.version, asset: ent.asset };
   return null;
 }
-module.exports = { ensureEngines, manifestExpect, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, _dl: dl, _dlOnce: dlOnce };
+module.exports = { ensureEngines, manifestExpect, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, _needEngines: needEngines, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce };

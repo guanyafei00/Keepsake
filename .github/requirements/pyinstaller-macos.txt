@@ -1,0 +1,19 @@
+# PyInstaller 构建工具链哈希锁定（审查第三批 CI P2）：版本+sha256 均取自 PyPI 官方 JSON
+# （2026-12-11 核对）。pip install --require-hashes -r 本文件：任一包被投毒/漂移即红。
+# 覆盖 darwin 依赖闭包：pyinstaller 本体（universal2 wheel，x64/arm64 共用）+ altgraph /
+# macholib(darwin) / packaging / pyinstaller-hooks-contrib / setuptools + pip 本体。
+# 升级任一项：改版本并同步换该行全部哈希（PyPI JSON urls[].digests.sha256），禁止只改版本。
+pip==26.3.1 \
+    --hash=sha256:5a08f47025d7d2502ca1434017098ba9ad26ab253cbfde8065aa4accc0d22afb
+pyinstaller==6.22.3 \
+    --hash=sha256:052f4a1cd4f81092ccb7a18fe8ebc9ecf832a5917317e39fb3775af4e959b253
+altgraph==0.17.5 \
+    --hash=sha256:f3a22400bce1b0c701683820ac4f3b159cd301acab067c51c653e06961600597
+macholib==1.16.4 \
+    --hash=sha256:da1a3fa8266e30f0ce7e97c6a54eefaae8edd1e5f86f3eb8b95457cae90265ea
+packaging==26.4 \
+    --hash=sha256:81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2
+pyinstaller-hooks-contrib==2026.11 \
+    --hash=sha256:20709535dc4e30d19b1767097ce622f40e12c3112b88d084a1289d01f1183f1b
+setuptools==84.2.1 \
+    --hash=sha256:ca140b45d5325a9478f880e351484f62fef15f336462e449ca0c03c873d589c2
