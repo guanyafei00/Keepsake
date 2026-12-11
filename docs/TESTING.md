@@ -16,6 +16,7 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/test_bridge.js` | unit | 否 | 否 | 临时目录+回环HTTP | 全平台 | 秒级 | 是 |
 | `_tools/test_core_reliability.js` | unit | 否 | 否 | 临时目录+本机HTTP | 全平台 | 秒级 | 是 |
 | `_tools/test_security_batch.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_sub_leak_batch1.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_main_helpers.js` | unit | 否 | 否 | 无 | 全平台 | 秒级 | 是 |
 | `_tools/test_main_index_contract.js` | unit | 否 | 否 | 无 | 全平台 | 秒级 | 是 |
 | `_tools/test_c6_autosummary.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |

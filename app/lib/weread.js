@@ -401,11 +401,15 @@ async function fetchForSub(sub, pages = 1, _get = apiGet) {
     // rawGet 的失败 reason 自带诊断尾巴；注入式依赖/异常路径不带时补上，保证 UI 能定位失败形态
     throw new Error(/（HTTP \d+ \|/.test(baseReason) ? baseReason : baseReason + diagSuffix(0, '', coverUrl));
   }
-  const out = [item];
+  // url 为 null 的条目（token 解析不出）不进清单：进了也入不了队、记不了 known，
+  // 每轮检查重复报新（P2）。过滤后若后续轮次 token 可解析，仍会作为 fresh 正常入队。
+  // cover 条目同样过滤，但 mpName 照常带回；seen 只登记真正入清单的 id，
+  // 让 articles 里同 id 带 url 的版本有机会补上。
+  const out = item.url ? [item] : [];
   // cover 带回公众号真名：挂在返回数组上（不改 fetchForSub 的数组返回契约），subs.checkSub 见到
   // items.mpName 会调 adoptName 认领，卡片显示「数字生命卡兹克」而不是「公众号 · T9_acg...」
   out.mpName = String((coverRes.data && (coverRes.data.name || coverRes.data.nickname)) || '').slice(0, 40) || null;
-  const seen = new Set([item.id]);
+  const seen = new Set(out.map(x => x.id));
 
   // ② 增强：articles 可用时叠加。只有 r.expired 才抛（真失效信号），其余一律静默忽略、不盲翻。
   let offset = 0;
@@ -423,7 +427,7 @@ async function fetchForSub(sub, pages = 1, _get = apiGet) {
     }
     const raw = flattenReviews(r.data);
     for (const it of articleListToFeedItems(r.data)) {
-      if (!seen.has(it.id)) { seen.add(it.id); out.push(it); }
+      if (it.url && !seen.has(it.id)) { seen.add(it.id); out.push(it); }   // url null 过滤，同 cover 口径
     }
     if (!raw.length) break;           // 空页即停
     offset += raw.length;             // 按原始条数推进，被过滤的无效条目不会造成重复拉取

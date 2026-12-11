@@ -45,7 +45,7 @@ if (process.env.KEEPSAKE_CAPTURE) {
 
 const identify = require('./lib/identify');
 const { ClipWatcher, classifyNotifiable, withinDedupe, DEDUPE_WINDOW_MS } = require('./lib/clipwatch');
-const { DownloadQueue, configure, setBiliLine, engineState: queueEngine } = require('./lib/queue');
+const { DownloadQueue, configure, setBiliLine, engineState: queueEngine, reconcileKnownIds } = require('./lib/queue');
 const { EmbedBrowserManager } = require('./lib/embed_browser');   // #32 视频号/小红书受控内嵌浏览器
 const strategy = require('./lib/strategy');
 const observability = require('./lib/observability');
@@ -674,6 +674,12 @@ app.whenReady().then(() => {
   // 恢复标记：恢复时已存在的 done 任务不算「新完成」（不触发媒体库刷新）
   const resumedDone = new Set();
   const _errLogged = new Set();   // 已记过失败日志的任务 id（snapshot 是副本，标记存任务对象上无效）
+  // P1-8 转写/摘要防重复：snapshot 是浅拷贝，标记写快照副本下轮即丢、每次 push 重复入队。
+  // 改为 main 侧 id Set（键含 _doneAt+filePath：重试完成是新一轮可再触发）+ 写回队列本体
+  // （随 tasks.json 落盘，重启后 restored done 带标记不重跑）。恢复的存量 done 在恢复段播种。
+  const _transcribeQueued = new Set();
+  const _summaryQueued = new Set();
+  const _postKey = t => t.id + '|' + (t._doneAt || '') + '|' + (t.filePath || '');
   let _batchDone = [];   // batch 通知模式：累积本轮下载周期完成的任务标题，队列全部空闲时统一弹一条
 
   // 回溯补位状态：必须声明在队列构造之前——queue.push()（启动恢复）会同步触发回调调
@@ -734,19 +740,27 @@ app.whenReady().then(() => {
       // 只处理视频/音频文件；已有 .srt（官方字幕或转写产物）跳过，避免重复吃 CPU。
       const autoSubFallback = !!settings.get().autoSubtitle;
       for (const t of snapshot) {
-        if (t.status !== 'done' || !t.filePath || t._transcribed) continue;
-        let needTranscribe = !!t._transcribe;
-        if (autoSubFallback && /\.(mp4|mkv|webm|mov|avi|flv|m4a|mp3|wav)$/i.test(t.filePath)) {
-          if (!asr.hasSubtitle(t.filePath)) needTranscribe = true;   // 无任何字幕（含官方语言后缀）→ 兜底转写
-        }
-        if (needTranscribe) {
-          t._transcribed = true;   // 防重复
-          enqueueTranscribe(t.filePath, 'task');
+        if (t.status !== 'done' || !t.filePath) continue;
+        const body = queue.items.get(t.id);   // 本体（标记写回这里才持久，P1-8）
+        if (!t._transcribed && !_transcribeQueued.has(_postKey(t))) {
+          let needTranscribe = !!t._transcribe;
+          if (autoSubFallback && /\.(mp4|mkv|webm|mov|avi|flv|m4a|mp3|wav)$/i.test(t.filePath)) {
+            if (!asr.hasSubtitle(t.filePath)) needTranscribe = true;   // 无任何字幕（含官方语言后缀）→ 兜底转写
+          }
+          if (needTranscribe) {
+            _transcribeQueued.add(_postKey(t));
+            if (body) body._transcribed = true;
+            t._transcribed = true;   // 防重复
+            enqueueTranscribe(t.filePath, 'task');
+          }
         }
         // 归档后自动 AI 总结（2026-12-02 主理人拍板立项，默认关）：有文本源且无旧摘要才跑；
-        // 已有官方 .srt 的视频立即可摘，纯视频无文本源等转写完成后在 asr 链尾自动接上
-        if (settings.get().autoSummary && t.filePath && !t._summarized) {
+        // 已有官方 .srt 的视频立即可摘，纯视频无文本源等转写完成后在 asr 链尾自动接上。
+        // 与转写独立判定（旧实现被 _transcribed 的 continue 连带跳过，标记持久后更会永久跳过）
+        if (settings.get().autoSummary && !t._summarized && !_summaryQueued.has(_postKey(t))) {
           if (aiTextSource(t.filePath) && !fs.existsSync(t.filePath.replace(/\.[^.]+$/, '') + '.ai.md')) {
+            _summaryQueued.add(_postKey(t));
+            if (body) body._summarized = true;
             t._summarized = true;
             enqueueSummary(t.filePath);
           }
@@ -843,8 +857,14 @@ app.whenReady().then(() => {
   // 注意：必须挂在 queue 创建之后——先前误放创建前，queue 为 null，whenReady 直接炸掉窗口都出不来（实测翻车 2026-10-10）
   queue.onDone = it => {
     if (it.status === 'done') {   // partial 不全量记 known：无法区分成功条目时靠重试补齐，记了会永久漏
-      if (it._subId && Array.isArray(it._knownIds)) { try { subs.markKnown(it._subId, it._knownIds); } catch (e) {} }
-      if (Array.isArray(it._knownExtra)) for (const ex of it._knownExtra) { try { subs.markKnown(ex.subId, ex.ids); } catch (e) {} }
+      // P1-5：gdl range 任务落账前按产出文件名对账——序号漂移下到的实物与 knownIds
+      // 对不上时只记命中的，未命中下轮仍 fresh 按新序号重入队（旧实现全量记 = 永久漏）。
+      // 非 range 任务（单帖 URL）无漂移，维持全量记。
+      const knownToMark = ids => (it.engine === 'gallery-dl' && it._range)
+        ? reconcileKnownIds(ids, [...(Array.isArray(it._files) ? it._files : []), ...(it.filePath ? [it.filePath] : [])])
+        : ids;
+      if (it._subId && Array.isArray(it._knownIds)) { try { subs.markKnown(it._subId, knownToMark(it._knownIds)); } catch (e) {} }
+      if (Array.isArray(it._knownExtra)) for (const ex of it._knownExtra) { try { subs.markKnown(ex.subId, knownToMark(ex.ids)); } catch (e) {} }
     }
     const files = (Array.isArray(it._files) && it._files.length) ? it._files : (it.filePath ? [it.filePath] : []);
     if (!files.length) return;
@@ -948,13 +968,19 @@ app.whenReady().then(() => {
     if (raw.status === 'downloading') { raw.status = 'queued'; raw.error = '应用退出中断，已自动重排'; raw.progress = 0; restoredN++; }
     if (raw.status === 'held') raw.status = 'queued';
     if (raw.status === 'queued') {
-      const item = queue.add(raw._pageUrl || raw.url, { engine: raw.engine, title: raw.title, _range: raw._range, _subs: raw._subs, _audio: raw._audio, _transcribe: raw._transcribe, _subId: raw._subId, _knownIds: raw._knownIds, _knownExtra: raw._knownExtra, _pageUrl: raw._pageUrl });
+      const item = queue.add(raw._pageUrl || raw.url, { engine: raw.engine, title: raw.title, _range: raw._range, _playlistItems: raw._playlistItems, _subs: raw._subs, _audio: raw._audio, _transcribe: raw._transcribe, _subId: raw._subId, _knownIds: raw._knownIds, _knownExtra: raw._knownExtra, _pageUrl: raw._pageUrl });   // _playlistItems 补传（P2：重启丢分P挑选变全量）
       item.filePath = raw.filePath; item.fileCount = raw.fileCount;
       restoredN++;   // 未完成续跑（用户反馈）：排队任务也计入恢复数
     } else {
       queue.items.set(raw.id, raw);
       queue.order.push(raw.id);
-      if (raw.status === 'done') resumedDone.add(raw.id);
+      if (raw.status === 'done') {
+        resumedDone.add(raw.id);
+        // P1-8：存量 done 播种防重复 Set——旧版标记写在快照上从未落盘，重启后不得
+        // 把历史任务的转写/摘要全部重跑一遍；重试完成 _doneAt 变化会生成新键正常触发
+        _transcribeQueued.add(_postKey(raw));
+        _summaryQueued.add(_postKey(raw));
+      }
     }
   }
   if (restoredN) {
@@ -2344,7 +2370,7 @@ app.whenReady().then(() => {
             // RSS feed 条目：按链接分流引擎（文章/视频/图站各自走对），不硬塞 article
             if (it.type === 'feed') {
               const url2 = subs.itemUrl(s, it);
-              if (!url2) return;
+              if (!url2) return 'skip';   // 无链接条目记 known 跳过（P2：返回 undefined 不记 known，每轮重复报新）
               const t2 = queue.add(url2, { engine: engineForFeedItem(url2), title: `[订阅] ${s.name} · ${(it.text || '新文章').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
               if (t2 && t2.duplicate) return false;   // 同 URL 已在队列：不记 known，下轮重查防吞
               return true;
@@ -2359,7 +2385,7 @@ app.whenReady().then(() => {
             if (s.kind === 'kuaishou-user') {
               const url2 = subs.itemUrl(s, it);
               if (!url2) return false;
-              const t3 = queue.add(url2, { title: `[订阅] ${s.name} · ${(it.text || '新作品').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
+              const t3 = queue.add(url2, { engine: 'direct', title: `[订阅] ${s.name} · ${(it.text || '新作品').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });   // P1-3：快手单作品走 direct（漏传 engine 默认 unknown 直接 error）
               if (t3 && t3.duplicate) return false;   // 同 URL 已在队列：不记 known，下轮重查防吞
               return true;
             }
@@ -2856,14 +2882,15 @@ app.whenReady().then(() => {
     // gdl 型订阅：所有项共享同一主页 URL（逐条入队会被同 URL 去重吞掉），整段一个任务即可
     // （gallery-dl 自动翻页拉完整列表全量下载；下载时自动跳过已存在的文件，重复回溯安全）
     if (real.kind === 'gdl') {
-      queue.add(real.url, { engine: 'gallery-dl', title: `[订阅回溯] ${real.name} · 全量`, _subId: real.id });
+      // P2：回溯上限 maxBackfill 以 --range 1-N 落地（旧实现整页任务无视上限全量拉）
+      queue.add(real.url, { engine: 'gallery-dl', _range: real.maxBackfill > 0 ? `1-${real.maxBackfill}` : null, title: `[订阅回溯] ${real.name} · ${real.maxBackfill > 0 ? '最近 ' + real.maxBackfill + ' 条' : '全量'}`, _subId: real.id });
       if (win && !win.isDestroyed()) win.webContents.send('queue:snapshot', queue.snapshot());
       return { ok: true, added: 1, skipped: 0, total: 0, media: 0 };
     }
     // X 订阅回溯：yt-dlp 无用户时间线提取器（Unsupported URL 根因），整个回溯就是一个 gdl 任务
     // （gallery-dl twitter 提取器图+视频一起下，全量翻页直到拉完；下载时自动跳过已存在文件）
     if (real.kind === 'x') {
-      queue.add(real.url, { engine: 'gallery-dl', title: `[订阅回溯] ${real.name} · 全量`, _subId: real.id });
+      queue.add(real.url, { engine: 'gallery-dl', _range: real.maxBackfill > 0 ? `1-${real.maxBackfill}` : null, title: `[订阅回溯] ${real.name} · ${real.maxBackfill > 0 ? '最近 ' + real.maxBackfill + ' 条' : '全量'}`, _subId: real.id });   // P2：同 gdl，maxBackfill → --range 1-N
       added++;
       subs.refreshName(real.id);
     }
@@ -2877,9 +2904,12 @@ app.whenReady().then(() => {
         xhsBackfillQueue.push({ url, it });
         return;
       }
-      if ([...queue.items.values()].some(x => x.url === url)) { skipped++; return; }
-      // RSS feed 条目回溯：同样按链接分流引擎（与增量检查同一套规则）；知乎/B站专栏文章 type=article → article 引擎
-      const engine = it.type === 'feed' ? engineForFeedItem(url) : (it.type === 'video' ? 'yt-dlp' : (it.type === 'article' ? 'article' : 'gallery-dl'));
+      // P2：只认活跃任务跳过——失败/取消/已完成旧任务不得永久挡住回溯重入队
+      if ([...queue.items.values()].some(x => x.url === url && ['queued', 'downloading', 'held'].includes(x.status))) { skipped++; return; }
+      // RSS feed 条目回溯：同样按链接分流引擎（与增量检查同一套规则）；知乎/B站专栏文章 type=article → article 引擎；
+      // 快手单作品走 direct（P1-3 第二处：旧分流 video→yt-dlp/normal→gallery-dl 均下不了）
+      const engine = s.kind === 'kuaishou-user' ? 'direct'
+        : it.type === 'feed' ? engineForFeedItem(url) : (it.type === 'video' ? 'yt-dlp' : (it.type === 'article' ? 'article' : 'gallery-dl'));
       queue.add(url, { engine, title: `[订阅回溯] ${s.name} · ${(it.text || it.type || '').slice(0, 30)}`, _subId: s.id });
       added++;
     });

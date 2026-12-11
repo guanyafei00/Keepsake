@@ -71,20 +71,11 @@ function parseXhsState(state, wantId) {
     const title = String(nd.title || nd.desc || '');
     const uploader = String((nd.user && (nd.user.nickname || nd.user.nickName)) || '');
     const vid = String(nd.noteId || cur || '');
-    // 视频笔记：videoStream 里优先选码率最高的 mp4 完整流（m3u8 分段流仅在无 mp4 时兜底返回，
-    // 由下载侧提示不支持合并，见 queue.runDirect）
-    const streams = nd.video && nd.video.media && Array.isArray(nd.video.media.videoStream) ? nd.video.media.videoStream : null;
-    if (streams && streams.length) {
-      let best = null;
-      for (const s of streams) {
-        if (!s || !s.masterUrl) continue;
-        if (!best) { best = s; continue; }
-        const sMp4 = /\.mp4/i.test(s.masterUrl);
-        const bMp4 = /\.mp4/i.test(best.masterUrl);
-        if ((sMp4 && !bMp4) || (sMp4 === bMp4 && (s.videoBitrate || 0) > (best.videoBitrate || 0))) best = s;
-      }
-      if (best) return { kind: 'video', url: best.masterUrl, urls: null, title, uploader, vid };
-    }
+    // 视频笔记：与 xhs.js 共用 stream 展平（P1-9）——真实形态是 media.stream 对象
+    // （EF4/EF5… 分组），只认 media.videoStream 数组会落到 imageList 把封面当图组下。
+    // 视频优先于图组：视频笔记 imageList 里也带封面帧。xhs.js 顶层不 require electron，可直引。
+    const best = require('./xhs').pickBestXhsStream(nd.video && nd.video.media);
+    if (best) return { kind: 'video', url: best.masterUrl, urls: null, title, uploader, vid };
     // 图文笔记：无水印图组（去重保序）
     const list = Array.isArray(nd.imageList) ? nd.imageList : [];
     const urls = [];

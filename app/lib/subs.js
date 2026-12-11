@@ -155,6 +155,12 @@ function configure({ binDir, cookiePath, file }) {
   for (const s of subs) {
     if ((s.kind === 'xhs-user' || s.kind === 'kuaishou-user' || s.kind === 'zhihu-user') && (!Number.isFinite(s.intervalMin) || s.intervalMin < 30)) { s.intervalMin = 30; migrated = true; }
   }
+  // P1-6 基线标记迁移：存量订阅 checked>0 说明已成功检查过（基线已建，哪怕当时作者
+  // 0 帖 known=[]）→ baselined=true，之后首批新内容走增量下载，不再被空清单基线吞掉。
+  // checked=0 的从未成功检查，仍待首检建基线。
+  for (const s of subs) {
+    if (s.baselined === undefined) { s.baselined = (Number(s.checked) || 0) > 0; migrated = true; }
+  }
   if (migrated) save();
   // 生成/刷新 gallery-dl 配置文件（随 subs.json 同目录）
   try {
@@ -247,6 +253,8 @@ function restoreIncrement(id, patch) {
   }
   if (patch.goneAt && typeof patch.goneAt === 'object') s.goneAt = { ...(s.goneAt || {}), ...patch.goneAt };
   if (patch.checked !== undefined) s.checked = Math.max(s.checked || 0, Number(patch.checked) || 0);
+  // P1-6：导入包已建基线（baselined 或 checked>0）→ 本地同样视为已基线，空 known 不吞首批
+  if (patch.baselined === true || (Number(patch.checked) || 0) > 0) s.baselined = true;
   if (patch.lastCheck !== undefined) s.lastCheck = Math.max(s.lastCheck || 0, Number(patch.lastCheck) || 0);
   if (patch.sourceDeleted !== undefined) s.goneCountFloor = Math.max(s.goneCountFloor || 0, Number(patch.sourceDeleted) || 0);
   deriveGoneState(s);
@@ -478,7 +486,7 @@ function addWeread({ mpId, biz, url, name } = {}) {
     mpId: String(mpId), biz: biz || null, url: url || null,
     name: String(name || '').trim().slice(0, 40) || auto || ('公众号 ' + (subs.length + 1)),
     _auto: !!auto,
-    lastCheck: 0, lastNew: 0, known: [], checked: 0,
+    lastCheck: 0, lastNew: 0, known: [], checked: 0, baselined: false,
     autoBackfill: false, group: '',
     intervalMin: 30,       // 强制下限 30 分钟（读书接口频率红线，设计 §6.1）
     userPaused: false, autoTranscribe: false,
@@ -499,7 +507,7 @@ function add(url, name, maxBackfill) {
     kind: c.kind, uid: c.uid || null, handle: c.handle || null,
     name: name || auto || ('订阅 ' + (subs.length + 1)),
     _auto: !!auto,                    // 自动兜底名标记：adoptName 见到就替换（区别于用户手起的名）
-    lastCheck: 0, lastNew: 0, known: [], checked: 0,
+    lastCheck: 0, lastNew: 0, known: [], checked: 0, baselined: false,
     autoBackfill: false,   // 是否回溯历史由添加后的确认弹窗决定（用户拒绝必须生效，不许 10 分钟后偷跑）
     group: '',             // #70②：分组名（空=未分组）
     intervalMin: (c.kind === 'xhs-user' || c.kind === 'kuaishou-user' || c.kind === 'zhihu-user') ? 30 : 0,   // #70②：检查频率档位（0=跟随全局 10 分钟；可选 10/30/60）。小红书/快手/知乎强制 30 起步：检查走隐藏窗加载页面，高频风控风险高
@@ -641,9 +649,9 @@ function update(id, patch) {
       if (n !== s.name) { s.name = n; s._auto = false; renamed = n; }   // 用户起名后自动认领永不再覆盖
     }
     else if (k === 'intervalMin') {
-      if (s.kind === 'weread' || s.kind === 'xhs-user' || s.kind === 'kuaishou-user') {
+      if (s.kind === 'weread' || s.kind === 'xhs-user' || s.kind === 'kuaishou-user' || s.kind === 'zhihu-user') {
         // M-A5：weread 频率白名单收紧为 {30,60}，10 分钟档拒绝（读书接口频率红线）；
-        // 小红书同红线待遇（隐藏窗检查风控风险高，2026-11-19 拍板）
+        // 小红书/快手/知乎同红线待遇（隐藏窗检查风控风险高，2026-11-19 拍板）
         s[k] = [30, 60].includes(Number(patch[k])) ? Number(patch[k]) : s[k];
       } else {
         s[k] = [0, 10, 30, 60].includes(Number(patch[k])) ? Number(patch[k]) : 0;
@@ -1030,8 +1038,11 @@ async function checkSub(sub, onNew) {
   // 1.6 部分返回轮不覆盖 lastSeen 基线（否则下一轮基线被残缺窗口污染）
   if (!judgment.blocked && sub.kind !== 'rss' && sub.kind !== 'weread') sub.lastSeen = (sub.kind === 'bili-collection' ? seenIds.slice(-100) : seenIds.slice(0, 100));
 
-  // 基线判定：首次 或 known 为空（此前全失败空转的订阅，第一次真正拉到清单时也要做基线防轰炸）
-  if (sub.checked === 0 || !(sub.known || []).length) {
+  // 基线判定（P1-6）：只认 baselined 标记。旧条件含 !known.length——订阅时作者 0 帖
+  // 首检基线 known=[]，下轮首批新帖仍命中基线被全记 known 不下载，永久漏。
+  // checked===0 兜底未迁移对象（检查失败不递增 checked，首次成功仍是基线防轰炸）。
+  if (!sub.baselined && (sub.checked === 0 || !(sub.known || []).length)) {
+    sub.baselined = true;   // 空清单基线也算建完：之后新内容一律走增量
     // 基线：只记录不下载；YouTube 用频道名，B 站由 card API 异步补，x/gdl 由元数据猜名
     sub.known = items.map(it => it.id);
     if (sub.kind === 'rss' && items.feedTitle) { sub.name = String(items.feedTitle).slice(0, 40); sub._auto = false; }   // RSS：feed 频道标题认领订阅名
@@ -1065,6 +1076,7 @@ async function checkSub(sub, onNew) {
   }
   if (sub.observe && fresh.length) recordObserveFresh(sub.id, fresh.length);
   sub.lastCheck = Date.now();
+  sub.baselined = true;   // P1-6：任一成功检查后基线即成立（增量路径同样落标记，防存量对象漏标）
   sub.checked++;
   // A1：派生量从 append-only 账本得出——确认过的删除不随后续轮次消失
   deriveGoneState(sub);   // 账本派生（含 retracted 撤销）

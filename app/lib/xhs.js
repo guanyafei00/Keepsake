@@ -96,6 +96,37 @@ const SSR_NOTES_JS = `(function(){
   return JSON.stringify({ userFound: !!(st && st.user), notes: out });
 })()`;
 
+// 视频流展平（纯函数，directprobe.parseXhsState 与本模块共用同一口径，P1-9）：
+// 真实结构（2026-11-19 探针实证）：nd.video.media.stream 是按流组号分的对象
+// （EF4/EF5/EF6/EF7，多数为空数组，非空数组内才有 masterUrl/videoBitrate）；
+// 旧结构 media.videoStream 是数组。两字段 × 数组/对象/单对象形态全兼容，
+// 只认带 masterUrl 的条目。页面环境 NOTE_META_JS 内嵌同逻辑（字符串注入无法共享函数）。
+function flattenXhsStreams(media) {
+  const out = [];
+  if (!media || typeof media !== 'object') return out;
+  for (const vs of [media.stream, media.videoStream]) {
+    if (Array.isArray(vs)) { for (const s of vs) if (s && s.masterUrl) out.push(s); }
+    else if (vs && typeof vs === 'object') {
+      for (const k of Object.keys(vs)) {
+        const gr = vs[k];
+        if (Array.isArray(gr)) { for (const s of gr) if (s && s.masterUrl) out.push(s); }
+        else if (gr && gr.masterUrl) out.push(gr);
+      }
+    }
+  }
+  return out;
+}
+// 选最优流：mp4 完整流优先（m3u8 分段流仅兜底），同类比码率
+function pickBestXhsStream(media) {
+  let best = null;
+  for (const s of flattenXhsStreams(media)) {
+    if (!best) { best = s; continue; }
+    const sMp4 = /\.mp4/i.test(s.masterUrl), bMp4 = /\.mp4/i.test(best.masterUrl);
+    if ((sMp4 && !bMp4) || (sMp4 === bMp4 && (s.videoBitrate || 0) > (best.videoBitrate || 0))) best = s;
+  }
+  return best;
+}
+
 // 笔记页媒体提取（页面环境执行）：与 embed_browser META_JS.xhs 同族（图组 WB_DFT 无水印 / 视频选最优流）
 const NOTE_META_JS = `(function(){
   var out = {};
@@ -262,4 +293,4 @@ async function resolveNote(noteUrl) {
   }
 }
 
-module.exports = { fetchPosted, resolveNote, UA, REFERER, isAllowedUrl };
+module.exports = { fetchPosted, resolveNote, UA, REFERER, isAllowedUrl, flattenXhsStreams, pickBestXhsStream };

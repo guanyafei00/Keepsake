@@ -195,6 +195,40 @@ function diskLow() { return diskStatus().some(v => v.low); }
 const TERMINAL_STATUSES = ['done', 'partial', 'error', 'canceled', 'ignored', 'interrupted'];
 const FINISHED_STATUSES = ['done', 'partial', 'error', 'canceled'];
 const RETRYABLE_STATUSES = ['error', 'held', 'canceled', 'done', 'partial', 'interrupted', 'ignored'];
+// P1-5 gdl range 漂移对账（纯函数）：range 是位置序号，检查到执行间作者发新帖会整体错位，
+// 下载到的实物与入队时记的 knownIds（simulate 文件名）对不上。落账前按文件名核对，
+// 只把真下到的 id 记 known，未命中的下轮检查仍是 fresh、按新序号重入队自愈。
+// 归一化口径：simulate 路径与落盘路径目录不同（-d OUTDIR）、--windows-filenames 会清洗
+// 非法字符，故只比 basename 的字母数字骨架 + 扩展名（jpeg→jpg），标点/空格/清洗差异全抹掉。
+function normFileKey(p) {
+  const base = String(p || '').replace(/\\/g, '/').split('/').pop() || '';
+  const m = /^(.*)\.([a-z0-9]{2,5})$/i.exec(base);
+  const stem = (m ? m[1] : base).toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  let ext = m ? m[2].toLowerCase() : '';
+  if (ext === 'jpeg') ext = 'jpg';
+  return stem ? stem + '.' + ext : '';
+}
+function reconcileKnownIds(knownIds, outputFiles) {
+  const ids = Array.isArray(knownIds) ? knownIds : [];
+  const outs = (Array.isArray(outputFiles) ? outputFiles : []).filter(Boolean);
+  // 无产出记录却 done：全被 gallery-dl 跳过（已存在）且未打印、或产出捕获缺失。
+  // 此时对账无据，维持旧语义全记——否则每轮重入队同一 range 无限空转烧预算。
+  if (!outs.length) return [...ids];
+  const keys = new Set(outs.map(normFileKey).filter(Boolean));
+  if (!keys.size) return [...ids];
+  return ids.filter(id => keys.has(normFileKey(id)));
+}
+// P1-4 去重键：同 URL 但引擎/range/分P/音频/字幕任一不同 = 不同下载意图，
+// 不得合并记账（旧 range 下完会把新文件 id 记 known 永久漏下），须各建任务。
+function sameDownloadIntent(it, meta) {
+  const norm = v => (v === undefined || v === null || v === '' ? null : String(v));
+  return (it.engine || 'unknown') === (meta.engine || 'unknown')
+    && norm(it._range) === norm(meta._range)
+    && norm(it._playlistItems) === norm(meta._playlistItems)
+    && !!it._audio === !!meta._audio
+    && !!it._subs === !!meta._subs;
+}
+
 // 3.5 队列产出对账（纯函数）：持久化任务的 outputFiles 与文件系统核对，供启动补 source/manifest
 function collectOutputs(items) {
   const out = [];
@@ -248,7 +282,7 @@ class DownloadQueue {
     // 手工挑安全字段——整包展开会把 _child/_files/_diskTimer/_runSeq 等内部
     // 句柄泄漏进 IPC 序列化（spawn 子进程对象/大数组跨进程传递是事故隐患）
     for (const it of this.items.values()) {
-      if (it.url === u && ['queued', 'downloading', 'held'].includes(it.status)) {
+      if (it.url === u && ['queued', 'downloading', 'held'].includes(it.status) && sameDownloadIntent(it, meta)) {
         // duplicate 合并订阅记账：活跃任务成功后须替后来者 markKnown，否则该条目下轮重复/漏记
         if (meta._subId && Array.isArray(meta._knownIds) && meta._knownIds.length) {
           if (!it._subId) { it._subId = meta._subId; it._knownIds = [...meta._knownIds]; }
@@ -295,6 +329,9 @@ class DownloadQueue {
     const it = this.items.get(id);
     if (!it) return false;
     if (['queued', 'downloading', 'held'].includes(it.status)) {
+      // P1-7：先递增 run 序号作废本轮所有迟到回调（direct 探测/capture 20-30s 窗口内
+      // 取消/忽略/删除，探测回来不得再启动下载落盘）。ignore/remove 都经 cancel，同一闸。
+      it._runSeq = (it._runSeq || 0) + 1;
       // 直连引擎没有子进程，取消 = destroy 正在传输的请求（_child 为空 killTree 自然跳过）
       if (it._directReq) { try { it._directReq.destroy(); } catch (e) {} it._directReq = null; }
       // 文章引擎同样无子进程：置取消标记，流水线在步骤间/图片循环内自检退出；
@@ -363,8 +400,10 @@ class DownloadQueue {
     const it = this.items.get(id);
     if (!it) return false;
     if (!FINISHED_STATUSES.includes(it.status) && it.status !== 'ignored' && it.status !== 'interrupted') this.cancel(id);
+    it._removed = true;   // P1-7：闭包仍引用本体时凭此标记识别已删除（区别于不在队列的调用方对象）
     this.items.delete(id);
     this.order = this.order.filter(x => x !== id);
+    this.tick();   // 同 URL 串行被它挡住的排队任务补位（cancel 时它还是 held 占位）
     this.push();
     return true;
   }
@@ -389,6 +428,7 @@ class DownloadQueue {
     it.progress = 0;
     _ignoreUrls.set(urlNorm(it.url), { url: it.url, title: it.title || null, at: Date.now() });
     saveIgnore();
+    this.tick();   // 同上：忽略后释放同 URL 占位
     this.push();
     return true;
   }
@@ -437,7 +477,7 @@ class DownloadQueue {
       // _runSeq 是 run 序号（内部幂等标记），_directPayload 是内嵌归档载荷（含媒体直链/UA，不外泄渲染层）；
       // _directReq 是下载中挂着的 http.ClientRequest（含 TLSSocket 循环引用）：不剔除会导致
       // JSON.stringify 抛 circular structure（store 落盘全断）+ IPC 结构化克隆失败（UI 停更）——均不得泄漏
-      const { _child, _wasActive, _files, _diskTimer, _diskHeld, _runSeq, _articleCtl, _directPayload, _directReq, ...rest } = this.items.get(id);
+      const { _child, _wasActive, _files, _diskTimer, _diskHeld, _runSeq, _articleCtl, _directPayload, _directReq, _removed, ...rest } = this.items.get(id);
       // 3.5 产出文件增量持久化：_files 本体不入快照，但 outputFiles 随 tasks.json 落盘，
       // 启动对账（collectOutputs）据此补 source/manifest
       rest.outputFiles = [...new Set([...(Array.isArray(_files) ? _files : []), ...(Array.isArray(rest.outputFiles) ? rest.outputFiles : [])])];
@@ -492,7 +532,10 @@ class DownloadQueue {
     }
     while (this.active < MAX_CONCURRENT && !this.stopNew) {   // 并发数热更新：读模块级值，调小立即生效；优雅停止时不接新
       const next = this.order.map(i => this.items.get(i))
-        .find(it => it.status === 'queued' && !strategy.isBreakered(it.url) && !strategy.budgetExceeded(it.url));
+        // 同 URL 串行：异参任务（不同 range/音频）可并存排队，但不得同时跑——
+        // gallery-dl/yt-dlp 写同一批路径并发会互相踩文件。held 同样占位（恢复后先跑它）。
+        .find(it => it.status === 'queued' && !strategy.isBreakered(it.url) && !strategy.budgetExceeded(it.url)
+          && !this.order.some(i => { const o = this.items.get(i); return o !== it && o.url === it.url && (o.status === 'downloading' || o.status === 'held'); }));
       if (!next) break;
       if (diskLow()) { next.status = 'held'; next._diskHeld = true; next.error = '磁盘空间不足，已暂停——清理空间后自动继续'; continue; }
       this.run(next);
@@ -563,6 +606,7 @@ class DownloadQueue {
     // 事件晚到时凭 seq 识别并丢弃，绝不误清新一轮的 timer 或把新任务打成 error
     const seq = (it._runSeq = (it._runSeq || 0) + 1);
     it._done = false;   // 新一轮 run 重置幂等守卫（重试/磁盘挂起重跑都算新 run）
+    it._transcribed = false; it._summarized = false;   // P1-8：防重复标记随新 run 清零，本轮 done 后 main 写回本体
     it.status = 'downloading'; if (!it._watchdogRetry) { try { strategy.recordCheck(it.url); } catch(e) {} } it._watchdogRetry = false; // 看门狗重试不重复计预算
     it._startedAt = Date.now();   // 看门狗：总时长基准（恢复的重试任务重新计时）
     it._lastOutput = Date.now();  // 看门狗：无输出判定基准
@@ -772,6 +816,13 @@ class DownloadQueue {
     return null;
   }
 
+  // P1-7 本轮 run 是否仍有效：序号未被 cancel 作废、仍占并发槽、状态仍 downloading、
+  // 且任务还在队列里（remove 后本体对象仍被闭包引用，不得复活）。探测/capture 回调与
+  // 下载入口统一过此闸——取消/忽略/删除/磁盘挂起后迟到结果一律丢弃，不落盘不占槽。
+  _isLive(it, seq) {
+    return seq === it._runSeq && it._wasActive && it.status === 'downloading' && !it._removed;
+  }
+
   // 直连引擎：directprobe 隐藏窗口现取 CDN 直链（带签名/时效，每次运行必须现取）→ Node 流式下载。
   // 无子进程：看门狗/磁盘巡检用 destroy 请求代替 killTree；取消走 cancel 里的 _directReq 分支。
   // #32 免嗅探直落：任务带 _directPayload（受控浏览器/一键归档截获的带签名直链）时跳过探测，
@@ -831,7 +882,7 @@ class DownloadQueue {
       const tmpDir = path.join(electron.app ? electron.app.getPath('userData') : require('os').tmpdir(), 'work', 'douyin');
       let dyNote = '';   // 捕获层判定需要登录时，最终失败文案带上引导（正常下载/回落成功不出现）
       const fallbackProbe = () => dp.probe(it.url, { electron }).then(r2 => {
-        if (seq !== it._runSeq) return;
+        if (!this._isLive(it, seq)) return;   // P1-7：探测期间取消/忽略/删除/挂起 → 丢弃
         if (!r2 || r2.ok === false || r2.error) return fail(((r2 && r2.error) || '探测失败') + dyNote);
         if (r2.kind === 'video' && r2.url && /\.m3u8/i.test(r2.url)) {
           it.engine = 'yt-dlp';
@@ -839,13 +890,13 @@ class DownloadQueue {
           clearDiskTimer();
           it._wasActive = false; it._done = true;
           this.active = Math.max(0, this.active - 1);
-          setTimeout(() => { if (it.status !== 'canceled' && it._wasActive === false) this.run(it); }, 50);
+          setTimeout(() => { if (seq === it._runSeq && it.status === 'downloading' && it._wasActive === false && !it._removed) this.run(it); }, 50);
           return;
         }
         this._runDirectDownload(it, done, seq, r2, dp, fail, clearDiskTimer);
       }).catch(e => fail(e && e.message || e));
       dyc.captureToInfoFile(it.url, { electron, tmpDir }).then(r => {
-        if (seq !== it._runSeq) return;   // 旧 run 的捕获晚到，丢弃
+        if (!this._isLive(it, seq)) return;   // P1-7：旧 run/已取消的捕获晚到，丢弃
         if (r && r.ok) {
           it.engine = 'yt-dlp';
           it._infoJson = r.infoPath;
@@ -855,7 +906,7 @@ class DownloadQueue {
           clearDiskTimer();
           it._wasActive = false; it._done = true;
           this.active = Math.max(0, this.active - 1);
-          setTimeout(() => { if (it.status !== 'canceled' && it._wasActive === false) this.run(it); }, 50);
+          setTimeout(() => { if (seq === it._runSeq && it.status === 'downloading' && it._wasActive === false && !it._removed) this.run(it); }, 50);
           return;
         }
         if (r && r.gone) return fail(r.error || '作品不可见（已被发布者删除）');   // GONE 语义：不再回落截流
@@ -866,7 +917,7 @@ class DownloadQueue {
     }
 
     dp.probe(it.url, { electron }).then(r => {
-      if (seq !== it._runSeq) return;   // 旧 run 的探测晚到，丢弃
+      if (!this._isLive(it, seq)) return;   // P1-7：旧 run/已取消的探测晚到，丢弃
       if (!r || r.ok === false || r.error) return fail((r && r.error) || '探测失败');
       if (r.kind === 'video' && r.url && /\.m3u8/i.test(r.url)) {
         // 2026-11-29 功能⑧（HLS）：分段流不再拒绝——转 yt-dlp 引擎重跑（generic extractor 原生支持 HLS，
@@ -877,7 +928,7 @@ class DownloadQueue {
         clearDiskTimer();
         it._wasActive = false; it._done = true;
         this.active = Math.max(0, this.active - 1);
-        setTimeout(() => { if (it.status !== 'canceled' && it._wasActive === false) this.run(it); }, 50);
+        setTimeout(() => { if (seq === it._runSeq && it.status === 'downloading' && it._wasActive === false && !it._removed) this.run(it); }, 50);
         return;
       }
       this._runDirectDownload(it, done, seq, r, dp, fail, clearDiskTimer);
@@ -972,6 +1023,7 @@ class DownloadQueue {
 
   // 直连下载公共段：站点归名 / vid / 目录拼装，按 kind 分流到单文件流式或图组批量下载
   _runDirectDownload(it, done, seq, r, dp, fail, clearDiskTimer) {
+    if (!this._isLive(it, seq)) { clearDiskTimer(); return; }   // P1-7：入口统一查 status/_wasActive
     it._probing = false;   // 真实下载开始，任务卡的「正在读取视频信息」阶段文案撤掉
     const site = r.site || dp.siteOf(it.url) || 'other';
     // 内容 id：URL 里能抓就抓（媒体库溯源用），抓不到用任务 id 兜底
@@ -1023,7 +1075,7 @@ class DownloadQueue {
       const mod = u.startsWith('https') ? https : http;
       let failQuarantineRef = null;
       const req = mod.get(u, { headers }, res => {
-        if (seq !== it._runSeq) { res.resume(); return; }
+        if (seq !== it._runSeq || it.status === 'canceled' || it.status === 'ignored' || it._removed) { res.resume(); return; }
         if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
           res.resume();
           return doReq(new URL(res.headers.location, u).href, redirects + 1);   // 3.5 相对重定向：location 为相对、u 为 base（旧版参数反了直接抛 Invalid URL）
@@ -1048,7 +1100,7 @@ class DownloadQueue {
         failQuarantineRef = failQuarantine;
         out.on('error', e => { req.destroy(); failQuarantine('写入文件失败: ' + e.message); });
         res.on('data', c => {
-          if (seq !== it._runSeq) { req.destroy(); return; }
+          if (seq !== it._runSeq || it.status === 'canceled' || it.status === 'ignored') { req.destroy(); return; }
           got += c.length;
           it._lastOutput = Date.now();   // 看门狗：收到数据 = 活着
           if (total) it.progress = Math.min(99, Math.floor(got / total * 100));
@@ -1071,7 +1123,8 @@ class DownloadQueue {
         res.pipe(out);
         out.on('finish', () => {
           if (settled) { quarantine(); return; }
-          if (seq !== it._runSeq) { quarantine(); return; }
+          // P1-7：取消/忽略/删除后不得 rename 落位（半截隔离，任务终态不被推翻）
+          if (seq !== it._runSeq || it.status === 'canceled' || it.status === 'ignored' || it._removed) { quarantine(); return; }
           if (total && got !== total) { quarantine(); return errOnce('下载不完整: 收到 ' + got + '/' + total + ' 字节（半截已隔离）'); }
           try {
             let finalPath = destPath;
@@ -1102,7 +1155,7 @@ class DownloadQueue {
     const total = urls.length;
     let okN = 0, badN = 0;
     const next = (i) => {
-      if (seq !== it._runSeq || it.status === 'canceled') return;
+      if (seq !== it._runSeq || it.status !== 'downloading' || it._removed) return;   // P1-7：取消/忽略/删除/挂起后停续下
       if (i >= total) {
         clearDiskTimer();
         it._directReq = null;
@@ -1223,10 +1276,12 @@ class DownloadQueue {
         if (m) { it.progress = Math.max(it.progress, parseFloat(m[1])); it._probing = false; }
         if (line.startsWith('ERROR')) it.error = line;
       } else if (it.engine === 'gallery-dl') {
-        // 实测输出格式："# D:\Downloads\...\1.jpg"（# 前缀+绝对路径）；旧版本是 "./相对路径"
-        if (line.startsWith('# ') || line.startsWith('./')) {
+        // 实测输出格式："# D:\Downloads\...\1.jpg"（# 前缀=已存在跳过）；旧版本是 "./相对路径"；
+        // 新下载文件是无前缀绝对路径行（P1-5 对账须捕获，否则 _files 只有跳过项、实物核对失真）
+        const absPath = (/^[A-Za-z]:\\/.test(line) || line.startsWith('/')) && /\.[a-z0-9]{2,5}$/i.test(line) ? line : null;
+        if (line.startsWith('# ') || line.startsWith('./') || absPath) {
           it.fileCount++;
-          it.filePath = line.startsWith('# ') ? line.slice(2).trim() : path.join(OUTDIR, line.slice(2));
+          it.filePath = line.startsWith('# ') ? line.slice(2).trim() : (absPath || path.join(OUTDIR, line.slice(2)));
           if (!it._files.includes(it.filePath)) it._files.push(it.filePath);
           it.progress = Math.min(99, it.fileCount * 10);
           it._probing = false;
@@ -1257,4 +1312,4 @@ function engineState() {
   return { ready: missing.length === 0, missing };
 }
 
-module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus };   // isRateLimitError：#46③ 词边界单测用
+module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, reconcileKnownIds, normFileKey, sameDownloadIntent };   // isRateLimitError：#46③ 词边界单测用
