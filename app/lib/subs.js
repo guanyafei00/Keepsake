@@ -391,7 +391,9 @@ function classify(url) {
   // X/Twitter 用户主页（不含单条推文 status 链接——那是任务队列的事）
   const x = url.match(/^(?:https?:\/\/)?(?:www\.)?(?:twitter|x)\.com\/@?([A-Za-z0-9_]{1,15})\/?(\?.*)?$/i);
   if (x) return { kind: 'x', handle: x[1], url: 'https://x.com/' + x[1] };
-  if (/youtube\.com\/(@|channel\/|c\/)/i.test(url) || /youtube\.com\/.*(\/videos)?$/i.test(url)) return { kind: 'youtube', url };
+  // YouTube 只认频道形态（@handle / channel/UC… / c/名 / user/名，可带 /videos 等 tab 与 query）——
+  // P3：旧第二分支 youtube.com/.* 兜底把 watch?v= 单视频、shorts、playlist 全当频道订阅。
+  if (/^(?:https?:\/\/)?(?:www\.|m\.)?youtube\.com\/(?:@[\w.-]+|channel\/[\w-]+|c\/[\w.-]+|user\/[\w.-]+)(?:\/(?:videos|shorts|streams|playlists|community|about|featured))?\/?(?:[?#].*)?$/i.test(url.trim())) return { kind: 'youtube', url: url.trim() };
   // 小红书用户主页 → 'xhs-user' 订阅（B 落地）：persist:xhs 受控会话隐藏窗口抓 user_posted 清单。
   // 分享链接带的 xsec_token 时效不明 → 归一化裸 URL（登录态分区裸链可达，探针实测）
   const xh = url.match(/xiaohongshu\.com\/user\/profile\/([\w-]+)/i);

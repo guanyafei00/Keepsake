@@ -293,7 +293,6 @@
   #page-lib::before   { content:"媒体库"; }
   #page-strategy::before { content:"限流策略"; }
   #page-settings::before { content:"设置"; }
-  #page-adv::before { content:"高级"; }
   .page::before { font-size:25px; font-weight:800; color:var(--txt); letter-spacing:.02em; padding:0 0 16px; margin:0 0 22px; border-bottom:2px solid var(--acc-border); }
   .kv2-on .page::before { display:none; }
 
@@ -2486,10 +2485,13 @@ async function addUrls(fromId) {
   const srcEl = $(srcId);
   // 多链接拆分（借鉴 Hitomi Downloader，clean-room）：换行 / 逗号 / 分号 / 空白皆可分隔，
   // 一轮解析后逐条入队；URL 本身不含这些分隔符，误拆风险可忽略
-  const urls = ((srcEl || {}).value || '').split(/[\n\r]+|[,，;；]+/).map(s => s.trim()).filter(Boolean);
+  const submittedValue = (srcEl || {}).value || '';
+  const urls = submittedValue.split(/[\n\r]+|[,，;；]+/).map(s => s.trim()).filter(Boolean);
   if (!urls.length) return toast('先粘贴至少一个链接哦');
   _adding = true; _addingFrom = srcId; syncAddingButtons(true); subAddError('');
-  const accepted = () => { if (srcEl) srcEl.value = ''; subAddError(''); };
+  // P3：识别是异步的（最长 25s），期间用户可能已粘贴下一条——只在输入框仍是提交内容时才清空，
+  // 改动过的新输入原样保留（旧实现无条件清空，新链接被吞）。
+  const accepted = () => { if (srcEl && srcEl.value === submittedValue) srcEl.value = ''; subAddError(''); };
   try {
     if (urls.length > 1) {
       await _doAddTasks(urls, currentOpts()); accepted(); $('probeStrip').style.display = 'none'; return;
@@ -2512,7 +2514,8 @@ async function addUrls(fromId) {
 }
 // UI v4 §4：主页/频道地址白名单（精确匹配 URL 形态，单帖内容链接不误判）
 function isProfileUrl(u) {
-  return /https?:\/\/(?:space\.bilibili\.com\/\d+\/?(?:[?#].*)?$|www\.youtube\.com\/(?:@[\w.-]+|channel\/[\w-]+|c\/[\w.-]+)\/?$|x\.com\/(?!i\/)[\w]{1,15}\/?$|www\.instagram\.com\/[\w.]+\/?$|weibo\.com\/u\/\d+\/?$|www\.xiaohongshu\.com\/user\/profile\/\w+)/i.test(u);
+  // YouTube 与 subs.classify 同口径：频道形态（@handle/channel/c/user，可带 tab 后缀），单视频不算主页
+  return /https?:\/\/(?:space\.bilibili\.com\/\d+\/?(?:[?#].*)?$|(?:www\.|m\.)?youtube\.com\/(?:@[\w.-]+|channel\/[\w-]+|c\/[\w.-]+|user\/[\w.-]+)(?:\/(?:videos|shorts|streams|playlists|community|about|featured))?\/?(?:[?#].*)?$|x\.com\/(?!i\/)[\w]{1,15}\/?$|www\.instagram\.com\/[\w.]+\/?$|weibo\.com\/u\/\d+\/?$|www\.xiaohongshu\.com\/user\/profile\/\w+)/i.test(u);
 }
 // 确认卡片：封面（dataURL）+ 标题 + 作者 + 时长 + 引擎标识 + 域名；fail 态给「仍要添加」兜底
 function renderConfirmCard(card) {
@@ -2924,7 +2927,8 @@ async function cancelDlModel(id) {
 window.keepsake.onAsrDownloadProgress(d => {
   window._asrProg = window._asrProg || {};
   window._asrProg[d.id] = d.pct;
-  if ((document.getElementById('page-settings').classList.contains('on') || document.getElementById('page-adv').classList.contains('on')) && d.pct % 5 === 0) loadAsr();   // 本地转写卡在「高级」页（2026-11-25 拆分）
+  // P3：page-adv 页已删（转写卡并回设置页），旧解引用每次进度事件都抛 TypeError；可选链防同类残留
+  if (document.getElementById('page-settings')?.classList.contains('on') && d.pct % 5 === 0) loadAsr();
 });
 async function initMirrorSelect() {
   const r = window._asrData || await window.keepsake.asrModels();
@@ -3439,7 +3443,12 @@ function renderP2() {
 let p2TaskViewMode = 'all';
 function p2TaskView(v, chipEl) {
   p2TaskViewMode = v;
-  document.querySelectorAll('#p2TaskBar [data-v]').forEach(c => c.setAttribute('aria-pressed', c === chipEl ? 'true' : 'false'));
+  // P3：高亮 .on 必须随筛选移动（旧实现只切 aria-pressed，「全部」的高亮永远不动）
+  document.querySelectorAll('#p2TaskBar [data-v]').forEach(c => {
+    const on = chipEl ? c === chipEl : c.dataset.v === v;
+    c.classList.toggle('on', on);
+    c.setAttribute('aria-pressed', on ? 'true' : 'false');
+  });
   render();
   swapAnim($('rvQueueRows'));   // 主人反馈：筛选切换要有过渡
 }
@@ -5672,7 +5681,14 @@ function fmtBytes(b) {
 }
 // 补双引号转义（HTML 属性逃逸），单引号/反斜杠转 JS 字符串层
 function escHtmlAttr(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
-function escAttr(s) { return String(s ?? '').replace(/&/g, '&amp;').replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
+function escAttr(s) {
+  // P3：换行/回车/U+2028/U+2029 必须转义为 JS 字符串转义序列——escAttr 大量用在
+  // onclick="fn('${escAttr(x)}')" 的单引号字符串里，字面换行会让 handler 语法错误、按钮失效
+  //（含换行的文件名/标题/URL 触发）。顺序：先转义反斜杠，再把换行写成 \\n（新插入的反斜杠不再二次转义）。
+  return String(s ?? '').replace(/&/g, '&amp;').replace(/\\/g, '\\\\')
+    .replace(/\r\n|\r|\n/g, '\\n').replace(/\u2028/g, '\\u2028').replace(/\u2029/g, '\\u2029')
+    .replace(/'/g, "\\'").replace(/"/g, '&quot;').replace(/</g, '&lt;');
+}
 function toggleGroup(key) { expandedKey = expandedKey === key ? null : key; renderLibrary(); }
 async function openPath(p) {
   const r = await window.keepsake.openFolder(p);

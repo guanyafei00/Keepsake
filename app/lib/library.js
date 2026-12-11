@@ -78,9 +78,11 @@ function fmtSize(bytes) {
 // 递归扫描（异步分片让出主线程 + 文件数/深度上限 + 跳过符号链接防循环
 // #22：readdir/stat/readFile 全部走 fs.promises；每 200 个文件 await setImmediate 让出事件循环，IPC 不冻结
 async function walk(dir, base, out, ctx) {
-  if (ctx.files >= ctx.maxFiles || ctx.depth >= ctx.maxDepth) return;
+  // P3 扫描完整性：截断/读失败必须标记 ctx.incomplete——旧实现静默返回残缺清单，
+  // 上层拿残缺结果做 textindex 全量对账会把没扫到的文稿误摘索引。
+  if (ctx.files >= ctx.maxFiles || ctx.depth >= ctx.maxDepth) { ctx.incomplete = true; return; }
   let entries;
-  try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { return; }
+  try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { ctx.incomplete = true; ctx.errors = (ctx.errors || 0) + 1; return; }
   // U2：同目录文本源清单（note.md / 同名 .txt/.srt/.md），零额外 IO——复用这次 readdir 结果。
   // 渲染层据此给小红书笔记的图片条目也挂 ✨（否则 AI 按钮只挂视频，笔记图组没入口）。
   const textNames = new Set(entries.filter(e => e.isFile() && /\.(md|txt|srt)$/i.test(e.name)).map(e => e.name.toLowerCase()));
@@ -101,7 +103,7 @@ async function walk(dir, base, out, ctx) {
       if (ext === '.part' || ext === '.tmp') continue;
       if (!VIDEO_EXT.has(ext) && !IMG_EXT.has(ext)) continue;
       let st;
-      try { st = await fsp.stat(full); } catch { continue; }
+      try { st = await fsp.stat(full); } catch { ctx.incomplete = true; ctx.errors = (ctx.errors || 0) + 1; continue; }
       ctx.files++;
       if (ctx.files % 200 === 0) await new Promise(r => setImmediate(r));   // 每 200 个文件让出主线程，IPC 不冻结
       const rel = path.relative(base, full);
@@ -126,17 +128,20 @@ async function walk(dir, base, out, ctx) {
 
 // 扫描并聚合：rel 第一段=站点、第二段=UP主；不足两段的归入「未分类」（async：IPC 层自动等待）
 async function scan() {
-  if (!OUTDIR) return { groups: [], totalFiles: 0, totalSize: 0, scannedAt: Date.now() };
-  try { await fsp.access(OUTDIR); } catch { return { groups: [], totalFiles: 0, totalSize: 0, scannedAt: Date.now() }; }
+  // complete=false 表示本次扫描不完整（目录不可达/读失败/超上限截断）：调用方不得据此做全量摘除对账
+  if (!OUTDIR) return { groups: [], totalFiles: 0, totalSize: 0, scannedAt: Date.now(), complete: false };
+  try { await fsp.access(OUTDIR); } catch { return { groups: [], totalFiles: 0, totalSize: 0, scannedAt: Date.now(), complete: false }; }
   const files = [];
-  await walk(OUTDIR, OUTDIR, files, { files: 0, depth: 0, maxFiles: 50000, maxDepth: 12 });
+  const ctx = { files: 0, depth: 0, maxFiles: 50000, maxDepth: 12, incomplete: false, errors: 0 };
+  await walk(OUTDIR, OUTDIR, files, ctx);
 
   const map = new Map(); // key: site|uploader
   for (const f of files) {
     const parts = f.rel.split(path.sep);
     // 规则目录：{站点}/{UP主}/文件；早期版本平铺在根目录的文件统一归入「未分类 / （根目录）」
     const site = parts.length >= 2 ? parts[0] : '未分类';
-    const uploader = parts.length >= 2 ? parts[1] : '（根目录文件）';
+    // P3：两段路径 {站点}/文件 的第二段是文件名不是 UP主——旧实现把每个文件自成一个「UP主」组
+    const uploader = parts.length >= 3 ? parts[1] : (parts.length === 2 ? '（站点根目录文件）' : '（根目录文件）');
     const key = site + '|' + uploader;
     if (!map.has(key)) map.set(key, { site, uploader, files: [], totalSize: 0, lastMtime: 0 });
     const g = map.get(key);
@@ -174,7 +179,9 @@ async function scan() {
     groups,
     totalFiles: groups.reduce((s, g) => s + g.fileCount, 0),
     totalSize: groups.reduce((s, g) => s + g.totalSize, 0),
-    scannedAt: Date.now()
+    scannedAt: Date.now(),
+    complete: !ctx.incomplete,
+    scanErrors: ctx.errors
   };
 }
 

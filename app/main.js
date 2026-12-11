@@ -45,7 +45,7 @@ if (process.env.KEEPSAKE_CAPTURE) {
 
 const identify = require('./lib/identify');
 const { ClipWatcher, classifyNotifiable, withinDedupe, DEDUPE_WINDOW_MS } = require('./lib/clipwatch');
-const { DownloadQueue, configure, setBiliLine, engineState: queueEngine, reconcileKnownIds } = require('./lib/queue');
+const { DownloadQueue, configure, setBiliLine, engineState: queueEngine, reconcileKnownIds, collectOutputs } = require('./lib/queue');
 const { EmbedBrowserManager } = require('./lib/embed_browser');   // #32 视频号/小红书受控内嵌浏览器
 const strategy = require('./lib/strategy');
 const observability = require('./lib/observability');
@@ -1012,6 +1012,24 @@ app.whenReady().then(() => {
     log.info('queue', msg);
     if (win && !win.isDestroyed()) win.webContents.send('queue:interrupted', { count: interruptedN });
   }
+  // P3 启动对账接线 collectOutputs：已完成/部分完成任务的产出文件若缺来源索引/归档清单
+  // （崩溃恰落在下载完成与 onDone 落账之间、或旧版本无索引），按 tasks.json 的 outputFiles
+  // 补记——只补缺失，已有记录不覆盖（snap 等不被冲掉，record 本身也保留 snap）。
+  try {
+    let reconciled = 0;
+    for (const o of collectOutputs(persistedTasks)) {
+      if (!['done', 'partial'].includes(o.status) || !o.existing.length || !o.url) continue;
+      const missingRec = o.existing.filter(f => !source.get(f));
+      if (missingRec.length) {
+        source.record(missingRec, { url: o.url, via: o.subId ? 'sub' : 'task', subId: o.subId || null, title: o.title });
+        reconciled += missingRec.length;
+      }
+      if (!source.archiveGet(o.url)) {
+        try { source.recordArchive(o.existing, { url: o.url, via: o.subId ? 'sub' : 'task', subId: o.subId || null, title: o.title }); } catch (e) {}
+      }
+    }
+    if (reconciled) log.info('queue', `启动对账补来源索引 ${reconciled} 个文件（collectOutputs）`);
+  } catch (e) { log.warn('queue', '启动对账失败（不影响启动）: ' + e.message); }
   // #46② 启动也跑一次终态淘汰：历史 tasks.json 里可能积了大量终态任务（pruneFinished 原来只在
   // push 时触发，冷启动载入后首场 push 前不会清）；顺带广播初始快照并触发持久化
   try { queue.push(); } catch (e) { console.warn('[boot] 初始快照推送/终态淘汰失败:', e.message); }
@@ -2055,7 +2073,9 @@ app.whenReady().then(() => {
         if (NAME_CORPUS_SITES.has(g.site)) e.nameCorpus = cleanNameCorpus(f.name);
         entries.push(e);
       }
-      const s = textindex.reindex(entries);
+      // P3：扫描不完整（目录不可达/读失败/超上限）时只增量、不全量摘除，防误摘没扫到的文稿索引
+      const s = textindex.reindex(entries, { prune: r.complete !== false });
+      if (r.complete === false) log.warn('library', '本次扫描不完整（scanErrors=' + (r.scanErrors || 0) + '），文稿索引跳过全量摘除');
       if (s.indexed) log.info('textindex', `文稿索引更新 ${s.indexed} 篇（共 ${textindex.stats().docs} 篇）`);
     } catch (e) { log.warn('textindex', '索引更新失败: ' + e.message); }
     return r;
@@ -2367,7 +2387,7 @@ app.whenReady().then(() => {
           const r = await subs.checkSub(real, (s, it) => {
             if (it.type === 'text') return 'skip';   // 纯文字动态无媒体，只记录不入队
             // R4 观察档：发现新增不入队（返回 false 不记 known，下轮仍算 fresh；用户「批准执行」后自然入队）
-            if (real.observe) { real.observeFreshCount = (real.observeFreshCount || 0) + 1; real.observeLastSeenAt = Date.now(); subs.save(); return false; }
+            if (real.observe) return false;   // P3 计数只在 subs.checkSub 一处（recordObserveFresh），此处逐条再加会双计
             if (!kwMatch(real, it.text)) return 'skip';   // 关键词不匹配：记 known 但不入队
             if (it.type === 'gdl') { gdlSeqs.push({ seq: it.seq, id: it.id }); return true; }
             // RSS feed 条目：按链接分流引擎（文章/视频/图站各自走对），不硬塞 article
