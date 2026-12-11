@@ -13,20 +13,25 @@ const urlMod = require('url');
 const subtitles = require('./subtitles');
 const procreg = require('./procregistry');   // 退出只杀登记 PID（P2：whisper/ffmpeg 不再按名误杀）   // 注意：勿用变量名 url——downloadModel 里的下载地址字符串曾遮蔽此模块，302 重定向时 url.resolve 必炸
 
-let BIN = null;          // bin 目录（win 随包 whisper/whisper-cli.exe + ffmpeg.exe；mac 首启下载到 engines/whisper/whisper-cli）
+let BIN = null;          // 随包 bin 目录（回退位）；P1-10 起解析统一走 resolver：userData/engines 优先
+const { createResolver } = require('./engine_paths');
+const _resolver = createResolver();
+function pickEngine(name) { return _resolver.pick(name); }
+function pickCli() { return _resolver.pickRel(['whisper', exe('whisper-cli')]); }
 
 // whisper-cli 落点：bin/whisper/whisper-cli（win 随包、mac engines_boot 首启下载，布局一致）
 function cliPath(binDir, platform) {
   return path.join(binDir || '', 'whisper', (platform || process.platform) === 'win32' ? 'whisper-cli.exe' : 'whisper-cli');
 }
-function engineReady() { return !!(BIN && fs.existsSync(cliPath(BIN))); }
+function engineReady() { return fs.existsSync(pickCli()); }
 let MODELS_DIR = null;
 let PERSIST = null;      // 持久化回调（settings.set），存 active 模型
 let activeModelId = null;
 const activeDownloads = {};   // id -> { tmp, req, out, reject }：活跃中的模型下载（#21 取消用）
 
-function configure({ binDir, modelsDir, onPersist }) {
+function configure({ binDir, modelsDir, onPersist, enginesDir }) {
   BIN = binDir; MODELS_DIR = modelsDir; PERSIST = onPersist || null;
+  _resolver.configure({ bundledDir: binDir, enginesDir: enginesDir || null });
   activeModelId = null;
 }
 
@@ -211,9 +216,9 @@ function applyLowPriority(child, osImpl) {
 // 读媒体时长（秒）：优先 ffprobe，缺失时 ffmpeg -i 解析 Duration 行；都失败返回 null。
 function probeDurationSec(mediaPath) {
   return new Promise(resolve => {
-    const ffprobe = path.join(BIN || '', exe('ffprobe'));
-    const useProbe = BIN && fs.existsSync(ffprobe);
-    const cmd = useProbe ? ffprobe : path.join(BIN || '', exe('ffmpeg'));
+    const ffprobe = pickEngine(exe('ffprobe'));
+    const useProbe = fs.existsSync(ffprobe);
+    const cmd = useProbe ? ffprobe : pickEngine(exe('ffmpeg'));
     const args = useProbe
       ? ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', mediaPath]
       : ['-i', mediaPath];
@@ -301,8 +306,8 @@ function transcribe(mediaPath, opts = {}) {
     const mp = modelPath(modelId);
     const wav = path.join(MODELS_DIR, 'tmp-' + Date.now() + '.wav');
     const base = mediaPath.replace(/\.[^.]+$/, '');
-    const ffmpeg = path.join(BIN, exe('ffmpeg'));
-    const cli = cliPath(BIN);
+    const ffmpeg = pickEngine(exe('ffmpeg'));
+    const cli = pickCli();
     if (!fs.existsSync(cli)) return reject(new Error(process.platform === 'darwin'
       ? '转写引擎尚未就绪（首启下载中或下载失败，重启软件可重试）'
       : 'whisper-cli.exe 缺失'));
