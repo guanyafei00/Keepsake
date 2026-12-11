@@ -63,6 +63,8 @@ function buildBundle({ settings, subs, sourceIndex, sourceManifest, includeSourc
     ...(sourceManifest ? { sourceManifest } : {}),
   };
 }
+// 导出落盘序列化单一来源（pretty 2 空格）：collect 体积估算与 main 写文件共用
+function serializeBundle(bundle) { return JSON.stringify(bundle, null, 2); }
 // 3.2 导入文件大小上限（解析前把关，防超大包打爆内存）
 const MAX_BUNDLE_BYTES = 50 * 1024 * 1024;
 function parseBundle(text, { maxBytes } = {}) {
@@ -154,7 +156,22 @@ function extractIncrement(sub) {
 const SENSITIVE_EXACT = new Set(['token', 'access_token', 'refresh_token', 'id_token', 'auth', 'authorization',
   'sign', 'signature', 'expires', 'expiry', 'key', 'api_key', 'apikey', 'secret', 'client_secret',
   'password', 'passwd', 'session', 'sessionid', 'session_id', 'cookie', 'xsec_token']);
-const isSensitiveParam = k => { const l = String(k).toLowerCase(); return SENSITIVE_EXACT.has(l) || l.startsWith('utm_'); };
+// 复审第三批 P3 漏敏感参数变体：accessToken / api-key / x-api-key /
+// auth_token / csrf_token / clientSecret / private_key / sessionToken 等
+// 写法曾绕过精确名匹配随包迁移。归一化（小写+去 -_.) 后精确集 + 敏感
+// 后缀（…token/…secret/…apikey/…password）判定；author/keynote/signal
+// 等内容参数不命中（归一化后不以敏感后缀结尾）。
+const SENSITIVE_NORM = new Set(['token', 'accesstoken', 'refreshtoken', 'idtoken', 'authtoken', 'sessiontoken',
+  'csrftoken', 'xsrftoken', 'xsectoken', 'auth', 'authorization', 'bearer', 'sign', 'signature', 'sig',
+  'expires', 'expiry', 'expire', 'expiresat', 'key', 'apikey', 'xapikey', 'secret', 'clientsecret', 'appsecret',
+  'privatekey', 'accesskey', 'secretkey', 'password', 'passwd', 'pwd', 'session', 'sessionid', 'cookie',
+  'credential', 'credentials']);
+const isSensitiveParam = k => {
+  const l = String(k).toLowerCase();
+  if (SENSITIVE_EXACT.has(l) || l.startsWith('utm_')) return true;
+  const n = l.replace(/[-_.]/g, '');
+  return SENSITIVE_NORM.has(n) || /(?:token|secret|apikey|password)$/.test(n);
+};
 function cleanUrl(v) {
   if (typeof v !== 'string' || v.length > 2048) return null;
   try {
@@ -240,7 +257,10 @@ function collect(paths) {
       includeSourceIndex: paths.includeSourceIndex,
     });
     // P2：导出体积与导入上限统一（MAX_BUNDLE_BYTES）——超限明示警告，自家包不再被自家导入拒绝而无提示
-    const bundleBytes = Buffer.byteLength(JSON.stringify(bundle), 'utf8');
+    // 复审第三批 P3：实际落盘是 pretty JSON（main JSON.stringify(bundle,null,2)），
+    // 旧实现按紧凑 JSON 算体积，临界包紧凑未超限、pretty 超限，警告漏报后
+    // 被自家导入拒绝。按实际导出序列化口径估算（serializeBundle 单一来源）。
+    const bundleBytes = Buffer.byteLength(serializeBundle(bundle), 'utf8');
     const warnings = [];
     if (bundleBytes > MAX_BUNDLE_BYTES)
       warnings.push('迁移包体积 ' + Math.round(bundleBytes / 1048576) + 'MB 超过导入上限 ' + Math.round(MAX_BUNDLE_BYTES / 1048576) + 'MB，导入时将被拒绝——建议导出时不含来源索引，或先清理订阅增量账本');
@@ -292,7 +312,18 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
   if (patch.ui !== undefined) {
     const ui = (patch.ui && typeof patch.ui === 'object' && !Array.isArray(patch.ui)) ? patch.ui : null;
     if (!ui) delete patch.ui;
-    else patch.ui = { theme: ['light', 'dark', 'auto'].includes(ui.theme) ? ui.theme : 'light', accent: ['brand', 'purple', 'green'].includes(ui.accent) ? ui.accent : 'brand', motionReduce: !!ui.motionReduce, opacitySolid: !!ui.opacitySolid };
+    else {
+      // 复审第三批 P3：partial ui 不覆盖本机外观——旧实现缺字段填默认值
+      // （theme=light/accent=brand/开关=false），导入只带 theme 的包会把
+      // 本机强调色与动效设置一并冲掉。只透传包内实际提供且合法的字段，
+      // settings.set 的局部 merge 保留本机其余外观；全无合法字段则不下发。
+      const cleanUi = {};
+      if (['light', 'dark', 'auto'].includes(ui.theme)) cleanUi.theme = ui.theme;
+      if (['brand', 'purple', 'green'].includes(ui.accent)) cleanUi.accent = ui.accent;
+      if (ui.motionReduce !== undefined) cleanUi.motionReduce = !!ui.motionReduce;
+      if (ui.opacitySolid !== undefined) cleanUi.opacitySolid = !!ui.opacitySolid;
+      if (Object.keys(cleanUi).length) patch.ui = cleanUi; else delete patch.ui;
+    }
   }
   if (patch.mcpTools !== undefined) {
     if (!patch.mcpTools || typeof patch.mcpTools !== 'object' || Array.isArray(patch.mcpTools)) delete patch.mcpTools;
@@ -398,4 +429,4 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
   return { ok: true, ...out };
 }
 
-module.exports = { collect, apply, buildBundle, parseBundle, cleanSourceIndex, cleanUrl, safeRp, extractIncrement, cleanSettingsForBundle, stripProxyCreds, cleanNotifyRemote, SETTINGS_KEYS, NO_MIGRATE_KEYS, MAX_BUNDLE_BYTES };
+module.exports = { collect, apply, buildBundle, serializeBundle, parseBundle, cleanSourceIndex, cleanUrl, safeRp, extractIncrement, cleanSettingsForBundle, stripProxyCreds, cleanNotifyRemote, SETTINGS_KEYS, NO_MIGRATE_KEYS, MAX_BUNDLE_BYTES };

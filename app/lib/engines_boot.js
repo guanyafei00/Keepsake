@@ -217,16 +217,27 @@ function winExpand(zipPath, destDir, opts = {}) {
 
 // 引擎可执行性快速探测（2026-12-09 自愈闸：文件在 + 有执行位 ≠ 能跑——arm64 包在 Intel 上
 // exec format error 实锤，X_OK 照样通过。boot 时对已存在的二进制 spawn --version，跑不动就重装）
-function quickProbe(p, args, timeoutMs = 15000) {
+function quickProbeOnce(p, args, timeoutMs) {
   return new Promise(resolve => {
     let child;
     try { child = spawn(p, args, { windowsHide: true }); }
-    catch (e) { return resolve(false); }
+    catch (e) { return resolve({ ok: false, reason: 'spawn', code: e && e.code }); }
     let done = false;
-    const timer = setTimeout(() => { if (!done) { done = true; try { child.kill('SIGKILL'); } catch (e) {} resolve(false); } }, timeoutMs);
-    child.on('error', () => { if (!done) { done = true; clearTimeout(timer); resolve(false); } });
-    child.on('close', code => { if (!done) { done = true; clearTimeout(timer); resolve(code === 0); } });
+    const timer = setTimeout(() => { if (!done) { done = true; try { child.kill('SIGKILL'); } catch (e) {} resolve({ ok: false, reason: 'timeout' }); } }, timeoutMs);
+    child.on('error', e => { if (!done) { done = true; clearTimeout(timer); resolve({ ok: false, reason: 'spawn', code: e && e.code }); } });
+    child.on('close', code => { if (!done) { done = true; clearTimeout(timer); resolve({ ok: code === 0, reason: code === 0 ? 'ok' : 'exit', code }); } });
   });
+}
+// 复审第三批 P3 探活假阴性：PyInstaller 冷启动/杀软扫描/系统繁忙时首探
+// 超时或瞬时非零退出，旧实现直接判「引擎缺失/损坏」→ 重复下载覆盖好引擎
+// （甚至隔离好副本）。明确不可执行（ENOENT/EACCES/ENOEXEC）不重试；
+// 超时/非零退出等可瞬时失败重试一次，两次都失败才判坏。
+async function quickProbe(p, args, timeoutMs = 15000) {
+  const first = await quickProbeOnce(p, args, timeoutMs);
+  if (first.ok) return true;
+  if (first.reason === 'spawn' && ['ENOENT', 'EACCES', 'ENOEXEC'].includes(first.code)) return false;
+  const second = await quickProbeOnce(p, args, timeoutMs);
+  return second.ok;
 }
 
 // mac 装后加固（对齐 autoupdate.updateEngine 的 mac 通道）：chmod 0755 已由 dlOnce 做，
@@ -311,15 +322,50 @@ async function healBadCopies(binDir, bundledDir, platform = process.platform) {
 // 安装包不捆绑、用户下载来的两件；yt-dlp/bili-probe/whisper 随包更新，搬了反而用旧版
 // 遮蔽新随包版）。目标已存在不覆盖；.part+rename 原子落盘；源文件不删（安装目录可能只读，
 // 且留作回退）。返回实际搬运名单。
-function migrateBundledEngines({ fromDir, toDir, platform = process.platform } = {}) {
+// 同步探引擎版本（迁移比版本用）：取输出首个 x.y[.z] 数字段；探不到返回 null
+function probeVersionSync(p, n) {
+  try {
+    const { execFileSync } = require('child_process');
+    const out = execFileSync(p, PROBE_ARGS[n] || ['--version'], { windowsHide: true, timeout: 30000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+    const m = /(\d+(?:\.\d+)+)/.exec(String(out || ''));
+    return m ? m[1] : null;
+  } catch (e) {
+    const m = /(\d+(?:\.\d+)+)/.exec(String((e && (e.stdout || '')) || ''));
+    return m ? m[1] : null;
+  }
+}
+function cmpVersionStr(a, b) {
+  const pa = String(a || '').split('.').map(Number), pb = String(b || '').split('.').map(Number);
+  if (pa.some(isNaN) || pb.some(isNaN)) return null;
+  for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+    const x = pa[i] || 0, y = pb[i] || 0;
+    if (x !== y) return x > y ? 1 : -1;
+  }
+  return 0;
+}
+function migrateBundledEngines({ fromDir, toDir, platform = process.platform, probeVersion } = {}) {
   const moved = [];
   if (platform !== 'win32' || !fromDir || !toDir || path.resolve(fromDir) === path.resolve(toDir)) return moved;
   try { fs.mkdirSync(toDir, { recursive: true }); } catch (e) { return moved; }
+  const probe = probeVersion || probeVersionSync;
   for (const n of ['gallery-dl', 'ffmpeg']) {
     const src = path.join(fromDir, n + '.exe');
     const dest = path.join(toDir, n + '.exe');
     try {
-      if (fs.existsSync(dest) || !fs.existsSync(src) || fs.statSync(src).size < 1024 * 512) continue;
+      if (!fs.existsSync(src) || fs.statSync(src).size < 1024 * 512) continue;
+      // 复审第三批 P3 迁移不比版本：目标已存在时旧实现一律跳过——安装目录
+      // 后来更新的较新版永远进不来、userData 旧版长期遮蔽；反之若无条件
+      // 覆盖，安装目录的旧版又会盖掉 userData 已更新的新版。现比版本：
+      // 仅源严格新于目标才替换；任一版本探不到则保守不覆盖已有目标
+      // （目标缺失时照常搬，ensureEngines 探活/下载兜底）。
+      if (fs.existsSync(dest)) {
+        if (fs.statSync(dest).size < 1024 * 512) { /* 目标是残骸，按缺失处理 */ }
+        else {
+          const sv = probe(src, n), dv = probe(dest, n);
+          const c = (sv && dv) ? cmpVersionStr(sv, dv) : null;
+          if (c === null || c <= 0) continue;
+        }
+      }
       const part = dest + '.part';
       fs.copyFileSync(src, part);
       const fd = fs.openSync(part, 'r'); fs.fsyncSync(fd); fs.closeSync(fd);

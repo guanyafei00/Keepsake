@@ -55,13 +55,20 @@ env:
 permissions:
   contents: read
 
-# 并发锁（CI P2）：定时/手动/发布流水线三路触发不得同时替换同一 Release 资产
+# 并发锁（CI P2 + 复审第三批 P3）：按目标 tag 分组——旧单一组下 GitHub
+# 只保留一个排队 run，第三个 run 进组会取消排队中的发布 run（发布资产
+# 静默缺席）。发布流水线带 release_tag 进专属组，定时/手动无 tag 进
+# latest 组，互不取消；同 tag 手动与发布仍同组串行防同时替换资产。
 concurrency:
-  group: gallery-dl-mac-assets
+  group: gallery-dl-mac-assets-${{ inputs.release_tag || 'latest' }}
   cancel-in-progress: false
 
 jobs:
   build-mac:
+    # job 级同组并发（workflow_call 时顶层 concurrency 语义以 job 级为准双保险）
+    concurrency:
+      group: gallery-dl-mac-assets-${{ inputs.release_tag || 'latest' }}
+      cancel-in-progress: false
     runs-on: macos-latest
     timeout-minutes: 60
     permissions:
@@ -328,22 +335,45 @@ jobs:
           TAG="${{ inputs.release_tag }}"
           if [ -z "$TAG" ]; then TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName); fi
           echo "TAG=$TAG" >> "$GITHUB_ENV"
-          # 原子化替换（CI P2）：禁止预删除——旧流程先删全部资产再上传，中途失败/并发时
-          # latest 处于「无资产/半套资产」不一致态，客户端 manifest 指向不存在的二进制。
-          # 新顺序：gh release upload --clobber 逐个替换，先全部二进制、最后 manifest——
-          # 任一时刻 manifest 要么是旧版（与旧二进制 sha 对齐或 fail-closed 拒装），
-          # 要么是新版（新二进制已全部就位），不存在 manifest 指向缺失资产的窗口。
-          gh release upload "$TAG" \
-            dist/gallery-dl-macos-x64 dist/gallery-dl-macos-arm64 \
-            dist/ffmpeg-macos-x64 dist/ffmpeg-macos-arm64 \
-            dist/bili-probe-macos-x64 dist/bili-probe-macos-arm64 \
-            dist/whisper-macos-x64 dist/whisper-macos-arm64 \
-            --repo "$GITHUB_REPOSITORY" --clobber
-          gh release upload "$TAG" \
-            dist/gallery-dl-mac.json dist/ffmpeg-mac.json \
-            dist/bili-probe-mac.json dist/whisper-mac.json \
-            dist/binary-manifest.json \
-            --repo "$GITHUB_REPOSITORY" --clobber
+          # 原子化替换（CI P2 + 复审第三批 P3）：gh release upload --clobber
+          # 本质是先删旧资产再上传新资产，上传全程（大二进制数十秒）该资产
+          # 缺席、旧 manifest 指向不存在的二进制——非真原子。现改暂存+改名
+          # 交换：先以 <name>.new-<run_id> 暂存名上传全部新资产（旧资产
+          # 全程可用），再逐个经 API 改名交换（旧→.old-<run_id>、新→正式名、
+          # 删旧），正式名缺席窗口缩到两次改名之间（毫秒级元数据操作）；
+          # manifest 最后交换，任一时刻 manifest 与二进制 sha 对齐或
+          # 客户端 fail-closed 拒装。交换中途失败 .old 资产保留可人工改回。
+          REL_ID=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name==\"$TAG\") | .id" | head -1)
+          case "$REL_ID" in ''|*[!0-9]*) echo "FAIL: 找不到 release $TAG"; exit 1 ;; esac
+          asset_id() {
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$REL_ID/assets?per_page=100" --jq ".[] | select(.name==\"$1\") | .id" | head -1
+          }
+          swap_assets() {
+            mkdir -p stage
+            for F in "$@"; do cp "dist/$F" "stage/$F.new-$GITHUB_RUN_ID"; done
+            gh release upload "$TAG" stage/*.new-"$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --clobber
+            for F in "$@"; do
+              NEW_ID=$(asset_id "$F.new-$GITHUB_RUN_ID")
+              case "$NEW_ID" in ''|*[!0-9]*) echo "FAIL: 暂存资产 $F.new-$GITHUB_RUN_ID 上传后找不到"; exit 1 ;; esac
+              OLD_ID=$(asset_id "$F")
+              case "$OLD_ID" in ''|*[!0-9]*) OLD_ID="" ;; esac
+              if [ -n "$OLD_ID" ]; then
+                gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$OLD_ID" -f name="$F.old-$GITHUB_RUN_ID" >/dev/null
+              fi
+              gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$NEW_ID" -f name="$F" >/dev/null
+              if [ -n "$OLD_ID" ]; then
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$OLD_ID" || echo "旧资产 $F.old-$GITHUB_RUN_ID 删除失败（不阻断，残留无害）"
+              fi
+              echo "swapped $F"
+            done
+            rm -rf stage
+          }
+          swap_assets gallery-dl-macos-x64 gallery-dl-macos-arm64 \
+            ffmpeg-macos-x64 ffmpeg-macos-arm64 \
+            bili-probe-macos-x64 bili-probe-macos-arm64 \
+            whisper-macos-x64 whisper-macos-arm64
+          swap_assets gallery-dl-mac.json ffmpeg-mac.json \
+            bili-probe-mac.json whisper-mac.json binary-manifest.json
           echo "uploaded to release $TAG"
 
       - name: Verify uploaded assets (download back + sha256 compare)

@@ -15,11 +15,18 @@ const REMOTE_PARTITIONS = [
   'persist:pixiv',          // 历史遗留分区（登出清理引用），一并上闸
 ];
 
+// 复审第三批 P3：权限全拒误伤受控窗复制——用户在受控窗里 Ctrl+C / 页面
+// 「复制链接」走 clipboard-sanitized-write，全拒后复制静默失效。只放行
+// 剪贴板「写」（用户主动复制的等价路径），clipboard-read 仍拒（防页面
+// 静默读走用户剪贴板里的密码/链接）。其余权限维持全拒。
+const ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write']);
+function isAllowedPermission(perm) { return ALLOWED_PERMISSIONS.has(String(perm || '')); }
+
 // 给一个 Electron session 上拒绝闸（幂等：重复调用只是重设同一 handler）
 function denySessionPermissions(ses) {
   if (!ses) return false;
-  try { ses.setPermissionRequestHandler((_wc, _perm, cb) => cb(false)); } catch (e) {}
-  try { ses.setPermissionCheckHandler(() => false); } catch (e) {}
+  try { ses.setPermissionRequestHandler((_wc, perm, cb) => cb(isAllowedPermission(perm))); } catch (e) {}
+  try { ses.setPermissionCheckHandler((_wc, perm) => isAllowedPermission(perm)); } catch (e) {}
   try { if (typeof ses.setDevicePermissionHandler === 'function') ses.setDevicePermissionHandler(() => false); } catch (e) {}
   try {
     if (typeof ses.setDisplayMediaRequestHandler === 'function') {
@@ -41,4 +48,4 @@ function guardAllRemoteSessions(sessionModule) {
   return n;
 }
 
-module.exports = { REMOTE_PARTITIONS, denySessionPermissions, guardPartition, guardAllRemoteSessions };
+module.exports = { REMOTE_PARTITIONS, denySessionPermissions, guardPartition, guardAllRemoteSessions, isAllowedPermission };

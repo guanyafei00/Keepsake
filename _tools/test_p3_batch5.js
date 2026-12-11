@@ -30,7 +30,7 @@ const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
     assert.ok(/aria-pressed/.test(seg));
   });
   await t('渲染 addUrls 只清空未改动的提交内容', () => {
-    assert.ok(/srcEl\.value === submittedValue/.test(idx), 'accepted 须比对提交值');
+    assert.ok(/cur\.value === submittedValue/.test(idx), 'accepted 须比对提交值（复审第三批：重查当前节点比对）');
     assert.ok(!/const accepted = \(\) => \{ if \(srcEl\) srcEl\.value = ''/.test(idx), '旧无条件清空不得残留');
   });
   await t('渲染 escAttr 转义换行（onclick 单引号字符串不被打断）', () => {
@@ -107,7 +107,7 @@ const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
   await t('引擎 observe 计数单口径（main 不逐条双计）', () => {
     assert.ok(!/observeFreshCount = \(real\.observeFreshCount \|\| 0\) \+ 1/.test(main),
       'main 回调不得逐条加 observeFreshCount');
-    assert.ok(/recordObserveFresh\(sub\.id, fresh\.length\)/.test(read('app/lib/subs.js')),
+    assert.ok(/recordObserveFresh\(sub\.id, fresh\.map\(i => i\.id\)\)/.test(read('app/lib/subs.js')),   // 复审第三批：按 id 去重计数
       'subs.checkSub 唯一计数点保留');
   });
 

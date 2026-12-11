@@ -48,9 +48,13 @@ function sessSnapshot(cookies) {
 }
 function sessChanged(initial, cookies) {
   const now = sessSnapshot(cookies);
-  if (!now.SESSDATA || !now.SESSDATA.split('|')[0]) return false;   // 还没有凭证
-  return now.SESSDATA !== (initial || {}).SESSDATA
-    || (!!now.DedeUserID && now.DedeUserID !== (initial || {}).DedeUserID);
+  const val = s => String(s || '').split('|')[0];
+  if (!val(now.SESSDATA)) return false;   // 还没有凭证
+  // 复审第三批 P3：只比凭证值、不比过期时刻——登录页加载时 B 站可能仅续期
+  // 旧 SESSDATA 的 expirationDate，旧实现把「续期」误判为「新登录」秒关误报成功。
+  // DedeUserID 值变化（换号）仍算新登录。
+  return val(now.SESSDATA) !== val((initial || {}).SESSDATA)
+    || (!!val(now.DedeUserID) && val(now.DedeUserID) !== val((initial || {}).DedeUserID));
 }
 
 // 打开登录窗口。onDone({ok, reason?|cookieFile?}) 只回调一次
@@ -67,9 +71,14 @@ function openLoginWindow(userData, onDone) {
     webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true }
   });
   // 先快照旧凭证再加载登录页（防页面抢先种新 cookie 被快照吞掉）；快照失败按空处理
+  // 复审第三批 P3 竞态：轮询此前与快照并行启动，快照慢于首轮轮询（1.5s）时
+  // initialSess 还是 {}，存量旧 SESSDATA 被判「变化」→ 未登录就误报成功秒关。
+  // snapshotReady 闸：快照落定前轮询一律不判定。
   let initialSess = {};
+  let snapshotReady = false;
   (async () => {
     try { initialSess = sessSnapshot(await win.webContents.session.cookies.get({ domain: 'bilibili.com' })); } catch (e) {}
+    snapshotReady = true;
     if (win && !win.isDestroyed()) win.loadURL(LOGIN_URL);
   })();
   // 导航限制（登录窗口只许访问 B 站域名，防 passport 页外链跳去任意站点
@@ -109,6 +118,7 @@ function openLoginWindow(userData, onDone) {
   // 轮询检测凭证变化：扫码确认后 B 站前端直接种新 cookie，与开窗快照不同才算登录完成
   // （旧 SESSDATA 原样躺着不触发，过期/换号可正常重登，不再秒关误报）
   poll = setInterval(async () => {
+    if (!snapshotReady) return;   // 快照未落定不判定（见上竞态注）
     if (!win || win.isDestroyed()) return;
     try {
       const cookies = await win.webContents.session.cookies.get({ domain: 'bilibili.com' });

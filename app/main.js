@@ -324,8 +324,11 @@ function createWindow() {
   win.webContents.on('will-navigate', (e, url) => { if (!isAppIndexUrl(url, _appIndex)) e.preventDefault(); });
   try { win.webContents.on('will-frame-navigate', (e) => { if (!isAppIndexUrl(e.url, _appIndex)) e.preventDefault(); }); } catch(e) {}
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  try { win.webContents.session.setPermissionRequestHandler((_wc,_perm,cb)=>cb(false)); } catch(e) {}
-  try { win.webContents.session.setPermissionCheckHandler(()=>false); } catch(e) {}
+  // 复审第三批 P3：全拒误伤复制（navigator.clipboard.writeText 的
+  // clipboard-sanitized-write 被拒，复制源链接/MCP 配置静默失败）——
+  // 只放行剪贴板写，读与其余权限维持全拒（同 session_guard 口径）。
+  try { win.webContents.session.setPermissionRequestHandler((_wc,perm,cb)=>cb(perm==='clipboard-sanitized-write')); } catch(e) {}
+  try { win.webContents.session.setPermissionCheckHandler((_wc,perm)=>perm==='clipboard-sanitized-write'); } catch(e) {}
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   // 右键菜单（Electron 默认无）：输入框/可编辑区提供 剪切/复制/粘贴/全选（用户反馈：粘贴栏不支持右键粘贴）
   win.webContents.on('context-menu', (e, params) => {
@@ -1438,7 +1441,7 @@ app.whenReady().then(() => {
       if (r.canceled || !r.filePath) return { ok: false, reason: '已取消' };
       const bundle = backup.collect({ flushBefore: () => { try { source.flush(); } catch (e) {} }, includeSourceIndex: opts.includeSourceIndex !== false, settingsFile: path.join(app.getPath('userData'), 'settings.json'), subsFile: path.join(app.getPath('userData'), 'subs.json'), sourceIndexFile: path.join(app.getPath('userData'), 'source-index.json'), manifestFile: path.join(app.getPath('userData'), 'archive-manifest.json') });
       if (!bundle.ok) return bundle;
-      atomicWrite(r.filePath, JSON.stringify(bundle.bundle, null, 2));   // tmp+rename，磁盘满不再留半截 JSON
+      atomicWrite(r.filePath, backup.serializeBundle(bundle.bundle));   // 与 collect 体积估算同一序列化口径   // tmp+rename，磁盘满不再留半截 JSON
       log.info('backup', `导出迁移包 → ${r.filePath}（${bundle.counts.subs} 个订阅）`);
       return { ok: true, file: r.filePath, counts: bundle.counts, bundleBytes: bundle.bundleBytes, ...(bundle.warning ? { warning: bundle.warning } : {}) };   // P2：超限警告透传渲染层
     } catch (e) { return { ok: false, reason: e.message }; }

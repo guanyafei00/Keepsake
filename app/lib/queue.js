@@ -296,11 +296,17 @@ function recordProduced(it, file) {
 // 不得合并记账（旧 range 下完会把新文件 id 记 known 永久漏下），须各建任务。
 function sameDownloadIntent(it, meta) {
   const norm = v => (v === undefined || v === null || v === '' ? null : String(v));
-  return (it.engine || 'unknown') === (meta.engine || 'unknown')
+  // 复审第三批 P3：①漏转写标记——同 URL 一条要转写一条不要曾被合并，
+  // 后来者的转写意图被吞；②引擎变异——运行中 fallback 会把 it.engine
+  // 改写（如 gallery-dl→yt-dlp），拿变异后的 engine 与新任务的入队引擎
+  // 比会误判不同意图重复入队。故比入队时冻结的 _intentEngine（存量任务
+  // 无此字段回落 it.engine）。
+  return ((it._intentEngine || it.engine) || 'unknown') === (meta.engine || 'unknown')
     && norm(it._range) === norm(meta._range)
     && norm(it._playlistItems) === norm(meta._playlistItems)
     && !!it._audio === !!meta._audio
-    && !!it._subs === !!meta._subs;
+    && !!it._subs === !!meta._subs
+    && !!it._transcribe === !!meta._transcribe;
 }
 
 // 3.5 队列产出对账（纯函数）：持久化任务的 outputFiles 与文件系统核对，供启动补 source/manifest
@@ -325,7 +331,34 @@ class DownloadQueue {
     this.active = 0;
     this._heldTimer = null;
     this.stopNew = false;   // 优雅停止：true 时不接新任务，已开始的跑完自然停
+    this._dying = new Map();   // url → Set<child>：已发 kill 但还没真退出的旧进程（见 _trackDying）
   }
+
+  // 复审第三批 P3：取消后同 URL 新任务与未死透的旧进程同写路径——killTree
+  // 只是发信号，旧引擎（尤其 yt-dlp→ffmpeg 子树）退出前仍在写 .part/目标
+  // 文件；tick 的同 URL 串行只挡 downloading/held，canceled 不占位，新任务
+  // 立即启动与旧进程同写同一路径互相踩。登记 dying 进程，tick 在其真
+  // close/exit 前不启动同 URL 任务；退出后自动 tick 补位。
+  _trackDying(it) {
+    const child = it && it._child;
+    if (!child || typeof child.once !== 'function') return;
+    try { if (child.exitCode !== null && child.exitCode !== undefined) return; } catch (e) {}
+    let set = this._dying.get(it.url);
+    if (!set) { set = new Set(); this._dying.set(it.url, set); }
+    if (set.has(child)) return;
+    set.add(child);
+    const clear = () => {
+      set.delete(child);
+      if (!set.size) this._dying.delete(it.url);
+      this.tick(); this.push();
+    };
+    child.once('close', clear);
+    child.once('exit', clear);
+    // 兜底：close/exit 都不来（句柄泄漏）时 60s 后释放占位，防同 URL 永久卡死
+    const t = setTimeout(clear, 60 * 1000);
+    if (t.unref) t.unref();
+  }
+  _hasDying(url) { const s = this._dying.get(url); return !!(s && s.size); }
 
   add(url, meta = {}) {
     const u = String(url || '').trim();
@@ -338,7 +371,7 @@ class DownloadQueue {
       }
       const id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
       const item = {
-        id, url: u, engine: meta.engine || 'unknown',
+        id, url: u, engine: meta.engine || 'unknown', _intentEngine: meta.engine || 'unknown',
         status: 'ignored', progress: 0, title: meta.title || u, uploader: meta.uploader || null,
         filePath: null, fileCount: 0, error: '此链接已被忽略（可在队列页「已忽略」里解除）', addedAt: Date.now(),
         _range: meta._range || null,
@@ -378,7 +411,7 @@ class DownloadQueue {
     }
     const id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
     const item = {
-      id, url: u, engine: meta.engine || 'unknown',
+      id, url: u, engine: meta.engine || 'unknown', _intentEngine: meta.engine || 'unknown',
       status: 'queued',               // queued|downloading|held|done|error|canceled
       progress: 0, title: meta.title || u, uploader: meta.uploader || null,
       filePath: null, fileCount: 0, error: null, addedAt: Date.now(),
@@ -424,7 +457,7 @@ class DownloadQueue {
         try { if (it._articleCtl.win) it._articleCtl.win.destroy(); } catch (e) {}
         it._articleCtl = null;
       }
-      killTree(it._child);
+      this._trackDying(it); killTree(it._child);
       if (it._wasActive) { this.active = Math.max(0, this.active - 1); it._wasActive = false; }
       // cancel 立即清磁盘巡检 timer（不留 30s 空转；兜底由 timer 自清分支与 close 事件覆盖）
       if (it._diskTimer) { clearInterval(it._diskTimer); it._diskTimer = null; }
@@ -449,7 +482,7 @@ class DownloadQueue {
         try { if (it._articleCtl.win) it._articleCtl.win.destroy(); } catch (e) {}
         it._articleCtl = null;
       }
-      killTree(it._child);
+      this._trackDying(it); killTree(it._child);
       if (it._wasActive) { this.active = Math.max(0, this.active - 1); it._wasActive = false; }
       if (it._diskTimer) { clearInterval(it._diskTimer); it._diskTimer = null; }
       it.status = 'queued';
@@ -617,6 +650,7 @@ class DownloadQueue {
         // 同 URL 串行：异参任务（不同 range/音频）可并存排队，但不得同时跑——
         // gallery-dl/yt-dlp 写同一批路径并发会互相踩文件。held 同样占位（恢复后先跑它）。
         .find(it => it.status === 'queued' && !strategy.isBreakered(it.url)   // P2：每日预算只计/只挡订阅检查，不挡已入队下载（回溯几百任务曾被挂到次日）
+          && !this._hasDying(it.url)   // 取消/看门狗/磁盘挂起的旧进程未死透前同 URL 不启动
           && !this.order.some(i => { const o = this.items.get(i); return o !== it && o.url === it.url && (o.status === 'downloading' || o.status === 'held'); }));
       if (!next) break;
       if (diskLow()) { next.status = 'held'; next._diskHeld = true; next.error = '磁盘空间不足，已暂停——清理空间后自动继续'; continue; }
@@ -649,6 +683,7 @@ class DownloadQueue {
   // 重试直接重跑（本轮看门狗计时在 run 内清零，引擎幂等跳过已存在文件，不重复下载）。
   _watchdogFail(it, wdReason, seq, killFn) {
     if (seq !== it._runSeq || it.status !== 'downloading') return;   // 旧 run 的迟到事件 / 已结束，丢弃
+    this._trackDying(it);   // 看门狗重试同样等旧进程死透再同写路径
     if (typeof killFn === 'function') { try { killFn(); } catch (e) {} }   // 杀子进程 / 断直连请求 / 关文章抓取窗口
     if (it._diskTimer) { clearInterval(it._diskTimer); it._diskTimer = null; }
     this.active = Math.max(0, this.active - 1);
@@ -758,7 +793,7 @@ class DownloadQueue {
       const wdReason = this._watchdogReason(it);
       if (wdReason) { this._watchdogFail(it, wdReason, seq, () => killTree(child)); return; }
       if (diskLow()) {
-        killTree(child);
+        this._trackDying(it); killTree(child);
         it.status = 'held';
         it._diskHeld = true;
         it.error = '磁盘空间不足（剩余 ' + freeMB() + ' MB），已暂停——清理空间后自动继续';
