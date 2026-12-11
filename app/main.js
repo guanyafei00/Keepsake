@@ -521,37 +521,45 @@ app.whenReady().then(() => {
   asr.restoreActive(settings.get().asrModel);   // 恢复上次选的默认模型
   if (settings.get().asrMirror) asr.setMirror(settings.get().asrMirror);   // 恢复持久化的模型下载源
 
-  // 转写串行队列：同一时间只跑一个 whisper，避免 CPU 打爆
-  let asrChain = Promise.resolve();
+  // 转写串行队列：同一时间只跑一个 whisper，避免 CPU 打爆；状态经 asr:queue 事件暴露，可暂停/取消待转项
   const _asrDownloading = new Set();
   const _asrCanceling = new Set();   // cancelDownload 关闭旧 stream / 清理 .part 时禁止同 id 重新启动下载
-  function enqueueTranscribe(mediaPath, source) {
-    asrChain = asrChain.then(() => asr.transcribe(mediaPath, {
-      onProgress: pct => { if (win && !win.isDestroyed()) win.webContents.send('asr:progress', { filePath: mediaPath, pct, source }); },
-      onPhase: phase => { if (win && !win.isDestroyed()) win.webContents.send('asr:phase', { filePath: mediaPath, phase, source }); }
-    })).then(r => {
+  const asrQueue = asr.createTranscribeQueue(async (item, setProgress) => {
+    const mediaPath = item.mediaPath, source = item.source;
+    // 字幕优先：自动转写（订阅/全局兜底/批量）已有同名 .srt 直接跳过；手动点转写 force 重转
+    if (asr.shouldSkipAutoTranscribe(mediaPath, { force: source === 'manual' })) {
+      const r = { skipped: true, srt: asr.subtitlePath(mediaPath), txt: null };
       if (win && !win.isDestroyed()) win.webContents.send('asr:done', { filePath: mediaPath, ...r });
-      if (win && !win.isDestroyed()) win.webContents.send('library:changed');
-      // 自动摘要链尾：转写产出 .txt 后视频终于有文本源，autoSummary 开着就自动接上（补下载时立即可摘的 .srt/.md 场景）
       if (settings.get().autoSummary) {
         const aiMd = mediaPath.replace(/\.[^.]+$/, '') + '.ai.md';
         if (aiTextSource(mediaPath) && !fs.existsSync(aiMd)) enqueueSummary(mediaPath);
       }
-      // 即时 textindex.reindex 已移除——library:scan 里的 reindex 用媒体库分组的
-      // g.uploader 作权威 up；此处按父目录猜 up 在三级目录结构下会错记且 mtime 不变永不修正
-      // 通知分支补 win 存活守卫（对齐同块其余分支）
+      return r;
+    }
+    try {
+      const r = await asr.transcribe(mediaPath, {
+        onProgress: pct => { setProgress(pct, null); if (win && !win.isDestroyed()) win.webContents.send('asr:progress', { filePath: mediaPath, pct, source }); },
+        onPhase: phase => { setProgress(null, phase); if (win && !win.isDestroyed()) win.webContents.send('asr:phase', { filePath: mediaPath, phase, source }); }
+      });
+      if (win && !win.isDestroyed()) win.webContents.send('asr:done', { filePath: mediaPath, ...r });
+      if (win && !win.isDestroyed()) win.webContents.send('library:changed');
+      // 自动摘要链尾：转写产出 .txt 后视频终于有文本源，autoSummary 开着就自动接上
+      if (settings.get().autoSummary) {
+        const aiMd = mediaPath.replace(/\.[^.]+$/, '') + '.ai.md';
+        if (aiTextSource(mediaPath) && !fs.existsSync(aiMd)) enqueueSummary(mediaPath);
+      }
       if (win && !win.isDestroyed() && (!win.isVisible() || win.isMinimized()) && Notification.isSupported()) {
         const n = new Notification({ title: '转写完成 ✓', body: path.basename(mediaPath), silent: false });
         n.on('click', () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); } });
         n.show();
       }
       return r;
-    }).catch(e => {
+    } catch (e) {
       if (win && !win.isDestroyed()) win.webContents.send('asr:error', { filePath: mediaPath, reason: e.message });
       return null;
-    });
-    return asrChain;
-  }
+    }
+  }, state => { if (win && !win.isDestroyed()) win.webContents.send('asr:queue', state); });
+  function enqueueTranscribe(mediaPath, source) { return asrQueue.enqueue(mediaPath, source).promise; }
 
   // 归档后自动 AI 总结（2026-12-02 主理人拍板：默认关，设置「任务与磁盘」卡开关）：
   // AI 串行链（同 asrChain 思路，防并发打爆接口）；文本源复用 U1 的 aiTextSource（.txt/.srt/.md），
@@ -2863,6 +2871,10 @@ app.whenReady().then(() => {
     else toastMsg(skipped ? '该组全部文件都已有字幕' : '没有可转写的媒体文件');
     return { ok: true, added, skipped };
   });
+  // 转写队列状态/控制：待转数、当前文件与进度；取消只作用于待转项，暂停不中断正在转的
+  ipcMain.handle('asr:queueState', () => asrQueue.state());
+  ipcMain.handle('asr:queuePause', (e, { paused }) => ({ ok: true, paused: asrQueue.setPaused(!!paused), state: asrQueue.state() }));
+  ipcMain.handle('asr:queueCancel', (e, { id }) => ({ ok: asrQueue.cancel(Number(id)), state: asrQueue.state() }));
   // 阶段一：双语字幕——无 SRT 自动先转写，再分块翻译合成中英对照（走用户已配置的 AI key）
   ipcMain.handle('srt:translate', (e, { filePath }) => {
     const resolved = insideOutDir(filePath);

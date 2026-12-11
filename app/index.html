@@ -1635,6 +1635,7 @@
     <div id="p2TaskBarHost"></div>
     <div class="rv-bulk" id="rvTaskBulk" hidden><b>已选 <span id="rvTaskSelected" class="rv-num">0</span> 项</b><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" id="rvBulkRetry" onclick="bulkTasks('retry')">批量重新排队</button><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" id="rvBulkCancel" onclick="bulkTasks('cancel')">批量取消</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearTaskSelection()">取消选择</button></div>
     <div class="inset-group" id="rvQueueRows"><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:42%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:31%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:37%;margin:auto 14px"></span></div></div>
+    <div id="asrQueueBar" class="hint" style="display:none;margin:10px 2px 0"></div>
     <div class="hint" style="margin:10px 2px 0">限流冷却中的任务不占下载名额。</div>
     <!-- 粘贴栏已上移内嵌顶栏（#urls/#btnAdd 由 renderP2 注入），此处不再有第二个加入队列 -->
     <div id="probeStrip" data-testid="probe-strip" style="display:none;margin:8px 2px 0;font-size:12px;line-height:1.6;color:var(--txt2);padding:7px 11px;background:var(--panel);border:1px dashed var(--line);border-radius:var(--r-md)"></div>
@@ -2828,7 +2829,7 @@ window.keepsake.onAsrPhase(d => {
 });
 window.keepsake.onAsrDone(d => {
   recordAsrEvent(d,'done');
-  toast('转写完成 ✓ 文稿已更新');
+  if (!d.skipped) toast('转写完成 ✓ 文稿已更新');   // 已有官方字幕跳过转写时不打扰
   if (document.getElementById('page-lib').classList.contains('on')) loadLibrary(true);
   if (document.getElementById('page-trans').classList.contains('on')) renderTrans();
 });
@@ -2838,6 +2839,23 @@ window.keepsake.onAsrError(d => {
   if (document.getElementById('page-lib').classList.contains('on')) loadLibrary(true);
   if (document.getElementById('page-trans').classList.contains('on')) renderTrans();
 });
+
+// ===== 转写队列状态条（任务页）：待转数/当前进度/暂停恢复/取消待转项 =====
+function renderAsrQueue(st) {
+  const bar = $('asrQueueBar'); if (!bar || !st) return;
+  const cur = st.current, pend = st.pending || [];
+  if (!cur && !pend.length && !st.paused) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
+  bar.style.display = 'block';
+  const curTxt = cur ? `正在转写：${esc(cur.name)}${cur.pct != null ? ' ' + cur.pct + '%' : '（准备中）'}` : '转写队列空闲';
+  const pendTxt = pend.length ? ` · 待转 ${pend.length} 个` : '';
+  const pauseBtn = `<button type="button" class="btn-mini" onclick="toggleAsrQueuePause(${st.paused ? 'false' : 'true'})">${st.paused ? '恢复转写' : '暂停转写'}</button>`;
+  const pendList = pend.map(p => `<span style="margin-right:8px">${esc(p.name)} <button type="button" class="btn-mini" onclick="cancelAsrQueueItem(${p.id})">取消</button></span>`).join('');
+  bar.innerHTML = `<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap"><span>${st.paused ? '⏸ 转写已暂停 · ' : ''}${curTxt}${pendTxt}</span>${pauseBtn}</div>${pendList ? `<div style="margin-top:4px">${pendList}</div>` : ''}`;
+}
+async function toggleAsrQueuePause(paused) { const r = await window.keepsake.asrQueuePause(paused); renderAsrQueue(r.state); }
+async function cancelAsrQueueItem(id) { const r = await window.keepsake.asrQueueCancel(id); renderAsrQueue(r.state); }
+window.keepsake.onAsrQueue(st => renderAsrQueue(st));
+window.keepsake.asrQueueState().then(renderAsrQueue).catch(() => {});
 
 // ===== 模型目录 =====
 async function loadAsr() {
@@ -4153,7 +4171,11 @@ function editSubOpts(id) {
         <input id="soName" value="${escHtmlAttr(s.name || '')}" placeholder="如：徐珺大哥" style="width:100%;box-sizing:border-box;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
       </div>
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soPaused" ${s.userPaused ? 'checked' : ''}> ⏸ 暂停此订阅（不自动检查、不自动下载，已下载文件保留）</label>
-      <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soTranscribe" ${s.autoTranscribe ? 'checked' : ''}> 新下载自动转写（下载完成即后台转写出字幕和文稿）</label>
+      <div>
+        <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soTranscribe" ${s.autoTranscribe ? 'checked' : ''} onchange="refreshSubTranscribeHint()"> 新下载自动转写（下载完成即后台转写出字幕和文稿）</label>
+        <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin:4px 0 0 24px">本地转写占用 CPU（低优先级后台运行），文稿可供 AI 助手整理成知识库；已有官方字幕时自动跳过，不重复消耗。</div>
+        <div id="soTranscribeHint" style="font-size:12px;line-height:1.6;color:var(--txt2);margin:4px 0 0 24px"></div>
+      </div>
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soSubs" ${s.autoSubs ? 'checked' : ''}> 新下载抓官方字幕（B站/YouTube 等有字幕源才有效；拿不到不阻塞下载）</label>
       <div>
         <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:5px">分组（留空 = 未分组，最多 20 字）</div>
@@ -4192,6 +4214,32 @@ function editSubOpts(id) {
       </div>
     </div>
     <div style="text-align:right;margin-top:14px"><button class="btn-mini" style="color:var(--acc2)" onclick="saveSubOpts('${id}')">保存</button></div>`);
+  refreshSubTranscribeHint();
+}
+// 自动转写引导：macOS 禁用并注明；开启但未下载模型时给一键下载推荐模型 Small
+async function refreshSubTranscribeHint() {
+  const box = $('soTranscribe'), hint = $('soTranscribeHint');
+  if (!box || !hint) return;
+  if (/Mac OS X|Macintosh/.test(navigator.userAgent)) {
+    box.checked = false; box.disabled = true;
+    hint.textContent = 'macOS 暂不支持本地转写（Whisper 未随包分发），此选项不可用；官方字幕不受影响。';
+    return;
+  }
+  if (!box.checked) { hint.innerHTML = ''; return; }
+  try {
+    const r = await window.keepsake.asrModels();
+    window._asrData = r;
+    hint.innerHTML = r.activeModel ? '' : `尚未下载转写模型，自动转写不会生效。<button type="button" class="btn-mini" onclick="downloadRecommendedModel()">一键下载推荐模型 Small（466MB）</button>`;
+  } catch (e) { hint.textContent = ''; }
+}
+async function downloadRecommendedModel() {
+  const hint = $('soTranscribeHint');
+  if (hint) hint.textContent = '正在下载 Small 模型…';
+  try {
+    await window.keepsake.asrDownload('small');
+    toast('Small 转写模型已下载 ✓');
+  } catch (e) { toast('模型下载失败：' + ((e && e.message) || '网络问题，可到设置页重试')); }
+  refreshSubTranscribeHint();
 }
 async function saveSubOpts(id) {
   const r = await window.keepsake.subsUpdate(id, {
