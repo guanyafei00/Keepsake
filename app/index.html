@@ -2058,7 +2058,7 @@
       <div class="desc">让 <b>Claude Desktop / Cursor</b> 等 AI 助手直接查询本地归档（关键词搜库、字幕全文检索、订阅状态、导出文件路径），并可请求触发订阅检查（走站点错峰闸，AI 无法绕过限流）。每次调用都记入本机审计日志；<b>AI 永远拿不到 Cookie 等凭据</b>。</div>
       <div class="row">
         <label>启用 MCP 服务器</label>
-        <input type="checkbox" id="mcpOnChk" onchange="saveMcpOn(this.checked)" style="transform:scale(1.2)"> <label style="margin-left:14px;font-size:12px">允许 AI 触发检查 <input type="checkbox" id="mcpTriggerChk" checked onchange="saveMcpTrigger(this.checked)"></label>
+        <input type="checkbox" id="mcpOnChk" onchange="saveMcpOn(this.checked)" style="transform:scale(1.2)"> <label style="margin-left:14px;font-size:12px">允许 AI 触发检查 <input type="checkbox" id="mcpTriggerChk" onchange="saveMcpTrigger(this.checked)"></label>
         <span style="font-size:12px;line-height:1.6;color:var(--txt2)">关闭时 AI 连上后也看不到任何工具</span>
       </div>
       <div class="row" style="margin-bottom:0">
@@ -3769,9 +3769,8 @@ async function saveMcpOn(on) {
   await window.keepsake.mcpSet(on);
   toast(on ? 'MCP 服务器已启用——AI 客户端连接后即可使用' : 'MCP 服务器已关闭——AI 客户端看不到任何工具');
 }
-async function copyMcpConf() {
-
 async function saveMcpTrigger(on){ if(window.keepsake.mcpSetTool) await window.keepsake.mcpSetTool('trigger_check', !!on); toast(on?'已允许 AI 触发检查':'已禁止 AI 触发检查'); }
+async function copyMcpConf() {
   const r = await window.keepsake.mcpConf();
   await navigator.clipboard.writeText(r.conf); if (window.keepsake.markClipboardSelf) window.keepsake.markClipboardSelf('mcp-conf');
   toast('配置已复制 ✓ 粘贴进 claude_desktop_config.json 的顶层 {} 内');
@@ -3780,6 +3779,7 @@ async function initMcpCard() {
   const r = await window.keepsake.mcpConf();
   const chk = $('mcpOnChk');
   if (chk) chk.checked = !!r.mcpOn;
+  const tchk = $('mcpTriggerChk'); if (tchk) tchk.checked = r.triggerCheck !== false;
   const box = $('mcpConfBox');
   if (box) box.value = r.conf;
   // C6 页化（2026-12-02 主理人拍板）：全量按天归组 + 清空/导出；>5MB 掐头提示，行数上限内渲染
@@ -4863,12 +4863,21 @@ const dfThumb = f => f.kind === 'image'
   ? '<img class="df-thumb" loading="lazy" alt="" onerror="this.style.display=\'none\'" src="' + localImgUrl(f.path) + '">'
   : kindSvg(f.kind);
 
+let _libScanSeq = 0, _libScanning = false, _libScanAgain = false;
 async function loadLibrary(force) {
   if (libData && !force) { renderLibrary(); return; }
+  if (_libScanning) { _libScanAgain = true; return; }
+  _libScanning = true;
+  const seq = ++_libScanSeq;
   if (force) { try { libData = null; renderLibrary(); } catch (e) {} }
-  else if (!libData) { try { renderLibrary(); } catch (e) {} }   // 2026-12-08 首次进入（无缓存）也先出骨架屏，与强扫同观感
-  libData = await window.keepsake.libraryScan();
-  renderLibrary();
+  else if (!libData) { try { renderLibrary(); } catch (e) {} }
+  try {
+    const data = await window.keepsake.libraryScan();
+    if (seq === _libScanSeq) { libData = data; renderLibrary(); }
+  } finally {
+    _libScanning = false;
+    if (_libScanAgain) { _libScanAgain = false; loadLibrary(true); }
+  }
 }
 
 let libKw = '';
