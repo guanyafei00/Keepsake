@@ -2737,7 +2737,7 @@ app.whenReady().then(() => {
   }
   function mpBackfillPersist(real, st) {
     real.mpBackfillBegin = st.begin; real.mpBackfillTotal = st.total;
-    real.mpBackfillAdded = st.added; real.mpBackfillSkipped = st.skipped;
+    real.mpBackfillAdded = st.added; real.mpBackfillSkipped = st.skipped; real.mpBackfillScanned = st.scanned;
     try { subs.save(); } catch (e) {}
   }
   async function runMpBackfill(real) {
@@ -2749,7 +2749,7 @@ app.whenReady().then(() => {
       total: real.mpBackfillTotal || 0,
       added: real.mpBackfillDone ? 0 : (real.mpBackfillAdded || 0),
       skipped: real.mpBackfillDone ? 0 : (real.mpBackfillSkipped || 0),
-      scanned: 0,
+      scanned: real.mpBackfillDone ? 0 : (real.mpBackfillScanned || 0),
     };
     if (real.mpBackfillDone) { real.mpBackfillDone = false; }
     _mpBackfills.set(real.id, st);
@@ -2768,18 +2768,25 @@ app.whenReady().then(() => {
       // ② 分页拉历史：节流/配额/熔断在 mpadmin 层；每页 known 比对后逐篇入 article 队列
       const cap = real.maxBackfill > 0 ? real.maxBackfill : Infinity;
       while (!st.paused) {
+        if (st.scanned >= cap) break;
         const page = await mpadmin.fetchHistoryPage(real.mpFakeid, st.begin);
         if (!page.ok) return { ok: false, kind: page.kind, reason: page.reason, ...mpBackfillSnapshot(real.id) };
         if (page.total) st.total = page.total;
-        if (!page.items.length) break;
+        if (!page.items.length) {
+          // 整页无可解析条目（全删/形态异常）：按 rawCount 推进防断点卡死同页；rawCount=0 才是真末页
+          if (!(page.rawCount > 0)) break;
+          st.begin += page.rawCount;
+          mpBackfillPersist(real, st); mpBackfillProgress(real.id);
+          if (st.total && st.begin >= st.total) break;
+          continue;
+        }
         const plan = mpadmin.planBackfillItems(page.items, {
           mpId: real.mpId, knownIds: real.known || [],
-          queuedUrls: [...queue.items.values()].map(x => x.url),
+          queuedUrls: [...queue.items.values()].filter(x => ['queued', 'downloading', 'held'].includes(x.status)).map(x => x.url),   // 只认活跃任务：error/canceled/done 旧任务不得永久挡住重入队
         });
         if (plan.deletedKnown.length) subs.recordGone(real.id, plan.deletedKnown);   // 源头已删且本地已存：删帖账本记账
         st.skipped += plan.skippedKnown + plan.skippedQueued;
         for (const { item, knownId } of plan.enqueue) {
-          if (st.scanned + st.added >= cap) break;
           const t = queue.add(item.link, {
             engine: 'article',
             title: `[公众号回溯] ${real.name} · ${(item.title || '文章').slice(0, 40)}`,
@@ -2793,10 +2800,9 @@ app.whenReady().then(() => {
         mpBackfillPersist(real, st);
         mpBackfillProgress(real.id);
         if (st.total && st.begin >= st.total) break;
-        if (st.scanned >= cap) break;
         if ((page.rawCount || 0) < mpadmin.PAGE_COUNT && !page.total) break;   // 无 total 时短页即末页
       }
-      const finished = !st.paused && (!st.total || st.begin >= st.total || st.scanned >= cap);
+      const finished = !st.paused && st.scanned < cap && (!st.total || st.begin >= st.total);   // cap 截停不算完成，断点保留可续
       if (finished) { real.mpBackfillDone = true; real.mpBackfillBegin = 0; try { subs.save(); } catch (e) {} }
       return { ok: true, paused: st.paused, finished, ...mpBackfillSnapshot(real.id) };
     } finally {
@@ -2820,6 +2826,7 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('mpadmin:backfillState', (e, { id }) => mpBackfillSnapshot(String(id || '')));
   ipcMain.handle('mpadmin:backfillPause', (e, { id, paused }) => {
+    const g = _wereadGate(); if (g) return g;
     const st = _mpBackfills.get(String(id || ''));
     if (st) st.paused = !!paused;
     mpBackfillProgress(String(id || ''));
@@ -2831,7 +2838,8 @@ app.whenReady().then(() => {
     if (!real) return { ok: false, reason: '订阅不存在' };
     if (real.kind !== 'weread') return { ok: false, reason: '历史回溯仅适用于公众号订阅' };
     const ms = await mpadmin.mpState();
-    if (!ms.loggedIn || ms.expired) return { ok: false, kind: 'need-login', reason: '尚未登录公众平台后台：点「扫码登录公众平台」用自己的公众号扫码一次' };
+    // expired 标记可能已自愈（外部重登录），不预拦，放行由 probe/接口实判
+    if (!ms.loggedIn) return { ok: false, kind: 'need-login', reason: '尚未登录公众平台后台：点「扫码登录公众平台」用自己的公众号扫码一次' };
     return runMpBackfill(real);
   });
   // 回溯下载（手动 ⤓ 与「新订阅自动全量」共用）：拉订阅源全部媒体逐条入队（队列内已有同 URL 的自动跳过）

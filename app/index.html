@@ -4729,13 +4729,15 @@ async function wereadClearExpiredFlow() {
 }
 // ===== 公众号历史回溯（公众平台后台路线）=====
 let _mpBackfillPaused = false;
+let _mpGuideSubId = null;   // 当前抽屉公众号 id：进度事件/异步状态只认本号，防串号渲染
 async function loadMpGuideState(subId) {
+  _mpGuideSubId = subId;
   const el = $('mpGuideState'); if (!el) return;
   let st = null, bf = null, wr = null;
   try { st = await window.keepsake.mpadminState(); } catch (e) {}
   try { wr = await window.keepsake.wereadState(); } catch (e) {}
   try { bf = await window.keepsake.mpadminBackfillState(subId); } catch (e) {}
-  if (!$('mpGuideState')) return;   // 抽屉已关闭/切换
+  if (_mpGuideSubId !== subId || $('mpGuideState') !== el) return;   // 抽屉已关闭/切换到别的号
   el.innerHTML = !st ? '公众平台登录状态查询失败，可点「扫码登录公众平台」重试。'
     : (st.loggedIn && !st.expired)
       ? '公众平台状态：<b style="color:var(--green)">已登录</b>' + (st.quota ? ` · 今日接口请求 ${st.quota.used}/${st.quota.cap}` : '')
@@ -4783,7 +4785,7 @@ async function mpBackfillFlowResume(subId) {
   try { const r = await window.keepsake.mpadminBackfill(subId); if (r && !r.ok) toast('回溯未完成：' + (r.reason || '未知原因')); } catch (e) {}
   loadMpGuideState(subId); loadSubs();
 }
-if (window.keepsake.onMpBackfillProgress) window.keepsake.onMpBackfillProgress(d => { if (d) renderMpBackfillProgress(d); });
+if (window.keepsake.onMpBackfillProgress) window.keepsake.onMpBackfillProgress(d => { if (d && d.id === _mpGuideSubId) renderMpBackfillProgress(d); });
 // 添加追更：文章链接（含 __biz）走直加路径；按昵称搜索已停用（微信读书没有这个接口），保留候选控件与点击添加。
 // 2026-11 端点校准：bookId 由 __biz 离线算出，不再经搜索定位。
 const WR_NO_SEARCH_HINT = '微信读书不支持按名字搜公众号。粘贴该公众号任意一篇文章链接，点＋即可添加；也可直接粘贴微信文章短链';
