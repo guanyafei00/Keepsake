@@ -2,7 +2,7 @@
 
 订阅式个人媒体归档 / 备份——贴一次主页链接（B站 UP 主 / 推特 / 微博 / Pixiv / Instagram 等 15+ 图视频站，加上 yt-dlp 支持的 1000+ 单链接站点），作者之后新发的内容自动归档。源帖连续多轮检查未再出现时提示，并对照指出本地已存的是哪个文件。媒体文件与登录凭据只存在本机：联网仅限抓取源内容、应用与引擎更新、风控规则同步和你主动配置的 AI 接口，无遥测上报，不用注册 Keepsake 账号。
 
-> Windows 10 / 11 64 位 · macOS（Intel 与 Apple Silicon 合一，见文末说明）
+> Windows 10 / 11 64 位 · macOS（Intel / Apple Silicon 分架构包，按芯片选，见下载说明）
 
 | 巡检总览 | 订阅追更 | 任务队列 | 档案库 |
 |:---:|:---:|:---:|:---:|
@@ -25,7 +25,11 @@
 到 [Releases](https://github.com/guanyafei00/Keepsake/releases/latest) 下载：
 
 - **Windows**：`Keepsake.Setup.x.y.z.exe`，双击安装（旧版本可直接覆盖安装，数据保留）
-- **macOS**：`Keepsake-x.y.z-universal.dmg`（Intel 与 Apple Silicon 合一），拖入「应用程序」后**右键 →「打开」**——当前版本未做公证，直接双击会被 Gatekeeper 拦
+- **macOS**（分架构包，按芯片选，选错装不上或跑不动）：
+  - Apple Silicon（M1/M2/M3/M4 等 M 系列芯片）→ `Keepsake-x.y.z-arm64.dmg`
+  - Intel 处理器 → `Keepsake-x.y.z-x64.dmg`
+  - 不确定芯片：左上角苹果菜单 →「关于本机」，看「芯片」一栏（显示 Apple M 系列选 arm64；显示 Intel 选 x64）
+  - 下载后拖入「应用程序」，再**右键 →「打开」**——当前版本未做公证，直接双击会被 Gatekeeper 拦
 - 应用内更新：更新清单经 Ed25519 签名校验，装好的版本会自动提示升级
 
 ## 常用功能

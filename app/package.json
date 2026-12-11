@@ -31,12 +31,14 @@
       "fonts/**/*",
       "lib/**/*"
     ],
+    "compression": "maximum",
     "mac": {
       "target": [
         {
           "target": "dmg",
           "arch": [
-            "universal"
+            "x64",
+            "arm64"
           ]
         }
       ],

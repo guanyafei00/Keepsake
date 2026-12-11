@@ -2,6 +2,8 @@
 
 README、Release Notes 与发布预检（`_tools/check_release.js`）以本矩阵为准。
 能力变化先改这里，再改文案；不保留「能点、运行时报缺失」的入口。
+macOS 安装包分架构分发（不再 universal 合一）：Apple Silicon 选 `-arm64.dmg`，
+Intel 选 `-x64.dmg`（「关于本机」看芯片栏）；两包功能一致，仅 Electron 本体架构不同。
 
 | 能力 | Windows | macOS Intel | macOS Apple Silicon |
 |---|---|---|---|

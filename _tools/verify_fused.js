@@ -713,7 +713,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const APP = require('path').join(__dirname, '..', 'app');
     const rd = f => require('fs').readFileSync(require('path').join(APP, f), 'utf8');
     const pkg = JSON.parse(rd('package.json'));
-    assert(Array.isArray(pkg.build.mac.target) && JSON.stringify(pkg.build.mac.target).includes('"universal"'), 'mac target 缺 universal');
+    assert(Array.isArray(pkg.build.mac.target) && JSON.stringify(pkg.build.mac.target[0].arch) === '["x64","arm64"]', 'mac target 须分架构 [x64,arm64]（非 universal）');
     assert(pkg.build.mac.identity === null, 'mac identity 必须显式 null（ad-hoc）');
     const cbzSrc = rd('lib/cbz.js');
     assert(cbzSrc.includes("'/usr/bin/tar'") && cbzSrc.includes("process.platform === 'win32'"), 'cbz.js 缺 mac tar 分支');
