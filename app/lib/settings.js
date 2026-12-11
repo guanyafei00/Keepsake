@@ -1,7 +1,11 @@
 // 应用设置：userData/settings.json（当前仅 outDir，后续可扩展）
+// 密钥字段（proxy 含凭据 URL / notifyRemote.webhookUrl / notifyRemote.token）：
+// 内存态明文（使用处零改动），落盘态 secure.encryptSecret 密文（enc:v1:，同 aiKey 模式）；
+// 旧明文启动时一次性迁移加密并 scrub .bak 明文残留。aiKey 沿用旧语义（内存即密文）。
 const fs = require('fs');
 const path = require('path');
 const { atomicWrite, readJson } = require('./jsonfile');
+const secure = require('./secure');
 
 function isHttpsOrLocalhost(u) {
   if (!u) return false;
@@ -9,10 +13,80 @@ function isHttpsOrLocalhost(u) {
 }
 let FILE = null;
 let data = {};
+let _secretErrors = [];        // 解密失败显形（字段名+原因，不含密钥本体）
+let _preservedCipher = {};     // 解不开的密文原样保留回写，防保存时被空值覆盖砖掉；用户填新值才替换
+
+function secretErrors() { return [..._secretErrors]; }
+
+// 落盘值 → 内存明文；明文原样（待迁移）；密文解不开 → 内存空 + 保留密文 + 显形，不砖
+function decryptField(label, stored) {
+  if (!stored || typeof stored !== 'string') return stored || '';
+  if (!secure.isEncrypted(stored)) return stored;
+  let plain = '';
+  try { plain = secure.decryptSecret(stored); } catch (e) { plain = ''; }
+  if (!plain) {
+    _preservedCipher[label] = stored;
+    _secretErrors.push({ field: label, reason: '密钥解密失败（可能来自其他机器/用户），已保留密文未覆盖——请到设置页重新填写' });
+    console.warn('[settings] ' + label + ' 解密失败，保留密文待重填');
+    return '';
+  }
+  return plain;
+}
+function encryptField(label, plain) {
+  if (!plain || typeof plain !== 'string') return _preservedCipher[label] || plain || '';
+  return secure.encryptSecret(plain);   // 已是密文时幂等；safeStorage 不可用诚实回落明文（secure 内警告）
+}
+// 内存 data → 落盘副本（密钥字段加密，其余原样）
+function diskCopy() {
+  const out = JSON.parse(JSON.stringify(data));
+  if (out.proxy) out.proxy = encryptField('proxy', out.proxy);
+  else if (_preservedCipher.proxy) out.proxy = _preservedCipher.proxy;
+  if (out.notifyRemote && typeof out.notifyRemote === 'object') {
+    out.notifyRemote.token = encryptField('notifyRemote.token', out.notifyRemote.token);
+    out.notifyRemote.webhookUrl = encryptField('notifyRemote.webhookUrl', out.notifyRemote.webhookUrl);
+  }
+  return out;
+}
+function saveDisk() { atomicWrite(FILE, JSON.stringify(diskCopy(), null, 2)); }
+// .bak 明文残留 scrub：bak 里密钥字段是明文 → 就地加密改写（加密不可用则剥除），不删整份备份
+function scrubBak() {
+  const bak = FILE + '.bak';
+  let bj;
+  try { bj = JSON.parse(fs.readFileSync(bak, 'utf-8')); } catch (e) { return; }
+  if (!bj || typeof bj !== 'object') return;
+  let dirty = false;
+  const scrub = (obj, key) => {
+    const v = obj && obj[key];
+    if (v && typeof v === 'string' && !secure.isEncrypted(v)) {
+      const enc = secure.encryptSecret(v);
+      obj[key] = enc === v ? '' : enc;   // 加密不可用：剥除明文，不留残留
+      dirty = true;
+    }
+  };
+  scrub(bj, 'proxy'); scrub(bj, 'aiKey');
+  if (bj.notifyRemote && typeof bj.notifyRemote === 'object') { scrub(bj.notifyRemote, 'token'); scrub(bj.notifyRemote, 'webhookUrl'); }
+  if (dirty) {
+    try {
+      const tmp = bak + '.scrub-tmp';
+      fs.writeFileSync(tmp, JSON.stringify(bj, null, 2));
+      fs.renameSync(tmp, bak);
+    } catch (e) { try { fs.unlinkSync(bak + '.scrub-tmp'); } catch (e2) {} }
+  }
+}
 
 function configure({ file, defaultOutDir }) {
   FILE = file;
+  _secretErrors = []; _preservedCipher = {};
   data = readJson(FILE, {}, v => v && typeof v === 'object' && !Array.isArray(v));
+  // 密钥字段解密入内存（须在下方归一化校验之前，如 webhook https 检查看明文）
+  const _hadPlainSecret = [data.proxy, data.notifyRemote && data.notifyRemote.token, data.notifyRemote && data.notifyRemote.webhookUrl]
+    .some(v => v && typeof v === 'string' && !secure.isEncrypted(v));
+  data.proxy = decryptField('proxy', data.proxy);
+  if (data.notifyRemote && typeof data.notifyRemote === 'object') {
+    data.notifyRemote.token = decryptField('notifyRemote.token', data.notifyRemote.token);
+    data.notifyRemote.webhookUrl = decryptField('notifyRemote.webhookUrl', data.notifyRemote.webhookUrl);
+  }
+  configure._hadPlainSecret = _hadPlainSecret;
   if (!data.outDir || typeof data.outDir !== 'string') data.outDir = defaultOutDir;
   // 通知设置默认值（notifyDone=开关，notifyMode=each 单项即通知 / batch 全部完成后统一通知）——坏值归一化
   if (data.notifyDone === undefined) data.notifyDone = true; else data.notifyDone = !!data.notifyDone;
@@ -72,6 +146,12 @@ function configure({ file, defaultOutDir }) {
   data.ui.layout = 'grid';
   if (data.ui.motionReduce !== undefined) data.ui.motionReduce = !!data.ui.motionReduce;   // 减少动效手动兑底（系统偏好读不到时）
   if (data.ui.opacitySolid !== undefined) data.ui.opacitySolid = !!data.ui.opacitySolid;   // 减少透明度：玻璃换实底
+  // 旧明文密钥一次性迁移加密回写 + .bak 明文残留 scrub（atomicWrite 会把旧明文复制进 .bak，
+  // 故迁移写之后必须 scrub；主文件已加密但 .bak 仍明文时同样 scrub）
+  if (configure._hadPlainSecret) {
+    try { saveDisk(); } catch (e) { console.warn('[settings] 明文密钥迁移回写失败:', e.message); }
+  }
+  scrubBak();
 }
 
 function get() { return { ...data }; }
@@ -111,10 +191,16 @@ function set(patch) {
     if (nr.webhookUrl && !isHttpsOrLocalhost(nr.webhookUrl)) nr.webhookUrl = '';
     p.notifyRemote = nr;
   }
+  // 用户填了新密钥值 → 替换解不开的保留密文（空值不清保留密文，防保存动作把密文砖掉）
+  if (p.proxy) delete _preservedCipher.proxy;
+  if (p.notifyRemote) {
+    if (p.notifyRemote.token) delete _preservedCipher['notifyRemote.token'];
+    if (p.notifyRemote.webhookUrl) delete _preservedCipher['notifyRemote.webhookUrl'];
+  }
   const _before = JSON.parse(JSON.stringify(data));   // 保存失败回滚内存态，防内存/磁盘分叉
   Object.assign(data, p);
   let _saveError = null;
-  try { atomicWrite(FILE, JSON.stringify(data, null, 2)); } catch (e) { _saveError = e; data = _before; console.warn('[settings] save fail:', e.message); }
+  try { saveDisk(); scrubBak(); } catch (e) { _saveError = e; data = _before; console.warn('[settings] save fail:', e.message); }
   return { ...get(), _saveOk: !_saveError, _saveError: _saveError ? _saveError.message : null };
 }
 // 目录校验：存在/可创建/可写
@@ -133,9 +219,11 @@ function publicGet() {
   for (const k of PUBLIC_KEYS) if (data[k] !== undefined) out[k] = data[k];
   if (out.proxy) { try { const u = new URL(out.proxy); if (u.password) { u.password = ''; u.username = ''; out.proxy = u.toString(); out.hasProxyAuth = true; } } catch (e) { out.proxy = ''; } }
   out.hasAiKey = !!data.aiKey;
+  if (_preservedCipher.proxy) out.hasProxyAuth = true;
   const nr = data.notifyRemote || {};
-  out.notifyRemote = { enable: !!nr.enable, channel: nr.channel, webhookUrl: nr.webhookUrl ? (() => { try { return new URL(nr.webhookUrl).origin + '/…'; } catch (e) { return '…'; } })() : '', hasWebhook: !!nr.webhookUrl, events: nr.events || {}, hasToken: !!nr.token };
+  out.notifyRemote = { enable: !!nr.enable, channel: nr.channel, webhookUrl: nr.webhookUrl ? (() => { try { return new URL(nr.webhookUrl).origin + '/…'; } catch (e) { return '…'; } })() : '', hasWebhook: !!nr.webhookUrl || !!_preservedCipher['notifyRemote.webhookUrl'], events: nr.events || {}, hasToken: !!nr.token || !!_preservedCipher['notifyRemote.token'] };
+  if (_secretErrors.length) out.secretErrors = secretErrors();   // 解密失败显形（字段名+原因，无密钥本体）
   out.bridgePaired = !!(Array.isArray(data.bridgeDevices) && data.bridgeDevices.length) || !!data.bridgeDeviceKey;
   return out;
 }
-module.exports = { configure, get, set, validateDir, publicGet, isHttpsOrLocalhost, PUBLIC_KEYS };
+module.exports = { configure, get, set, validateDir, publicGet, isHttpsOrLocalhost, PUBLIC_KEYS, secretErrors };

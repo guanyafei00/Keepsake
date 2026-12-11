@@ -9,6 +9,7 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | 路径 | 类别 | 联网 | 需登录态 | 写位置 | 平台 | 耗时 | 阻断发布 |
 |---|---|---|---|---|---|---|---|
 | `_tools/test_review_fixes.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_settings_secrets.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_mpadmin.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_archive_manifest.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_autoupdate_platform.js` | live | 是 | 否 | 临时目录 | 全平台 | 分钟级 | 否 |
