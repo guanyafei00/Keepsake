@@ -19,7 +19,8 @@ function redact(msg) {
     catch (e) { return '[url#' + hash8(m) + ']'; }
   });
   t = t.replace(/\b(Bearer)\s+[A-Za-z0-9._~+/=-]+/gi, '$1 [redacted]');
-  t = t.replace(/\b(token|api[_-]?key|apikey|key|cookie|sessdata|password|passwd|secret|authorization|refresh[_-]?token|devicekey|pairtoken)\s*[:=]\s*[^\s,;\]]+/gi, '$1=[redacted]');
+  t = t.replace(/\b(token|api[_-]?key|apikey|key|cookie|sessdata|bili_jct|phpsessid|sessionid|password|passwd|secret|authorization|refresh[_-]?token|devicekey|pairtoken)\s*[:=]\s*[^\s,;\]]+/gi, '$1=[redacted]');
+  t = t.replace(/"(token|api[_-]?key|apikey|key|cookie|sessdata|bili_jct|phpsessid|sessionid|password|passwd|secret|authorization|refresh[_-]?token|devicekey|pairtoken)"\s*:\s*"[^"]*"/gi, '"$1":"[redacted]"');
   t = t.replace(/[A-Za-z]:\\[^\s'")\]]+/g, (m) => '[path#' + hash8(m) + ']');
   t = t.replace(/\/(?:Users|home|var|tmp|private)\/[^\s'")\]]+/g, (m) => '[path#' + hash8(m) + ']');
   t = t.replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, (m) => '[email#' + hash8(m) + ']');

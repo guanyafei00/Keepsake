@@ -130,7 +130,7 @@ function publicGet() {
   if (out.proxy) { try { const u = new URL(out.proxy); if (u.password) { u.password = ''; u.username = ''; out.proxy = u.toString(); out.hasProxyAuth = true; } } catch (e) { out.proxy = ''; } }
   out.hasAiKey = !!data.aiKey;
   const nr = data.notifyRemote || {};
-  out.notifyRemote = { enable: !!nr.enable, channel: nr.channel, webhookUrl: nr.webhookUrl || '', events: nr.events || {}, hasToken: !!nr.token };
+  out.notifyRemote = { enable: !!nr.enable, channel: nr.channel, webhookUrl: nr.webhookUrl ? (() => { try { return new URL(nr.webhookUrl).origin + '/…'; } catch (e) { return '…'; } })() : '', hasWebhook: !!nr.webhookUrl, events: nr.events || {}, hasToken: !!nr.token };
   out.bridgePaired = !!(Array.isArray(data.bridgeDevices) && data.bridgeDevices.length) || !!data.bridgeDeviceKey;
   return out;
 }

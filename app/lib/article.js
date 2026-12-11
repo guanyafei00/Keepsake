@@ -578,7 +578,9 @@ async function fetchArticle({ url, outDir, onProgress = () => {}, cancel = null 
 // =====================================================================
 async function recheck({ dir, cancel = null, onProgress = () => {} }) {
   const metaPath = path.join(dir, 'meta.json');
-  const meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8'));   // 缺文件/坏 JSON 直接抛，调用方报错
+  let meta;
+  try { meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')); }
+  catch (e) { meta = JSON.parse(fs.readFileSync(metaPath + '.bak', 'utf-8')); }   // meta.json 坏时用 .bak 恢复
   if (!meta.url) throw new ArticleError('network', 'meta.json 缺少原文链接，无法复查');
   const prog = pct => { try { onProgress(pct); } catch (e) {} };
   const rule = sites.matchSite(meta.url);

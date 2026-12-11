@@ -14,9 +14,14 @@ on:
 permissions:
   contents: write
 
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
@@ -31,10 +36,11 @@ jobs:
         working-directory: app
         run: npm test
       - name: Release precheck (tag/notes/lockfile/平台矩阵)
-        run: node _tools/check_release.js --tag "${{ github.ref_name }}" --notes "docs/release-notes/${{ github.ref_name }}.md"
+        run: node _tools/lint_release_notes.js --self && node _tools/check_release.js --tag "${{ github.ref_name }}" --notes "docs/release-notes/${{ github.ref_name }}.md"
 
   build-win:
     runs-on: windows-latest
+    timeout-minutes: 60
     needs: test
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -79,6 +85,7 @@ jobs:
 
   build-mac:
     runs-on: macos-latest
+    timeout-minutes: 60
     needs: test
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -120,6 +127,7 @@ jobs:
   publish:
     # 单一 publish job：汇总双平台 artifact 建 draft，消除并行 attach 竞态
     runs-on: ubuntu-latest
+    timeout-minutes: 60
     needs: [build-win, build-mac]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0

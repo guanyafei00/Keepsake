@@ -527,7 +527,8 @@ class DownloadQueue {
       it.status = 'queued';
       it.error = null;
       it.progress = 0;
-      this.run(it);
+      it._watchdogRetry = true;   // 经 tick 排队：熔断/预算/优雅停止照常生效，不再直跑绕过
+      this.tick();
       this.push();
     } else {
       it.status = 'error';
@@ -555,7 +556,7 @@ class DownloadQueue {
     // 事件晚到时凭 seq 识别并丢弃，绝不误清新一轮的 timer 或把新任务打成 error
     const seq = (it._runSeq = (it._runSeq || 0) + 1);
     it._done = false;   // 新一轮 run 重置幂等守卫（重试/磁盘挂起重跑都算新 run）
-    it.status = 'downloading'; try { strategy.recordCheck(it.url); } catch(e) {} // 3.5 下载/重试计入每日预算
+    it.status = 'downloading'; if (!it._watchdogRetry) { try { strategy.recordCheck(it.url); } catch(e) {} } it._watchdogRetry = false; // 看门狗重试不重复计预算
     it._startedAt = Date.now();   // 看门狗：总时长基准（恢复的重试任务重新计时）
     it._lastOutput = Date.now();  // 看门狗：无输出判定基准
     it._probing = true;           // B 级探测阶段文案：还没拿到真实进度时任务卡显示「正在读取视频信息」（_runDirectDownload 入口清除）
@@ -850,6 +851,7 @@ class DownloadQueue {
           setTimeout(() => { if (it.status !== 'canceled' && it._wasActive === false) this.run(it); }, 50);
           return;
         }
+        if (r && r.gone) return fail(r.error || '作品不可见（已被发布者删除）');   // GONE 语义：不再回落截流
         if (r && r.needLogin) dyNote = '（抖音需登录：设置 → 本土平台受控浏览器 → 打开抖音，登录一次后高清捕获自动生效）';
         return fallbackProbe();   // 失败/skip：回落截流通道
       }).catch(() => fallbackProbe());

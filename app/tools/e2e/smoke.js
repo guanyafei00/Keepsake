@@ -39,9 +39,12 @@ async function launchApp() {
   const app = await electron.launch({
     args: ['.'], cwd: APP_DIR, headless: false, env: launchEnv(), timeout: 90 * 1000,
   });
-  const win = await app.firstWindow();
   const renderErrors = [];
-  win.on('pageerror', e => renderErrors.push(String(e && e.message || e)));
+  app.on('window', page => {
+    page.on('pageerror', e => renderErrors.push(String(e && e.message || e)));
+    page.on('console', m => { if (m.type() === 'error') renderErrors.push('console: ' + m.text()); });
+  });
+  const win = await app.firstWindow();
   await win.waitForSelector('.side-item[data-view="guard"]', { timeout: 60 * 1000 });
   await win.waitForSelector('#viewHeading', { timeout: 10 * 1000 });
   // 全新 profile 首启引导浮层 700ms 后弹出并拦截点击（CI 首跑实测）；等它出现后点「开始使用」关掉
@@ -90,7 +93,7 @@ async function goView(win, view, title) {
   await t('③ 无未捕获渲染错误', async () => {
     if (ctx.renderErrors.length) throw new Error('pageerror: ' + ctx.renderErrors.join(' | '));
   });
-  await ctx.app.close();
+  try { await ctx.app.close(); } catch (e) { console.error('close failed', e); }
   await new Promise(r => setTimeout(r, 1500));
 
   await t('④ 系统工作区设置开关 → 重启后保留（隔离 userData）', async () => {

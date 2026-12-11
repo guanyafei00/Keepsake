@@ -258,8 +258,9 @@ function deriveGoneState(s) {
   const latest = new Map();
   for (const e of (s.goneEvents || [])) if (e && e.id) latest.set(e.id, e);
   const goneIds = [...latest.values()].filter(e => e.type !== 'retracted').map(e => e.id);
-  s.goneAt = {};
-  for (const e of latest.values()) if (e.type !== 'retracted') s.goneAt[e.id] = e.at;
+  const prevGoneAt = s.goneAt || {};
+  s.goneAt = { ...prevGoneAt };   // 导入的 goneAt 无对应事件时保留，不被账本重建抹掉
+  for (const e of latest.values()) { if (e.type !== 'retracted') s.goneAt[e.id] = e.at; else delete s.goneAt[e.id]; }
   s.sourceDeleted = Math.max(goneIds.length, s.goneCountFloor || 0);   // 历史计数下限（账本曾截断时不回退）
   s.gone = goneIds.slice(-20);
   return goneIds;
@@ -476,6 +477,7 @@ function addWeread({ mpId, biz, url, name } = {}) {
 
 function add(url, name, maxBackfill) {
   const c = classify(url.trim());
+  if (c && findByUrl(c.url || url.trim())) return { ok: false, reason: '已在订阅中，未重复添加' };
   if (!c) return { ok: false, reason: '支持 B站UP主/合集/专栏、知乎用户、YouTube频道、X用户、快手主页、Pixiv/微博/Reddit/Instagram/Danbooru 等用户页（部分站点需先导入 cookie）' };
   const auto = name ? null : fallbackName(c.url, c.kind, c.handle);   // 用户没起名 → URL 兜底名（_auto 可被真名替换）
   const sub = {

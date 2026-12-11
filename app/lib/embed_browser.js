@@ -321,14 +321,14 @@ class EmbedBrowserManager {
       try {
         const u = details.url || '';
         if (u && !IMG_RE.test(u) && (details.resourceType === 'media' || cfg.mediaRe.test(u))) {
-          this._capture(siteKey, u, ses);
+          this._capture(siteKey, u, ses, win && !win.isDestroyed() ? win.webContents.getURL() : '');
         }
       } catch (e) {}
       cb({});
     });
   }
 
-  _capture(siteKey, url, ses) {
+  _capture(siteKey, url, ses, pageUrl) {
     const cfg = SITES[siteKey];
     const prev = this._captured[siteKey];
     if (prev && prev.mediaUrl === url) return;
@@ -337,7 +337,7 @@ class EmbedBrowserManager {
       mediaUrl: url, mediaUrls: null,
       title: (prev && prev.title) || null, uploader: (prev && prev.uploader) || null, coverUrl: null,
       headers: { 'User-Agent': ses.getUserAgent(), 'Referer': cfg.referer },
-      timestamp: Date.now(),
+      timestamp: Date.now(), pageUrl: pageUrl || '',
     };
     this._emit({ siteKey, type: 'captured', msg: '已截获媒体流：点受控窗口里的【📥 归档】即可保存' });
   }
@@ -397,6 +397,11 @@ class EmbedBrowserManager {
         title: meta.title || '', uploader: meta.uploader || '', vid: meta.vid || '', coverUrl: null, headers,
         noteText: meta.noteText || '', noteTime: meta.noteTime || null, noteUrl: win.webContents.getURL(),
       }, siteKey);
+    }
+    if (cap && cap.mediaUrl && cap.pageUrl && (() => { try { return new URL(cap.pageUrl).pathname !== new URL(win.webContents.getURL()).pathname; } catch (e) { return false; } })()) {
+      this._captured[siteKey] = null;
+      this._emit({ siteKey, type: 'archive-fail', msg: '截获媒体属于上一页，已作废——在本页播放后重新点归档' });
+      return;
     }
     if (cap && cap.mediaUrl) {
       return this._dispatch({
