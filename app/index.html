@@ -3642,7 +3642,7 @@ async function loadSettings() {
         ? '<b>⚠ 有 ' + deg.length + ' 个数据文件处于只读保护</b>（读取失败，为防覆盖原数据已禁止保存，相关设置/订阅改动暂时存不上）：<br>'
           + deg.map(d => '· ' + esc(d.name || '') + '：' + esc(d.reason || '') + (d.state === 'recovered-pending-restart' ? '（已恢复，重启后生效）' : '')).join('<br>')
           + '<br><button type="button" class="btn-mini" onclick="recoverDegradedUi()">尝试恢复并重启</button>'
-          + ' <span class="hint">将优先用备份文件恢复（损坏现场另存 .bad 保留），恢复后自动重启重新加载；恢复不了会如实报错、不动原文件。</span>'
+          + ' <span class="hint">将优先用备份文件恢复（损坏现场另存 .bad 保留），恢复后自动重启重新加载；主文件已隔离且无可用备份时，确认即接受空值重置（.bad/.bak 现场保留）；主文件仍在但不可读则如实报错、不动原文件。只读保护跨重启保留，未处置前相关改动存不上。</span>'
         : '';
     }
   }
@@ -3652,7 +3652,7 @@ async function loadSettings() {
     const recs = Array.isArray(s.recoveryEvents) ? s.recoveryEvents : [];
     if (banner) {
       banner.hidden = !recs.length;
-      const kindZh = { 'recovered-bak': '主文件损坏，已用上一代备份恢复（最近一次改动可能丢失）', 'corrupt-fallback': '主文件损坏且无可用备份，已回退空值', 'stale-bak': '主文件损坏且备份陈旧，已拒绝用旧备份覆盖（见上方只读保护处置）', 'io-error': '读取失败，已进入只读保护（见上方处置）', 'write-fallback-copy': '原子写入失败，已退化为直接覆盖写入' };
+      const kindZh = { 'recovered-bak': '主文件损坏，已用上一代备份恢复（最近一次改动可能丢失）', 'corrupt-fallback': '主文件损坏且无可用备份，已回退空值', 'stale-bak': '主文件损坏且备份陈旧，已拒绝用旧备份覆盖（见上方只读保护处置）', 'io-error': '读取失败，已进入只读保护（见上方处置）', 'write-fallback-copy': '原子写入失败，已退化为直接覆盖写入', 'restore-write-failed': '备份恢复内容回写主文件失败，已只读保护（见上方处置）' };
       banner.innerHTML = recs.length
         ? '<b>⚠ 本次运行有 ' + recs.length + ' 个数据文件发生损坏恢复/回退</b>，请核对相关设置/订阅是否缺失最近改动：<br>'
           + recs.map(x => '· ' + esc(x.name || '') + '：' + esc(kindZh[x.kind] || x.kind || '') + (x.count > 1 ? '（×' + x.count + '）' : '') + (x.quarantined ? '<br><span class="hint">损坏现场已隔离保留：' + esc(x.quarantined) + '</span>' : '')).join('<br>')
