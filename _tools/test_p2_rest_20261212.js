@@ -142,7 +142,34 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'keepsake-p2rest-'));
   const imgDir = path.join(tmp, 'album');
   fs.mkdirSync(imgDir, { recursive: true });
   for (let i = 1; i <= 3; i++) fs.writeFileSync(path.join(imgDir, i + '.jpg'), 'img' + i);
-  const zipBytes = Buffer.concat([Buffer.from([0x50, 0x4b, 3, 4]), Buffer.alloc(40, 1)]);
+  // 夜审计后 isValidCbzFile 做完整 zip 结构校验，夹具须是真 zip（stored 条目手写组装）
+  const zipBytes = (() => {
+    const crcTable = Array.from({ length: 256 }, (_, n) => { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; return c >>> 0; });
+    const crc32 = buf => { let c = 0xffffffff; for (const b of buf) c = crcTable[(c ^ b) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; };
+    const entries = [['01.jpg', Buffer.from('img-bytes-1')], ['ComicInfo.xml', Buffer.from('<ComicInfo/>')]];
+    const locals = [], centrals = [];
+    let offset = 0;
+    for (const [name, data] of entries) {
+      const nameBuf = Buffer.from(name), crc = crc32(data);
+      const lh = Buffer.alloc(30);
+      lh.writeUInt32LE(0x04034b50, 0); lh.writeUInt16LE(20, 4);
+      lh.writeUInt32LE(crc, 14); lh.writeUInt32LE(data.length, 18); lh.writeUInt32LE(data.length, 22);
+      lh.writeUInt16LE(nameBuf.length, 26);
+      locals.push(lh, nameBuf, data);
+      const ch = Buffer.alloc(46);
+      ch.writeUInt32LE(0x02014b50, 0); ch.writeUInt16LE(20, 4); ch.writeUInt16LE(20, 6);
+      ch.writeUInt32LE(crc, 16); ch.writeUInt32LE(data.length, 20); ch.writeUInt32LE(data.length, 24);
+      ch.writeUInt16LE(nameBuf.length, 28); ch.writeUInt32LE(offset, 42);
+      centrals.push(ch, nameBuf);
+      offset += 30 + nameBuf.length + data.length;
+    }
+    const cd = Buffer.concat(centrals);
+    const eocd = Buffer.alloc(22);
+    eocd.writeUInt32LE(0x06054b50, 0);
+    eocd.writeUInt16LE(entries.length, 8); eocd.writeUInt16LE(entries.length, 10);
+    eocd.writeUInt32LE(cd.length, 12); eocd.writeUInt32LE(offset, 16);
+    return Buffer.concat([...locals, cd, eocd]);
+  })();
   await aT('CBZ 写临时文件校验后 rename 落位，目标无半截、tmp 不残留', async () => {
     const r = await cbz.makeCbzFromDir(imgDir, {}, {
       tarFn: async ctx => {

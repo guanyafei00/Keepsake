@@ -45,22 +45,71 @@ function fsyncDir(dir) {
 // KS_DEGRADED、UI 无任何提示，用户只看到「设置存不上/订阅不更新」且无处置
 // 入口（陈旧 .bak 场景主文件已被隔离、degraded 却永久阻止重建）。现登记
 // 原因/时刻供设置页横幅显形，并提供 recoverDegraded 可恢复路径（见下）。
-const _degraded = new Map();   // resolvedPath -> { file, reason, code, at, quarantined, state }
-function markDegraded(file, err, quarantined) {
+const _degraded = new Map();   // resolvedPath -> { file, reason, code, at, quarantined, state, kind }
+// P2 夜审计：隔离保护此前仅会话内有效——损坏主文件被隔离为 .bad 后主路径
+// 缺失，重启读到 ENOENT 被当首次启动静默 fallback，保存即把空值写成新
+// 数据集（.bak/.bad 成孤儿）。现 degraded 状态同步落盘 sidecar
+// <file>.degraded.json：重启后主文件缺失但 sidecar 在 → 恢复只读保护
+// 并显形，绝不静默重置；主文件重新可解析（恢复/人工修复）才清 sidecar。
+// sidecar 只含原因/时刻/隔离路径，不含数据内容与密钥。
+function degradedMarkerPath(file) { return path.resolve(file) + '.degraded.json'; }
+function persistDegraded(entry) {
+  try {
+    const marker = degradedMarkerPath(entry.file);
+    const tmp = marker + '.tmp';
+    fs.writeFileSync(tmp, JSON.stringify({ v: 1, reason: entry.reason, code: entry.code, at: entry.at, quarantined: entry.quarantined, state: entry.state, kind: entry.kind || null }));
+    fsyncFile(tmp);
+    if (!renameRetry(tmp, marker)) { try { fs.unlinkSync(tmp); } catch (e) {} throw new Error('rename 失败'); }
+  } catch (e) {
+    // sidecar 落盘失败（目录只读等）：会话内保护仍在，但跨重启保护降级——日志显形不静默
+    console.warn('[jsonfile] degraded sidecar 落盘失败，跨重启保护降级:', entry.file, e && e.message);
+  }
+}
+function removeDegradedMarker(file) {
+  try { fs.unlinkSync(degradedMarkerPath(file)); } catch (e) { /* 不存在即已清 */ }
+}
+// 从 sidecar 恢复 degraded 登记（重启后首次触碰该文件时）；无 sidecar 返回 null。
+// sidecar 本身损坏也 fail-closed：宁可只读保护等人工处置，不静默放行覆盖。
+function loadDegradedMarker(file) {
+  const key = path.resolve(file);
+  const cur = _degraded.get(key);
+  if (cur) return cur;
+  let raw;
+  try { raw = fs.readFileSync(degradedMarkerPath(key), 'utf-8'); }
+  catch (e) { return null; }   // 无 sidecar（常态）或不可读：不可读时主文件读路径仍会再判
+  let entry;
+  try {
+    const m = JSON.parse(stripBom(raw));
+    entry = {
+      file: key, reason: String(m.reason || '数据文件曾损坏隔离，待处置').slice(0, 300),
+      code: m.code || null, at: Number(m.at) || Date.now(), quarantined: m.quarantined || null,
+      state: m.state === 'recovered-pending-restart' ? 'recovered-pending-restart' : 'blocked',
+      kind: typeof m.kind === 'string' ? m.kind : null,
+    };
+  } catch (e) {
+    entry = { file: key, reason: '隔离保护标记文件损坏，数据文件状态未知，已只读保护待人工处置: ' + key, code: 'KS_DEGRADED_MARKER', at: Date.now(), quarantined: null, state: 'blocked', kind: 'io-error' };
+  }
+  _degraded.set(key, entry);
+  return entry;
+}
+function markDegraded(file, err, quarantined, kind) {
   const key = path.resolve(file);
   const prev = _degraded.get(key);
   if (prev && prev.state === 'recovered-pending-restart') return;   // 已恢复待重启不被后续读覆盖状态
-  _degraded.set(key, {
+  const entry = {
     file: key, reason: String((err && err.message) || err || '读取失败').slice(0, 300),
     code: (err && err.code) || null, at: Date.now(), quarantined: quarantined || null,
-    state: 'blocked',
-  });
+    state: 'blocked', kind: kind || null,
+  };
+  _degraded.set(key, entry);
+  persistDegraded(entry);
 }
-function isDegraded(file) { return _degraded.has(path.resolve(file)); }
+function isDegraded(file) { return !!loadDegradedMarker(file); }
 function clearDegraded(file) {
   const cur = _degraded.get(path.resolve(file));
-  if (cur && cur.state === 'recovered-pending-restart') return;   // 重启前不解除写保护
+  if (cur && cur.state === 'recovered-pending-restart') return;   // 重启前不解除写保护（sidecar 同步保留，重启干净读后清）
   _degraded.delete(path.resolve(file));
+  removeDegradedMarker(file);
 }
 function degradedFiles() { return [..._degraded.values()].map(x => ({ ...x })); }
 
@@ -91,7 +140,7 @@ function clearRecoveryEvents() { _recoveryEvents.clear(); }
 // 须提示并重启应用重新加载。恢复不了（主+.bak 都不可读）保持 blocked。
 function recoverDegraded(file, validate) {
   const key = path.resolve(file);
-  const cur = _degraded.get(key);
+  const cur = loadDegradedMarker(key);   // 重启后尚未读过该文件时也能从 sidecar 恢复处置状态
   if (!cur) return { ok: false, reason: '该文件未处于只读保护状态' };
   if (cur.state === 'recovered-pending-restart')
     return { ok: true, action: cur.action || 'already-recovered', needRestart: true, quarantined: cur.quarantined };
@@ -103,12 +152,22 @@ function recoverDegraded(file, validate) {
   let mainErr = null;
   try {
     tryParse(fs.readFileSync(key, 'utf-8'));
-    _degraded.set(key, { ...cur, state: 'recovered-pending-restart', action: 'main-readable' });
+    const next = { ...cur, state: 'recovered-pending-restart', action: 'main-readable' };
+    _degraded.set(key, next); persistDegraded(next);
     return { ok: true, action: 'main-readable', needRestart: true, quarantined: cur.quarantined };
   } catch (e) { mainErr = e; }
   let bakRaw = null;
   try { bakRaw = fs.readFileSync(key + '.bak', 'utf-8'); tryParse(bakRaw); }
   catch (e) {
+    // P2 夜审计：主文件已被隔离（路径缺失）且无可用备份时，旧实现恢复恒
+    // 失败、重启又静默重置。现处置点击即明确确认：接受空值重置——清
+    // sidecar、重启后按新数据集启动；.bad/.bak 现场保留供人工找回。
+    // 主文件仍在但不可读（权限/IO）绝不走此路，数据还在原地。
+    if (!fs.existsSync(key)) {
+      removeDegradedMarker(key);
+      _degraded.set(key, { ...cur, state: 'recovered-pending-restart', action: 'accept-reset' });
+      return { ok: true, action: 'accept-reset', needRestart: true, quarantined: cur.quarantined, reason: '主文件已隔离且无可用备份，已按处置确认接受空值重置（.bad/.bak 现场保留），重启后生效' };
+    }
     return { ok: false, reason: '主文件与备份均不可读（' + String(mainErr && mainErr.message || mainErr).slice(0, 120) + '），只读保护保持——请检查文件权限/磁盘后重试，或人工处理 ' + key + ' 与其 .bak/.bad 文件' };
   }
   let quarantined = cur.quarantined || null;
@@ -118,7 +177,8 @@ function recoverDegraded(file, validate) {
   } catch (e) {
     return { ok: false, reason: '恢复备份失败: ' + String(e.message || e).slice(0, 160) };
   }
-  _degraded.set(key, { ...cur, state: 'recovered-pending-restart', action: 'restored-bak', quarantined });
+  const next = { ...cur, state: 'recovered-pending-restart', action: 'restored-bak', quarantined };
+  _degraded.set(key, next); persistDegraded(next);   // 重启干净读到恢复数据后 clearDegraded 清 sidecar
   return { ok: true, action: 'restored-bak', needRestart: true, quarantined };
 }
 // P3 .bad-<ts> 永不清理：每数据文件只留最近 3 份隔离现场，更旧的删。
@@ -211,9 +271,22 @@ function readJsonEx(file, fallback, validate) {
   try {
     raw = fs.readFileSync(file, 'utf-8');
   } catch (e) {
-    if (e && e.code === 'ENOENT') { clearDegraded(file); return { value: fb(), error: null, recovered: false, quarantined: null }; }
+    if (e && e.code === 'ENOENT') {
+      // P2 夜审计：主文件缺失但隔离 sidecar 在 = 损坏隔离后未处置，绝不
+      // 当首次启动静默重置——恢复只读保护+显形，等设置页处置（恢复备份/
+      // 接受重置）。无 sidecar 才是真首次启动。
+      const persisted = loadDegradedMarker(file);
+      if (persisted) {
+        const err = new Error(persisted.reason + '（隔离保护跨重启保留：主文件缺失但未处置，拒绝静默重置数据集，请在设置页尝试恢复）');
+        err.code = 'KS_DEGRADED_PERSISTED';
+        noteRecovery(file, persisted.kind || 'io-error', { quarantined: persisted.quarantined, reason: err.message });
+        return { value: fb(), error: err, recovered: false, quarantined: persisted.quarantined, degradedPersisted: true };
+      }
+      clearDegraded(file);
+      return { value: fb(), error: null, recovered: false, quarantined: null };
+    }
     // 权限/IO 瞬时失败：不隔离、不清空，显形给调用方（数据仍在原地）；标记 degraded 禁止后续保存覆盖
-    markDegraded(file, e);
+    markDegraded(file, e, null, 'io-error');
     noteRecovery(file, 'io-error', { reason: e && e.message });
     return { value: fb(), error: e, recovered: false, quarantined: null };
   }
@@ -249,7 +322,7 @@ function readJsonEx(file, fallback, validate) {
     if (staleBak) {
       const err = new Error('数据文件损坏且备份明显陈旧（.bak 不是上一代），已拒绝用旧备份覆盖新数据；损坏文件与备份均已保留待人工恢复: ' + file);
       err.code = 'KS_STALE_BAK';
-      markDegraded(file, err, quarantined);
+      markDegraded(file, err, quarantined, 'stale-bak');
       noteRecovery(file, 'stale-bak', { quarantined, reason: err.message });
       return { value: fb(), error: err, recovered: false, quarantined, staleBak: true };
     }
@@ -258,12 +331,21 @@ function readJsonEx(file, fallback, validate) {
       const bak = JSON.parse(stripBom(bakRaw));
       if (!validate || validate(bak)) {
         let _restoreWriteOk = true;
-        try { atomicWrite(file, bakRaw, { force: true }); clearDegraded(file); } catch (e2) { _restoreWriteOk = false; /* 恢复落盘失败不掩盖已恢复的值，但须显形 */ }
+        try { atomicWrite(file, bakRaw, { force: true }); clearDegraded(file); }
+        catch (e2) {
+          _restoreWriteOk = false; /* 恢复落盘失败不掩盖已恢复的值，但须显形 */
+          // 主文件仍缺失（已隔离）：落 sidecar 只读保护，重启走处置恢复 .bak，不静默重置
+          markDegraded(file, e2, quarantined, 'restore-write-failed');
+        }
         noteRecovery(file, 'recovered-bak', { quarantined, reason: '主文件损坏，已用上一代备份恢复（最近一次改动可能丢失）' + (_restoreWriteOk ? '' : '；恢复内容回写主文件失败，重启后可能再次恢复') + '：' + e.message });
         return { value: bak, error: e, recovered: true, quarantined };
       }
     } catch (e2) { /* 无可用备份 */ }
-    noteRecovery(file, 'corrupt-fallback', { quarantined, reason: '主文件损坏且无可用备份，已回退空值（损坏现场保留待人工找回）：' + e.message });
+    // P2 夜审计：无备份回退空值此前不进 degraded——会话内保存即把空值
+    // 写成新数据集，重启更静默。现同进只读保护+sidecar 落盘，须经设置页
+    // 处置（接受重置）才放行，.bad 现场保留。
+    markDegraded(file, e, quarantined, 'corrupt-fallback');
+    noteRecovery(file, 'corrupt-fallback', { quarantined, reason: '主文件损坏且无可用备份，已回退空值并只读保护（损坏现场保留待人工找回，设置页处置后才可保存）：' + e.message });
     return { value: fb(), error: e, recovered: false, quarantined };
   }
 }
@@ -288,4 +370,4 @@ function writeJson(file, value, pretty) {
   }
 }
 
-module.exports = { atomicWrite, pruneQuarantine, readJson, readJsonEx, writeJson, isDegraded, degradedFiles, recoverDegraded, stripBom, recoveryEvents, clearRecoveryEvents, noteRecovery };
+module.exports = { atomicWrite, pruneQuarantine, readJson, readJsonEx, writeJson, isDegraded, degradedFiles, recoverDegraded, degradedMarkerPath, stripBom, recoveryEvents, clearRecoveryEvents, noteRecovery };

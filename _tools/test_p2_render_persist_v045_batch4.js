@@ -156,7 +156,7 @@ const main = src('app/main.js');
     assert.ok(r2.error, 'IO 错误须显形 error');
     assert.ok(jsonfile.recoveryEvents().some(e => e.kind === 'io-error'), 'IO 错误须登记');
     // 去重计数：同文件同类重复读不刷屏
-    jsonfile.readJsonEx(f1, [], Array.isArray); // 主文件已被隔离→ENOENT，不新增
+    jsonfile.readJsonEx(f1, [], Array.isArray); // 主文件已被隔离→ENOENT+sidecar 保护，同类事件去重计数不新增条目
     const ev = jsonfile.recoveryEvents().filter(e => e.file === f1);
     assert.strictEqual(ev.length, 1, '同文件同类事件须去重');
   });
