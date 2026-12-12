@@ -7,6 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const netguard = require('./netguard');   // 第二批 SSRF：RSS feed 每跳过闸
 
 // ---- 站点检查错峰闸（2026-11-27 X 封号实证）----
 // 手动挨个点「追更/恢复追更」走 onlyId 单查，绕过自动轮询的 10 分钟兕底；
@@ -851,48 +852,28 @@ function fetchBiliDynamic(uid, pages = 1) {
 const FEED_TIMEOUT_MS = 30 * 1000;   // feed 拉取上限（RSS/Atom 是公开 XML，30s 足够慢站）
 const FEED_MAX_BYTES = 20 * 1024 * 1024;   // 异常超大响应截断保护（正常 feed 很少超过 1MB）
 
-// HTTP(S) 拉 feed 原文：跟随重定向（feed 常见 301 换域名），30s 超时
-function fetchFeed(url) {
-  return new Promise((resolve, reject) => {
-    const doReq = (u, redirects) => {
-      if (redirects > 6) return reject(new Error('feed 跳转次数过多（检查订阅链接）'));   // 6 跳内视为正常换域链，死循环在第 7 请求被拒
-      let mod;
-      try { mod = require(/^https/i.test(u) ? 'https' : 'http'); } catch (e) { return reject(e); }
-      let settled = false;
-      const done = (fn, v) => { if (!settled) { settled = true; fn(v); } };
-      const req = mod.get(u, {
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36',
-          'Accept': 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*',
-        },
-        timeout: FEED_TIMEOUT_MS,
-      }, res => {
-        if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
-          res.resume();
-          // new URL(目标, 当前地址)：相对 Location（如 /feed.xml）以当前地址为 base 解析——
-          // 参数顺序写反会让相对 Location 直接 Invalid URL、绝对 Location 永远请求旧地址（QA 复核实锤）
-          try { return doReq(new URL(res.headers.location, u).href, redirects + 1); }
-          catch (e) { return done(reject, new Error('feed 跳转地址无效')); }
-        }
-        if (res.statusCode !== 200) {
-          res.resume();
-          return done(reject, new Error('feed 地址返回 HTTP ' + res.statusCode + '（检查订阅链接是否还有效）'));
-        }
-        const chunks = [];
-        let size = 0;
-        res.on('data', c => {
-          size += c.length;
-          if (size > FEED_MAX_BYTES) { req.destroy(); done(reject, new Error('feed 响应异常过大（>20MB），已中止')); return; }
-          chunks.push(c);
-        });
-        res.on('end', () => done(resolve, Buffer.concat(chunks).toString('utf-8')));
-        res.on('error', e => done(reject, new Error('feed 下载中断: ' + (e.message || e))));
-      });
-      req.on('timeout', () => req.destroy(new Error('feed 拉取超时 ' + (FEED_TIMEOUT_MS / 1000) + 's')));
-      req.on('error', e => done(reject, new Error('feed 拉取失败: ' + (e.message || e))));
-    };
-    doReq(url, 0);
-  });
+// 拉 feed 原文（第二批 SSRF）：走 netguard.guardedFetchBuffer——每跳（含首跳与
+// 每次重定向）https-only（http 公网升 https）/DNS 全地址公网/钉已校验 IP/
+// 重定向复检，30s 总超时、20MB 流式上限。feed 链接可由订阅导入/分享污染，
+// 302 到内网或 DNS 重绑定在连接前拒。opts 仅供单测注入 lookup/get。
+async function fetchFeed(url, opts = {}) {
+  try {
+    const { buffer } = await netguard.guardedFetchBuffer(url, {
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36',
+        'Accept': 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*',
+      },
+      maxBytes: FEED_MAX_BYTES, timeoutMs: FEED_TIMEOUT_MS, maxRedirects: 6,
+      lookupImpl: opts.lookupImpl, getImpl: opts.getImpl,
+    });
+    return buffer.toString('utf-8');
+  } catch (e) {
+    if (e && e.code === 'REDIRECTS') throw new Error('feed 跳转次数过多（检查订阅链接）');
+    if (e && e.code === 'TOO_LARGE') throw new Error('feed 响应异常过大（>20MB），已中止');
+    if (e && e.code === 'HTTP') throw new Error('feed 地址返回 HTTP ' + e.status + '（检查订阅链接是否还有效）');
+    if (e && e.code === 'TIMEOUT') throw new Error('feed 拉取超时 ' + (FEED_TIMEOUT_MS / 1000) + 's');
+    throw new Error('feed 拉取失败: ' + String((e && e.message) || e));
+  }
 }
 
 // XML 实体解码（feed 标题/链接常见 &amp; &lt; 与数字/十六进制实体）

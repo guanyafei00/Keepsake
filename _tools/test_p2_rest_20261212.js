@@ -129,9 +129,12 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'keepsake-p2rest-'));
     }
   });
   T('will-frame-navigate + will-download 全拒接线（源码契约）', () => {
+    // 第二批起受控窗与隐藏/登录窗共用 session_guard 中央闸：接线断言随之迁到闸内
     const b = src('lib/embed_browser.js');
-    assert.ok(b.includes("on('will-frame-navigate'") && b.includes('e.isMainFrame === false'));
-    assert.ok(b.includes("ses.on('will-download'") && b.includes('_ksEmbedDownloadGuard'));
+    const g = src('lib/session_guard.js');
+    assert.ok(b.includes('guardRemoteWindow(win, url => isAllowedUrl(siteKey, url)'));
+    assert.ok(g.includes("on('will-frame-navigate'") && g.includes('isAllowedSubframeUrl'));
+    assert.ok(g.includes("ses.on('will-download'") && g.includes('_ksDownloadGuard'));
   });
 
   // ---------- ⑤ CBZ 原子落位 ----------

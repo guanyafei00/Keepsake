@@ -16,13 +16,14 @@
 const https = require('https');
 const path = require('path');
 const { atomicWrite, readJson } = require('./jsonfile');
-const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
+const { guardRemoteWindow, hostAllowlist } = require('./session_guard');   // P1-1 权限全拒 + 第二批导航/下载中央闸
 
 function electron() { return require('electron'); }   // 惰性：纯函数可 Node 单测
 
 // ---- 契约常量区（⚠ 非官方接口，以实测为准；改版只动这里）----
 const PARTITION = 'persist:mp-admin';
 const HOME = 'https://mp.weixin.qq.com/';
+const isAllowedMpUrl = hostAllowlist(['mp.weixin.qq.com', 'weixin.qq.com']);   // 第二批：隐藏/登录窗主框架域名锁
 const ENDPOINTS = {
   // 搜公众号：action=search_biz，query=昵称/微信号；返回 list[{fakeid,nickname,alias,...}]
   searchBiz: (query, token, begin = 0, count = 5) =>
@@ -284,7 +285,7 @@ function probeToken(timeoutMs = 15000) {
         webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true },
       });
     } catch (e) { return finish(null); }
-    denySessionPermissions(win.webContents.session);
+    guardRemoteWindow(win, isAllowedMpUrl);
     const check = () => {
       try {
         const t = extractToken(win.webContents.getURL());
@@ -294,7 +295,6 @@ function probeToken(timeoutMs = 15000) {
     win.webContents.on('did-navigate', check);
     win.webContents.on('did-navigate-in-page', check);
     win.webContents.on('did-finish-load', check);
-    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.loadURL(HOME).catch(() => finish(null));
     setTimeout(() => finish(_token), timeoutMs);
   }).finally(() => { _probePromise = null; });
@@ -425,10 +425,8 @@ function openLoginWindow() {
       return finish({ ok: false, reason: '登录窗口创建失败: ' + String(e && e.message || e).slice(0, 80) });
     }
     _loginWin = win;
-    denySessionPermissions(win.webContents.session);
-    // 导航限制：只许微信公众平台域名（尾锚防同前缀伪造域）；window.open 显式 deny
-    win.webContents.on('will-navigate', (e, url) => { if (!/^https:\/\/([a-z0-9-]+\.)*(mp\.weixin\.qq\.com|weixin\.qq\.com)($|[/?#])/i.test(url)) e.preventDefault(); });
-    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    // 导航限制（第二批中央闸）：只许微信公众平台域名+子框架 https-only+下载全拒+弹窗 deny
+    guardRemoteWindow(win, isAllowedMpUrl);
     win.on('closed', () => { _loginWin = null; finish({ ok: false, reason: '登录窗口已关闭' }); });
     win.loadURL(HOME).catch(() => {});
     win.show();
@@ -455,5 +453,5 @@ module.exports = {
   classifyBaseResp, parseSearchBiz, pickCandidate, parsePublishPage, normalizeArticle,
   linkToken, knownIdFor, planBackfillItems, capWindow, itemAnchorKey, anchorOffset, createThrottleGate, createDailyQuota, extractToken, dayKey,
   // 常量
-  PARTITION, ENDPOINTS, PAGE_COUNT, MIN_GAP_MS, DAILY_API_CAP, SEARCH_CLOSED_REASON, EXPIRED_REASON, RISK_REASON,
+  PARTITION, ENDPOINTS, PAGE_COUNT, isAllowedMpUrl, MIN_GAP_MS, DAILY_API_CAP, SEARCH_CLOSED_REASON, EXPIRED_REASON, RISK_REASON,
 };

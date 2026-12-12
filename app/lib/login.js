@@ -7,7 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const cred = require('./credfile');
-const { denySessionPermissions } = require('./session_guard');
+const { denySessionPermissions, guardRemoteWindow } = require('./session_guard');
 function electron() { return require('electron'); }   // 惰性：纯函数可在 Node 单测
 
 const LOGIN_URL = 'https://passport.bilibili.com/login';
@@ -82,9 +82,7 @@ function openLoginWindow(userData, onDone) {
     if (win && !win.isDestroyed()) win.loadURL(LOGIN_URL);
   })();
   // 导航限制（登录窗口只许访问 B 站域名，防 passport 页外链跳去任意站点
-  win.webContents.on('will-navigate', (e, url) => { if (!isAllowedLoginUrl(url)) e.preventDefault(); });
-  win.webContents.on('will-redirect', (e, url) => { if (!isAllowedLoginUrl(url)) e.preventDefault(); });
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  guardRemoteWindow(win, isAllowedLoginUrl);   // 第二批中央闸：+子框架 https-only/下载全拒
 
   let settled = false;
   let poll = null;

@@ -8,7 +8,7 @@ function electron() { return require('electron'); }   // 惰性：域名锁纯�
 const path = require('path');
 const crypto = require('crypto');
 const { UA: XHS_UA } = require('./xhs');   // 小红书前台窗与隐藏抓取窗用同一正常 Chrome UA（同分区不混两种身份）
-const { denySessionPermissions } = require('./session_guard');
+const { denySessionPermissions, guardRemoteWindow } = require('./session_guard');
 const { normalizeMediaUrl } = require('./netguard');
 
 const SITES = {
@@ -231,7 +231,7 @@ function isSaneBarGeometry({ btnRect, hostRect, btnOffsetWidth, btnOffsetHeight,
 // P2（第五批）：框架导航策略纯函数。主框架：站点域名锁（https+白名单）。
 // 子框架：登录/验证码等跨域 iframe 是刚需，不锁域名，但只许 https 与
 // about:blank——file:/data:/javascript:/外部协议（ms-*:、weixin:// 等拉起
-// 本地应用）一律拒，堵子框架逃逸。will-download 另在 open() 里全拒。
+// 本地应用）一律拒，堵子框架逃逸。will-download 由中央闸 session 级全拒。
 function isAllowedFrameUrl(siteKey, url, isMainFrame) {
   if (isMainFrame) return isAllowedUrl(siteKey, url);
   const u = String(url || '');
@@ -338,34 +338,21 @@ class EmbedBrowserManager {
       delete this._nonces[win.webContents.id];
       try { ses.webRequest.onBeforeRequest(null); } catch (e) {}   // 注销拦截监听，防后台网络监听泄漏
     });
-    win.webContents.on('will-navigate', (e, url) => { if (!isAllowedUrl(siteKey, url)) e.preventDefault(); });
-    win.webContents.on('will-redirect', (e, url) => { if (!isAllowedUrl(siteKey, url)) e.preventDefault(); });
-    // P2（第五批）：will-navigate 只管主框架——子框架导航单独锁（见 isAllowedFrameUrl）；
-    // 主框架已由 will-navigate 管，这里只处理子框架免双重判定口径漂移
-    try {
-      win.webContents.on('will-frame-navigate', (e) => {
-        if (e && e.isMainFrame === false && !isAllowedFrameUrl(siteKey, e.url, false)) e.preventDefault();
-      });
-    } catch (e) {}
-    // P2（第五批）：受控窗不做文件下载（归档走队列）——页面触发下载一律拒，
-    // 防下载落到系统默认目录绕过归档/校验。session 与隐藏窗共享，监听只装一次
-    try {
-      if (!ses._ksEmbedDownloadGuard) {
-        ses._ksEmbedDownloadGuard = true;
-        ses.on('will-download', (e) => { try { e.preventDefault(); } catch (err) {} });
-      }
-    } catch (e) {}
-    // window.open / _blank 目标页：小红书作者头像/昵称/关注列表全是 target="_blank"，
-    // 一刀切 deny 会导致点谁都没反应、进不去主页。改为：站内白名单域的新开标签在当前窗口内
-    // 跳转（loadURL 不触发 will-navigate，白名单须在此自行校验）；站外仍一律 deny 防绕过。
-    win.webContents.setWindowOpenHandler((details) => {
-      const url = String((details && details.url) || '');
-      if (isAllowedUrl(siteKey, url)) {
-        setImmediate(() => {
-          try { if (!win.isDestroyed()) win.webContents.loadURL(url).catch(() => {}); } catch (e) {}
-        });
-      }
-      return { action: 'deny' };
+    // 中央闸（session_guard.guardRemoteWindow，与隐藏窗/登录窗同口径）：权限/下载
+    // 全拒 + 主框架站点域名锁 + 子框架 https-only（isAllowedFrameUrl 子框架口径）。
+    // window.open / _blank：小红书作者头像/昵称/关注列表全是 target="_blank"，
+    // 一刀切 deny 会导致点谁都没反应——站内白名单域在当前窗口内跳转
+    // （loadURL 不触发 will-navigate，白名单在此自行校验）；站外一律 deny。
+    guardRemoteWindow(win, url => isAllowedUrl(siteKey, url), {
+      windowOpenHandler: (details) => {
+        const url = String((details && details.url) || '');
+        if (isAllowedUrl(siteKey, url)) {
+          setImmediate(() => {
+            try { if (!win.isDestroyed()) win.webContents.loadURL(url).catch(() => {}); } catch (e) {}
+          });
+        }
+        return { action: 'deny' };
+      },
     });
     win.loadURL(initialUrl && isAllowedUrl(siteKey, String(initialUrl)) ? String(initialUrl) : cfg.home).catch(() => {});   // 首开与复用共用域名锁
     win.show();
