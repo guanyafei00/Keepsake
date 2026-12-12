@@ -62,6 +62,16 @@ if (args['update-manifest']) {
     if (args['expect-sha256'] && (man.sha256 || '').toLowerCase() !== args['expect-sha256'].toLowerCase())
       fails.push('更新清单 sha256 与实际安装包哈希不一致');
     if (!man.sig) fails.push('更新清单缺签名 sig');
+    // P2 第五批③：发布侧不许再出无过期 legacy 清单（客户端兼容到
+    // 2027-03-31 后拒绝重放）；带日期但已过期/残缺同样当场红。
+    const _hasIssued = man.issuedAt !== undefined && man.issuedAt !== null;
+    const _hasExpires = man.expiresAt !== undefined && man.expiresAt !== null;
+    if (!_hasIssued && !_hasExpires)
+      fails.push('更新清单为无 issuedAt/expiresAt 的 legacy 格式（可无限重放）——请用新版 tools/sign_update.js 重签');
+    else if (_hasIssued !== _hasExpires)
+      fails.push('更新清单 issuedAt/expiresAt 残缺（须成对入签）——请用新版签名工具重签');
+    else if (!(Number(man.expiresAt) > Date.now()))
+      fails.push('更新清单已过期（expiresAt=' + man.expiresAt + '）——请重签后部署');
   }
 }
 

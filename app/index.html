@@ -3752,10 +3752,13 @@ function _engChannels(u) {
   const local = u.local || '';
   const s = u.stable || { version: u.remote, url: u.url, notes: '' };
   const out = [];
-  if (s.version && s.version !== local) {
+  // P2 第五批①：upToDate（清单哈希同一性已证装的就是清单构建）不给
+  // 通道；同版不同构建（needUpdate 且版本相等）给同步更新入口。
+  if (s.version && !u.upToDate && (s.version !== local || u.needUpdate)) {
     const c = local ? _cmpVer(s.version, local) : 1;
     const back = c !== null && c < 0;
-    out.push({ key: 'stable', ch: s, back, local, version: s.version, label: '稳定 ' + s.version.replace(/^v/, '') + (back ? '（回退）' : '') });
+    const sync = s.version === local;
+    out.push({ key: 'stable', ch: s, back, local, version: s.version, label: '稳定 ' + s.version.replace(/^v/, '') + (back ? '（回退）' : sync ? '（同步清单构建）' : '') });
   }
   const d = u.dev;
   if (d && d.version && d.version !== local) {
@@ -3796,9 +3799,10 @@ async function loadEngines() {
       }
       // P2 第四批⑦：版本号是远程字符串（清单/GitHub），未转义直拼 innerHTML
       // = 远程 XSS 面（镜像/上游被攻破即可在渲染层执行脚本）；全部 esc
+      const localShown = u.localLabel || local;
       const desc = chans.length
-        ? `本地 ${esc(local || '未安装')} · 稳定 ${esc(s.version ? String(s.version).replace(/^v/, '') : '?')}${u.dev ? ' · 开发 ' + esc(u.dev.version) : ''}（悬停下拉框看所选版本的更新内容）`
-        : `已是最新（${esc(local || '未安装')}）`;
+        ? `本地 ${esc(localShown || '未安装')} · 稳定 ${esc(s.version ? String(s.version).replace(/^v/, '') : '?')}${u.dev ? ' · 开发 ' + esc(u.dev.version) : ''}（悬停下拉框看所选版本的更新内容）`
+        : `已是最新（${esc(localShown || '未安装')}）`;
       return `
       <div class="model">
         <div class="mi">${chans.length ? '<span style="color:var(--sem-warn)">' + ico('dl',16) + '</span>' : '<span style="color:var(--sem-ok)">' + ico('check',16) + '</span>'}</div>
@@ -3812,7 +3816,7 @@ async function loadEngines() {
         <div>${state}</div>
       </div>`;
     }).join('') + (navigator.userAgent.includes('Mac')
-      ? `<div class="d" style="opacity:.65;margin-top:4px">macOS：三个引擎均可在此自动更新——yt-dlp 用官方 mac 版资产（官方校验和）；gallery-dl 与 ffmpeg 上游不提供 mac 官方二进制（ffmpeg 旧发行源已停止服务），由 Keepsake CI 从上游源码/官方静态构建分发（版本清单校验，来源与校验明细见 Release 页）。首次启动也会自动安装缺失的引擎（含 B 站检查探针 bili-probe）。</div>`
+      ? `<div class="d" style="opacity:.65;margin-top:4px">macOS：五个引擎（yt-dlp/gallery-dl/ffmpeg/bili-probe/whisper）均可在此更新——yt-dlp 用官方 mac 版资产（官方校验和）；其余上游不提供 mac 官方二进制，由 Keepsake CI 构建/分发（清单 pin/签名锚定+sha256 校验，失败保留旧版）。首次启动也会自动安装缺失的引擎。</div>`
       : `<div class="d" style="opacity:.65;margin-top:4px">开发版 = 上游最新代码（修复快但未充分测试）；稳定版 = 正式发布（更稳）。选哪个看你要新修复还是要安稳。</div>`);
     // 渲染完给每个下拉挂上初始悬停提示
     list.forEach(u => { if ($('engSel-' + u.engine)) engSelChange(u.engine); });

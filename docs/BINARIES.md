@@ -64,3 +64,30 @@ bili-probe.exe 与 whisper/ 全集由 CI（`_tools/gen_win_engine_manifests.js`�
 app 版本，stable/dev 清单更新须等下个 app 版本刷新 pin（或给清单签名）。
 mac 引擎月度定时重建已停用（覆盖已发布资产会让已出货 pin 失效），
 只随新 Release 构建。手动补 pin：把 8 份清单放同一目录后跑同一命令。
+
+## 引擎更新通道（P2 v0.4.5 审查第五批①）
+
+五引擎在设置页均可更新，不再首启装上即冻结：yt-dlp/gallery-dl 走上游/
+自建清单单文件通道；bili-probe/whisper（双平台）与 Win ffmpeg 走清单
+驱动整套换装（`engines_boot.updateManifestEngine`：staging 全量下载+
+逐文件 sha256 → 备份旧版 → 整套换装 → 装后探测 → 失败回滚旧版）。
+清单来源：mac `bili-probe-mac.json`/`whisper-mac.json`（per-arch）、
+win `bili-probe-win.json`/`whisper-win.json`（files 全集，whisper 须
+exe+12 DLL 整套同版）、Win ffmpeg 为 `engine-stable.json` 的
+`ffmpeg.exe` 条目（`{version,url,sha256,exeSha256}`，zip+exe 双哈希；
+无条目回落随包 `FFMPEG_WIN_PIN`）。全部清单先过 pin/签名闸（见上节），
+`exeSha256` 与 bili-probe 的 `engineVersion` 条件入 pin 摘要。
+本地身份判定：清单哈希同一性优先（装的就是清单构建即最新），哈希
+不同再比版本（安装记录 `engines/.engine-versions.json` + 探针自报）；
+whisper 上游版本未登记前以 app 列车版本+哈希同一性判定，不编造版本号。
+Win 静默自动更新同走此通道（仅严格新版）；mac 为手动更新。
+
+## 应用更新清单过期与 legacy 迁移（P2 第五批③）
+
+`update.json` / `update-mac.json` 须带 `issuedAt`/`expiresAt` 入签
+（`tools/sign_update.js` / `_tools/sign_mac_manifest.js` 默认 180 天
+有效期，客户端上限一年）。无日期 legacy 清单客户端只兼容到
+2027-03-31，之后拒绝防重放并显形原因；作者须在此前用新工具重签
+线上清单并部署（旧客户端 canonical 本就认日期字段，重签不影响存量），
+且每次发版/过期前重签。发布预检 `check_release.js --update-manifest`
+对 legacy/过期清单直接报错。

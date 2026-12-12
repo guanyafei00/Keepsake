@@ -1156,6 +1156,22 @@ app.whenReady().then(() => {
 
   // 引擎更新（风控对抗第一防线）
   ipcMain.handle('engine:checkUpdate', async () => autoupdate.checkAll());
+  // P2 第五批①：清单驱动引擎（bili-probe/whisper/Win ffmpeg）走
+  // engines_boot.updateManifestEngine 整套换装（staging 校验+备份+
+  // 探测回滚）；yt-dlp/gallery-dl/mac ffmpeg 走 autoupdate 单文件通道。
+  // src 必须来自主进程 checkAll 受信清单，渲染层只传意图（R1.6）。
+  const MANIFEST_ENGINES = ['bili-probe', 'bili-probe.exe', 'whisper', 'whisper-cli.exe', 'ffmpeg.exe'];
+  async function applyEngineUpdateTrusted(u, src, onProgress, allowDowngrade) {
+    if (MANIFEST_ENGINES.includes(u.engine) || src.files || src.zip) {
+      return enginesBoot.updateManifestEngine(u.engine, src, enginesDir,
+        (eng, received, total) => onProgress(received, total),
+        { localVersion: u.local || null, allowDowngrade: allowDowngrade === true });
+    }
+    return autoupdate.updateEngine(u.engine, src.url, onProgress, src.sha256 || '', {
+      channel: 'stable', targetVersion: src.version || null,
+      localVersion: u.local || undefined, allowDowngrade: allowDowngrade === true,
+    });
+  }
   ipcMain.handle('engine:applyUpdate', async (e, { engine, channel, allowDowngrade }) => {
     // R1.6 供应链收口（2026-11-29）：渲染层只传「更新哪个引擎哪个通道」的意图——
     // url/sha256 以主进程 checkAll 受信清单为准，不再信任渲染层回传（清单劫持时可诱导装任意 exe）
@@ -1178,13 +1194,15 @@ app.whenReady().then(() => {
     try {
       // ok:true 必须带上：渲染层以 r.ok 判成败——以前裸返 updateEngine 结果（无 ok 字段），
       // 更新成功也报「引擎更新失败：未知原因」（实测实锤：重启后才发现其实装上了）
-      const r = await autoupdate.updateEngine(engine, src.url, onProgress, src.sha256 || '', {
-        channel: channel === 'dev' ? 'dev' : 'stable',
-        // P2 防降级：目标/本地版本传给 updateEngine 前置+装后双闸；
-        // allowDowngrade 只认渲染层回退确认后的显式 true，结果 downgraded 显形
-        targetVersion: src.version || null, localVersion: localVersion || undefined,
-        allowDowngrade: allowDowngrade === true,
-      });
+      // dev 通道只有 yt-dlp/gallery-dl（autoupdate 单文件）；stable 按
+      // 引擎分发（清单引擎整套换装）。防降级双闸两路同口径，
+      // allowDowngrade 只认渲染层回退确认后的显式 true。
+      const r = channel === 'dev'
+        ? await autoupdate.updateEngine(engine, src.url, onProgress, src.sha256 || '', {
+            channel: 'dev', targetVersion: src.version || null,
+            localVersion: localVersion || undefined, allowDowngrade: allowDowngrade === true,
+          })
+        : await applyEngineUpdateTrusted({ engine, local: localVersion }, src, onProgress, allowDowngrade === true);
       return { ok: true, ...r };
     } catch (err) {
       return { ok: false, reason: err.message || String(err) };
@@ -1195,7 +1213,7 @@ app.whenReady().then(() => {
 
   // ===== 引擎自动更新：启动 5 分钟后 + 每 24 小时，仅在队列空闲时静默更新 =====
   async function engineAutoUpdateOnce() {
-    if (process.platform !== 'win32') return;   // mac 引擎走 engines_boot，无 exe 资产可更
+    if (process.platform !== 'win32') return;   // mac 静默自动更新未开启（手动通道五引擎齐全，见 checkAll）
     if (settings.get().engineAutoUpdate === false) return;
     const busy = queue.active > 0 || [...queue.items.values()].some(x => ['queued', 'downloading'].includes(x.status));
     if (busy) return;
@@ -1209,10 +1227,12 @@ app.whenReady().then(() => {
       const c = autoupdate.cmpVer(u.remote, u.local);
       if (c === null || c <= 0) continue;
       try {
-        const r = await autoupdate.updateEngine(u.engine, u.url, (received, total) => {
-          // 静默自动更新也报进度：全局 chip 可见（不打断、无 toast），用户知道网络忙的原因
+        // P2 第五批①：自动更新同走分发（清单引擎整套换装，失败保留旧版）；
+        // 上方 cmpVer 严格新版闸保证自动更新永不降级/同版同步
+        const r = await applyEngineUpdateTrusted(u, u.stable || { version: u.remote, url: u.url, sha256: '' }, (received, total) => {
           if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine: u.engine, received, total, pct: total ? Math.round(received / total * 100) : null });
-        }, (u.stable && u.stable.sha256) || '', { channel: 'stable', targetVersion: u.remote || null, localVersion: u.local || undefined });   // R1.6 哈希硬闸 + P2 防降级双闸（自动更新永不强制降级）
+        }, false);
+        if (r.probeError) throw new Error(r.probeError);   // 探测失败已回滚，静默下轮再试、不谎报已更新
         if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine: u.engine, done: true });
         toastMsg(`${u.engine.replace('.exe', '')} 引擎已自动更新 → ${r.newVersion}`);
       } catch (e) { /* 静默失败，下轮再试 */ }
@@ -1236,7 +1256,8 @@ app.whenReady().then(() => {
     const remote = j.version;
     if (!remote) return { ok: false, reason: '更新源格式错误（需要 {"version":"x.y.z","url":"安装包下载地址"}）' };
     // 发布闸门③：更新清单必须带 Ed25519 签名，验证失败一律拒绝（防更新通道劫持 = 持久化 RCE）
-    if (!updateSign.verify(j)) return { ok: false, reason: '更新清单签名校验失败（非官方发布或被篡改），已拒绝' };
+    const vd = updateSign.verifyDetailed(j);
+    if (!vd.ok) return { ok: false, reason: vd.reason };   // legacy 过期/清单过期/签名不符分别显形（P2 第五批③）
     // P1③：mac 清单架构闸——双架构清单取本机条目，单架构清单 arch 与
     // process.arch 不一致（或无法判定）拒绝并显形，防错架构 bundle 替换变砖
     const sel = updateSign.selectUpdateBuild(j, process.platform === 'darwin' ? process.arch : null);
@@ -1244,10 +1265,18 @@ app.whenReady().then(() => {
     // 验签通过的清单留存在主进程，安装路径只信这份，不信渲染层回传参数
     const hasUpdate = cmpVer(remote, app.getVersion()) > 0;
     if (hasUpdate) {
-      let highestSeen = null; try { highestSeen = JSON.parse(fs.readFileSync(path.join(app.getPath('userData'),'update-highest.json'),'utf-8')).version; } catch(e) {}
+      // P2 第五批②：检查路径只读 highestSeen，绝不落盘新版本——坏版
+      // 仅被检查过就撤回时，修复版不得被防重放闸挡住。落盘只发生在
+      // app:applyUpdate 安装提交点。存量毒化文件（highestSeen>当前，
+      // 必是见过没装上）对账回退清除并自愈落盘。
+      const highestFile = path.join(app.getPath('userData'), 'update-highest.json');
+      let highestSeen = null; try { highestSeen = JSON.parse(fs.readFileSync(highestFile, 'utf-8')).version; } catch(e) {}
       const ar = updateSign.checkAntiRollback(j, { currentVersion: app.getVersion(), highestSeen });
       if (!ar.ok) { _verifiedUpdate = null; return { ok: false, reason: ar.reason }; }
-      try { atomicWrite(path.join(app.getPath('userData'),'update-highest.json'), JSON.stringify({ version: ar.highestSeen })); } catch(e) { log.warn('update', 'highestSeen 落盘失败: ' + e.message); }
+      if (highestSeen && ar.highestSeen !== highestSeen) {
+        try { atomicWrite(highestFile, JSON.stringify({ version: ar.highestSeen })); }
+        catch(e) { log.warn('update', 'highestSeen 对账回退落盘失败: ' + e.message); }
+      }
     }
     _verifiedUpdate = hasUpdate ? { version: remote, url: sel.url || '', sha256: sel.sha256 || '', arch: sel.arch || null } : null;
     return { ok: true, hasUpdate, version: remote, current: app.getVersion(), url: sel.url || '', notes: j.notes || '', page: j.page || '', sha256: sel.sha256 || '', arch: sel.arch || null };
@@ -1267,6 +1296,16 @@ app.whenReady().then(() => {
   // 下载新版安装包 → 静默安装到当前目录 → 自动重启（NSIS /S /D=）
   // url/sha256 一律取自主进程留存验签后的清单，忽略渲染层回传（防渲染层失守被静默装包）
   let _verifiedUpdate = null;
+  // P2 第五批②：highestSeen 只在安装提交成功后落盘（mac bundle 替换
+  // 完成 / Win 安装器已起跑）；安装最终失败时下次检查对账回退清除，
+  // 坏版撤回后的修复版不被挡。
+  function persistInstalledHighest(version) {
+    try {
+      const f = path.join(app.getPath('userData'), 'update-highest.json');
+      let prev = null; try { prev = JSON.parse(fs.readFileSync(f, 'utf-8')).version; } catch(e) {}
+      atomicWrite(f, JSON.stringify({ version: updateSign.recordInstalledHighest({ installedVersion: version, highestSeen: prev }) }));
+    } catch(e) { log.warn('update', 'highestSeen 安装后落盘失败: ' + e.message); }
+  }
   ipcMain.handle('app:applyUpdate', async () => {
     // 安装前强制重新拉一次清单：_verifiedUpdate 是内存变量，app 长期驻留托盘时
     // 会拿着发版当天之前的旧清单去校验新 exe——线上改对了也照样报「哈希校验失败」
@@ -1353,6 +1392,7 @@ app.whenReady().then(() => {
         return { ok: false, reason: '复制新版本失败已回滚（' + String(e.message || e).slice(0, 60) + '）' };
       }
       run('hdiutil', ['detach', mnt, '-force']).catch(() => {});
+      persistInstalledHighest(mu.version);   // bundle 已替换成功=安装提交点
       // 清理：旧版本与 dmg 延迟删除（新 app 起跑确认后再删旧版更稳，但简化为延迟 30s）
       setTimeout(() => { try { fs.rmSync(bak, { recursive: true, force: true }); } catch (e2) {} }, 30000);
       setTimeout(() => { try { fs.unlinkSync(inst); } catch (e2) {} }, 30000);
@@ -1363,6 +1403,7 @@ app.whenReady().then(() => {
     const dir = path.dirname(process.execPath).replace(/[\\"]+$/, '');
     const child = spawn(`"${inst}" /S /D=${dir}`, { detached: true, stdio: 'ignore', shell: true });
     child.unref();
+    persistInstalledHighest(mu.version);   // 安装器已起跑=安装提交点（失败残留靠对账回退）
     setTimeout(() => app.quit(), 1500);   // 给安装器起跑时间后退出
     return { ok: true };
   });

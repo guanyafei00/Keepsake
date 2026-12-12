@@ -118,7 +118,7 @@ const main = src('app/main.js');
 
   // ---------- ⑦ 远程字符串转义 ----------
   T('⑦ 引擎版本/名/通道与应用更新版本入 innerHTML 前转义', () => {
-    assert.ok(idx.includes('esc(local || \'未安装\')') && idx.includes("esc(s.version ? String(s.version).replace(/^v/, '') : '?')"), 'desc 版本须 esc');
+    assert.ok(idx.includes('esc(localShown || \'未安装\')') && idx.includes("esc(s.version ? String(s.version).replace(/^v/, '') : '?')"), 'desc 版本须 esc');
     assert.ok(!idx.includes('稳定 ${s.version'), '稳定版版本不得裸拼');
     assert.ok(!idx.includes('${u.dev.version}'), '开发版版本不得裸拼');
     assert.ok(idx.includes("esc(String(u.engine || '').replace('.exe', ''))"), '引擎名须 esc');

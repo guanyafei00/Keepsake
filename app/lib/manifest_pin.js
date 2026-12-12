@@ -32,7 +32,9 @@ function manifestDigest(name, j) {
   if (j.entries && typeof j.entries === 'object') {
     rows = Object.keys(j.entries).sort().map(k => {
       const e = j.entries[k] || {};
-      return [k, e.version || '', e.url || '', String(e.sha256 || '').toLowerCase(), e.asset || ''];
+      const row = [k, e.version || '', e.url || '', String(e.sha256 || '').toLowerCase(), e.asset || ''];
+      if (e.exeSha256) row.push(String(e.exeSha256).toLowerCase());   // P2⑤① win ffmpeg zip 内 exe 哈希入 pin（条件追加，存量摘要不变）
+      return row;
     });
   } else if (Array.isArray(j.files) && j.files.length) {
     rows = j.files.map(f => [f && f.asset || '', String((f && f.sha256) || '').toLowerCase(), Number(f && f.size) || 0])
@@ -45,9 +47,16 @@ function manifestDigest(name, j) {
     // 只认形如 {version,url,sha256} 的值，其余键（sig 等）不进摘要。
     const keys = Object.keys(j).filter(k => j[k] && typeof j[k] === 'object' && (j[k].url || j[k].sha256));
     if (!keys.length) return null;
-    rows = keys.sort().map(k => [k, j[k].version || '', j[k].url || '', String(j[k].sha256 || '').toLowerCase(), j[k].asset || '']);
+    rows = keys.sort().map(k => {
+      const row = [k, j[k].version || '', j[k].url || '', String(j[k].sha256 || '').toLowerCase(), j[k].asset || ''];
+      if (j[k].exeSha256) row.push(String(j[k].exeSha256).toLowerCase());
+      return row;
+    });
   }
-  const canonical = JSON.stringify(['keepsake-engine-manifest-pin-v1', String(name || ''), j.version || '', rows]);
+  // engineVersion（P2⑤①：win bili-probe 清单的引擎自报版本，与 app 版本
+  // 分离）条件追加进摘要：带此字段的清单 pin 锚定它，存量清单摘要不变。
+  const canonical = JSON.stringify(['keepsake-engine-manifest-pin-v1', String(name || ''), j.version || '', rows,
+    ...(j.engineVersion ? [String(j.engineVersion)] : [])]);
   return crypto.createHash('sha256').update(canonical).digest('hex');
 }
 

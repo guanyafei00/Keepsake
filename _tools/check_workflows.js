@@ -66,6 +66,18 @@ for (const job of ['build-win', 'build-mac']) {
 const publishers = (rel.match(/action-gh-release/g) || []).length;
 if (publishers !== 1) fails.push(`release.yml: action-gh-release 出现 ${publishers} 次，应只有单一 publish job`);
 if (!/^ {2}publish:/m.test(rel)) fails.push('release.yml: 缺单一 publish job');
+// P2 第五批④：publish 必须 needs 全部资产 job（含 mac-engines artifact），
+// mac-engines 不得 needs publish 后挂资产；建 draft 前须资产全集断言
+const pubSeg = (rel.split(/^ {2}publish:/m)[1] || '').split(/^ {2}\w[\w-]*:/m)[0];
+if (!/needs:\s*\[[^\]]*build-win[^\]]*build-mac[^\]]*mac-engines[^\]]*\]/.test(pubSeg))
+  fails.push('release.yml: publish 未 needs [build-win, build-mac, mac-engines]（提前发布资产不全窗口）');
+const macSeg = (rel.split(/^ {2}mac-engines:/m)[1] || '').split(/^ {2}\w[\w-]*:/m)[0];
+if (/needs:\s*\[?publish\]?/.test(macSeg))
+  fails.push('release.yml: mac-engines needs publish（先建 draft 后挂资产，提前发布资产不全）');
+if (!/artifact_only:\s*true/.test(macSeg))
+  fails.push('release.yml: mac-engines 未以 artifact_only 调用（应只产 artifact 由 publish 汇总）');
+if (!/check_release_assets\.js/.test(pubSeg))
+  fails.push('release.yml: publish 建 draft 前未跑资产全集断言 check_release_assets.js');
 if (!/check_release\.js/.test(rel)) fails.push('release.yml: 未跑发布预检脚本 check_release.js');
 if (!/check_asar\.js/.test(rel)) fails.push('release.yml: 未跑 ASAR 内容断言 check_asar.js');
 // SHA256SUMS 只扫顶层安装包（CI P2：递归收进 win-unpacked 未发布 exe，校验文件永远验不过）
