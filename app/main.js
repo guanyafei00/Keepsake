@@ -2588,7 +2588,7 @@ app.whenReady().then(() => {
             // R4 观察档：发现新增不入队（返回 false 不记 known，下轮仍算 fresh；用户「批准执行」后自然入队）
             if (real.observe) return false;   // P3 计数只在 subs.checkSub 一处（recordObserveFresh），此处逐条再加会双计
             if (!kwMatch(real, it.text || it.title)) return 'skip';   // 关键词不匹配：记 known 但不入队（text||title：探针字段错位兜底，第三批④）
-            if (it.type === 'gdl') { gdlSeqs.push({ seq: it.seq, id: it.id }); return true; }
+            if (it.type === 'gdl') { gdlSeqs.push({ seq: it.seq, id: it.id }); return 'pending'; }   // 合并段真入队后才计数（duplicate 不谎报）
             // RSS feed 条目：按链接分流引擎（文章/视频/图站各自走对），不硬塞 article
             if (it.type === 'feed') {
               const url2 = subs.itemUrl(s, it);
@@ -2635,6 +2635,7 @@ app.whenReady().then(() => {
               const gt = queue.add(real.url, { engine: 'gallery-dl', _range: a === b ? String(a) : `${a}-${b}`,
                 title: `[订阅] ${real.name} · 新内容 #${a}${b !== a ? '-' + b : ''}`, _subId: real.id, _knownIds: ids, _transcribe: !!real.autoTranscribe });
               if (gt && gt.duplicate) { /* 已有活跃任务：不记 known，下轮重查 */ }
+              else { r.enqueued = (r.enqueued || 0) + ids.length; r.newCount = r.enqueued; real.lastNew = (real.lastNew || 0) + ids.length; }
             }
           }
           real.failStreak = 0;
@@ -2659,8 +2660,9 @@ app.whenReady().then(() => {
             }
           }
           results.push({ id: sub.id, name: sub.name, ...r });
-          log.info('subs', `检查 ${sub.name}: fresh=${r.fresh} gone=${r.gone} total=${r.total}`);
-          if (r.ok && Number(r.fresh) > 0) pushEvent('subNew', '订阅更新 · ' + sub.name, `发现 ${r.fresh} 条新内容，已自动入库。`);   // 通知渠道增强
+          log.info('subs', `检查 ${sub.name}: fresh=${r.fresh} enqueued=${r.enqueued || 0} gone=${r.gone} total=${r.total}`);
+          // P3：通知只按真入队数（基线整窗/latestN 跳过/纯文字/关键词/观察档都不算「已入库」）
+          if (r.ok && Number(r.enqueued) > 0) pushEvent('subNew', '订阅更新 · ' + sub.name, `发现 ${r.enqueued} 条新内容，已加入下载队列。`);
           // #24 删帖检测命中：与已通知集合比对，仅对「新增」命中弹通知（gone 里的旧条目每轮仍在，不重复骚扰）
           {
             const prev = _goneNotified.get(sub.id) || new Set();
@@ -2702,6 +2704,14 @@ app.whenReady().then(() => {
               _zhihuExpiredToasted = true;
             }
             results.push({ id: sub.id, name: sub.name, ok: false, reason: '知乎被风控拦截，请打开受控浏览器登录知乎' });
+            continue;
+          }
+          // P3：快手/知乎清单为空但无法确认是真 0 作品（结构变化/风控空清单与
+          // 新作者 0 作品不可区分）——不计 failStreak、不自动暂停，只显形待确认。
+          if (e && (e.ksParseEmpty || e.zhihuParseEmpty)) {
+            real.lastFailAt = Date.now();
+            real.lastError = String(e.message).slice(0, 120);
+            results.push({ id: sub.id, name: sub.name, ok: false, emptyUnconfirmed: true, reason: real.lastError });
             continue;
           }
           // M-A5：公众号登录会话在检查中途失效（fetchForSub 抛 e.wereadExpired）——

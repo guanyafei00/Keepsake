@@ -165,19 +165,35 @@ function buildExtractJs(rule, url) {
     // 存档安全清洗（P1-4）：快照以 file:// 打开即本地上下文，绝不能执行原站脚本——规则路径
     // contentHtml 原样保留 script/on* 事件属性，不清洗等于把原站 JS 带进用户本机。删远程脚本
     // 节点 + 全部 on* 事件属性 + javascript: 伪协议，纯静态展示（Readability 路径重复过这里，幂等无害）
-    Array.prototype.forEach.call(scope.querySelectorAll('script,iframe,object,embed'), n => n.remove());
+    // P3 主动内容全集：form/base/link/meta/style/template/frame 与 SVG
+    // 动画元素同样能在 file:// 存档里导航、刷新、加载远程资源或改 DOM。
+    Array.prototype.forEach.call(scope.querySelectorAll(
+      'script,iframe,object,embed,form,base,link,meta,style,noscript,template,frame,frameset,applet,portal,animate,animateTransform,animateMotion,set,mpath'
+    ), n => n.remove());
     Array.prototype.forEach.call(scope.querySelectorAll('*'), el => {
       const attrs = Array.prototype.slice.call(el.attributes || []);
       attrs.forEach(a => {
-        if (/^on/i.test(a.name)) { el.removeAttribute(a.name); return; }
+        const an = String(a.name).toLowerCase();
+        if (/^on/i.test(an)) { el.removeAttribute(a.name); return; }
+        // P3：ping/formaction/action/background/poster/srcset 等主动/追踪属性全剥
+        if (['ping','formaction','action','background','poster','srcset','imagesrcset','longdesc','manifest','profile','dynsrc','lowsrc'].includes(an)) { el.removeAttribute(a.name); return; }
+        if (an === 'style') {
+          const sv = String(a.value || '');
+          // 只保留本地化背景图占位符；远程 url()/expression/@import 一律剥掉整个 style
+          if (/url\s*\(/i.test(sv) && !/url\(\s*"?__KS_IMG_\d+__"?\s*\)/i.test(sv)) { el.removeAttribute(a.name); return; }
+          if (/expression\s*\(|@import|javascript:|vbscript:|-moz-binding/i.test(sv)) { el.removeAttribute(a.name); return; }
+        }
         // 危险 scheme 判断：浏览器解析 URL 会剥 scheme 内 TAB/LF/CR（jav&#x09;ascript: 等效
         // javascript:），判断前先把值里的空白+C0 控制符全部归一剥掉，杜绝变体绕过（QA 复核缺口）。
         // 只在「判断」时归一，正常含空格 URL 不受影响；判定危险才整属性删除。
         // 顺带封 vbscript: 与 data:text/html（后者不碰 data:image 等安全用途）
-        if (a.name === 'href' || a.name === 'src' || a.name === 'xlink:href') {
+        if (['href','src','xlink:href','cite','data','usemap'].includes(an)) {
           const v = String(a.value).replace(/[\\s\\x00-\\x1f]+/g, '');
-          if (/^(javascript|vbscript):/i.test(v) || /^data:text\\/html/i.test(v)) el.removeAttribute(a.name);
+          if (/^(javascript|vbscript|file|blob):/i.test(v)
+            || /^data:(text\\/html|image\\/svg\\+xml|application\\/xhtml)/i.test(v)) el.removeAttribute(a.name);
         }
+        // target=_blank 无 rel 时补 noopener（存档页打开外链不给 opener）
+        if (an === 'target' && String(a.value).toLowerCase() === '_blank') el.setAttribute('rel', 'noopener noreferrer');
       });
     });
   };
@@ -235,9 +251,10 @@ window.__ksHtmlToMd = function htmlToMd(rootEl) {
       else if (tag === 'code') out += '\\u0060' + ch.textContent + '\\u0060';
       else if (tag === 'a') {
         const href = ch.getAttribute('href') || '';
-        out += inner.trim() && href ? '[' + inner.trim() + '](' + href + ')' : inner;
+        const safe = /^(https?:|mailto:|tel:|#|__KS_IMG_)/i.test(href.replace(/[\\s\\x00-\\x1f]+/g, ''));
+        out += inner.trim() && href && safe ? '[' + inner.trim() + '](' + href + ')' : inner;
       }
-      else if (tag === 'img') { const src = ch.getAttribute('src') || ''; out += src ? '![](' + src + ')' : ''; }
+      else if (tag === 'img') { const src = ch.getAttribute('src') || ''; const safe = /^(https?:|assets\/|__KS_IMG_|data:image\/(png|jpe?g|gif|webp|avif);)/i.test(src); out += src && safe ? '![](' + src + ')' : ''; }
       else out += inner;
     });
     return out;
@@ -511,6 +528,7 @@ function textHash(t) {
 function pageHtml(title, author, publishTime, url, contentHtml) {
   const esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   return `<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; style-src 'unsafe-inline'; img-src 'self' data: https: http:; media-src 'self' data: https: http:; font-src 'self' data:">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title>
 <style>body{max-width:680px;margin:40px auto;padding:0 20px;font:16px/1.9 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#222;background:#fff}
@@ -615,9 +633,11 @@ async function fetchArticle({ url, outDir, onProgress = () => {}, cancel = null 
       editedAt: null,
       deletedAt: null,
     };
-    fs.writeFileSync(path.join(dir, 'index.html'), pageHtml(meta.title, meta.author, meta.publishTime, url, html), 'utf-8');
-    fs.writeFileSync(path.join(dir, 'article.md'),
-      `# ${meta.title}\n\n> ${meta.author || ''}${meta.author && meta.publishTime ? ' · ' : ''}${meta.publishTime || ''}\n> 原文：${url}\n\n${md}\n`, 'utf-8');
+    // P3 正文非原子直写：崩溃/断电留半截 index.html/article.md 且 meta
+    // 仍指向它。走 atomicWrite（tmp+fsync+rename；非 JSON 不生成 .bak）。
+    atomicWrite(path.join(dir, 'index.html'), pageHtml(meta.title, meta.author, meta.publishTime, url, html));
+    atomicWrite(path.join(dir, 'article.md'),
+      `# ${meta.title}\n\n> ${meta.author || ''}${meta.author && meta.publishTime ? ' · ' : ''}${meta.publishTime || ''}\n> 原文：${url}\n\n${md}\n`);
     atomicWrite(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 2));
 
     prog(100, '完成');
@@ -675,7 +695,7 @@ async function recheck({ dir, cancel = null, onProgress = () => {} }) {
   }
 }
 
-module.exports = { fetchArticle, recheck, ArticleError, hiddenWindowOptions,
+module.exports = { fetchArticle, recheck, ArticleError, hiddenWindowOptions, _pageHtml: pageHtml,
   // 页内脚本构建器一并导出：QA 可离线单测提取逻辑（不抓网、只喂 DOM）
   _pageScripts: { buildExtractJs, buildRecheckJs, HTML_TO_MD_JS, readabilitySrc },
   // 目录规划函数一并导出：QA 可离线单测路径穿越防护（P0-1）

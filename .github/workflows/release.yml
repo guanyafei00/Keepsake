@@ -127,6 +127,20 @@ jobs:
           $asar = Get-ChildItem app/dist -Recurse -Filter app.asar | Select-Object -First 1
           if (-not $asar) { Write-Error 'app.asar not found'; exit 1 }
           node _tools/check_asar.js $asar.FullName
+      # P3：打包产物冒烟——驱动 win-unpacked/Keepsake.exe 跑同一 E2E，
+      # 安装包内 asar/资源/启动链在发布前实测，不只查文件清单
+      - name: Install e2e harness (packaged smoke)
+        working-directory: app/tools/e2e
+        run: npm ci --ignore-scripts
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      - name: Packaged E2E smoke (win-unpacked)
+        working-directory: app
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'dist/win-unpacked/Keepsake.exe')) { Write-Error 'win-unpacked Keepsake.exe not found'; exit 1 }
+          $env:KEEPSAKE_E2E_EXE = (Resolve-Path 'dist/win-unpacked/Keepsake.exe').Path
+          npm run test:e2e
       - name: Generate SHA256SUMS
         working-directory: app
         shell: pwsh
@@ -201,6 +215,24 @@ jobs:
           ASAR=$(find app/dist -name app.asar | head -1)
           test -n "$ASAR" || { echo 'app.asar not found'; exit 1; }
           node _tools/check_asar.js "$ASAR"
+      # P3：双 dmg 逐个挂载验证——内含 .app、asar 内容齐全、可执行文件
+      # 架构与 dmg 后缀一致（x64 包混进 arm64 二进制在此红，不等用户装）
+      - name: Verify dmg contents (both arch)
+        run: |
+          set -euo pipefail
+          for arch in x64 arm64; do
+            DMG=$(ls app/dist/*-$arch.dmg | head -1)
+            MNT=$(mktemp -d)
+            hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$MNT" >/dev/null
+            APP=$(find "$MNT" -maxdepth 1 -name '*.app' | head -1)
+            test -n "$APP" || { echo "FAIL: $DMG 内无 .app"; hdiutil detach "$MNT" -force; exit 1; }
+            node _tools/check_asar.js "$APP/Contents/Resources/app.asar"
+            BIN="$APP/Contents/MacOS/Keepsake"
+            test -x "$BIN" || { echo "FAIL: $DMG 内 Keepsake 可执行文件缺失"; hdiutil detach "$MNT" -force; exit 1; }
+            file "$BIN" | grep -q "$arch" || { echo "FAIL: $DMG 可执行架构不符: $(file "$BIN")"; hdiutil detach "$MNT" -force; exit 1; }
+            hdiutil detach "$MNT" -force >/dev/null
+            echo "DMG PASS: $DMG ($arch)"
+          done
       - name: Generate SHA256SUMS (mac)
         working-directory: app
         run: |

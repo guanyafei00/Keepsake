@@ -219,9 +219,8 @@ function fakeGet(routes, calls) {
     });
     class FakeXHR { open() {} send() {} addEventListener() {} }
     const ctx = vm.createContext({
-      window, XMLHttpRequest: FakeXHR, URL, console,
+      window, XMLHttpRequest: FakeXHR, URL, console, TextEncoder,   // 沙箱 preload 环境：无 require
       process: { argv: ['electron', '--ks-dy-nonce=' + nonce] },
-      require,
     });
     vm.runInContext(src, ctx);
     await window.fetch('https://evil.example.com/aweme/v1/web/aweme/detail/?aweme_id=123');

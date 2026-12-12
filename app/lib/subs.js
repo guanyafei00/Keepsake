@@ -943,15 +943,19 @@ function normalizeBiliItems(items) {
 }
 function fetchBiliDynamic(uid, pages = 1) {
   return new Promise((resolve, reject) => {
+    const timeoutMs = pages === 'all' ? 15 * 60000 : (pages > 1 ? 120000 : 40000);
     const args = [uid];
     if (COOKIE && fs.existsSync(COOKIE)) args.push(COOKIE);
     args.push(String(pages));
+    // P3：探针重试预算必须小于调用方超时（旧探针 -352 睡眠总计 180s，
+    // 增量 2 页调用方 120s 必杀，永远等不到重试成功）。预留 5s 给输出/收尾。
+    args.push(String(Math.max(10, Math.floor((timeoutMs - 5000) / 1000))));
     // 探针内部已 reconfigure UTF-8 输出
     const dec = new TextDecoder('utf-8');
     const child = procreg.register(spawn(pickEngine(exe('bili-probe')), args, { windowsHide: true }));
     let out = '', err = '';
     // 全量翻页可能几百页（每页 1.5s 间隔+请求耗时），给足 15 分钟
-    const timer = setTimeout(() => child.kill('SIGKILL'), pages === 'all' ? 15 * 60000 : (pages > 1 ? 120000 : 40000));
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
     child.stdout.on('data', d => out += d);
     child.stderr.on('data', d => err += d);
     child.on('error', e => { clearTimeout(timer); reject(e); });
@@ -1072,6 +1076,26 @@ async function fetchFeedItems(url) {
   return parseFeed(xml);
 }
 
+// yt-dlp 条目归一：无 id 条目旧实现拼出 watch?v=undefined / /video/undefined。
+// 有合法 URL 时从 URL 提取稳定 id（YouTube v/shorts、B站 BV、X status），
+// 提取不到则以完整 URL 作 id（known 去重仍稳定）；id 与 URL 皆无的条目丢弃。
+function normalizeYtDlpItems(entries) {
+  const out = [];
+  for (const e of (Array.isArray(entries) ? entries : [])) {
+    if (!e || typeof e !== 'object') continue;
+    let id = e.id === undefined || e.id === null ? '' : String(e.id).trim();
+    const url = typeof e.url === 'string' && /^https?:\/\//i.test(e.url.trim()) ? e.url.trim() : null;
+    if (!id && url) {
+      const m = url.match(/[?&]v=([\w-]{6,})/) || url.match(/\/(?:shorts|live|embed)\/([\w-]{6,})/)
+        || url.match(/\/video\/(BV[\w]+)/i) || url.match(/\/status\/(\d+)/);
+      id = m ? m[1] : 'url:' + url;
+    }
+    if (!id || id === 'undefined' || id === 'null') continue;
+    out.push({ id, type: 'video', text: e.title || '', url });
+  }
+  return out;
+}
+
 // YouTube 频道检查：yt-dlp flat-playlist（maxItems=0 时拉全部视频）
 function fetchViaYtDlp(url, maxItems = 5) {
   return new Promise((resolve, reject) => {
@@ -1099,7 +1123,7 @@ function fetchViaYtDlp(url, maxItems = 5) {
       if (code !== 0) return reject(new Error((err.split('\n').find(l => l.includes('ERROR')) || ('yt-dlp exit ' + code)).slice(0, 120)));
       try {
         const j = JSON.parse(out);
-        const items = (j.entries || []).map(e => ({ id: e.id, type: 'video', text: e.title || '', url: e.url || null }));
+        const items = normalizeYtDlpItems(j.entries || []);
         items.channel = j.channel || j.uploader || null;   // 频道名（首次检查后替换订阅占位名）
         items.playlistTitle = j.title || null;             // 合集/播放列表标题（bili-collection 订阅名用）
         resolve(items);
@@ -1268,7 +1292,7 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
   // 已入队等 markKnown 回写）与观察档计数口径不许三处漂移。
   let failSkipped = 0;
   const enqueueFresh = async (list) => {
-    let recorded = 0;
+    let recorded = 0, enqueued = 0;   // recorded=已处置记账（含 skip）；enqueued=真入队（通知/lastNew 只认这个）
     const cut = latestCut(list, sub.latestN, sub.kind === 'bili-collection');
     const cutIds = new Set(cut.enqueue.map(i => i.id));
     observePendingIds = cut.enqueue.filter(i => i.type !== 'text' && itemRetryGate(sub, i.id, Date.now(), opts.forceRetry).ok).map(i => i.id);   // latestN 窗口外已记 known 跳过、纯文字/失败退避中不入队，都不算待批准
@@ -1284,9 +1308,10 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
         if (nr === false) continue;
       }
       if (nr === 'skip' || !onNew) known.add(it.id);
+      if (nr === true) enqueued++;   // 'skip'（纯文字/关键词）与 'pending'（gdl 待合并段）都不算已入队
       recorded++;
     }
-    return { recorded, skippedLatest: cut.skipped };
+    return { recorded, enqueued, skippedLatest: cut.skipped };
   };
   if (!sub.baselined && (sub.checked === 0 || !(sub.known || []).length || sub.baselinePending)) {
     // P1（v0.4.5 审查①）：partial 首检旧实现每轮只并 known 不入队——articles 接口
@@ -1319,7 +1344,7 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
       } else if (anchorAdvance) {
         const r = await enqueueFresh(fresh);   // 锚点之后的新篇：增量入队，不再被基线分支吞
         sub.known = [...known];
-        sub.lastNew = r.recorded; sub.lastSkippedLatest = r.skippedLatest;
+        sub.lastNew = r.enqueued; sub.lastSkippedLatest = r.skippedLatest;
       } else {
         sub.known = [...new Set([...(sub.known || []), ...items.map(it => it.id)])];
         sub.lastNew = 0; sub.lastSkippedLatest = 0;
@@ -1333,7 +1358,7 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
       for (const it of items.slice(boundary)) known.add(it.id);   // 锚点及订阅前历史：基线只记不下
       const r = await enqueueFresh(toEnqueue);
       sub.known = [...known];
-      sub.lastNew = r.recorded; sub.lastSkippedLatest = r.skippedLatest;
+      sub.lastNew = r.enqueued; sub.lastSkippedLatest = r.skippedLatest;
       sub.baselined = true;
       delete sub.baselinePending; delete sub.baselineAnchorId;
       delete sub.baselineGapPending; delete sub.baselinePendingSince;
@@ -1351,7 +1376,7 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
   } else {
     const r = await enqueueFresh(fresh);
     sub.known = [...known];   // 3.5 known 持久集合不截断（500 截断会让老条目复活成 fresh 重复入队）
-    sub.lastNew = r.recorded;
+    sub.lastNew = r.enqueued;
     sub.lastSkippedLatest = r.skippedLatest;   // UI 展示「本轮因只下最新 N 条跳过 K 条」；0/undefined=未启用或无跳过
   }
   // P3：旧实现按全部 fresh 计数——基线轮整窗历史、latestN 跳过项、纯文字都算进
@@ -1369,7 +1394,7 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
   const partialWarn = partialList ? (items.partialReason || '本轮清单不完整（部分返回），未观察到的内容将在下轮补查') : null;
   const failWarn = failSkipped ? `有 ${failSkipped} 条内容多次下载失败，已暂停自动重试（退避/达上限），可在订阅卡查看，手动同步可立即重试` : null;
   const warning = [cbWarn, partialWarn, failWarn].filter(Boolean).join('；') || undefined;
-  return { ok: true, fresh: fresh.length, total: items.length, gone: gone.length, skippedLatest: sub.lastSkippedLatest || 0, failSkipped, warning, partial: partialList || undefined, baselined: !!sub.baselined, baselineGapPending: !!sub.baselineGapPending || undefined, items: items.map(i => ({ id: i.id, type: i.type })) };
+  return { ok: true, fresh: fresh.length, enqueued: sub.lastNew || 0, newCount: sub.lastNew || 0, total: items.length, gone: gone.length, skippedLatest: sub.lastSkippedLatest || 0, failSkipped, warning, partial: partialList || undefined, baselined: !!sub.baselined, baselineGapPending: !!sub.baselineGapPending || undefined, items: items.map(i => ({ id: i.id, type: i.type })) };
 }
 
 // 回溯下载（用户需求「订阅后立即下载」）：拉全部动态并逐条回调。
@@ -1466,19 +1491,22 @@ async function backfill(id, onItem, opts = {}) {   // opts.force：手动回溯�
 }
 
 function itemUrl(sub, it) {
+  if (!it || typeof it !== 'object') return null;
+  const id = it.id === undefined || it.id === null ? '' : String(it.id).trim();
+  const hasId = !!id && id !== 'undefined' && id !== 'null' && !id.startsWith('url:');
   if (sub.kind === 'weread') return it.url || null;   // 公众号条目自带 mp.weixin 链接（走 article 引擎）
   if (sub.kind === 'xhs-user') return it.url || null;   // 小红书条目自带带 xsec_token 的笔记页链接
   if (sub.kind === 'kuaishou-user') return it.url || null;   // 快手条目自带单作品页链接（direct 引擎）
   if (sub.kind === 'zhihu-user') return it.url || null;   // 知乎条目自带 /p/ 文章或 /question/answer 回答链接（article 引擎）
   if (sub.kind === 'bili-articles') return it.url || null;   // B站专栏条目自带 read/cv 链接（article 引擎）
-  if (sub.kind === 'bilibili') return it.type === 'video'
-    ? `https://www.bilibili.com/video/${it.id}`
-    : `https://www.bilibili.com/opus/${it.id}`;
-  if (sub.kind === 'bili-collection') return it.url || `https://www.bilibili.com/video/${it.id}`;
-  if (sub.kind === 'x') return it.url || `https://x.com/i/web/status/${it.id}`;
-  if (sub.kind === 'youtube') return `https://www.youtube.com/watch?v=${it.id}`;
+  if (sub.kind === 'bilibili') return hasId ? (it.type === 'video'
+    ? `https://www.bilibili.com/video/${encodeURIComponent(id)}`
+    : `https://www.bilibili.com/opus/${encodeURIComponent(id)}`) : (it.url || null);
+  if (sub.kind === 'bili-collection') return it.url || (hasId ? `https://www.bilibili.com/video/${encodeURIComponent(id)}` : null);
+  if (sub.kind === 'x') return it.url || (hasId ? `https://x.com/i/web/status/${encodeURIComponent(id)}` : null);
+  if (sub.kind === 'youtube') return hasId ? `https://www.youtube.com/watch?v=${encodeURIComponent(id)}` : (it.url || null);
   if (sub.kind === 'rss') return it.url || null;   // feed 条目自带文章链接
   return null;
 }
 
-module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl, beginBatch, endBatch, inBatch };
+module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl, normalizeYtDlpItems, beginBatch, endBatch, inBatch };

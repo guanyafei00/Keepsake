@@ -80,6 +80,13 @@ if (!/check_release_assets\.js/.test(pubSeg))
   fails.push('release.yml: publish 建 draft 前未跑资产全集断言 check_release_assets.js');
 if (!/check_release\.js/.test(rel)) fails.push('release.yml: 未跑发布预检脚本 check_release.js');
 if (!/check_asar\.js/.test(rel)) fails.push('release.yml: 未跑 ASAR 内容断言 check_asar.js');
+// P3 打包产物验证：test.yml 须构建 win-unpacked+打包冒烟；release 须
+// win-unpacked 冒烟 + 双 dmg 挂载校验，防退回只验源码/只查清单
+const testYml = stripComments(fs.readFileSync(path.join(wfDir, 'test.yml'), 'utf8'));
+if (!/electron-builder --win --dir/.test(testYml) || !/KEEPSAKE_E2E_EXE/.test(testYml))
+  fails.push('test.yml: 缺打包产物验证（win-unpacked 构建 + KEEPSAKE_E2E_EXE 打包冒烟）');
+if (!/Packaged E2E smoke \(win-unpacked\)/.test(rel) || !/Verify dmg contents/.test(rel))
+  fails.push('release.yml: 缺打包产物验证（win-unpacked 冒烟 / 双 dmg 挂载校验）');
 // SHA256SUMS 只扫顶层安装包（CI P2：递归收进 win-unpacked 未发布 exe，校验文件永远验不过）
 if (/Get-ChildItem[^\n]*-Recurse[^\n]*SHA256SUMS|Get-ChildItem dist -Recurse/.test(rel))
   fails.push('release.yml: SHA256SUMS 递归扫描 dist，应只扫顶层安装包');

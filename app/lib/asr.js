@@ -9,6 +9,7 @@ const path = require('path');
 function exe(n) { return process.platform === 'win32' ? n + '.exe' : n; }
 const fs = require('fs');
 const https = require('https');
+const crypto = require('crypto');
 const urlMod = require('url');
 const subtitles = require('./subtitles');
 const procreg = require('./procregistry');   // 退出只杀登记 PID（P2：whisper/ffmpeg 不再按名误杀）   // 注意：勿用变量名 url——downloadModel 里的下载地址字符串曾遮蔽此模块，302 重定向时 url.resolve 必炸
@@ -40,11 +41,11 @@ function configure({ binDir, modelsDir, onPersist, enginesDir }) {
 // 错值除了误导用户（默默吃掉 1.6G 磁盘），还让 downloaded() 的 0.8 阈值校验形同虚设
 //（下载一半的 900MB 残件会过 547*0.8 的线被误判完整）。sizeMB 必须如实。
 const MODELS = [
-  { id: 'tiny',             file: 'ggml-tiny.bin',             sizeMB: 75,    label: 'Tiny · 75MB · 最快，够用',        rec: false },
-  { id: 'base',             file: 'ggml-base.bin',             sizeMB: 142,   label: 'Base · 142MB · 快，更好',        rec: false },
-  { id: 'small',            file: 'ggml-small.bin',            sizeMB: 466,   label: 'Small · 466MB · 均衡，推荐',      rec: true },
-  { id: 'large-v3-turbo',   file: 'ggml-large-v3-turbo.bin',   sizeMB: 1550,  label: 'Turbo · 1.5GB · 最准，体积大',   rec: false },
-  { id: 'medium',           file: 'ggml-medium.bin',           sizeMB: 1530,  label: 'Medium · 1.5GB · 慢，更准',      rec: false },
+  { id: 'tiny',             file: 'ggml-tiny.bin',             sizeMB: 75, sha256: 'be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21',    label: 'Tiny · 75MB · 最快，够用',        rec: false },
+  { id: 'base',             file: 'ggml-base.bin',             sizeMB: 142, sha256: '60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe',   label: 'Base · 142MB · 快，更好',        rec: false },
+  { id: 'small',            file: 'ggml-small.bin',            sizeMB: 466, sha256: '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b',   label: 'Small · 466MB · 均衡，推荐',      rec: true },
+  { id: 'large-v3-turbo',   file: 'ggml-large-v3-turbo.bin',   sizeMB: 1550, sha256: '1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69',  label: 'Turbo · 1.5GB · 最准，体积大',   rec: false },
+  { id: 'medium',           file: 'ggml-medium.bin',           sizeMB: 1530, sha256: '6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208',  label: 'Medium · 1.5GB · 慢，更准',      rec: false },
 ];
 const MIRRORS = [
   { id: 'mirror', label: '国内镜像（hf-mirror，推荐）', base: 'https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/' },
@@ -105,12 +106,33 @@ function deleteModel(id) {
   }
 }
 
+// 模型完整性：MODELS.sha256 为 ggerganov/whisper.cpp 官方文件 SHA-256
+// （HF Xet pointer 公示值，2026-12-12 核对）。镜像只作传输，哈希不符
+// 一律丢弃——旧实现只看体积，镜像投毒/同体积坏模型会被当好模型装上。
+function verifyModelFile(id, file) {
+  const m = MODELS.find(x => x.id === id);
+  if (!m || !m.sha256) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const h = crypto.createHash('sha256');
+    const rs = fs.createReadStream(file);
+    rs.on('data', c => h.update(c));
+    rs.on('error', () => resolve(false));
+    rs.on('end', () => resolve(h.digest('hex') === m.sha256));
+  });
+}
+
 // 下载模型（content-length + chunk 计数报进度，onProgress(0-100)）；支持中途取消（#21，见 cancelDownload）
-function downloadModel(id, onProgress) {
+async function downloadModel(id, onProgress) {
+  const m0 = MODELS.find(x => x.id === id);
+  if (!m0) throw new Error('未知模型');
+  if (downloaded(id)) {
+    // 存量模型也验哈希：旧版无哈希时期装上的坏/投毒模型在此自愈重下
+    if (await verifyModelFile(id, modelPath(id))) return modelPath(id);
+    try { fs.unlinkSync(modelPath(id)); } catch (e) {}
+    if (activeModelId === id) activeModelId = null;
+  }
   return new Promise((resolve, reject) => {
-    const m = MODELS.find(x => x.id === id);
-    if (!m) return reject(new Error('未知模型'));
-    if (downloaded(id)) return resolve(modelPath(id));
+    const m = m0;
     fs.mkdirSync(MODELS_DIR, { recursive: true });
     const dlUrl = MIRRORS.find(x => x.id === mirror).base + m.file;
     const tmp = modelPath(id) + '.part';
@@ -135,9 +157,11 @@ function downloadModel(id, onProgress) {
         const out = fs.createWriteStream(tmp);
         rec.out = out;
         let got = 0, last = -1;
+        const hash = crypto.createHash('sha256');
         res.on('data', c => {
           if (settled) return;   // cancelDownload 已结算时忽略缓冲区里迟到的数据/进度
           got += c.length;
+          hash.update(c);
           if (total && onProgress) {
             const pct = Math.floor(got / total * 100);
             if (pct !== last) { last = pct; onProgress(pct); }
@@ -152,6 +176,10 @@ function downloadModel(id, onProgress) {
               if (total && got < total * 0.98) {
                 try { fs.unlinkSync(tmp); } catch (e) {}
                 return rec.reject(new Error(`下载不完整（${Math.round(got / 1048576)}MB / ${Math.round(total / 1048576)}MB），请重试或切换下载源`));
+              }
+              if (m.sha256 && hash.digest('hex') !== m.sha256) {
+                try { fs.unlinkSync(tmp); } catch (e) {}
+                return rec.reject(new Error('模型 SHA-256 校验失败（下载源内容与官方模型不一致），已丢弃——请切换下载源重试'));
               }
               fs.renameSync(tmp, modelPath(id));
               resolve2(modelPath(id));
@@ -397,6 +425,16 @@ function installTranscribeOutputs(tmpBase, base) {
     installed[ext.slice(1)] = dest;
     try { fs.unlinkSync(src); } catch (e) {}
   }
+  // P3 .bak-<ts> 永不清理：每 dest 只留最近 3 份字幕备份，更旧的删
+  // （范围严格限定同目录同 dest 前缀，不碰用户其他文件）
+  for (const ext of ['.srt', '.txt']) {
+    try {
+      const dest = base + ext, dir = path.dirname(dest), prefix = path.basename(dest) + '.bak-';
+      const olds = fs.readdirSync(dir).filter(f => f.startsWith(prefix))
+        .map(f => ({ f, t: fs.statSync(path.join(dir, f)).mtimeMs })).sort((a, b) => b.t - a.t);
+      for (const o of olds.slice(3)) { try { fs.unlinkSync(path.join(dir, o.f)); } catch (e) {} }
+    } catch (e) {}
+  }
   backups.installed = installed;   // 调用方据此报真实产物，不拿存量文件冒充本轮产出
   return backups;
 }
@@ -493,4 +531,4 @@ function transcribe(mediaPath, opts = {}) {
   });
 }
 
-module.exports = { configure, MODELS, MIRRORS, setMirror, getMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, validateTranscribeOutputs };
+module.exports = { configure, MODELS, verifyModelFile, MIRRORS, setMirror, getMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, validateTranscribeOutputs };
