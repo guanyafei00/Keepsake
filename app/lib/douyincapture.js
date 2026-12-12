@@ -110,7 +110,8 @@ function probe(url, { electron, note, statsDir } = {}) {
         webPreferences: {
           preload: path.join(__dirname, 'dyhook.js'),
           contextIsolation: false,   // 必须关：preload 要包装页面主世界的 fetch/XHR
-          sandbox: false,
+          sandbox: true,   // P3：沙箱 preload 无 Node require/process 特权（dyhook 纯 JS SHA-256），页面逃逸不到 Node
+          nodeIntegration: false,
           additionalArguments: ['--ks-dy-nonce=' + hookNonce],
           partition: 'persist:douyin',   // 与抖音受控窗（embed_browser）共享登录态：登录一次风控放行率大幅提升（实测无 cookie 新会话直接落验证码中间页）
           javascript: true,

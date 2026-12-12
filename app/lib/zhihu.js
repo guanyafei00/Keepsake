@@ -50,7 +50,10 @@ const COLLECT_JS = `(function(){
       out.push({ href: as[i].href || h, text: (as[i].textContent || '').trim().slice(0, 120) });
     }
   } catch (e) {}
-  return JSON.stringify({ n: document.querySelectorAll('a[href]').length, links: out });
+  var bodyText = (document.body && document.body.innerText) || '';
+  return JSON.stringify({ n: document.querySelectorAll('a[href]').length, links: out,
+    profileFound: !!document.querySelector('.ProfileHeader, .ProfileHeader-name, [class*="ProfileHeader"]'),
+    emptyText: /暂无文章|还没有发布|暂无内容|还没有回答/.test(bodyText) });
 })()`;
 
 // 作者昵称（页头 DOM）：首次检查回填订阅名
@@ -101,12 +104,12 @@ async function fetchProfile(token, opts = {}) {
     await loadWithTimeout(wc, 'https://www.zhihu.com/people/' + encodeURIComponent(token) + '/posts', 30000);
     await delay(2500);
     _assertNotBlocked(wc);
-    let links = [];
+    let links = [], profileFound = false, emptyText = false;
     for (let i = 0; i < 3; i++) {
       await wc.executeJavaScript('window.scrollBy(0, 1500)', true).catch(() => {});
       await delay(1800);
       const raw = await wc.executeJavaScript(COLLECT_JS, true).catch(() => '{"links":[]}');
-      try { links = (JSON.parse(raw) || {}).links || []; } catch (e) {}
+      try { const o = JSON.parse(raw) || {}; links = o.links || []; profileFound = !!o.profileFound; emptyText = !!o.emptyText; } catch (e) {}
       if (parseZhihuAnchors(links).length >= 5 && i >= 1) break;
     }
     const nickRaw = await wc.executeJavaScript(NICK_JS, true).catch(() => '{"n":null}');
@@ -114,6 +117,10 @@ async function fetchProfile(token, opts = {}) {
     try { nickname = (JSON.parse(nickRaw) || {}).n || null; } catch (e) {}
     const items = parseZhihuAnchors(links);
     if (!items.length) {
+      // P3：主页身份已渲染（ProfileHeader/昵称）且页面明示暂无内容，
+      // 才认定真 0 作品返回空清单；无证据抛 parseEmpty，main 不计
+      // failStreak、不自动暂停，避免新作者被误暂停、结构变化被误建基线。
+      if ((profileFound || nickname) && emptyText) return { items, mpName: nickname || null, emptyConfirmed: true };
       const e = new Error('知乎文章清单为空（可能需登录、页面结构变化或被风控）——可在受控浏览器中打开知乎登录后重试');
       e.zhihuParseEmpty = true;
       throw e;

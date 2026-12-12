@@ -71,7 +71,9 @@ const FFMPEG_WIN_PIN = autoupdate.FFMPEG_WIN_PIN;
 async function dlOnce(url, dest, onProgress, opts = {}) {
   const fetchImpl = opts.fetchImpl || fetch;
   const ctrl = new AbortController();
-  const t1 = setTimeout(() => ctrl.abort(), 20 * 1000);
+  // P3 死源拖慢首启：连接/响应头 8s（旧 20s），正文另设 30s 无数据停滞
+  // 超时（旧只有 600s 总超时，死源 trickle 能拖满十分钟才换源）。
+  const t1 = setTimeout(() => ctrl.abort(), opts.connectTimeoutMs || 8000);
   let res;
   try {
     res = await fetchImpl(url, { ...HDRS, signal: ctrl.signal });
@@ -83,31 +85,48 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
   if (!res.ok) throw new Error('HTTP ' + res.status);
   const total = parseInt(res.headers.get('content-length') || '0', 10) || 0;
   const t2 = setTimeout(() => ctrl.abort(), 600 * 1000);
-  const chunks = [];
-  let received = 0, lastSent = 0;
+  // P3 整包入内存：旧实现 chunks 全存 + Buffer.concat 才落盘，ffmpeg zip
+  // 等百 MB 包内存峰值翻倍。现流式写 .part + 增量哈希，校验过才 rename。
+  const part = dest + '.part';
+  const hash = crypto.createHash('sha256');
+  let received = 0, lastSent = 0, fd = null, stallTimer = null;
+  const armStall = () => {
+    if (stallTimer) clearTimeout(stallTimer);
+    stallTimer = setTimeout(() => ctrl.abort(), opts.stallTimeoutMs || 30000);
+    if (stallTimer.unref) stallTimer.unref();
+  };
   try {
+    fd = fs.openSync(part, 'w', 0o755);
+    armStall();
     for await (const c of res.body) {
-      chunks.push(c); received += c.length;
+      const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+      received += buf.length;
       if (received > 1024 * 1024 * 1024) throw new Error('下载超过 1GB 上限');
+      hash.update(buf);
+      fs.writeSync(fd, buf);
+      armStall();
       if (onProgress && total && received - lastSent >= Math.max(256 * 1024, total / 20)) {
         lastSent = received;
         try { onProgress(received, total); } catch (e) {}
       }
     }
+    fs.fsyncSync(fd);
+    fs.closeSync(fd); fd = null;
   } catch (e) {
+    if (fd !== null) { try { fs.closeSync(fd); } catch (e2) {} }
+    try { fs.unlinkSync(part); } catch (e2) {}
     throw new Error(/abort/i.test(String(e)) ? '下载超时/中断' : String(e.message || e));
-  } finally { clearTimeout(t2); }
-  const buf = Buffer.concat(chunks);
+  } finally { clearTimeout(t2); if (stallTimer) clearTimeout(stallTimer); }
   const minBytes = opts.minBytes !== undefined ? opts.minBytes : 200 * 1024;
-  if (buf.length < minBytes) throw new Error(`响应仅 ${Math.round(buf.length / 1024)}KB，疑似错误页`);
-  // 1.2：.part 暂存 → SHA-256 校验 → fsync → 原子 rename；失败删暂存、绝不覆盖现有引擎
-  if (opts.expectSha && sha256Buf(buf) !== String(opts.expectSha).toLowerCase()) {
+  if (received < minBytes) {
+    try { fs.unlinkSync(part); } catch (e) {}
+    throw new Error(`响应仅 ${Math.round(received / 1024)}KB，疑似错误页`);
+  }
+  if (opts.expectSha && hash.digest('hex') !== String(opts.expectSha).toLowerCase()) {
+    try { fs.unlinkSync(part); } catch (e) {}
     throw new Error('sha256 校验失败（期望 ' + String(opts.expectSha).slice(0, 12) + '…），已丢弃');
   }
-  const part = dest + '.part';
   try {
-    const fd = fs.openSync(part, 'w', 0o755);
-    try { fs.writeFileSync(fd, buf); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
     fs.chmodSync(part, 0o755);
     fs.renameSync(part, dest);
   } catch (e) {
@@ -117,13 +136,31 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
 }
 
 // 多源下载：GitHub 资产自动展开为「直连+镜像」候选列表，逐个试到成功（校验在 dlOnce 内，镜像投毒同样被拒）
+const _deadMirrors = new Map();   // mirror 前缀 -> 失败时刻（10 分钟内降序到队尾）
+function mirrorPrefixOf(url) {
+  const m = MIRRORS.find(x => x && String(url).startsWith(x));
+  return m || '';
+}
 async function dl(urlOrList, dest, onProgress, opts = {}) {
-  const list = Array.isArray(urlOrList) ? urlOrList
+  let list = Array.isArray(urlOrList) ? [...urlOrList]
     : /^https:\/\/github\.com\//.test(urlOrList) ? MIRRORS.map(m => m + urlOrList)
     : [urlOrList];
+  // P3 死源拖慢首启：本轮已失败的镜像前缀在后续引擎下载里排到队尾，
+  // 不再每个引擎都先撞一遍死源（不删除候选，10 分钟后自动恢复顺序）。
+  const now = Date.now();
+  list = list.map((c, i) => ({ c, i, dead: (_deadMirrors.get(mirrorPrefixOf(c)) || 0) > now - 10 * 60000 && !!mirrorPrefixOf(c) }))
+    .sort((a, b) => (a.dead - b.dead) || (a.i - b.i)).map(x => x.c);
   let last;
   for (const c of list) {
-    try { await dlOnce(c, dest, onProgress, opts); return; } catch (e) { last = e; try { fs.unlinkSync(dest + '.part'); } catch (e2) {} }
+    try {
+      await dlOnce(c, dest, onProgress, opts);
+      _deadMirrors.delete(mirrorPrefixOf(c));
+      return;
+    } catch (e) {
+      last = e;
+      if (mirrorPrefixOf(c)) _deadMirrors.set(mirrorPrefixOf(c), Date.now());
+      try { fs.unlinkSync(dest + '.part'); } catch (e2) {}
+    }
   }
   throw new Error(`${last && last.message || last}（已试 ${list.length} 个源${list.length > 1 ? '，含国内镜像' : ''}）`);
 }
@@ -142,7 +179,7 @@ function mirrorCandidates(url) {
 }
 // 单候选拉取：连接/响应头/正文全阶段一个 AbortController 兜底超时（清单小，10s），
 // 挂死候选不再堵死整链，超时即换下一个源。
-async function fetchCandidate(url, fetchImpl, read, timeoutMs = 10000) {
+async function fetchCandidate(url, fetchImpl, read, timeoutMs = 6000) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -153,29 +190,56 @@ async function fetchCandidate(url, fetchImpl, read, timeoutMs = 10000) {
     throw new Error(/abort/i.test(String(e && (e.name + ' ' + e.message))) ? '连接超时' : String((e && e.message) || e));
   } finally { clearTimeout(timer); }
 }
+// P3 降级链死源：清单候选旧逐个串行（每候选最长 10s，4 源全死 40s/清单，
+// 五引擎串行首启数分钟）。现直连先行、1.2s 未回则镜像并行竞速，首个
+// 通过校验者胜（pin/签名校验在 attempt 内，伪造清单赢不了竞速）；
+// 直连快速失败立即启动镜像不等满间隔。
+function raceCandidates(candidates, attempt, staggerMs = 1200) {
+  return new Promise((resolve, reject) => {
+    let started = 0, settled = false, failures = 0, lastErr = null, timer = null;
+    const launch = () => {
+      while (started < candidates.length) {
+        const cand = candidates[started++];
+        Promise.resolve().then(() => attempt(cand)).then(v => {
+          if (!settled) { settled = true; if (timer) clearTimeout(timer); resolve(v); }
+        }, e => {
+          failures++; lastErr = e;
+          if (settled) return;
+          if (started < candidates.length && started === 1) launch();   // 直连快速失败：立即竞速
+          else if (failures >= candidates.length) { settled = true; if (timer) clearTimeout(timer); reject(lastErr); }
+        });
+        if (started === 1 && candidates.length > 1) {
+          timer = setTimeout(() => { if (!settled) launch(); }, staggerMs);
+          if (timer.unref) timer.unref();
+          return;
+        }
+      }
+    };
+    if (!candidates.length) return reject(new Error('无候选源'));
+    launch();
+  });
+}
 async function fetchTextMirrored(url, fetchImpl, opts = {}) {
-  let last;
-  for (const cand of mirrorCandidates(url)) {
-    try { return await fetchCandidate(cand, fetchImpl, r => r.text(), opts.timeoutMs); }
-    catch (e) { last = e; }
-  }
-  throw last || new Error('拉取失败: ' + url);
+  const stagger = opts.timeoutMs ? Math.min(1200, Math.max(5, opts.timeoutMs / 3)) : 1200;
+  return raceCandidates(mirrorCandidates(url),
+    cand => fetchCandidate(cand, fetchImpl, r => r.text(), opts.timeoutMs), stagger);
 }
 // 拉 JSON 清单并采信判定（P1②）：带 sig 必须验过；未签名必须与随包
 // pin 摘要一致——镜像只作传输，伪造清单+二进制自洽哈希也过不了 pin。
 // opts.pins 仅供测试注入（生产走随包 engine_manifest_pins.json）。
 async function fetchManifestJson(url, fetchImpl, opts = {}) {
   const name = String(url || '').split(/[?#]/)[0].split('/').pop();
-  let last;
-  for (const cand of mirrorCandidates(url)) {
-    try {
+  const stagger = opts.timeoutMs ? Math.min(1200, Math.max(5, opts.timeoutMs / 3)) : 1200;
+  try {
+    return await raceCandidates(mirrorCandidates(url), async cand => {
       const j = await fetchCandidate(cand, fetchImpl, r => r.json(), opts.timeoutMs);
       const v = manifestPin.verifyManifest(name, j, { pins: opts.pins, requireSig: opts.requireSig });
       if (!v.ok) throw new Error(v.reason);
       return j;
-    } catch (e) { last = e; }
+    }, stagger);
+  } catch (e) {
+    throw new Error('清单拉取失败（直连+镜像均不通或未通过 pin/签名校验）: ' + String((e && e.message) || e));
   }
-  throw new Error('清单拉取失败（直连+镜像均不通或未通过 pin/签名校验）: ' + String((last && last.message) || last));
 }
 async function fetchStableEntry(key, fetchImpl, opts = {}) {
   const j = await fetchManifestJson('https://guanyafei00.github.io/fetchie-rules/engine-stable.json', fetchImpl, opts);
@@ -214,9 +278,10 @@ function sha256File(p) {
 // 实测：新版发布初期可能只有源码资产（v1.32.16 无二进制），要往后找最近一个带 exe 的版本
 async function gdlTag(fetchImpl) {
   let list = null, last;
-  for (const cand of mirrorCandidates('https://codeberg.org/api/v1/repos/mikf/gallery-dl/releases?limit=10')) {
-    try { list = await fetchCandidate(cand, fetchImpl, r => r.json()); break; } catch (e) { last = e; }
-  }
+  try {
+    list = await raceCandidates(mirrorCandidates('https://codeberg.org/api/v1/repos/mikf/gallery-dl/releases?limit=10'),
+      cand => fetchCandidate(cand, fetchImpl, r => r.json()));
+  } catch (e) { last = e; }
   if (!Array.isArray(list)) throw new Error('codeberg API 拉取失败（直连+镜像均不通）: ' + String((last && last.message) || last));
   for (const j of list) {
     if ((j.assets || []).some(x => x.name === 'gallery-dl.exe')) return j.tag_name;
@@ -395,24 +460,61 @@ function engineFilePath(binDir, n, platform) {
 async function engineMissing(binDir, n, platform, opts = {}) {
   const p = engineFilePath(binDir, n, platform);
   if (!fs.existsSync(p)) return true;
+  // P3 探活三重重复：ensureEngines 一轮内 heal/need/锁内复检对同一文件
+  // 各 spawn 一次 --version（坏引擎还重试）。opts.probeCache 按
+  // 路径+size+mtime+基线口径缓存本轮结果，文件被替换指纹变即失效。
+  let cacheKey = null;
+  if (opts.probeCache) {
+    try {
+      const st = fs.statSync(p);
+      cacheKey = [p, st.size, Math.round(st.mtimeMs), platform, opts.requireBaseline === false ? 'nb' : 'b'].join('|');
+      if (opts.probeCache.has(cacheKey)) return opts.probeCache.get(cacheKey);
+    } catch (e) { return true; }
+  }
+  const done = v => { if (cacheKey) opts.probeCache.set(cacheKey, v); return v; };
   // whisper-cli.exe 本体仅 468KB（动态链接靠 DLL），512KB 闸会把它恒判缺失、每启重下
   const minBytes = n === 'whisper' ? 1024 * 256 : 1024 * 512;
-  try { if (fs.statSync(p).size < minBytes) return true; } catch (e) { return true; }
+  try { if (fs.statSync(p).size < minBytes) return done(true); } catch (e) { return done(true); }
   // P2 win whisper DLL 全集校验：exe 在+--help 能跑 ≠ 整套同版可用（ggml-cpu-*
   // 按 CPU 特征动态加载，缺失/混版要到真转写才崩）。全集/基线哈希不过判缺失，
   // needEngines 整套重下自愈。mac whisper 是静态单文件，不走此闸。
-  if (n === 'whisper' && platform === 'win32' && !whisperSetOk(binDir, opts)) return true;
+  if (n === 'whisper' && platform === 'win32' && !whisperSetOk(binDir, opts)) return done(true);
   if (platform !== 'win32') {
-    try { fs.accessSync(p, fs.constants.X_OK); } catch (e) { return true; }
+    try { fs.accessSync(p, fs.constants.X_OK); } catch (e) { return done(true); }
   }
-  return !(await quickProbe(p, PROBE_ARGS[n] || ['--version'], 30000));
+  return done(!(await (opts.probeImpl ? opts.probeImpl(p, n) : quickProbe(p, PROBE_ARGS[n] || ['--version'], 30000))));
 }
-async function needEngines(binDir, platform) {
+async function needEngines(binDir, platform, opts = {}) {
   const need = [];
   for (const n of platformEngines(platform)) {
-    if (await engineMissing(binDir, n, platform)) need.push(n);
+    if (await engineMissing(binDir, n, platform, opts)) need.push(n);
   }
   return need;
+}
+// P3 .bad-<ts> 永不清理：引擎目录（+whisper 子目录）每引擎只留最近 1 份
+// 隔离副本，更旧的删。范围严格限定自有引擎目录与 .bad-<数字> 后缀。
+function pruneBadCopies(binDir) {
+  let removed = 0;
+  for (const dir of [binDir, path.join(binDir, 'whisper')]) {
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch (e) { continue; }
+    const byBase = new Map();
+    for (const f of names) {
+      const m = /^(.+)\.bad-(\d+)(?:-[a-z0-9]+)?$/i.exec(f);
+      if (!m) continue;
+      // 只清理自有引擎文件（含 whisper DLL 集），binDir 里其他文件不动
+      if (!ALL_ENGINES.some(n => m[1] === n || m[1] === n + '.exe') && !/\.(dll|exe)$/i.test(m[1])) continue;
+      if (!byBase.has(m[1])) byBase.set(m[1], []);
+      byBase.get(m[1]).push({ f, ts: Number(m[2]) });
+    }
+    for (const list of byBase.values()) {
+      list.sort((a, b) => b.ts - a.ts);
+      for (const o of list.slice(1)) {
+        try { fs.unlinkSync(path.join(dir, o.f)); removed++; } catch (e) {}
+      }
+    }
+  }
+  return removed;
 }
 
 // 复审第二批 P2：坏引擎副本永久遮蔽好版。engine_paths 优先 userData/engines，
@@ -422,7 +524,7 @@ async function needEngines(binDir, platform) {
 // 五件套均可首启重下（win/mac 一致），交 needEngines 下载覆盖，不再隔离报错。
 // 返回 { healed:[], broken:[] }（broken 仅剩隔离改名本身失败）。
 const ALL_ENGINES = ['yt-dlp', 'gallery-dl', 'ffmpeg', 'bili-probe', 'whisper'];
-async function healBadCopies(binDir, bundledDir, platform = process.platform) {
+async function healBadCopies(binDir, bundledDir, platform = process.platform, opts = {}) {
   const healed = [], broken = [];
   if (!binDir) return { healed, broken };
   const redownloadable = new Set(platformEngines(platform));
@@ -432,10 +534,10 @@ async function healBadCopies(binDir, bundledDir, platform = process.platform) {
     // 锁内复检缺失后再隔离。
     const p = engineFilePath(binDir, n, platform);
     if (!fs.existsSync(p)) return;
-    if (!(await engineMissing(binDir, n, platform))) return;   // 好副本不动
+    if (!(await engineMissing(binDir, n, platform, opts))) return;   // 好副本不动
     const bundledOk = bundledDir && path.resolve(bundledDir) !== path.resolve(binDir)
       && fs.existsSync(engineFilePath(bundledDir, n, platform))
-      && !(await engineMissing(bundledDir, n, platform, { requireBaseline: false }));   // 随包 whisper 整套无基线，不因此放弃回退
+      && !(await engineMissing(bundledDir, n, platform, { ...opts, requireBaseline: false }));   // 随包 whisper 整套无基线，不因此放弃回退
     if (!bundledOk && redownloadable.has(n)) return;   // 交 needEngines 重下覆盖
     try {
       let bad = p + '.bad-' + Date.now();
@@ -749,10 +851,12 @@ async function ensureEngines(binDir, onProgress, opts = {}) {
   const probeArgs = PROBE_ARGS;
   const enginePath = n => engineFilePath(binDir, n, process.platform);
   // 复审第二批 P2：先自愈全部引擎的坏 userData 副本（隔离+备用回退/重下），再判下载缺失
-  const heal = await healBadCopies(binDir, opts.bundledDir || null, process.platform);
+  pruneBadCopies(binDir);
+  const probeCache = new Map();   // 本轮探活缓存：heal/need/锁内复检共享
+  const heal = await healBadCopies(binDir, opts.bundledDir || null, process.platform, { probeCache });
   out.healed = heal.healed;
   for (const n of heal.broken) { out.ok = false; out[n] = '本地副本损坏且隔离失败——请在设置页「从本地文件安装」重新导入或更新引擎'; }
-  const need = await needEngines(binDir, process.platform);
+  const need = await needEngines(binDir, process.platform, { probeCache });
   if (!need.length) {
     if (heal.broken.length) {
       const r = { ok: false, healed: heal.healed };
@@ -766,7 +870,7 @@ async function ensureEngines(binDir, onProgress, opts = {}) {
     // P2 per-engine 互斥：与引擎更新/手动导入/另一轮 ensureEngines 串行同一引擎，
     // 锁内复检缺失（排队期间可能已被另一路装好，装好了就跳过不重复下载）
     await withEngineLock(n, async () => {
-    if (!(await engineMissing(binDir, n, process.platform))) return;
+    if (!(await engineMissing(binDir, n, process.platform, { probeCache }))) return;
     let installedAs = n;
     try {
       if (n === 'yt-dlp') {
@@ -841,7 +945,7 @@ async function ensureEngines(binDir, onProgress, opts = {}) {
             const m = await fetchManifestJson(base + '/gallery-dl-mac.json');
             const ent = m && m[ARCH_KEY];
             if (ent && ent.asset === 'gallery-dl-macos-' + ARCH_KEY && ent.sha256 && m.version) { expect = { sha: ent.sha256, ver: m.version }; srcUrl = base + '/' + ent.asset; }
-            else if (m && m.sha256 && m.version) { expect = { sha: m.sha256, ver: m.version }; srcUrl = base + '/gallery-dl-macos'; }   // 旧单资产格式
+            else if (ARCH_KEY === 'x64' && m && m.sha256 && m.version) { expect = { sha: m.sha256, ver: m.version }; srcUrl = base + '/gallery-dl-macos'; }   // 旧单资产=x86_64-only，arm64 绝不装（exec format error），落 stable per-arch 兜底
           } catch (e) {}
           if (!expect) {
             try { const c = await fetchStableEntry('gallery-dl-macos-' + ARCH_KEY); expect = { sha: c.sha256, ver: c.version }; srcUrl = c.url; } catch (e) {}
@@ -1065,4 +1169,4 @@ function manifestExpect(m, arch, prefix) {
   if (ent && ent.asset === prefix + arch && ent.sha256 && m.version) return { sha: ent.sha256, ver: m.version, asset: ent.asset };
   return null;
 }
-module.exports = { ensureEngines, updateManifestEngine, recordEngineVersion, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, MIGRATE_MARKER, _migrateFingerprint: migrateFingerprint, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce, _mirrorCandidates: mirrorCandidates, _fetchTextMirrored: fetchTextMirrored, _gdlTag: gdlTag, _gdlExpected: gdlExpected, _whisperSetOk: whisperSetOk, _writeWhisperBaseline: writeWhisperBaseline, _whisperDiskFiles: whisperDiskFiles, WHISPER_BASELINE };
+module.exports = { ensureEngines, updateManifestEngine, recordEngineVersion, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, MIGRATE_MARKER, _migrateFingerprint: migrateFingerprint, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce, _mirrorCandidates: mirrorCandidates, _fetchTextMirrored: fetchTextMirrored, _raceCandidates: raceCandidates, _pruneBadCopies: pruneBadCopies, _deadMirrors, _gdlTag: gdlTag, _gdlExpected: gdlExpected, _whisperSetOk: whisperSetOk, _writeWhisperBaseline: writeWhisperBaseline, _whisperDiskFiles: whisperDiskFiles, WHISPER_BASELINE };

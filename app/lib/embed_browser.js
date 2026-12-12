@@ -222,7 +222,7 @@ function isSaneBarGeometry({ btnRect, hostRect, btnOffsetWidth, btnOffsetHeight,
       if (mask && mask !== 'none') return false;
       if (cs.clipPath && cs.clipPath !== 'none') return false;
       if (cs.contentVisibility && cs.contentVisibility !== 'visible') return false;
-      if (i > 0 && cs.transform && cs.transform !== 'none') return false;   // [0]=host 本身，transform 已由 HOST_STYLE 钉 none
+      if (cs.transform && cs.transform !== 'none') return false;   // P3：[0]=host 本身 transform 同样拒（!important 覆盖面）
     }
   }
   return true;

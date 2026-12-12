@@ -112,13 +112,29 @@ function recoverDegraded(file, validate) {
   }
   let quarantined = cur.quarantined || null;
   try {
-    if (fs.existsSync(key)) { quarantined = key + '.bad-' + Date.now(); fs.renameSync(key, quarantined); }
+    if (fs.existsSync(key)) { quarantined = key + '.bad-' + Date.now(); fs.renameSync(key, quarantined); pruneQuarantine(key); }
     atomicWrite(key, bakRaw, { force: true });   // 主文件已让位，.bak 不会被覆盖
   } catch (e) {
     return { ok: false, reason: '恢复备份失败: ' + String(e.message || e).slice(0, 160) };
   }
   _degraded.set(key, { ...cur, state: 'recovered-pending-restart', action: 'restored-bak', quarantined });
   return { ok: true, action: 'restored-bak', needRestart: true, quarantined };
+}
+// P3 .bad-<ts> 永不清理：每数据文件只留最近 3 份隔离现场，更旧的删。
+// 范围严格限定同目录同文件名前缀；.bak（上一代恢复锚）不在清理之列。
+function pruneQuarantine(file, keep = 3) {
+  let removed = 0;
+  try {
+    const dir = path.dirname(path.resolve(file));
+    const prefix = path.basename(file) + '.bad-';
+    const list = fs.readdirSync(dir).filter(f => f.startsWith(prefix))
+      .map(f => { try { return { f, t: fs.statSync(path.join(dir, f)).mtimeMs }; } catch (e) { return null; } })
+      .filter(Boolean).sort((a, b) => b.t - a.t);
+    for (const o of list.slice(keep)) {
+      try { fs.unlinkSync(path.join(dir, o.f)); removed++; } catch (e) {}
+    }
+  } catch (e) {}
+  return removed;
 }
 function atomicWrite(file, data, opts) {
   if (!(opts && opts.force) && isDegraded(file)) {
@@ -195,7 +211,7 @@ function readJsonEx(file, fallback, validate) {
     try { bakMtime = fs.statSync(file + '.bak').mtimeMs; } catch (e2) {}
     const staleBak = mainMtime !== null && bakMtime !== null && bakMtime < mainMtime - 5 * 60 * 1000;
     let quarantined = null;
-    try { quarantined = file + '.bad-' + Date.now(); fs.renameSync(file, quarantined); } catch (e2) { quarantined = null; }
+    try { quarantined = file + '.bad-' + Date.now(); fs.renameSync(file, quarantined); pruneQuarantine(file); } catch (e2) { quarantined = null; }
     if (staleBak) {
       const err = new Error('数据文件损坏且备份明显陈旧（.bak 不是上一代），已拒绝用旧备份覆盖新数据；损坏文件与备份均已保留待人工恢复: ' + file);
       err.code = 'KS_STALE_BAK';
@@ -238,4 +254,4 @@ function writeJson(file, value, pretty) {
   }
 }
 
-module.exports = { atomicWrite, readJson, readJsonEx, writeJson, isDegraded, degradedFiles, recoverDegraded, stripBom, recoveryEvents, clearRecoveryEvents, noteRecovery };
+module.exports = { atomicWrite, pruneQuarantine, readJson, readJsonEx, writeJson, isDegraded, degradedFiles, recoverDegraded, stripBom, recoveryEvents, clearRecoveryEvents, noteRecovery };
