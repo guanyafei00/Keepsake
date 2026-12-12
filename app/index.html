@@ -2918,7 +2918,9 @@ async function dlModel(id) {
   toast('开始下载模型…（完成后自动可用）');
   window._asrProg = window._asrProg || {};
   try {
-    await window.keepsake.asrDownload(id);
+    const r = await window.keepsake.asrDownload(id);
+    // P2：主进程并发/取消中返回 {ok:false} 不抛错——曾被忽略，toast 谎报「下载完成」
+    if (r && r.ok === false) { if (window._asrProg) delete window._asrProg[id]; toast('下载未开始：' + (r.reason || '该模型正在下载或取消中')); loadAsr(); return; }
     window._asrProg[id] = 100;
     toast('模型下载完成 ✓');
     loadAsr();
@@ -3184,11 +3186,14 @@ function renderDash() {
     if (!files.length) rc.innerHTML = '<div class="ks-row" style="height:34px"><span class="row-meta" style="grid-column:2/7">还没有归档内容——添加订阅或粘贴链接后，新内容会出现在这里</span></div>';
     else {
       files.sort((a, b) => (b.f.mtime || 0) - (a.f.mtime || 0));
-      const goneKeys = new Set(goneSubs.map(s => dashSiteKey(s.url)).filter(Boolean));
+      // P2：删帖标按文件精确匹配（gone id 命中文件名/来源 URL、文章 status=deleted），
+      // 不再按站点整片误报——同站其他作者/未删内容曾全被标「源头已删」
+      const gonePaths = new Set();
+      for (const s of goneSubs) { try { const fm = matchGoneFiles(s); for (const [gid, ps] of Object.entries(fm)) if (String(gid).length >= 5) for (const fp of ps) gonePaths.add(fp); } catch (e) {} }
       rc.innerHTML = files.slice(0, 8).map(it => {
         const stem = it.f.name.replace(/\.[^.]+$/, '');
         const meta = dashAgo(it.f.mtime || now) + ' · ' + esc(it.f.sizeText || fmtBytes(it.f.size || 0));
-        const gone = goneKeys.has(dashSiteKey(it.g.site));
+        const gone = dashFileGone(it, goneSubs, gonePaths);
         const docTag = it.f.hasText ? '<span class="tag ok">文稿</span>' : '';
         const pill = gone ? '<span class="tag gone">源头已删</span>' : '<span class="tag ok">已归档</span>';
         const kindIco = ico(it.f.kind === 'audio' ? 'headphone' : it.f.kind === 'image' ? 'image' : it.f.kind === 'video' ? 'video' : 'doc', 12);
@@ -3206,8 +3211,20 @@ function dashBadge(site) {
   try { if (typeof siteLabel === 'function') label = String(siteLabel(s) || s || '?'); } catch (e) {}
   return '<span class="site-badge" style="background:var(--bg-active);color:var(--text-secondary)">' + esc(label.slice(0, 1).toUpperCase() || '?') + '</span>';
 }
-// 订阅 url → 站点关键词（bilibili/x/xiaohongshu…），用于把「源头已删」标到对应归档行
-function dashSiteKey(u) { const m = String(u || '').match(/^(?:https?:\/\/)?(?:www\.)?([a-z0-9-]+)/i); return m ? m[1].toLowerCase() : ''; }
+// 单文件删帖判定（纯函数，供阻断测试抽测）：文章 status=deleted / gone id 命中本地文件
+// （gonePaths 由 matchGoneFiles 按订阅归属组+文件名匹配）/ 来源记录 subId 属删帖订阅且
+// gone id 出现在来源 URL 或文件名中。id 过短（<5）不做子串匹配，防误报；宁可漏标不可误标。
+function dashFileGone(it, goneSubs, gonePaths) {
+  const f = (it && it.f) || {};
+  if (f.article && f.article.status === 'deleted') return true;
+  if (gonePaths && gonePaths.has(f.path)) return true;
+  const src = f.src || {};
+  if (!src.subId) return false;
+  const sub = (goneSubs || []).find(s => s && s.id === src.subId);
+  if (!sub) return false;
+  const hay = String(src.url || '') + '\n' + String(f.name || '');
+  return (sub.gone || []).some(id => { const n = String(id || ''); return n.length >= 5 && hay.includes(n); });
+}
 function transDuration(f) {
   const d=f?.src?.snap?.dur ?? f?.srcSnap?.dur ?? f?.dur;
   if(d==null||d===''||!Number.isFinite(+d)||+d<0)return '—';
@@ -4261,6 +4278,12 @@ function friendlySubFail(m) {
 function renderSubs() {
   const cnt = $('sideSubCnt'); if (cnt) cnt.textContent = (subsItems || []).length;
   if (typeof renderSideSubs === 'function') renderSideSubs();
+  // P2：订阅主页（renderSubsGallery，经 renderLibrary）此前不在 loadSubs 重绘范围内，
+  // 检查/暂停/删帖状态长期 stale，直到切视图才刷新。仅主页视图重绘，不打断组内/档案浏览。
+  try {
+    if (typeof libData !== 'undefined' && libData && typeof libView !== 'undefined' && libView === 'subs'
+      && !(typeof libGroup !== 'undefined' && libGroup) && typeof renderLibrary === 'function') renderLibrary();
+  } catch (e) {}
 }
 
 // #70② 订阅设置模态：暂停 / 分组 / 检查频率 / 自动转写
@@ -4334,7 +4357,8 @@ async function downloadRecommendedModel() {
   const hint = $('soTranscribeHint');
   if (hint) hint.textContent = '正在下载 Small 模型…';
   try {
-    await window.keepsake.asrDownload('small');
+    const r = await window.keepsake.asrDownload('small');
+    if (r && r.ok === false) { toast('模型下载未开始：' + (r.reason || '正在下载或取消中')); refreshSubTranscribeHint(); return; }
     toast('Small 转写模型已下载 ✓');
   } catch (e) { toast('模型下载失败：' + ((e && e.message) || '网络问题，可到设置页重试')); }
   refreshSubTranscribeHint();
@@ -5088,6 +5112,7 @@ async function loadLibrary(force) {
 
 let libKw = '';
 let _txtHits = {};   // #70③ 文稿全文检索结果：path → {snippet}（随搜索词防抖更新）
+let _txtTrunc = false;   // P2：文稿命中超 50 条截断显形（多探 1 条判定，不静默吞）
 let _txtSearchTimer = null;
 // 文稿命中：精确 path（文章目录/视频 .mp4）或图组目录前缀（小红书图组按笔记目录建一条 doc）
 function txtHit(f) {
@@ -5100,18 +5125,22 @@ function setLibKw(v) {
   if (libKw) libGroup = null;   // 搜索是全库行为，退出组内视图
   try { renderP2(); } catch (e) {}   // UI v4：搜索态顶栏切搜索框
   clearTimeout(_txtSearchTimer);
-  if (!libKw) { _txtHits = {}; renderLibrary(); return; }
+  // P2：新查询先清旧命中再渲染——旧实现防抖窗口内旧结果残留，新词下混显上个查询的文稿
+  _txtHits = {}; _txtTrunc = false;
+  if (!libKw) { renderLibrary(); return; }
   // 标题过滤立即反馈；文稿内容检索防抖 400ms（避免每敲一键扫索引）
   renderLibrary();
   _txtSearchTimer = setTimeout(async () => {
     const q = libKw;   // 闭包捕获本次查询词，在途旧查询返回后不再覆盖新输入的结果
     try {
-      const r = await window.keepsake.textSearch(q, 50);
+      const r = await window.keepsake.textSearch(q, 51);   // 多探 1 条：>50 即确知截断
       if (libKw !== q) return;
+      const all = (r && r.results) || [];
+      _txtTrunc = all.length > 50;
       _txtHits = {};
-      for (const it of (r.results || [])) _txtHits[it.path] = it;
+      for (const it of all.slice(0, 50)) _txtHits[it.path] = it;
       renderLibrary();
-    } catch (e) {}
+    } catch (e) { if (libKw === q) { _txtHits = {}; _txtTrunc = false; renderLibrary(); } }
   }, 400);
 }
 
@@ -5395,8 +5424,9 @@ function syncLibBulk() {
   if (list) list.classList.toggle('multi-active', libSelSet.size > 0);
 }
 function toggleLibSel(path, on, el) {
-  if (on) libSelSet.add(path); else libSelSet.delete(path);
-  if (el) { const c = el.closest('.ks-row, .lcard'); if (c) c.classList.toggle('sel', on); }
+  // P2：on 必须是布尔（this.checked）——曾传 this 元素恒真，取消勾选失效、批量删除误删已取消文件
+  if (on === true) libSelSet.add(path); else libSelSet.delete(path);
+  if (el) { const c = el.closest('.ks-row, .lcard'); if (c) c.classList.toggle('sel', on === true); }
   syncLibBulk();
 }
 // preview 组头「全选」：把该组文件路径全部纳入多选
@@ -5426,14 +5456,17 @@ function renderLibrary() {
   // 对账，用户看到残缺清单以为文件丢了。顶部横幅明示不完整+原因。
   const _scanWarn = libData.complete === false
     ? '<div class="banner-strip warn" style="margin-bottom:10px"><span class="tag warn">扫描不完整</span><span>本次媒体库扫描未扫全（'
-      + ({ files: '文件数达上限', depth: '目录层级过深', errors: '部分目录读取失败' }[libData.truncatedBy] || '原因未知')
+      + ({ files: '文件数达上限', depth: '目录层级过深', errors: '部分目录读取失败', symlink: '含未跟随的符号链接目录/文件', article: '有文章存档目录损坏（meta 不可读）' }[libData.truncatedBy] || '原因未知')
       + '），下方清单可能缺项——文件本身未受影响，可稍后重新扫描。</span></div>'
+    : '';
+  const _txtWarn = (libKw && _txtTrunc)
+    ? '<div class="banner-strip warn" style="margin-bottom:10px"><span class="tag warn">文稿命中过多</span><span>文稿全文检索只展示前 50 条命中，还有更多未展示——把关键词写得更具体可缩小范围。</span></div>'
     : '';
   const items=libraryItems(), onlyCnt=items.filter(it=>it.only).length, manualCnt=items.filter(it=>it.manual).length;
   if($('l-fileAll'))$('l-fileAll').textContent=items.length;
   if($('l-fileOnly'))$('l-fileOnly').textContent=onlyCnt;
   if($('l-fileManual'))$('l-fileManual').textContent=manualCnt;
-  if(libView==='subs'&&!libGroup){renderSubsGallery();if(_scanWarn)el.innerHTML=_scanWarn+el.innerHTML;return;}
+  if(libView==='subs'&&!libGroup){renderSubsGallery();if(_scanWarn||_txtWarn)el.innerHTML=_scanWarn+_txtWarn+el.innerHTML;return;}
   const kw=libKw.toLowerCase();
   let list=items.filter(it=>!kw||it.f.name.toLowerCase().includes(kw)||String(it.g.uploader||'').toLowerCase().includes(kw)||String(it.g.site||'').toLowerCase().includes(kw)||txtHit(it.f));
   if(libView==='only')list=list.filter(it=>it.only);
@@ -5452,14 +5485,14 @@ function renderLibrary() {
   const LIMIT=400, shown=list.slice(0,LIMIT);
   const count=$('rvLibResult');if(count)count.textContent=`${list.length} / ${items.length} 条`;
   const author=$('rvLibAuthor');if(author){const names=[...new Set(items.map(it=>it.g.uploader||'—'))].sort((a,b)=>a.localeCompare(b,'zh-CN'));author.innerHTML='<option value="">全部作者</option>'+names.map(n=>`<option value="${escHtmlAttr(n)}" ${libFacets.author===n?'selected':''}>${esc(n)}</option>`).join('');}
-  if(!items.length){el.innerHTML=_scanWarn+rvLibEmpty('还没有本地档案','粘贴链接收一条，或添加订阅自动追更。');return;}
-  if(!shown.length){el.innerHTML=_scanWarn+rvLibEmpty('没有符合条件的档案','清空筛选即可回到全部。','resetLibFilters()','清空筛选');return;}
+  if(!items.length){el.innerHTML=_scanWarn+_txtWarn+rvLibEmpty('还没有本地档案','粘贴链接收一条，或添加订阅自动追更。');return;}
+  if(!shown.length){el.innerHTML=_scanWarn+_txtWarn+rvLibEmpty('没有符合条件的档案','清空筛选即可回到全部。','resetLibFilters()','清空筛选');return;}
   const date=f=>{if(!f.mtime)return '—';const d=new Date(f.mtime);return isNaN(d)?'—':d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');};
   // 1:1 preview file-row：slot-22 同位多选复选框 + 文件名 + meta + 文稿/仅文件名 tag + 打开/详情/文件夹
   const row=it=>{
     const {g,f,manual}=it, stem=f.name.replace(/\.[^.]+$/, '');
     const tags = (f.hasText?'<span class="tag ok">文稿</span>':'') + (manual?'<span class="tag neutral">手动</span>':(!['video','image','article'].includes(f.kind)?'<span class="tag neutral">仅文件名</span>':''));
-    return `<div class="ks-row file-row${libSelSet.has(f.path)?' sel':''}" role="button" tabindex="0" title="${escHtmlAttr(f.name)} · 点开详情抽屉" onclick="openFileDrawer('${escAttr(g.key)}','${escAttr(f.path)}')" onkeydown="if(event.key==='Enter'){this.click()}"><span class="slot-22"><label style="display:grid;place-items:center;margin:0" onclick="event.stopPropagation()"><input type="checkbox" ${libSelSet.has(f.path)?'checked':''} onchange="toggleLibSel('${escAttr(f.path)}',this,this)" onclick="event.stopPropagation()" title="多选"></label><span class="ico">${ico(f.kind==='video'?'video':f.kind==='image'?'image':'doc',14)}</span></span><span class="row-title" title="${escHtmlAttr(stem)}">${esc(stem)}</span><span class="row-meta">${esc(it.f.sizeText||'—')} · ${date(f)}</span><span class="row-gone"></span><span class="row-status">${tags}</span><span class="row-actions"><button type="button" class="ks-btn" onclick="event.stopPropagation();openMediaFile('${escAttr(f.path)}','${escAttr(f.kind)}')">打开</button><button type="button" class="ks-btn" onclick="event.stopPropagation();openPath('${escAttr(f.path)}')" title="打开所在文件夹">目录</button></span></div>`;
+    return `<div class="ks-row file-row${libSelSet.has(f.path)?' sel':''}" role="button" tabindex="0" title="${escHtmlAttr(f.name)} · 点开详情抽屉" onclick="openFileDrawer('${escAttr(g.key)}','${escAttr(f.path)}')" onkeydown="if(event.key==='Enter'){this.click()}"><span class="slot-22"><label style="display:grid;place-items:center;margin:0" onclick="event.stopPropagation()"><input type="checkbox" ${libSelSet.has(f.path)?'checked':''} onchange="toggleLibSel('${escAttr(f.path)}',this.checked,this)" onclick="event.stopPropagation()" title="多选"></label><span class="ico">${ico(f.kind==='video'?'video':f.kind==='image'?'image':'doc',14)}</span></span><span class="row-title" title="${escHtmlAttr(stem)}">${esc(stem)}</span><span class="row-meta">${esc(it.f.sizeText||'—')} · ${date(f)}</span><span class="row-gone"></span><span class="row-status">${tags}</span><span class="row-actions"><button type="button" class="ks-btn" onclick="event.stopPropagation();openMediaFile('${escAttr(f.path)}','${escAttr(f.kind)}')">打开</button><button type="button" class="ks-btn" onclick="event.stopPropagation();openPath('${escAttr(f.path)}')" title="打开所在文件夹">目录</button></span></div>`;
   };
   // 网格卡（瀑布流）：封面 16:10 cover 裁切——图片用自身；视频用归档快照封面（snap.cover 抽帧，P1-7）；
   // 无快照的老数据降级为类型图标卡（§7 数据前提约定）；标题两行省略
@@ -5474,12 +5507,12 @@ function renderLibrary() {
   };
   const listHtml=arr=>libGrid?'<div class="lib-grid">'+arr.map(it=>card(it)).join('')+'</div>':'<div class="inset-group">'+arr.map(it=>row(it)).join('')+'</div>';
   if(libView==='only'){
-    el.innerHTML=_scanWarn+listHtml(shown)+(list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'');return;
+    el.innerHTML=_scanWarn+_txtWarn+listHtml(shown)+(list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'');return;
   }
   // 组内下钻（libGroup）：已在「文件夹内」，直接平铺全部内容，不折叠
   if (libGroup) {
     const moreIn=list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'';
-    el.innerHTML=_scanWarn+listHtml(shown)+moreIn;
+    el.innerHTML=_scanWarn+_txtWarn+listHtml(shown)+moreIn;
     return;
   }
   // 2026-12-06 主人拍板：按人名分文件夹；1:1 preview 组头——sticky 吸顶 + 组名/站点 + 条数/大小/时间 + 全选/收起
@@ -5494,10 +5527,10 @@ function renderLibrary() {
     return `<div class="lib-group${open?'':' collapsed'}"><div class="lib-group-head" role="button" tabindex="0" aria-expanded="${open}" title="${open?'点击收起':'点击展开'}「${escAttr(up)}」的归档" onclick="toggleLibFold('${escAttr(up)}')" onkeydown="if(event.key==='Enter'){this.click()}"><span class="slot-22" style="cursor:pointer" aria-hidden="true">${open?'▾':'▸'}</span><span class="row-title">${esc(up)} <span class="row-meta" style="display:inline">${esc(sites)}</span></span><span class="row-meta">${its.length} 个文件 · 最近 ${esc(dstr(newest))||'—'}</span><span class="row-actions"><button type="button" class="ks-btn" onclick="libGroupSelectAll('${escAttr(up)}',event)">全选</button><button type="button" class="ks-btn" onclick="toggleLibFold('${escAttr(up)}')">${open?'收起':'展开'}</button></span></div>${open?(libGrid?`<div class="lib-grid" style="padding:10px 12px">${its.map(it=>card(it)).join('')}</div>`:`<div class="lib-files">${its.map(it=>row(it)).join('')}</div>`):''}</div>`;
   }).join('');
   const more=list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'';
-  el.innerHTML=_scanWarn+sections+more;
+  el.innerHTML=_scanWarn+_txtWarn+sections+more;
   syncLibBulk();
 }
-function resetLibFilters(){libKw='';libManualOnly=false;libFacets={site:'',kind:'',tag:'',author:'',time:'all'};const kw=$('libKw');if(kw)kw.value='';const mc=$('rvManualChip');if(mc)mc.setAttribute('aria-pressed','false');const tm=$('rvLibTime');if(tm)tm.value='all';const tg=$('rvLibTag');if(tg)tg.value='';renderLibrary();}
+function resetLibFilters(){libKw='';_txtHits={};_txtTrunc=false;libManualOnly=false;libFacets={site:'',kind:'',tag:'',author:'',time:'all'};const kw=$('libKw');if(kw)kw.value='';const mc=$('rvManualChip');if(mc)mc.setAttribute('aria-pressed','false');const tm=$('rvLibTime');if(tm)tm.value='all';const tg=$('rvLibTag');if(tg)tg.value='';renderLibrary();}
 function renderLibraryLegacy() {
   const el = $('libList');
   if (!libData) return;
