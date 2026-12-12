@@ -515,7 +515,11 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
     return extra;
   };
   if (subsIn.length > 5000) { out.errors.push('订阅条数超上限 5000，已截断'); subsIn = subsIn.slice(0, 5000); }
+  let _subIdx = 0;
   for (const sub of subsIn) {
+    // P2 第四批⑨：分片让出主进程——大包导入逐条同步处理曾整段冻结
+    // IPC/UI；每 100 条让一拍（落盘已由调用方批量合并为单次）。
+    if (++_subIdx % 100 === 0) await new Promise(r => setImmediate(r));
     try {
       if (!sub || typeof sub !== 'object' || Array.isArray(sub)) { out.errors.push('订阅条目格式非法，已跳过'); continue; }
       const url = String(sub.url || '').trim().slice(0, 2048);

@@ -62,6 +62,27 @@ function clearDegraded(file) {
   _degraded.delete(path.resolve(file));
 }
 function degradedFiles() { return [..._degraded.values()].map(x => ({ ...x })); }
+
+// 恢复事件注册表（P2 第四批⑧）：损坏恢复/回退此前全程静默——.bak 恢复
+// 把数据回滚一代、无备份回退空值、写路径退化直写，用户全无感知，只
+// 在事后发现「设置/订阅少了」。现每类事件登记（同文件同类去重计数），
+// 经 settings.publicGet 透传设置页横幅 + 主进程启动 toast + 日志显形。
+const _recoveryEvents = new Map();   // resolvedPath|kind -> { file, kind, at, quarantined, reason, count }
+function noteRecovery(file, kind, detail) {
+  const key = path.resolve(file) + '|' + kind;
+  const prev = _recoveryEvents.get(key);
+  if (prev) { prev.count++; prev.at = Date.now(); return prev; }
+  const ev = {
+    file: path.resolve(file), kind, at: Date.now(), count: 1,
+    quarantined: (detail && detail.quarantined) || null,
+    reason: detail && detail.reason ? String(detail.reason).slice(0, 300) : null,
+  };
+  _recoveryEvents.set(key, ev);
+  console.warn('[jsonfile] recovery event:', kind, ev.file, ev.reason || '', ev.quarantined ? '(quarantined: ' + ev.quarantined + ')' : '');
+  return ev;
+}
+function recoveryEvents() { return [..._recoveryEvents.values()].map(x => ({ ...x })); }
+function clearRecoveryEvents() { _recoveryEvents.clear(); }
 // 可恢复路径（P2）：①主文件现已可读（瞬时 IO 故障过去）→ 解除只读保护；
 // ②主文件缺失/损坏但 .bak 可解析 → 现场另存 .bad-<ts> 后恢复 .bak 为主文件。
 // 两路都标 recovered-pending-restart 并继续阻止保存：内存里是 fallback
@@ -134,6 +155,7 @@ function atomicWrite(file, data, opts) {
       catch (e) { lastErr = e; if (i < 2) sleepSync(40 * (i + 1)); }
     }
     fs.copyFileSync(tmp2, file);
+    noteRecovery(file, 'write-fallback-copy', { reason: '原子替换失败，已退化为直接覆盖写入（断电窗口内可能写坏，下次启动将走备份恢复）' });
     fsyncFile(file);
     try { fs.unlinkSync(tmp2); } catch (e2) {}
     try { fs.unlinkSync(tmp); } catch (e2) {}
@@ -153,6 +175,7 @@ function readJsonEx(file, fallback, validate) {
     if (e && e.code === 'ENOENT') { clearDegraded(file); return { value: fb(), error: null, recovered: false, quarantined: null }; }
     // 权限/IO 瞬时失败：不隔离、不清空，显形给调用方（数据仍在原地）；标记 degraded 禁止后续保存覆盖
     markDegraded(file, e);
+    noteRecovery(file, 'io-error', { reason: e && e.message });
     return { value: fb(), error: e, recovered: false, quarantined: null };
   }
   try {
@@ -177,16 +200,20 @@ function readJsonEx(file, fallback, validate) {
       const err = new Error('数据文件损坏且备份明显陈旧（.bak 不是上一代），已拒绝用旧备份覆盖新数据；损坏文件与备份均已保留待人工恢复: ' + file);
       err.code = 'KS_STALE_BAK';
       markDegraded(file, err, quarantined);
+      noteRecovery(file, 'stale-bak', { quarantined, reason: err.message });
       return { value: fb(), error: err, recovered: false, quarantined, staleBak: true };
     }
     try {
       const bakRaw = fs.readFileSync(file + '.bak', 'utf-8');
       const bak = JSON.parse(stripBom(bakRaw));
       if (!validate || validate(bak)) {
-        try { atomicWrite(file, bakRaw, { force: true }); clearDegraded(file); } catch (e2) { /* 恢复落盘失败不掩盖已恢复的值 */ }
+        let _restoreWriteOk = true;
+        try { atomicWrite(file, bakRaw, { force: true }); clearDegraded(file); } catch (e2) { _restoreWriteOk = false; /* 恢复落盘失败不掩盖已恢复的值，但须显形 */ }
+        noteRecovery(file, 'recovered-bak', { quarantined, reason: '主文件损坏，已用上一代备份恢复（最近一次改动可能丢失）' + (_restoreWriteOk ? '' : '；恢复内容回写主文件失败，重启后可能再次恢复') + '：' + e.message });
         return { value: bak, error: e, recovered: true, quarantined };
       }
     } catch (e2) { /* 无可用备份 */ }
+    noteRecovery(file, 'corrupt-fallback', { quarantined, reason: '主文件损坏且无可用备份，已回退空值（损坏现场保留待人工找回）：' + e.message });
     return { value: fb(), error: e, recovered: false, quarantined };
   }
 }
@@ -211,4 +238,4 @@ function writeJson(file, value, pretty) {
   }
 }
 
-module.exports = { atomicWrite, readJson, readJsonEx, writeJson, isDegraded, degradedFiles, recoverDegraded, stripBom };
+module.exports = { atomicWrite, readJson, readJsonEx, writeJson, isDegraded, degradedFiles, recoverDegraded, stripBom, recoveryEvents, clearRecoveryEvents, noteRecovery };
