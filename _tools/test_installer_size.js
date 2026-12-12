@@ -154,6 +154,10 @@ const H = 'a'.repeat(64);
     await ok('release.yml：双 dmg 断言、win 引擎资产生成与上传/publish glob、SHA256SUMS 排除引擎 exe', () => {
       const y = read('.github/workflows/release.yml');
       assert.ok(y.includes('ls *-x64.dmg *-arm64.dmg'), 'mac 双 dmg 齐全断言');
+      // x64 后缀靠显式 artifactName（默认命名剥默认架构后缀，v0.4.4 build-mac 首跑挂在此）
+      const pkg = JSON.parse(read('app/package.json'));
+      assert.strictEqual(pkg.build.dmg && pkg.build.dmg.artifactName,
+        '${productName}-${version}-${arch}.${ext}', 'dmg artifactName 须显式带 ${arch}');
       assert.ok(y.includes('gen_win_engine_manifests.js app/dist'), 'win 引擎资产生成步骤');
       assert.strictEqual((y.match(/^\s+(app\/dist|dist-all)\/\*\.dll$/gm) || []).length, 2, 'upload+publish 均含 dll glob');
       assert.strictEqual((y.match(/^\s+(app\/dist|dist-all)\/\*-win\.json$/gm) || []).length, 2, 'upload+publish 均含 manifest glob');
