@@ -185,7 +185,11 @@ async function fetchProfile(uid, opts = {}) {
       console.warn('[kuaishou] fetchProfile 0 items，__APOLLO_STATE__ keys=' + apolloFound);
       throw e;
     }
-    return { items, mpName: nickname || null };
+    // P2（夜审计漏下③）：同 xhs——SSR 首屏缺失只剩 hook 翻页 = 清单缺头部，
+    // 标 partial 冻结删帖证据；hook 缺失只剩 SSR 不标（窗口收缩 subs 侧冻结）。
+    const partial = !ssr.length;
+    return { items, mpName: nickname || null, partial: partial || undefined,
+      partialReason: partial ? '快手主页首屏未解析到，本轮清单缺最新一页，不判删帖' : undefined };
   } finally {
     try { win.destroy(); } catch (e) {}
   }

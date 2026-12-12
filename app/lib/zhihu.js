@@ -125,7 +125,12 @@ async function fetchProfile(token, opts = {}) {
       e.zhihuParseEmpty = true;
       throw e;
     }
-    return { items, mpName: nickname || null };
+    // P2（夜审计漏下③）：主页身份区（ProfileHeader）未渲染却抓到链接 =
+    // 页面未完整渲染的截断清单，标 partial 冻结删帖证据（窗口深度浮动
+    // 另由 subs windowVariable 收缩冻结尾部证据）。
+    const partial = !profileFound;
+    return { items, mpName: nickname || null, partial: partial || undefined,
+      partialReason: partial ? '知乎主页未完整渲染，本轮清单可能截断，不判删帖' : undefined };
   } finally {
     try { win.destroy(); } catch (e) {}
   }

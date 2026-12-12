@@ -20,6 +20,7 @@ const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
 const autoupdate = require('./autoupdate');   // 1.2 boot/update 共用 ENGINE_ALLOW
 const { withEngineLock } = require('./engine_lock');   // P2 per-engine 互斥（与更新/手动导入共用）
+const { runSpawn } = require('./spawn_timeout');   // 夜审计⑧ spawn 超时+排空管道
 const manifestPin = require('./manifest_pin');   // P1② 清单 pin 锚（签名优先、未签名必须与随包 pin 一致）
 
 const HDRS = { headers: { 'User-Agent': 'Keepsake/0.1 (github release bootstrap)' } };
@@ -368,13 +369,14 @@ function winExpand(zipPath, destDir, opts = {}) {
     const ps = `Expand-Archive -LiteralPath '${q(zipPath)}' -DestinationPath '${q(staging)}' -Force; ` +
       `$f = Get-ChildItem -Path '${q(staging)}' -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1; ` +
       `if ($f) { Copy-Item $f.FullName '${q(part)}' -Force; 'OK' } else { 'MISS' }`;
-    const p = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps], { stdio: ['ignore', 'pipe', 'pipe'] });
-    let out = '';
-    p.stdout.on('data', d => { out += d; });
-    p.on('error', e => { cleanup(); rej(e); });
-    p.on('exit', code => {
+    // 夜审计⑧：旧实现无超时且 stderr 不排空——PowerShell 报错刷满管道
+    // 缓冲即阻塞、解压挂死占死 ffmpeg 引擎锁。runSpawn 超时杀+双管道排空。
+    runSpawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps],
+      { timeoutMs: opts.timeoutMs > 0 ? opts.timeoutMs : 5 * 60 * 1000 }).then(({ code, out, err, timedOut, error }) => {
       try {
-        if (!(code === 0 && out.includes('OK') && fs.existsSync(part))) throw new Error('Expand-Archive 失败 code=' + code);
+        if (error && !timedOut) throw error;
+        if (!(code === 0 && out.includes('OK') && fs.existsSync(part)))
+          throw new Error('Expand-Archive 失败 code=' + code + (timedOut ? '（超时已终止）' : '') + (err ? '：' + String(err).trim().slice(-160) : ''));
         if (opts.exeSha256 && sha256File(part) !== String(opts.exeSha256).toLowerCase()) throw new Error('ffmpeg.exe sha256 与 pin 不符，已丢弃');
         const fd = fs.openSync(part, 'r'); fs.fsyncSync(fd); fs.closeSync(fd);
         fs.renameSync(part, path.join(destDir, 'ffmpeg.exe'));
@@ -391,7 +393,7 @@ function winExpand(zipPath, destDir, opts = {}) {
 function quickProbeOnce(p, args, timeoutMs) {
   return new Promise(resolve => {
     let child;
-    try { child = spawn(p, args, { windowsHide: true }); }
+    try { child = spawn(p, args, { windowsHide: true, stdio: 'ignore' }); }   // 夜审计⑧ 输出不用，管道不排空会堵死子进程
     catch (e) { return resolve({ ok: false, reason: 'spawn', code: e && e.code }); }
     let done = false;
     const timer = setTimeout(() => { if (!done) { done = true; try { child.kill('SIGKILL'); } catch (e) {} resolve({ ok: false, reason: 'timeout' }); } }, timeoutMs);
@@ -414,15 +416,11 @@ async function quickProbe(p, args, timeoutMs = 15000) {
 // mac 装后加固（对齐 autoupdate.updateEngine 的 mac 通道）：chmod 0755 已由 dlOnce 做，
 // 这里补「剥下载隔离属性 + ad-hoc 重签」——ffmpeg-static 等无签名二进制在某些 macOS 配置下
 // 隔离属性/无签名会被 exec 拒。两项失败都不阻断（探测闸随后会如实暴露跑不动的真相）
-function macHarden(p) {
-  return new Promise(r => {
-    const a = spawn('xattr', ['-d', 'com.apple.quarantine', p], { windowsHide: true });
-    a.on('close', () => {
-      const c = spawn('codesign', ['--force', '-s', '-', p], { windowsHide: true });
-      c.on('close', () => r()); c.on('error', () => r());
-    });
-    a.on('error', () => { const c = spawn('codesign', ['--force', '-s', '-', p], { windowsHide: true }); c.on('close', () => r()); c.on('error', () => r()); });
-  });
+async function macHarden(p) {
+  // 夜审计⑧：xattr/codesign 无超时+管道不排空会占死引擎锁——runSpawn 兜底，
+  // 失败仍不阻断（探测闸随后如实暴露）。
+  await runSpawn('xattr', ['-d', 'com.apple.quarantine', p], { timeoutMs: 30000 });
+  await runSpawn('codesign', ['--force', '-s', '-', p], { timeoutMs: 60000 });
 }
 
 const PROBE_ARGS = { 'yt-dlp': ['--version'], 'gallery-dl': ['--version'], 'ffmpeg': ['-version'], 'bili-probe': ['--version'], 'whisper': ['--help'] };

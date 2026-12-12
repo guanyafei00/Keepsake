@@ -8,6 +8,7 @@ const https = require('https');
 const crypto = require('crypto');
 const manifestPin = require('./manifest_pin');   // P1② 清单 pin 锚（签名优先、未签名必须与随包 pin 一致）
 const { withEngineLock } = require('./engine_lock');   // P2 per-engine 互斥（与首启下载/手动导入共用）
+const { runSpawn } = require('./spawn_timeout');   // 夜审计⑧ spawn 超时+排空管道
 
 let BIN = null;          // 可写引擎目录（userData/engines）：更新落这里（装到 Program Files 时 resources/bin 只读）
 let FALLBACK_BIN = null; // 随包目录（resources/bin）：本地版本探测的回退位
@@ -656,8 +657,9 @@ function probeEngine(engine, timeoutMs = 20000) {
     catch (e) { return resolve({ version: null, error: 'spawn 异常 ' + (e.code || e.message || e) }); }
     let out = '', errOut = '', done = false;
     const timer = setTimeout(() => { if (!done) { done = true; try { child.kill('SIGKILL'); } catch (e) {} resolve({ version: null, error: '探测超时' }); } }, timeoutMs);
-    child.stdout.on('data', d => out += d);
-    child.stderr.on('data', d => errOut += d);
+    // 夜审计⑧：排空但限长——坏引擎狂刷输出不得把主进程内存撑爆
+    child.stdout.on('data', d => { if (out.length < 65536) out += d; });
+    child.stderr.on('data', d => { if (errOut.length < 65536) errOut += d; });
     child.on('error', e => { if (!done) { done = true; clearTimeout(timer); resolve({ version: null, error: (e.code || '') + ' ' + (e.message || e).slice(0, 80) }); } });
     child.on('close', code => {
       if (done) return;
@@ -1015,8 +1017,9 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
     // Gatekeeper 加固：剥离下载隔离属性 + ad-hoc 重签（PyInstaller 产物无签名，
     // 某些 macOS 配置下隔离属性/无签名会导致 exec 被拒——两项都失败也不阻断，失败原因进探测错误）
     if (IS_MAC) {
-      await new Promise(r => { const c = spawn('xattr', ['-d', 'com.apple.quarantine', exe], { windowsHide: true }); c.on('close', () => r()); c.on('error', () => r()); });
-      await new Promise(r => { const c = spawn('codesign', ['--force', '-s', '-', exe], { windowsHide: true }); c.on('close', () => r()); c.on('error', () => r()); });
+      // 夜审计⑧：同 engines_boot.macHarden——超时+排空，挂死不占引擎锁
+      await runSpawn('xattr', ['-d', 'com.apple.quarantine', exe], { timeoutMs: 30000 });
+      await runSpawn('codesign', ['--force', '-s', '-', exe], { timeoutMs: 60000 });
     }
   }
   try { fs.unlinkSync(tmpMeta); } catch (e) {}   // 暂存已消费，元数据不留残骸

@@ -449,6 +449,13 @@ class DownloadQueue {
     if (!u) return null;
     // 忽略名单拦截：订阅追新/插件/粘贴再扫到同链，直接落成 ignored 终态（可见、可解除），不占队列
     // P1：容器型任务不吃黑名单——存量毒化条目（主页 URL 已在名单里）也由此自愈，后续更新照常入队
+    // P2（夜审计漏下④）：direct 载荷任务的页面身份（重探锚点）——载荷带
+    // noteUrl/pageUrl 时落 _pageUrl，签名直链过期/重启后靠页面 URL 现取，
+    // 不再拿过期 CDN 链接当身份。meta 显式 _pageUrl 优先。
+    if (!meta._pageUrl && meta._directPayload
+        && (meta._directPayload.noteUrl || meta._directPayload.pageUrl)) {
+      meta = { ...meta, _pageUrl: meta._directPayload.noteUrl || meta._directPayload.pageUrl };
+    }
     const identity = String(meta._pageUrl || u);
     if (!isContainerTask(meta) && (isIgnored(u) || isIgnored(identity))) {
       // 同身份已有 ignored 记录则复用（订阅每轮扫描都会撞名单，不挡会无限堆积重复记录）
@@ -466,7 +473,8 @@ class DownloadQueue {
         _subId: meta._subId || null, _knownIds: Array.isArray(meta._knownIds) ? meta._knownIds : null, _pageUrl: meta._pageUrl || null,
         _backfill: !!meta._backfill, _backfillAuto: !!meta._backfillAuto,
         _directPayload: meta._directPayload || null,
-        _directFingerprint: directPayloadFingerprint(meta._directPayload),
+        _directPayloadAt: meta._directPayload ? (meta._directPayloadAt || Date.now()) : null,
+        _directFingerprint: directPayloadFingerprint(meta._directPayload) || meta._directFingerprint || null,
         _producedIds: Array.isArray(meta._producedIds) ? [...meta._producedIds] : [],
         _outputMap: (meta._outputMap && typeof meta._outputMap === 'object') ? { ...meta._outputMap } : {},
         outputFiles: Array.isArray(meta.outputFiles) ? [...meta.outputFiles] : [],
@@ -524,7 +532,9 @@ class DownloadQueue {
       _pageUrl: meta._pageUrl || null,   // direct 任务页面 URL（重启恢复重新解析，不用过期直链）
       _backfill: !!meta._backfill, _backfillAuto: !!meta._backfillAuto,   // 回溯任务标记（autoBackfill 真完成判定用，随快照落盘）
       _directPayload: meta._directPayload || null,   // #32 受控浏览器/一键归档预填充载荷（免嗅探直落；快照/落盘时剔除）
-      _directFingerprint: directPayloadFingerprint(meta._directPayload),   // P2 载荷指纹随快照落盘（本体不落盘）
+      _directPayloadAt: meta._directPayload ? (meta._directPayloadAt || Date.now()) : null,   // 夜审计④ 载荷时效戳：过期不用旧签名链
+      _directFingerprint: directPayloadFingerprint(meta._directPayload) || meta._directFingerprint || null,   // P2 载荷指纹随快照落盘（本体不落盘）；重启恢复透传（夜审计④）
+      _gapBackfill: !!meta._gapBackfill,   // 夜审计② 断档补回溯整页任务标记（终态清 gapPending）
       _producedIds: Array.isArray(meta._producedIds) ? [...meta._producedIds] : [],   // gdl 产出↔条目映射（对账记 known 的据，随快照落盘）
       _outputMap: (meta._outputMap && typeof meta._outputMap === 'object') ? { ...meta._outputMap } : {},
       outputFiles: Array.isArray(meta.outputFiles) ? [...meta.outputFiles] : [],
@@ -564,6 +574,9 @@ class DownloadQueue {
       // cancel 立即清磁盘巡检 timer（不留 30s 空转；兜底由 timer 自清分支与 close 事件覆盖）
       if (it._diskTimer) { clearInterval(it._diskTimer); it._diskTimer = null; }
       it.status = 'canceled';
+      // 夜审计①：取消也是终态证据（自动回溯取消须当刻落 sub，不等下轮
+      // 检查从队列任务反推——任务可能先被淘汰）。main onTerminal 按状态分流。
+      if (this.onTerminal) { try { this.onTerminal(it); } catch (e) { console.warn('[queue] onTerminal hook fail:', e.message); } }
       this.tick();
       this.push();
       return true;
@@ -602,6 +615,13 @@ class DownloadQueue {
     if (!it) return { ok: false, reason: '任务不存在' };
     if (!RETRYABLE_STATUSES.includes(it.status)) return { ok: false, reason: '任务状态 ' + it.status + ' 不可重试', status: it.status };
     if (it.status === 'ignored' && !isContainerTask(it)) { this._unignoreUrl(it.url); this._unignoreUrl(taskIdentity(it)); }   // 重跑已忽略任务 = 用户改主意，顺带解除黑名单（容器型从未入名单，不误删条目级条目）
+    // P2（夜审计漏下④）：重试不得复用过期载荷/infoJson——签名直链与抖音
+    // 捕获 info 都有时效，旧实现重试原样再打旧值、必再失败。有页面身份
+    // （_pageUrl）就丢载荷走现取探测；抖音 infoJson 丢弃并把引擎拨回
+    // direct 重新捕获。无页面身份时载荷是唯一线索，保留但时效闸在
+    // runDirect 仍会拦过期值并给出人话失败。
+    if (it._infoJson) { it._infoJson = null; it._infoPlaylist = false; if (it.engine === 'yt-dlp') it.engine = 'direct'; }
+    if (it._directPayload && it._pageUrl) { it._directPayload = null; it._directPayloadAt = null; }
     it.status = strategy.isBreakered(it.url) ? 'held' : 'queued';
     it.error = null;
     it.progress = 0;
@@ -654,6 +674,7 @@ class DownloadQueue {
       saveIgnore();
     }
     if (typeof this.onIgnore === 'function') { try { this.onIgnore(it); } catch (e) {} }
+    if (this.onTerminal) { try { this.onTerminal(it); } catch (e) { console.warn('[queue] onTerminal hook fail:', e.message); } }   // 夜审计① 同 cancel
     this.tick();   // 同上：忽略后释放同 URL 占位
     this.push();
     return true;
@@ -706,7 +727,7 @@ class DownloadQueue {
       // _runSeq 是 run 序号（内部幂等标记），_directPayload 是内嵌归档载荷（含媒体直链/UA，不外泄渲染层）；
       // _directReq 是下载中挂着的 http.ClientRequest（含 TLSSocket 循环引用）：不剔除会导致
       // JSON.stringify 抛 circular structure（store 落盘全断）+ IPC 结构化克隆失败（UI 停更）——均不得泄漏
-      const { _child, _wasActive, _files, _diskTimer, _diskHeld, _runSeq, _articleCtl, _directPayload, _directReq, _removed, _lineBufs, ...rest } = this.items.get(id);
+      const { _child, _wasActive, _files, _diskTimer, _diskHeld, _runSeq, _articleCtl, _directPayload, _directPayloadAt, _directReq, _removed, _lineBufs, _infoJson, _infoPlaylist, ...rest } = this.items.get(id);   // 夜审计④ _infoJson 是带时效的捕获文件，落盘重启复用必过期——不入快照，恢复后重新捕获
       // 3.5 产出文件增量持久化：_files 本体不入快照，但 outputFiles 随 tasks.json 落盘，
       // 启动对账（collectOutputs）据此补 source/manifest
       rest.outputFiles = producedFiles([...new Set([...(Array.isArray(_files) ? _files : []), ...(Array.isArray(rest.outputFiles) ? rest.outputFiles : [])])]);   // P1① 临时分片名不落盘记账
@@ -1122,11 +1143,19 @@ class DownloadQueue {
     };
 
     // 免嗅探直落：载荷里已有截获直链/图组，直接进入下载（载荷时效签名是现取的，绝不复用旧值）
+    // P2（夜审计漏下④）：载荷时效闸——排队/熔断挂起久了签名链已过期，
+    // 超过 30 分钟的载荷丢弃改走页面现取（无页面身份则如实失败，不拿
+    // 过期链反复打 CDN）。存量任务无时效戳按过期处理（宁可现取）。
+    const DIRECT_PAYLOAD_TTL_MS = 30 * 60 * 1000;
+    if (it._directPayload && !(it._directPayloadAt && Date.now() - it._directPayloadAt < DIRECT_PAYLOAD_TTL_MS)) {
+      if (it._pageUrl) { it._directPayload = null; it._directPayloadAt = null; }
+      else return fail('直链载荷已过期且无页面链接可重新解析——请回到原页面重新点归档');
+    }
     const p = it._directPayload;
     if (p && (p.directUrl || (Array.isArray(p.directUrls) && p.directUrls.length))) {
       const r = {
         ok: true,
-        site: p.site || dp.siteOf(it.url),
+        site: p.site || dp.siteOf(it._pageUrl || it.url),
         kind: p.kind === 'images' ? 'images' : 'video',
         url: p.directUrl || (Array.isArray(p.directUrls) ? p.directUrls[0] : null),
         urls: Array.isArray(p.directUrls) ? p.directUrls : null,
@@ -1141,11 +1170,11 @@ class DownloadQueue {
     // 功能⑦（抖音捕获）：视频直链/短链先走隐形窗 hook detail API → info JSON → yt-dlp 引擎重入
     // （与 HLS 转引擎同款模式）；skip（图集/直播/非视频链接）或捕获失败回落 directprobe 截流。
     // 订阅批量场景的风控节奏由 subs 错峰闸（checkGapMs）兜底，此处不再加频控。
-    if (dp.siteOf(it.url) === 'douyin' && !it._directPayload) {
+    if (dp.siteOf(it._pageUrl || it.url) === 'douyin' && !it._directPayload) {
       const dyc = require('./douyincapture');
       const tmpDir = path.join(electron.app ? electron.app.getPath('userData') : require('os').tmpdir(), 'work', 'douyin');
       let dyNote = '';   // 捕获层判定需要登录时，最终失败文案带上引导（正常下载/回落成功不出现）
-      const fallbackProbe = () => dp.probe(it.url, { electron }).then(r2 => {
+      const fallbackProbe = () => dp.probe(it._pageUrl || it.url, { electron }).then(r2 => {
         if (!this._isLive(it, seq)) return;   // P1-7：探测期间取消/忽略/删除/挂起 → 丢弃
         if (!r2 || r2.ok === false || r2.error) return fail(((r2 && r2.error) || '探测失败') + dyNote);
         if (r2.kind === 'video' && r2.url && /\.m3u8/i.test(r2.url)) {
@@ -1159,7 +1188,8 @@ class DownloadQueue {
         }
         this._runDirectDownload(it, done, seq, r2, dp, fail, clearDiskTimer);
       }).catch(e => fail(e && e.message || e));
-      dyc.captureToInfoFile(it.url, { electron, tmpDir }).then(r => {
+      // 夜审计④ 页面身份现取，不用过期直链
+      dyc.captureToInfoFile(it._pageUrl || it.url, { electron, tmpDir }).then(r => {
         if (!this._isLive(it, seq)) return;   // P1-7：旧 run/已取消的捕获晚到，丢弃
         if (r && r.ok) {
           it.engine = 'yt-dlp';
@@ -1180,7 +1210,7 @@ class DownloadQueue {
       return;
     }
 
-    dp.probe(it.url, { electron }).then(r => {
+    dp.probe(it._pageUrl || it.url, { electron }).then(r => {   // 夜审计④ 同上
       if (!this._isLive(it, seq)) return;   // P1-7：旧 run/已取消的探测晚到，丢弃
       if (!r || r.ok === false || r.error) return fail((r && r.error) || '探测失败');
       if (r.kind === 'video' && r.url && /\.m3u8/i.test(r.url)) {
@@ -1289,9 +1319,9 @@ class DownloadQueue {
   _runDirectDownload(it, done, seq, r, dp, fail, clearDiskTimer) {
     if (!this._isLive(it, seq)) { clearDiskTimer(); return; }   // P1-7：入口统一查 status/_wasActive
     it._probing = false;   // 真实下载开始，任务卡的「正在读取视频信息」阶段文案撤掉
-    const site = r.site || dp.siteOf(it.url) || 'other';
+    const site = r.site || dp.siteOf(it._pageUrl || it.url) || 'other';
     // 内容 id：URL 里能抓就抓（媒体库溯源用），抓不到用任务 id 兜底
-    const vid = r.vid || dp.vidOf(it.url) || it.id;
+    const vid = r.vid || dp.vidOf(it._pageUrl || it.url) || it.id;
     const title = r.title || vid;
     it.title = title;                       // 探测/载荷拿到真实标题后回填任务卡
     if (r.uploader) it.uploader = r.uploader;
