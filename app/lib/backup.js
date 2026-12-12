@@ -287,10 +287,11 @@ function cleanSourceIndex(v, cap) {
   }
   return Object.keys(out).length ? out : undefined;
 }
-// 相对路径安全：拒绝绝对路径与 .. 穿越
+// 相对路径安全：拒绝绝对路径与 .. 穿越（P3 夜审计安全①与 source.isSafeRp
+// 同口径收紧：UNC/盘符相对 C:foo/前导分隔符/NUL 一并拒，防跨平台导入绕过）
 function safeRp(rp) {
-  if (typeof rp !== 'string' || !rp || rp.length > 1024) return false;
-  if (path.isAbsolute(rp) || /^[a-zA-Z]:[\\/]/.test(rp)) return false;
+  if (typeof rp !== 'string' || !rp || rp.length > 1024 || rp.includes('\0')) return false;
+  if (path.isAbsolute(rp) || /^[a-zA-Z]:/.test(rp) || /^[\\/]/.test(rp)) return false;
   return !rp.split(/[\\/]/).includes('..');
 }
 

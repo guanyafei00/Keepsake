@@ -40,7 +40,7 @@ async function sessionToNetscape(ses) {
 function sessSnapshot(cookies) {
   const snap = {};
   for (const c of cookies || []) {
-    if (c.name === 'SESSDATA' || c.name === 'DedeUserID') {
+    if (c.name === 'SESSDATA' || c.name === 'DedeUserID' || c.name === 'bili_jct') {
       snap[c.name] = String(c.value || '') + '|' + (c.expirationDate ? Math.floor(c.expirationDate) : '');
     }
   }
@@ -52,9 +52,15 @@ function sessChanged(initial, cookies) {
   if (!val(now.SESSDATA)) return false;   // 还没有凭证
   // 复审第三批 P3：只比凭证值、不比过期时刻——登录页加载时 B 站可能仅续期
   // 旧 SESSDATA 的 expirationDate，旧实现把「续期」误判为「新登录」秒关误报成功。
-  // DedeUserID 值变化（换号）仍算新登录。
-  return val(now.SESSDATA) !== val((initial || {}).SESSDATA)
-    || (!!val(now.DedeUserID) && val(now.DedeUserID) !== val((initial || {}).DedeUserID));
+  // P3（夜审计·安全⑤）：仅 DedeUserID 变化不再判成功——登录页/游客态可先
+  // 种下新 uid 而 SESSDATA 仍是旧的（可能已过期），旧口径会把旧凭证导出
+  // 报成功。须 SESSDATA 值真变，或 uid 与 bili_jct 同时真变（真登录时
+  // jct 随会话轮换；仅 uid 变不算）。降级：同值重发 SESSDATA 且 jct
+  // 亦不变的极端情形不会自动完成，用户关窗后重开即可（旧凭证仍在）。
+  if (val(now.SESSDATA) !== val((initial || {}).SESSDATA)) return true;
+  const uidChanged = !!val(now.DedeUserID) && val(now.DedeUserID) !== val((initial || {}).DedeUserID);
+  const jctChanged = !!val(now.bili_jct) && val(now.bili_jct) !== val((initial || {}).bili_jct);
+  return uidChanged && jctChanged;
 }
 
 // 打开登录窗口。onDone({ok, reason?|cookieFile?}) 只回调一次
@@ -168,7 +174,7 @@ async function logout(userData) {
       const host = c.domain.startsWith('.') ? c.domain.slice(1) : c.domain;
       try { await ses.cookies.remove('https://' + host, c.name); } catch (e) {}
     }
-    try { await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'cachestorage', 'service_workers'] }); } catch (e) {}
+    try { await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'cachestorage', 'serviceworkers'  /* P3 夜审计安全④：Electron 合法值无下划线，拼错整批清理被拒/SW 不清 */] }); } catch (e) {}
   } catch (e) {}
   return { ok: true };
 }

@@ -51,12 +51,18 @@ function hostAllowlist(hosts) {
 // 子框架导航策略（与受控窗 isAllowedFrameUrl 同口径）：登录/验证码跨域 iframe
 // 是刚需不锁域名，但只许 https（无 userinfo）与 about:blank/srcdoc——
 // file:/data:/javascript:/外部协议（拉起本地应用）一律拒，堵子框架逃逸。
+// P3（夜审计·安全②）：https 内网主机同样拒——页面可用 iframe 探/打
+// https://192.168.x.x、https://localhost 等内网服务（路由器/NAS 管理面），
+// 只查协议等于给第三方页面开内网通道。字面量内网/localhost/.local 等
+// 经 netguard.isPrivateHost 判定；域名解析到内网（DNS rebinding）同步
+// 导航闸查不了，属已知降级（Chromium 侧无钉 IP 手段）。
+const { isPrivateHost } = require('./netguard');
 function isAllowedSubframeUrl(url) {
   const u = String(url || '');
   if (u === 'about:blank' || u === 'about:srcdoc') return true;
   try {
     const p = new URL(u);
-    return p.protocol === 'https:' && !p.username && !p.password;
+    return p.protocol === 'https:' && !p.username && !p.password && !isPrivateHost(p.hostname);
   } catch (e) { return false; }
 }
 

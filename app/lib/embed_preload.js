@@ -49,6 +49,12 @@ function isSaneBarGeometry(btn, host, ev) {
       if (cs.clipPath && cs.clipPath !== 'none') return false;
       if (cs.contentVisibility && cs.contentVisibility !== 'visible') return false;
       if (cs.transform && cs.transform !== 'none') return false;   // P3：host 本身 transform 也拒（页面 !important 可覆盖 inline）
+      // P3（夜审计·安全③）：独立变换属性 translate/rotate/scale 不进
+      // transform——页面设 translate 即可移位浮条。任一非 none 即拒，
+      // 且 HOST_STYLE 已钉死三者为 none（与 embed_browser 镜像同口径）。
+      if (cs.translate && cs.translate !== 'none') return false;
+      if (cs.rotate && cs.rotate !== 'none') return false;
+      if (cs.scale && cs.scale !== 'none') return false;
       if (el === document.documentElement) break;
       el = el.parentElement;
     }
@@ -63,8 +69,8 @@ function isSaneBarGeometry(btn, host, ev) {
 // inset/width/height 等同时钉死，抵消 popover UA 样式（margin:auto 居中等）。
 const imp = s => s.split(';').map(d => d.trim() + ' !important').join(';');
 const HOST_STYLE = {
-  bar: imp('position:fixed;inset:auto;left:12px;right:auto;top:auto;bottom:70px;width:auto;height:auto;max-width:none;max-height:none;overflow:visible;z-index:2147483647;display:block;opacity:1;visibility:visible;transform:none;filter:none;clip-path:none;margin:0;padding:0;border:none;background:transparent;color:inherit;pointer-events:auto'),
-  trust: imp('position:fixed;inset:auto;top:0;left:0;right:0;bottom:auto;width:auto;height:auto;max-width:none;max-height:none;overflow:visible;z-index:2147483647;display:block;opacity:1;visibility:visible;transform:none;filter:none;clip-path:none;margin:0;padding:0;border:none;background:transparent;color:inherit;pointer-events:auto'),
+  bar: imp('position:fixed;inset:auto;left:12px;right:auto;top:auto;bottom:70px;width:auto;height:auto;max-width:none;max-height:none;overflow:visible;z-index:2147483647;display:block;opacity:1;visibility:visible;transform:none;translate:none;rotate:none;scale:none;filter:none;clip-path:none;margin:0;padding:0;border:none;background:transparent;color:inherit;pointer-events:auto'),
+  trust: imp('position:fixed;inset:auto;top:0;left:0;right:0;bottom:auto;width:auto;height:auto;max-width:none;max-height:none;overflow:visible;z-index:2147483647;display:block;opacity:1;visibility:visible;transform:none;translate:none;rotate:none;scale:none;filter:none;clip-path:none;margin:0;padding:0;border:none;background:transparent;color:inherit;pointer-events:auto'),
 };
 // P3 画在上面劫持：pointer-events:none 的不透明覆盖层 elementFromPoint
 // 查不到，z-index 再大也只是普通层叠。host 进 top layer（manual popover）

@@ -45,7 +45,7 @@ if (process.env.KEEPSAKE_CAPTURE) {
 
 const identify = require('./lib/identify');
 const { ClipWatcher, classifyNotifiable, withinDedupe, DEDUPE_WINDOW_MS } = require('./lib/clipwatch');
-const { DownloadQueue, configure, setBiliLine, engineState: queueEngine, knownIdsToMark, collectOutputs } = require('./lib/queue');
+const { DownloadQueue, configure, setBiliLine, engineState: queueEngine, knownIdsToMark, failedIdsToRecord, collectOutputs } = require('./lib/queue');
 const { EmbedBrowserManager } = require('./lib/embed_browser');   // #32 视频号/小红书受控内嵌浏览器
 const strategy = require('./lib/strategy');
 const observability = require('./lib/observability');
@@ -924,8 +924,8 @@ app.whenReady().then(() => {
     buildSnap(it, files).catch(() => {});   // §7 快照异步补存（§ 规格唯一授权后端改动）
   };
 
-  // P2（第三批⑦）：终态失败记尝试账——error/partial 中未记账的条目记一次
-  // 失败（退避 30m→4h、上限 5 次，subs.recordItemFailures），自动通道到
+  // P2（第三批⑦）：终态失败记尝试账——error 未记账条目、partial 唯一未
+  // 记账条目记一次失败（退避 30m→4h、上限 5 次，subs.recordItemFailures），自动通道到
   // 期才重试、耗尽停推并在订阅卡显形。旧实现失败不记 known 即每轮 fresh
   // 重入队，确定性失败（404/私密/已删）每 10 分钟重打站点无限循环。
   // done 的未记账部分是 range 漂移未命中（下轮按新序号自愈），不算失败。
@@ -955,8 +955,10 @@ app.whenReady().then(() => {
     const outFiles = [...(Array.isArray(it._files) ? it._files : []), ...(Array.isArray(it.outputFiles) ? it.outputFiles : []), ...(it.filePath ? [it.filePath] : [])];
     const record = (subId, ids) => {
       if (!subId || !Array.isArray(ids) || !ids.length) return;
-      const marked = new Set(knownIdsToMark(it, ids, outFiles));
-      const failed = ids.filter(x => x && !marked.has(x));
+      // P3 夜审计①：partial 未产出者不一律记失败（没轮到/对账未命中者会被
+      // 退避耗尽）——口径收敛到 queue.failedIdsToRecord（partial 仅唯一未
+      // 记账者记，error 全记），多条未产出下轮 fresh 缩小批次隔离坏条目。
+      const failed = failedIdsToRecord(it, ids, outFiles);
       if (failed.length) { try { subs.recordItemFailures(subId, failed, it.error); } catch (e) {} }
     };
     record(it._subId, it._knownIds);

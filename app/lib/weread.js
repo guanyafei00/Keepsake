@@ -269,7 +269,7 @@ async function logout() {
   closeLoginWindow();
   try {
     const ses = session.fromPartition(PARTITION);
-    await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'cachestorage'] });
+    await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'cachestorage', 'serviceworkers']  /* P3 夜审计安全④：SW 一并清（合法值无下划线） */ });
   } catch (e) {}
   state = { nickname: null, lastRenewalAt: 0, expired: false, riskAt: 0, lastExpiredDetail: null };
   saveState();

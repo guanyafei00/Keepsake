@@ -238,7 +238,7 @@ const RETRYABLE_STATUSES = ['error', 'held', 'canceled', 'done', 'partial', 'int
 function isTempOutputFile(p) {
   const base = String(p || '').replace(/\\/g, '/').split('/').pop() || '';
   return /\.f\d+\.[a-z0-9]+(\.part(-frag\d+)?)?$/i.test(base)
-    || /\.part(-frag\d+)?$/i.test(base)
+    || /\.part(-frag\d+|-[a-z0-9]+-[a-z0-9]+)?$/i.test(base)   // P3 夜审计：direct 每尝试独立 .part-<seq>-<rand> 同属临时名
     || /\.ytdl$/i.test(base);
 }
 function producedFiles(files) {
@@ -306,6 +306,21 @@ function knownIdsToMark(it, ids, outputFiles) {
   if (it && it.status === 'done' && !(it.engine === 'gallery-dl' && it._range)) return list;
   if (list.length === 1 && outs.length && !isContainerTask(it)) return list;
   return reconcileKnownIds(list, outs, it && it._producedIds);
+}
+// P3（2026-12-12 夜审计·订阅/队列①）：partial 未产出条目不得一律记失败尝试。
+// partial 只证明「有产出且引擎非零退出」——未产出者可能是真失败、也可能是
+// 引擎在坏条目处中止后根本没轮到的、或文件名对账未命中的（实物已下）。
+// 全记失败会让没被尝试过的条目被退避账耗尽（5 次后自动通道永久停推）。
+// 口径：error（无产出/整体失败）未记账者全记；partial 仅当未记账者恰剩
+// 一条（唯一嫌疑）才记——多条时不记，下轮 fresh 以更小批次/逐条重试，
+// 坏条目终会被隔离成单条 error 或 partial 唯一未产出而记账，退避不失效。
+function failedIdsToRecord(it, ids, outputFiles) {
+  const list = (Array.isArray(ids) ? ids : []).filter(Boolean);
+  if (!it || !['error', 'partial'].includes(it.status)) return [];
+  const marked = new Set(knownIdsToMark(it, list, outputFiles));
+  const failed = list.filter(x => !marked.has(x));
+  if (it.status === 'partial' && failed.length !== 1) return [];
+  return failed;
 }
 // 产出文件 → 条目 id 映射记录：gdl 打印产出行时即与任务 knownIds（含 duplicate 合并的
 // _knownExtra）按归一化文件名对账，命中记 _producedIds + _outputMap，随任务快照落盘，
@@ -458,9 +473,18 @@ class DownloadQueue {
     }
     const identity = String(meta._pageUrl || u);
     if (!isContainerTask(meta) && (isIgnored(u) || isIgnored(identity))) {
+      // P3（夜审计·订阅/队列②）：撞忽略名单落 ignored 终态同样要记 known——
+      // 旧实现只在用户主动 ignore() 时走 onIgnore 记账，订阅每轮扫到被忽略
+      // 条目都判 fresh 重报（条数/通知虚高、永不收敛）。新建与复用两路都
+      // 以本轮 meta 的记账字段触发 onIgnore（复用时可能是另一订阅的同链）。
+      const notifyIgnore = () => {
+        if (typeof this.onIgnore === 'function') {
+          try { this.onIgnore({ _subId: meta._subId || null, _knownIds: meta._knownIds || null, _knownExtra: meta._knownExtra || null }); } catch (e) {}
+        }
+      };
       // 同身份已有 ignored 记录则复用（订阅每轮扫描都会撞名单，不挡会无限堆积重复记录）
       for (const it of this.items.values()) {
-        if (it.status === 'ignored' && taskIdentity(it) === identity) return { ...it, duplicate: true };
+        if (it.status === 'ignored' && taskIdentity(it) === identity) { notifyIgnore(); return { ...it, duplicate: true }; }
       }
       const id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
       const item = {
@@ -471,6 +495,7 @@ class DownloadQueue {
         _playlistItems: meta._playlistItems || null,
         _subs: !!meta._subs, _audio: !!meta._audio, _transcribe: !!meta._transcribe,
         _subId: meta._subId || null, _knownIds: Array.isArray(meta._knownIds) ? meta._knownIds : null, _pageUrl: meta._pageUrl || null,
+        _knownExtra: Array.isArray(meta._knownExtra) ? meta._knownExtra : null,
         _backfill: !!meta._backfill, _backfillAuto: !!meta._backfillAuto,
         _directPayload: meta._directPayload || null,
         _directPayloadAt: meta._directPayload ? (meta._directPayloadAt || Date.now()) : null,
@@ -482,6 +507,7 @@ class DownloadQueue {
       };
       this.items.set(id, item);
       this.order.push(id);
+      notifyIgnore();   // P3② 记 known 防每轮 fresh（见上）
       this.push();
       return item;
     }
@@ -1379,7 +1405,11 @@ class DownloadQueue {
         const total = parseInt(res.headers['content-length'] || '0', 10) || 0;
         let got = 0;
         // 3.5 写 .part 暂存：校验通过才原子 rename 到最终路径，半截文件隔离显形
-        const partPath = destPath + '.part';
+        // P3（夜审计·订阅/队列③）：每尝试独立 .part 名——取消后立即重试时
+        // 旧流的隔离 rename（out close 迟到）曾把新尝试正在写的同名 .part
+        // 搬走成 .incomplete，新流落位失败/文件丢失。独立名后旧流只动自己
+        // 的暂存文件；崩溃残留为 .part-<seq>-<rand>（isTempOutputFile 已认）。
+        const partPath = destPath + '.part-' + seq + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
         try { fs.mkdirSync(path.dirname(destPath), { recursive: true }); fs.writeFileSync(partPath, ''); } catch (e) {}
         const out = fs.createWriteStream(partPath);
         const quarantine = () => {
@@ -1645,4 +1675,4 @@ function engineState() {
   return { ready: missing.length === 0, missing };
 }
 
-module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, knownIdsToMark, isTempOutputFile, producedFiles, taskIdentity, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash };   // isRateLimitError：#46③ 词边界单测用
+module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, knownIdsToMark, failedIdsToRecord, isTempOutputFile, producedFiles, taskIdentity, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash };   // isRateLimitError：#46③ 词边界单测用
