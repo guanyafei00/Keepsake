@@ -50,6 +50,7 @@ const STABLE_ASSETS = {
   'whisper-macos-x64': { engine: 'whisper', asset: 'whisper-macos-x64' },
   'whisper-macos-arm64': { engine: 'whisper', asset: 'whisper-macos-arm64' },
   'yt-dlp.exe': { engine: 'yt-dlp.exe', asset: 'yt-dlp.exe' },
+  'yt-dlp_macos': { engine: 'yt-dlp', asset: 'yt-dlp_macos' },   // P1③ mac 首启 pin 锚条目（stable 清单带此条目时直连不通也可装）
   'gallery-dl.exe': { engine: 'gallery-dl.exe', asset: 'gallery-dl.exe' },
 };
 // stable 条目校验：asset 枚举 + URL allowlist（stable 通道）+ sha256 格式；任意 HTTPS+自配哈希也拒
@@ -142,8 +143,10 @@ function mirrorPrefixOf(url) {
   return m || '';
 }
 async function dl(urlOrList, dest, onProgress, opts = {}) {
+  // P1③ 镜像只供二进制：github/codeberg 二进制都展开镜像候选，期望哈希
+  // 必须来自锚定来源（直连 SUMS / pin 清单），镜像改二进制即哈希不符被拒。
   let list = Array.isArray(urlOrList) ? [...urlOrList]
-    : /^https:\/\/github\.com\//.test(urlOrList) ? MIRRORS.map(m => m + urlOrList)
+    : /^https:\/\/(github\.com|codeberg\.org)\//.test(urlOrList) ? MIRRORS.map(m => m + urlOrList)
     : [urlOrList];
   // P3 死源拖慢首启：本轮已失败的镜像前缀在后续引擎下载里排到队尾，
   // 不再每个引擎都先撞一遍死源（不删除候选，10 分钟后自动恢复顺序）。
@@ -165,10 +168,13 @@ async function dl(urlOrList, dest, onProgress, opts = {}) {
   throw new Error(`${last && last.message || last}（已试 ${list.length} 个源${list.length > 1 ? '，含国内镜像' : ''}）`);
 }
 
-// 清单/哈希候选源（P2 引擎可用性：此前镜像只覆盖二进制，清单/哈希直连单点——
-// github.com 直连不通时二进制明明能走镜像，整链却因清单拉不到 fail-closed）。
-// 直连永远第一，镜像只在直连失败/超时/非 200/解析或验签失败时回退；
-// 回退后下游闸门不变（allowlist+asset 枚举+二进制 sha256，带 sig 必须验过）。
+// 自家清单候选源（P2 引擎可用性）：清单有随包 pin/签名锚（fetchManifestJson
+// 内校验），镜像伪造清单过不了 pin，故清单可走镜像、直连永远第一。
+// P1（2026-12-12 夜审计③）：上游 SHA256SUMS/tag/API 无 pin 锚，绝不走
+// 镜像——ghproxy 类代理 TLS 在代理处终止，可同时改写 SUMS 与二进制使
+// 哈希自洽投毒。上游元数据只许直连官方（TLS 源站认证即锚），镜像只供
+// 二进制字节（dl 展开，期望哈希来自直连 SUMS 或 pin 清单）；直连不通时
+// 回落 pin 锚定的 engine-stable 条目（版本滞后但真品），再不行 fail-closed。
 // Pages 清单的镜像是 jsdelivr 同仓库 CDN（与 autoupdate.getStableMeta 同口径）。
 function mirrorCandidates(url) {
   const u = String(url || '');
@@ -219,10 +225,10 @@ function raceCandidates(candidates, attempt, staggerMs = 1200) {
     launch();
   });
 }
-async function fetchTextMirrored(url, fetchImpl, opts = {}) {
-  const stagger = opts.timeoutMs ? Math.min(1200, Math.max(5, opts.timeoutMs / 3)) : 1200;
-  return raceCandidates(mirrorCandidates(url),
-    cand => fetchCandidate(cand, fetchImpl, r => r.text(), opts.timeoutMs), stagger);
+// P1③ 上游 SUMS 只许直连官方：不展开镜像候选，失败即抛（调用方回落
+// pin 清单条目或 fail-closed），镜像给的 SUMS 一律不采信。
+async function fetchTextDirect(url, fetchImpl, opts = {}) {
+  return fetchCandidate(url, fetchImpl, r => r.text(), opts.timeoutMs);
 }
 // 拉 JSON 清单并采信判定（P1②）：带 sig 必须验过；未签名必须与随包
 // pin 摘要一致——镜像只作传输，伪造清单+二进制自洽哈希也过不了 pin。
@@ -257,8 +263,8 @@ const _sumsCache = {};   // tag → sha256
 async function gdlExpected(tag, fetchImpl) {
   if (GDL_PIN[tag]) return GDL_PIN[tag];
   if (!(tag in _sumsCache)) {
-    // SHA256SUMS 同走镜像回退（直连优先）：直连不通不再整链 fail-closed
-    const txt = await fetchTextMirrored(`https://codeberg.org/mikf/gallery-dl/releases/download/${tag}/SHA256SUMS`, fetchImpl);   // 实测文件名无 .txt
+    // P1③ SHA256SUMS 只许直连 Codeberg 官方（镜像可与二进制自洽投毒）
+    const txt = await fetchTextDirect(`https://codeberg.org/mikf/gallery-dl/releases/download/${tag}/SHA256SUMS`, fetchImpl);   // 实测文件名无 .txt
     const line = txt.split(/\r?\n/).find(l => l.trim().endsWith('gallery-dl.exe'));
     if (!line) throw new Error('SHA256SUMS 里没有 gallery-dl.exe 条目');
     const sha = line.trim().split(/\s+/)[0].toLowerCase();
@@ -277,16 +283,74 @@ function sha256File(p) {
 // gallery-dl 最新「带 gallery-dl.exe 二进制」的 tag（Codeberg API 不限流）
 // 实测：新版发布初期可能只有源码资产（v1.32.16 无二进制），要往后找最近一个带 exe 的版本
 async function gdlTag(fetchImpl) {
+  // P1③ tag 元数据只许直连官方 API（镜像可把 tag 指到旧版/伪造版）
   let list = null, last;
   try {
-    list = await raceCandidates(mirrorCandidates('https://codeberg.org/api/v1/repos/mikf/gallery-dl/releases?limit=10'),
-      cand => fetchCandidate(cand, fetchImpl, r => r.json()));
+    list = await fetchCandidate('https://codeberg.org/api/v1/repos/mikf/gallery-dl/releases?limit=10', fetchImpl, r => r.json());
   } catch (e) { last = e; }
-  if (!Array.isArray(list)) throw new Error('codeberg API 拉取失败（直连+镜像均不通）: ' + String((last && last.message) || last));
+  if (!Array.isArray(list)) throw new Error('codeberg API 直连拉取失败: ' + String((last && last.message) || last));
   for (const j of list) {
     if ((j.assets || []).some(x => x.name === 'gallery-dl.exe')) return j.tag_name;
   }
   throw new Error('codeberg 最近 10 个 release 均无 gallery-dl.exe');
+}
+
+// P1③ 首启上游引擎解析（yt-dlp/gallery-dl）：期望哈希只能来自锚定来源——
+// ①直连官方 tag+SUMS（TLS 源站认证）②pin 锚定的 engine-stable 条目
+// （随包 pin 摘要覆盖，镜像改清单即被拒）。镜像只在 dl() 里供二进制
+// 字节。两路皆不可得 fail-closed，绝不采信镜像给的 SUMS/tag。
+// 返回 { version, url, expectSha, source }（gdl 为 sources 列表）。
+async function resolveYtDlpBoot({ isWin, fetchImpl, pins } = {}) {
+  const asset = isWin ? 'yt-dlp.exe' : 'yt-dlp_macos';
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 10000);
+    let loc = '';
+    try {
+      const locRes = await (fetchImpl || fetch)('https://github.com/yt-dlp/yt-dlp/releases/latest',
+        { ...HDRS, redirect: 'manual', signal: ctrl.signal });
+      loc = (locRes.headers && locRes.headers.get && locRes.headers.get('location')) || '';
+    } finally { clearTimeout(timer); }
+    const tag = (loc.match(/tag\/([^/?#]+)/) || [])[1] || null;
+    if (!tag || !/^[\w.-]+$/.test(tag)) throw new Error('无法解析 yt-dlp 最新版本 tag（直连官方）');
+    const sumsUrl = `https://github.com/yt-dlp/yt-dlp/releases/download/${tag}/SHA2-256SUMS`;
+    const expect = parseSums(await fetchTextDirect(sumsUrl, fetchImpl), asset);
+    if (!expect) throw new Error('官方 SHA2-256SUMS 里没有 ' + asset + ' 条目');
+    return { version: tag, asset, expectSha: expect, source: 'upstream-direct',
+      url: `https://github.com/yt-dlp/yt-dlp/releases/download/${tag}/${asset}` };
+  } catch (directErr) {
+    try {
+      const c = await fetchStableEntry(asset, fetchImpl, { pins });
+      return { version: c.version, asset, expectSha: c.sha256, source: 'pinned-stable', url: c.url };
+    } catch (e) {
+      throw new Error('无法获取可信 yt-dlp 校验和（直连官方 SUMS 不通且 pin 清单无 ' + asset
+        + ' 条目），拒绝安装未校验二进制以防镜像投毒；可稍后重启重试，或在设置页「从本地文件安装」手动导入'
+        + '（直连错误: ' + String((directErr && directErr.message) || directErr).slice(0, 80) + '）');
+    }
+  }
+}
+async function resolveGdlBoot({ fetchImpl, pins } = {}) {
+  try {
+    const tag = await gdlTag(fetchImpl);
+    const expect = await gdlExpected(tag, fetchImpl);   // pin 表命中免网络；否则直连 SUMS
+    return { version: tag, expectSha: expect, source: 'upstream-direct', sources: [
+      { label: 'Codeberg官方', url: `https://codeberg.org/mikf/gallery-dl/releases/download/${tag}/gallery-dl.exe` },
+      { label: 'KeepsakeRelease副本', url: SELF_GDL_URL },
+      { label: 'GitHub官方', url: `https://github.com/mikf/gallery-dl/releases/download/${tag}/gallery-dl.exe` },
+    ] };
+  } catch (directErr) {
+    try {
+      const c = await fetchStableEntry('gallery-dl.exe', fetchImpl, { pins });
+      return { version: c.version, expectSha: c.sha256, source: 'pinned-stable', sources: [
+        { label: 'pin清单', url: c.url },
+        { label: 'KeepsakeRelease副本', url: SELF_GDL_URL },
+      ] };
+    } catch (e) {
+      throw new Error('无法获取可信 gallery-dl 校验和（直连官方 API/SUMS 不通且 pin 清单无 gallery-dl.exe 条目），'
+        + '拒绝下载以防镜像投毒；可稍后重启重试，或在设置页「从本地文件安装」手动导入'
+        + '（直连错误: ' + String((directErr && directErr.message) || directErr).slice(0, 80) + '）');
+    }
+  }
 }
 
 // win 解压：PowerShell Expand-Archive（把 zip 内的 ffmpeg.exe 提到 destDir）
@@ -874,58 +938,27 @@ async function ensureEngines(binDir, onProgress, opts = {}) {
     let installedAs = n;
     try {
       if (n === 'yt-dlp') {
-        // 1.2 官方 SHA2-256SUMS：先解析 latest tag（同 tag 拉 SUMS+资产，防 latest 漂移），
-        // 镜像只作传输，哈希不符拒装；SUMS 拉不到 fail-closed
-        // tag 解析与 SUMS 同走镜像回退（直连优先，P2）：此前 latest 重定向与
-        // SUMS 都只许直连，github.com 不通时二进制能走镜像也整链 fail-closed。
-        // 镜像只作传输：tag 仍须从重定向 Location 解析、SUMS 哈希仍是硬闸。
-        let tag = null;
-        for (const cand of mirrorCandidates('https://github.com/yt-dlp/yt-dlp/releases/latest')) {
-          try {
-            const ctrl = new AbortController();
-            const timer = setTimeout(() => ctrl.abort(), 10000);
-            let loc = '';
-            try {
-              const locRes = await fetch(cand, { ...HDRS, redirect: 'manual', signal: ctrl.signal });
-              loc = locRes.headers.get('location') || '';
-            } finally { clearTimeout(timer); }
-            tag = (loc.match(/tag\/([^/?#]+)/) || [])[1] || null;
-            if (tag) break;
-          } catch (e) {}
-        }
-        if (!tag) throw new Error('无法解析 yt-dlp 最新版本 tag（直连+镜像均不通），拒绝安装未校验二进制');
-        const asset = isWin ? 'yt-dlp.exe' : 'yt-dlp_macos';   // 官方资产名按平台参数化
-        const sumsUrl = `https://github.com/yt-dlp/yt-dlp/releases/download/${tag}/SHA2-256SUMS`;
-        let expect = null;
-        for (const cand of mirrorCandidates(sumsUrl)) {
-          try { expect = parseSums(await fetchCandidate(cand, null, r => r.text()), asset); if (expect) break; } catch (e) {}
-        }
-        if (!expect) throw new Error('官方 SHA2-256SUMS 拉取失败，拒绝安装未校验的 yt-dlp');
-        const srcUrl = `https://github.com/yt-dlp/yt-dlp/releases/download/${tag}/${asset}`;
-        if (!autoupdate.validateEngineUrl(isWin ? 'yt-dlp.exe' : 'yt-dlp', srcUrl, 'stable')) throw new Error('yt-dlp 来源不在 allowlist，拒绝安装');
-        await dl(srcUrl, path.join(binDir, exeName('yt-dlp')),
-                 (rc, tt) => onProgress && onProgress(n, rc, tt), { expectSha: expect });
-        installedAs = 'yt-dlp(' + tag + ')';
+        // P1③ 期望哈希锚定：直连官方 tag+SHA2-256SUMS，或 pin 清单条目；
+        // 镜像只供二进制字节（dl 展开），SUMS/tag 绝不走镜像（自洽投毒）。
+        const plan = await resolveYtDlpBoot({ isWin, fetchImpl: opts.fetchImpl, pins: opts.pins });
+        if (!autoupdate.validateEngineUrl(isWin ? 'yt-dlp.exe' : 'yt-dlp', plan.url, 'stable')) throw new Error('yt-dlp 来源不在 allowlist，拒绝安装');
+        await dl(plan.url, path.join(binDir, exeName('yt-dlp')),
+                 (rc, tt) => onProgress && onProgress(n, rc, tt), { expectSha: plan.expectSha, fetchImpl: opts.fetchImpl });
+        installedAs = 'yt-dlp(' + plan.version + '/' + plan.source + ')';
       } else if (n === 'gallery-dl') {
         if (isWin) {
-          // 降级链（顺序写死，禁止静默换源；结果带来源标注供 UI 明示）：
-          // ① Codeberg 官方 ② 自家 Release 副本（自动吃镜像）③ GitHub official（万一恢复发布）
-          // 三个源都必须过期望哈希（pin 或官方 SHA256SUMS），拿不到期望哈希直接拒绝（fail-closed 防镜像投毒）
           const dest = path.join(binDir, 'gallery-dl.exe');
-          let tag = null;
-          try { tag = await gdlTag(); } catch (e) {}
-          let expect = null;
-          if (tag) { try { expect = await gdlExpected(tag); } catch (e) {} }
-          if (!expect) throw new Error('无法获取官方 SHA-256（pin 表无此版本且 SHA256SUMS 拉取失败），拒绝下载以防供应链投毒；可稍后重启重试，或在设置页「从本地文件安装」手动导入');
-          const sources = [];
-          if (tag) sources.push({ label: 'Codeberg官方', url: `https://codeberg.org/mikf/gallery-dl/releases/download/${tag}/gallery-dl.exe` });
-          sources.push({ label: 'KeepsakeRelease副本', url: SELF_GDL_URL });
-          if (tag) sources.push({ label: 'GitHub官方', url: `https://github.com/mikf/gallery-dl/releases/download/${tag}/gallery-dl.exe` });
+          // P1③ 期望哈希锚定：直连官方 API+SHA256SUMS（或 pin 表），直连
+          // 不通回落 pin 清单条目；镜像只供二进制。降级链顺序写死、结果
+          // 带来源标注供 UI 明示，拿不到可信哈希直接拒绝（fail-closed）。
+          const plan = await resolveGdlBoot({ fetchImpl: opts.fetchImpl, pins: opts.pins });
+          const expect = plan.expectSha;
+          const sources = plan.sources;
           let lastErr, used = null;
           for (const s of sources) {
             try {
               if (!autoupdate.validateEngineUrl('gallery-dl.exe', s.url, 'stable')) throw new Error('来源不在 allowlist: ' + s.label);
-              await dl(s.url, dest, (rc, tt) => onProgress && onProgress(n, rc, tt), { expectSha: expect });
+              await dl(s.url, dest, (rc, tt) => onProgress && onProgress(n, rc, tt), { expectSha: expect, fetchImpl: opts.fetchImpl });
               used = s.label;
               break;
             } catch (e) { lastErr = e; }
@@ -1169,4 +1202,4 @@ function manifestExpect(m, arch, prefix) {
   if (ent && ent.asset === prefix + arch && ent.sha256 && m.version) return { sha: ent.sha256, ver: m.version, asset: ent.asset };
   return null;
 }
-module.exports = { ensureEngines, updateManifestEngine, recordEngineVersion, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, MIGRATE_MARKER, _migrateFingerprint: migrateFingerprint, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce, _mirrorCandidates: mirrorCandidates, _fetchTextMirrored: fetchTextMirrored, _raceCandidates: raceCandidates, _pruneBadCopies: pruneBadCopies, _deadMirrors, _gdlTag: gdlTag, _gdlExpected: gdlExpected, _whisperSetOk: whisperSetOk, _writeWhisperBaseline: writeWhisperBaseline, _whisperDiskFiles: whisperDiskFiles, WHISPER_BASELINE };
+module.exports = { ensureEngines, updateManifestEngine, recordEngineVersion, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, MIGRATE_MARKER, _migrateFingerprint: migrateFingerprint, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce, _mirrorCandidates: mirrorCandidates, _fetchTextDirect: fetchTextDirect, _resolveYtDlpBoot: resolveYtDlpBoot, _resolveGdlBoot: resolveGdlBoot, _raceCandidates: raceCandidates, _pruneBadCopies: pruneBadCopies, _deadMirrors, _gdlTag: gdlTag, _gdlExpected: gdlExpected, _whisperSetOk: whisperSetOk, _writeWhisperBaseline: writeWhisperBaseline, _whisperDiskFiles: whisperDiskFiles, WHISPER_BASELINE };

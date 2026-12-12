@@ -227,6 +227,23 @@ function diskLow() { return diskStatus().some(v => v.low); }
 const TERMINAL_STATUSES = ['done', 'partial', 'error', 'canceled', 'ignored', 'interrupted'];
 const FINISHED_STATUSES = ['done', 'partial', 'error', 'canceled'];
 const RETRYABLE_STATUSES = ['error', 'held', 'canceled', 'done', 'partial', 'interrupted', 'ignored'];
+// P1（2026-12-12 夜审计①）：yt-dlp 临时分片名不是产出。DASH 双流下载时
+// Destination 行先报 <标题>.f137.mp4 / .f140.m4a（合并前临时名，磁盘上
+// 实际是 .f137.mp4.part），旧实现把临时名进 _files：中途失败被判
+// partial（有产出）、单条任务「有产出即记账」写 known+doneIds，最终
+// 文件不存在却永不自动补下。临时名一律不进产出记账：parseOutput 不收、
+// knownIdsToMark/reconcileKnownIds 过滤存量 outputFiles 里的临时名、
+// 失败判定只数真产出（无真产出判 error 可重试补下）。
+// 形态：.f<format_id>.<ext>（可带 .part）、.part / .part-FragN、.ytdl。
+function isTempOutputFile(p) {
+  const base = String(p || '').replace(/\\/g, '/').split('/').pop() || '';
+  return /\.f\d+\.[a-z0-9]+(\.part(-frag\d+)?)?$/i.test(base)
+    || /\.part(-frag\d+)?$/i.test(base)
+    || /\.ytdl$/i.test(base);
+}
+function producedFiles(files) {
+  return (Array.isArray(files) ? files : []).filter(f => f && !isTempOutputFile(f));
+}
 // P1-5 gdl range 漂移对账（纯函数）：range 是位置序号，检查到执行间作者发新帖会整体错位，
 // 下载到的实物与入队时记的 knownIds（simulate 文件名）对不上。落账前按文件名核对，
 // 只把真下到的 id 记 known，未命中的下轮检查仍是 fresh、按新序号重入队自愈。
@@ -256,7 +273,7 @@ function normPathKey(p) {
 }
 function reconcileKnownIds(knownIds, outputFiles, producedIds) {
   const ids = [...new Set(Array.isArray(knownIds) ? knownIds : [])];
-  const outs = (Array.isArray(outputFiles) ? outputFiles : []).filter(Boolean);
+  const outs = producedFiles(outputFiles);   // P1① 临时分片名不算产出（存量 outputFiles 同过滤）
   const produced = new Set(Array.isArray(producedIds) ? producedIds : []);
   // 无产出记录却 done（全被跳过且未打印/捕获缺失）：无据不记 known——未命中条目下轮
   // 检查仍 fresh、按新序号重入队，届时 gallery-dl 会打印已存在跳过行（# 路径）被捕获记账。
@@ -285,7 +302,7 @@ function reconcileKnownIds(knownIds, outputFiles, producedIds) {
 // （range/分P/整页）位置会漂移，维持对账口径防记错条目永久漏下。
 function knownIdsToMark(it, ids, outputFiles) {
   const list = Array.isArray(ids) ? ids : [];
-  const outs = (Array.isArray(outputFiles) ? outputFiles : []).filter(Boolean);
+  const outs = producedFiles(outputFiles);   // P1① 只有临时分片 = 无产出，不记 known/doneIds
   if (it && it.status === 'done' && !(it.engine === 'gallery-dl' && it._range)) return list;
   if (list.length === 1 && outs.length && !isContainerTask(it)) return list;
   return reconcileKnownIds(list, outs, it && it._producedIds);
@@ -295,7 +312,7 @@ function knownIdsToMark(it, ids, outputFiles) {
 // 重启/重试后对账仍有据，不依赖 _files 捕获是否完整。歧义（多个候选同键且父目录
 // 消不了）不记任何一条——记错一条就是永久漏下另一条。
 function recordProduced(it, file) {
-  if (!it || !file) return;
+  if (!it || !file || isTempOutputFile(file)) return;   // P1① 临时名不记产出映射
   const key = normFileKey(file);
   if (!key) return;
   const cand = [...new Set([...(Array.isArray(it._knownIds) ? it._knownIds : []),
@@ -365,7 +382,7 @@ function collectOutputs(items) {
   const out = [];
   for (const it of (Array.isArray(items) ? items : [])) {
     if (!it) continue;
-    const files = [...new Set([...(Array.isArray(it.outputFiles) ? it.outputFiles : []), ...(it.filePath ? [it.filePath] : [])])];
+    const files = producedFiles([...new Set([...(Array.isArray(it.outputFiles) ? it.outputFiles : []), ...(it.filePath ? [it.filePath] : [])])]);   // P1① 存量临时名不进启动对账
     if (!files.length) continue;
     const existing = [], missing = [];
     for (const f of files) { try { (fs.existsSync(f) ? existing : missing).push(f); } catch (e) { missing.push(f); } }
@@ -692,7 +709,7 @@ class DownloadQueue {
       const { _child, _wasActive, _files, _diskTimer, _diskHeld, _runSeq, _articleCtl, _directPayload, _directReq, _removed, _lineBufs, ...rest } = this.items.get(id);
       // 3.5 产出文件增量持久化：_files 本体不入快照，但 outputFiles 随 tasks.json 落盘，
       // 启动对账（collectOutputs）据此补 source/manifest
-      rest.outputFiles = [...new Set([...(Array.isArray(_files) ? _files : []), ...(Array.isArray(rest.outputFiles) ? rest.outputFiles : [])])];
+      rest.outputFiles = producedFiles([...new Set([...(Array.isArray(_files) ? _files : []), ...(Array.isArray(rest.outputFiles) ? rest.outputFiles : [])])]);   // P1① 临时分片名不落盘记账
       if (rest.status === 'held') rest.heldRemainMs = strategy.breakerRemainMs(rest.url);
       return rest;
     });
@@ -802,7 +819,7 @@ class DownloadQueue {
       it._done = true;   // 看门狗终态同样走幂等守卫
       it.error = '下载长时间无响应（看门狗已自动中止并重试 ' + WATCHDOG_MAX_RETRIES + ' 次仍失败）：' + wdReason + '。请检查网络或站点是否可用，稍后可点 ⟳ 手动重试';
       // 复审第二批 P2：看门狗终态同样落账已产出条目（main 对账记 known），防整批陪跑
-      if (this.onDone && ((Array.isArray(it._files) && it._files.length) || (Array.isArray(it._producedIds) && it._producedIds.length))) {
+      if (this.onDone && (producedFiles(it._files).length || (Array.isArray(it._producedIds) && it._producedIds.length))) {
         try { this.onDone(it); } catch (e) { console.warn('[queue] onDone hook fail:', e.message); }
       }
       if (this.onTerminal) { try { this.onTerminal(it); } catch (e) { console.warn('[queue] onTerminal hook fail:', e.message); } }
@@ -853,7 +870,7 @@ class DownloadQueue {
       // 复审第二批 P2：部分失败（error/held 但已有产出）同样回调落账——main 只把
       // 对账命中的已产出条目记 known，失败条目不记、下轮检查单独 fresh 重入队，
       // 不再整批陪跑无限循环。无产出的失败不回调（无账可落）。
-      const hasProduced = (Array.isArray(it._files) && it._files.length > 0)
+      const hasProduced = producedFiles(it._files).length > 0
         || (Array.isArray(it._producedIds) && it._producedIds.length > 0);
       if ((isOk || hasProduced) && this.onDone) {
         try { this.onDone(it); } catch (e) { console.warn('[queue] onDone hook fail:', e.message); }   // 来源索引（媒体库溯源用）
@@ -943,7 +960,7 @@ class DownloadQueue {
         // 有产出且未触发熔断 → partial 终态：已产出记 known（onDone 对账），
         // 未产出条目下轮检查单独 fresh 重入队；error 文案显形失败原因。
         // 熔断中保持 held 等冷却自动重试（产出同样已落账，不重复记）。
-        const producedN = (Array.isArray(it._files) ? it._files.length : 0);
+        const producedN = producedFiles(it._files).length;   // P1① 只有临时分片判 error 可重试，不判 partial
         if (!breakerNow && producedN > 0) {
           done('partial', {
             error: (msg + '（已产出 ' + producedN + ' 个文件已入库记账，未完成条目将在下轮订阅检查时单独重试）').slice(0, 300),
@@ -1521,7 +1538,7 @@ class DownloadQueue {
       const line = rawLine.trim();
       if (!line) continue;
       if (it.engine === 'yt-dlp') {
-        if (!line.startsWith('[') && (/^[A-Za-z]:\\/.test(line) || line.startsWith('/'))) { it.filePath = line; if (!it._files.includes(line)) it._files.push(line); continue; }
+        if (!line.startsWith('[') && (/^[A-Za-z]:\\/.test(line) || line.startsWith('/'))) { if (!isTempOutputFile(line)) { it.filePath = line; if (!it._files.includes(line)) it._files.push(line); } continue; }
         // Destination/Merger 行 = 真实文件名（粘贴入队的任务标题还是 URL，下载半天不知道在下什么——
         // 拿到文件名就回填：_destPath 供「打开文件夹」用，URL 标题换成文件名）
         const dm = line.match(/^\[download\]\s+Destination:\s*(.+)$/i) || line.match(/^\[Merger\]\s+Merging formats into\s+"(.+)"$/i);
@@ -1529,7 +1546,8 @@ class DownloadQueue {
           const p0 = dm[1].trim().replace(/^["']|["']$/g, '');
           if (/^[A-Za-z]:\\/.test(p0) || p0.startsWith('/')) {
             it._destPath = p0;   // DASH 分段时这是 .f137 临时名，但目录正确，打开文件夹不受影响
-            if (!it._files.includes(p0)) it._files.push(p0);
+            // P1① 临时分片名不进 _files 产出记账（Merger/单流 Destination 是最终名，照常收）
+            if (!isTempOutputFile(p0) && !it._files.includes(p0)) it._files.push(p0);
             if (/^https?:\/\//i.test(it.title || '')) {
               const base = p0.replace(/^.*[\\/]/, '').replace(/\.f\d+\.[a-z0-9]+$/i, '').replace(/\.[a-z0-9]+$/i, '');
               if (base) it.title = base.slice(0, 80);
@@ -1597,4 +1615,4 @@ function engineState() {
   return { ready: missing.length === 0, missing };
 }
 
-module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, knownIdsToMark, taskIdentity, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash };   // isRateLimitError：#46③ 词边界单测用
+module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, knownIdsToMark, isTempOutputFile, producedFiles, taskIdentity, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash };   // isRateLimitError：#46③ 词边界单测用

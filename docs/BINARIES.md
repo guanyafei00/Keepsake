@@ -65,6 +65,16 @@ app 版本，stable/dev 清单更新须等下个 app 版本刷新 pin（或给�
 mac 引擎月度定时重建已停用（覆盖已发布资产会让已出货 pin 失效），
 只随新 Release 构建。手动补 pin：把 8 份清单放同一目录后跑同一命令。
 
+上游 SUMS 锚定（P1 2026-12-12 夜审计③）：yt-dlp `SHA2-256SUMS` /
+gallery-dl `SHA256SUMS` 及上游 tag/API 元数据无 pin 覆盖，**只许直连
+官方**（TLS 源站认证即锚），绝不走 ghproxy 类镜像——代理 TLS 在代理
+处终止，可同时改写 SUMS 与二进制使哈希自洽投毒。国内镜像只供二进制
+字节与自家 pin 清单；期望哈希只能来自直连 SUMS 或 pin 锚定的
+`engine-stable.json` 条目（`yt-dlp.exe` / `gallery-dl.exe`，mac 的
+`yt-dlp_macos` 条目待 stable 清单补齐后同口径生效）。直连不通时首启
+回落 pin 清单版本（滞后但真品），更新通道靠 pin 条目 `expectSha`
+锚定；两路皆无则 fail-closed 拒装并显形原因。
+
 ## 引擎更新通道（P2 v0.4.5 审查第五批①）
 
 五引擎在设置页均可更新，不再首启装上即冻结：yt-dlp/gallery-dl 走上游/

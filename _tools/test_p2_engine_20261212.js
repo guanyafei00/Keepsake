@@ -1,5 +1,5 @@
 // P2 引擎可用性组阻断测试（2026-12-12 v0.4.4 审查第四批）：
-// ① 首启清单/哈希镜像回退 ② autoupdate 全阶段超时 ③ Win whisper DLL 全集自愈
+// ① 首启自家清单镜像回退 + 上游 SUMS 直连锚定（P1③ 修订） ② autoupdate 全阶段超时 ③ Win whisper DLL 全集自愈
 // ④ 引擎更新防降级（显式强制除外并显形）
 'use strict';
 const assert = require('assert');
@@ -75,28 +75,41 @@ const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.ma
       assert.strictEqual(c.sha256, H);
       assert.strictEqual(c.asset, 'gallery-dl-macos-arm64');
     });
-    await ok('① gdlTag/gdlExpected：Codeberg 直连不通走镜像；哈希格式闸', async () => {
-      const tag = await boot._gdlTag(async u => String(u).startsWith('https://codeberg.org/')
-        ? { ok: false, status: 502 }
-        : { ok: true, json: async () => [{ tag_name: 'v9.9.9', assets: [{ name: 'gallery-dl.exe' }] }] });
+    await ok('① gdlTag/gdlExpected：上游元数据/SUMS 只许直连（P1③ 镜像不采信）；哈希格式闸', async () => {
+      // 直连成功照常解析
+      const tag = await boot._gdlTag(async u => {
+        assert.ok(String(u).startsWith('https://codeberg.org/'), 'gdlTag 只打直连: ' + u);
+        return { ok: true, json: async () => [{ tag_name: 'v9.9.9', assets: [{ name: 'gallery-dl.exe' }] }] };
+      });
       assert.strictEqual(tag, 'v9.9.9');
       const expect = 'b'.repeat(64);
-      const got = await boot._gdlExpected('9.9.9-test', async u => String(u).startsWith('https://codeberg.org/')
-        ? { ok: false, status: 502 }
-        : { ok: true, text: async () => expect + '  gallery-dl.exe\n' });
+      const got = await boot._gdlExpected('9.9.9-test', async u => {
+        assert.ok(String(u).startsWith('https://codeberg.org/'), 'SUMS 只打直连: ' + u);
+        return { ok: true, text: async () => expect + '  gallery-dl.exe\n' };
+      });
       assert.strictEqual(got, expect);
-      const txt = await boot._fetchTextMirrored('https://github.com/yt-dlp/yt-dlp/releases/download/v1/SHA2-256SUMS',
-        async u => String(u).startsWith('https://github.com/') ? { ok: false, status: 403 } : { ok: true, text: async () => 'sums' });
-      assert.strictEqual(txt, 'sums', 'yt-dlp SUMS 镜像回退');
+      // 直连不通：镜像即使能给 SUMS 也不采信（自洽投毒面），如实抛错走 pin 回落/fail-closed
+      const seen = [];
+      await assert.rejects(boot._gdlExpected('9.9.8-test', async u => {
+        seen.push(u);
+        return String(u).startsWith('https://codeberg.org/')
+          ? { ok: false, status: 502 }
+          : { ok: true, text: async () => expect + '  gallery-dl.exe\n' };
+      }), /HTTP 502/);
+      assert.ok(seen.every(u => String(u).startsWith('https://codeberg.org/')), '不得请求镜像 SUMS: ' + seen.join(','));
+      await assert.rejects(boot._fetchTextDirect('https://github.com/yt-dlp/yt-dlp/releases/download/v1/SHA2-256SUMS',
+        async u => String(u).startsWith('https://github.com/') ? { ok: false, status: 403 } : { ok: true, text: async () => 'sums' }),
+        /HTTP 403/, 'yt-dlp SUMS 直连失败不回退镜像');
     });
-    await ok('① autoupdate SUMS/清单默认镜像回退（源契约）', () => {
+    await ok('① autoupdate SUMS 直连 / 自家清单镜像回退（源契约，P1③）', () => {
       const src = read('app/lib/autoupdate.js');
-      assert.ok(/opts\.getTextImpl \|\| getTextMirrored/.test(src), 'SUMS 默认 getTextMirrored 而非直连 getText');
-      assert.ok(/deps\.getJson \|\| getJsonMirrored/.test(src), 'mac 清单默认镜像回退');
+      assert.ok(/opts\.getTextImpl \|\| getTextDirect/.test(src), 'SUMS 默认 getTextDirect 直连官方');
+      assert.ok(!src.includes('getTextMirrored'), '镜像 SUMS 拉取已删除');
+      assert.ok(/deps\.getJson \|\| getJsonMirrored/.test(src), 'mac 自家清单（pin 锚）默认镜像回退');
       assert.ok(src.includes('cdn.jsdelivr.net/gh/guanyafei00/fetchie-rules@main/engine-dev.json'), 'dev 清单 jsdelivr 镜像');
       const bootSrc = read('app/lib/engines_boot.js');
-      assert.ok(!bootSrc.includes('SUMS 只许直连官方'), 'boot SUMS 不再直连单点');
-      assert.ok(!/if \(cand !== sumsUrl\) continue/.test(bootSrc), 'boot SUMS 镜像不再被跳过');
+      assert.ok(bootSrc.includes('SUMS 只许直连'), 'boot SUMS 直连锚定');
+      assert.ok(!bootSrc.includes('fetchTextMirrored'), 'boot 镜像 SUMS 拉取已删除');
     });
 
     // ---------- ② 全阶段超时 ----------
