@@ -48,10 +48,14 @@ assert.ok(fs.existsSync(path.join(ud, 'cookies.enc')), 'S4 密文仍在');
 cred.migrateAndEnsure(ud);
 assert.ok(fs.readFileSync(cred.tempCookies(ud), 'utf-8').includes('bili.com'), 'S4 收编内容回读一致');
 
-// 5) 删除凭据：临时文件删 → collect → 密文同步清掉
+// 5) P2 缺失≠删除：临时文件被删 → collect 保守保留密文+显形；
+// 真删除走 deleteCredential（用户主动）才清密文
 fs.unlinkSync(cred.tempPixivAuth(ud));
-cred.collect(ud);
-assert.ok(!fs.existsSync(path.join(ud, 'pixiv-auth.enc')), 'S5 密文同步删除');
+const r5 = cred.collect(ud);
+assert.ok(fs.existsSync(path.join(ud, 'pixiv-auth.enc')), 'S5 临时缺失不误删密文');
+assert.ok(r5.warnings.some(w => w.file === 'pixiv-auth.json'), 'S5 缺失显形');
+assert.strictEqual(cred.deleteCredential(ud, 'pixiv-auth.json').ok, true, 'S5 主动删除成功');
+assert.ok(!fs.existsSync(path.join(ud, 'pixiv-auth.enc')), 'S5 主动删除清密文');
 
 // 6) safeStorage 不可用降级：不删明文、不假装加密
 available = false;

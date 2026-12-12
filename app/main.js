@@ -1491,6 +1491,7 @@ app.whenReady().then(() => {
       const needRestart = [];    // 复审第二批 P2：导入后无法热生效的项明示需重启，不再 toast 谎报全生效
       let droppedOutDir = false;
       const out = await backup.apply(bundle, {
+        currentSettings: settings.get(),   // P2 mcpTools 保守合并需本机禁用状态（不静默重启用写工具）
         settingsSetter: async patch => {
           const p = { ...patch };
           // outDir 导入前先过目录校验，失败剔除该键（不写坏目录）
@@ -1503,6 +1504,9 @@ app.whenReady().then(() => {
           const _sr = settings.set(p);
           // P2：保存失败立即中止——不做 ai 重配/目录切换/索引重映射，apply 据此整体中止导入
           if (_sr && _sr._saveOk === false) return _sr;
+          // P2 热生效任一步抛错不穿透 setter：设置已落盘，抛错曾让整包
+          // 半导入且重试语义不清。失败逐项显形+标需重启，导入继续完成。
+          try {
           if (p.aiUrl !== undefined || p.aiKey !== undefined || p.aiModel !== undefined) {
             const c = settings.get(); ai.configure({ url: c.aiUrl, key: secure.decryptSecret(c.aiKey), model: c.aiModel });
           }
@@ -1545,6 +1549,7 @@ app.whenReady().then(() => {
               }
             } catch (e) { setterErrors.push('bridge: 热生效失败（' + e.message + '），重启后按导入设置生效'); needRestart.push('bridge'); }
           }
+          } catch (e) { setterErrors.push('导入设置热生效失败（' + e.message + '），已落盘，重启后生效'); needRestart.push('settings-apply'); }
           return _sr;
         },
         subsAdd: (url, name, extra, increment) => {
@@ -1932,7 +1937,7 @@ app.whenReady().then(() => {
     return r;
   });
   ipcMain.handle('pixiv:state', () => pixivauth.pixivState(userData));
-  ipcMain.handle('pixiv:logout', async () => { const r = pixivauth.pixivLogout ? pixivauth.pixivLogout(userData) : { ok: false }; try { cred.deleteCredential(userData, 'pixiv-auth.json'); } catch (e) {} try { const ses = require('electron').session.fromPartition('persist:pixiv'); await ses.clearStorageData(); } catch (e) {} return r && r.ok !== false ? { ok: true } : r; });
+  ipcMain.handle('pixiv:logout', async () => { const r = pixivauth.pixivLogout ? pixivauth.pixivLogout(userData) : { ok: false, reason: '登出不可用' }; const fails = []; if (!r || r.ok === false) fails.push((r && r.reason) || 'Pixiv 凭据删除失败'); for (const n of ['pixiv-auth.json', 'gdl-pixiv.json']) { const d = cred.deleteCredential(userData, n); if (!d.ok) fails.push(d.reason); } try { const ses = require('electron').session.fromPartition('persist:pixiv'); await ses.clearStorageData(); } catch (e) {} return fails.length ? { ok: false, reason: [...new Set(fails)].join('；') } : { ok: true }; });   // P2 两件凭据（含 gdl 配置里的 refresh token）密文一并删，崩溃重启不复活
 
   // ===== MCP 设置与配置片段（功能②）=====
   ipcMain.handle('settings:setMcp', (e, { on }) => { settings.set({ mcpOn: !!on }); return { ok: true, on: !!on }; });

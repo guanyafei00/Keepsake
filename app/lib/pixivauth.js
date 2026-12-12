@@ -112,9 +112,16 @@ function saveAuth(userData, token) {
 }
 
 function pixivLogout(userData) {
-  try { fs.unlinkSync(authFile(userData)); } catch (e) {}
-  try { fs.unlinkSync(gdlCfgFile(userData)); } catch (e) {}
-  return { ok: true };
+  // P2 登出必须彻底：refresh token 同时存在于 pixiv-auth 与 gdl-pixiv
+  // 两件凭据（临时明文 + .enc 密文 + 根明文）。旧实现只删临时明文，
+  // gdl-pixiv.enc 从未被删，崩溃/重启后 migrateAndEnsure 把 token
+  // 解密写回临时区「复活」。经 deleteCredential 先删密文并验删。
+  const fails = [];
+  for (const name of ['pixiv-auth.json', 'gdl-pixiv.json']) {
+    const r = cred.deleteCredential(userData, name);
+    if (!r.ok) fails.push(r.reason);
+  }
+  return fails.length ? { ok: false, reason: fails.join('；') } : { ok: true };
 }
 
 // ===== pixiv:// 内部协议接管（第 4 层，也是唯一真正拦得住的一层）=====
