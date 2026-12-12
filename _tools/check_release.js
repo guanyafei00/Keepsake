@@ -56,12 +56,37 @@ if (args['update-manifest']) {
   catch (e) { fails.push(`更新清单不可解析: ${e.message}`); }
   if (man) {
     if (man.version !== pkg.version) fails.push(`更新清单 version=${man.version} != ${pkg.version}`);
-    if (!/^https:\/\//.test(man.url || '')) fails.push(`更新清单 url 非 https: ${man.url}`);
-    if (man.url && !man.url.includes(pkg.version)) fails.push(`更新清单 url 未含版本 ${pkg.version}: ${man.url}`);
-    if (!/^[0-9a-f]{64}$/i.test(man.sha256 || '')) fails.push('更新清单 sha256 不是 64 位十六进制');
-    if (args['expect-sha256'] && (man.sha256 || '').toLowerCase() !== args['expect-sha256'].toLowerCase())
-      fails.push('更新清单 sha256 与实际安装包哈希不一致');
+    // P2 安全组⑦ 双架构清单（builds{x64,arm64}，无顶层 url/sha256）是
+    // 客户端 selectUpdateBuild 的合法形态——旧预检只认顶层字段必假红。
+    // 顶层与 builds 任一形态逐条验 https/版本/sha256；两者皆无才红。
+    const builds = (man.builds && typeof man.builds === 'object') ? man.builds : null;
+    const buildEntries = builds ? Object.entries(builds) : [];
+    if (!man.url && !buildEntries.length) fails.push('更新清单缺 url 且无 builds 双架构条目');
+    if (man.url) {
+      if (!/^https:\/\//.test(man.url)) fails.push(`更新清单 url 非 https: ${man.url}`);
+      if (!man.url.includes(pkg.version)) fails.push(`更新清单 url 未含版本 ${pkg.version}: ${man.url}`);
+      if (!/^[0-9a-f]{64}$/i.test(man.sha256 || '')) fails.push('更新清单 sha256 不是 64 位十六进制');
+    }
+    for (const [arch, b] of buildEntries) {
+      if (!b || !/^https:\/\//.test(b.url || '')) fails.push(`更新清单 builds.${arch}.url 非 https: ${b && b.url}`);
+      else if (!b.url.includes(pkg.version)) fails.push(`更新清单 builds.${arch}.url 未含版本 ${pkg.version}: ${b.url}`);
+      if (!b || !/^[0-9a-f]{64}$/i.test(b.sha256 || '')) fails.push(`更新清单 builds.${arch}.sha256 不是 64 位十六进制`);
+    }
+    if (args['expect-sha256']) {
+      const want = args['expect-sha256'].toLowerCase();
+      const got = [man.sha256, ...buildEntries.map(([, b]) => b && b.sha256)]
+        .filter(Boolean).map(x => String(x).toLowerCase());
+      if (!got.includes(want)) fails.push('更新清单 sha256 与实际安装包哈希不一致');
+    }
     if (!man.sig) fails.push('更新清单缺签名 sig');
+    // P2 安全组⑦ 真验签：旧预检只查 sig 存在，伪造/损坏签名假绿放行，
+    // 客户端 verifyDetailed 必拒、更新通道出货即砖。用客户端同一验签
+    // （内嵌公钥、canonical v2/v3、日期/架构形态全含）当场验。
+    else {
+      const { verifyDetailed } = require('../app/lib/update_sign');
+      const v = verifyDetailed(man);
+      if (!v.ok) fails.push('更新清单验签失败: ' + (v.reason || '签名不符'));
+    }
     // P2 第五批③：发布侧不许再出无过期 legacy 清单（客户端兼容到
     // 2027-03-31 后拒绝重放）；带日期但已过期/残缺同样当场红。
     const _hasIssued = man.issuedAt !== undefined && man.issuedAt !== null;

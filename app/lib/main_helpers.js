@@ -68,4 +68,12 @@ function isOpenableMediaFile(p) {
   return OPENABLE_MEDIA_EXT.has(path.extname(String(p || '')).toLowerCase());
 }
 
-module.exports = { isAppIndexUrl, settingsDto, cmpVer, insideDir, isOpenableMediaFile, OPENABLE_MEDIA_EXT };
+// 只剥最后一段的扩展名（P2 安全组①）：旧 ai:run 正则 /\.[^.]+$/ 的 [^.]+
+// 跨 / 与 \\ 吞噬——p=<out>/a.txt/../../secret 时 base 被吞成 <out>/a 过
+// insideOutDir，aiTextSource 却按真实路径读到界外 secret.txt 送 AI。
+// 段内限定后 base 与真实路径同段，校验对象与读取对象不再分叉。
+function stripFileExt(p) {
+  return String(p || '').replace(/\.[^.\\/]+$/, '');
+}
+
+module.exports = { isAppIndexUrl, settingsDto, cmpVer, insideDir, isOpenableMediaFile, OPENABLE_MEDIA_EXT, stripFileExt };

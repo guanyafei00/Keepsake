@@ -78,7 +78,7 @@ const urlnorm = require('./lib/urlnorm');   // 功能① D4：订阅主页去重
 const bridge = require('./lib/bridge');   // 功能① D1：浏览器插件回环 HTTP 桥（默认关）
 const srtLib = require('./lib/srt');
 const backup = require('./lib/backup');
-const { isAppIndexUrl, settingsDto: _settingsDto, cmpVer: _cmpVer, insideDir, isOpenableMediaFile } = require('./lib/main_helpers');
+const { isAppIndexUrl, settingsDto: _settingsDto, cmpVer: _cmpVer, insideDir, isOpenableMediaFile, stripFileExt } = require('./lib/main_helpers');
 const { guardAllRemoteSessions } = require('./lib/session_guard');   // P1-1 远程 partition 权限全拒
 const netguard = require('./lib/netguard');   // P1-2/P3 媒体直链与封面 SSRF 闸
 const procreg = require('./lib/procregistry');   // P2 退出只杀登记 PID
@@ -562,7 +562,7 @@ app.whenReady().then(() => {
       const r = { skipped: true, srt: foundSub ? foundSub.path : asr.subtitlePath(mediaPath), txt: null };
       if (win && !win.isDestroyed()) win.webContents.send('asr:done', { filePath: mediaPath, ...r });
       if (settings.get().autoSummary) {
-        const aiMd = mediaPath.replace(/\.[^.]+$/, '') + '.ai.md';
+        const aiMd = stripFileExt(mediaPath) + '.ai.md';
         if (aiTextSource(mediaPath) && !fs.existsSync(aiMd)) enqueueSummary(mediaPath);
       }
       return r;
@@ -576,7 +576,7 @@ app.whenReady().then(() => {
       if (win && !win.isDestroyed()) win.webContents.send('library:changed');
       // 自动摘要链尾：转写产出 .txt 后视频终于有文本源，autoSummary 开着就自动接上
       if (settings.get().autoSummary) {
-        const aiMd = mediaPath.replace(/\.[^.]+$/, '') + '.ai.md';
+        const aiMd = stripFileExt(mediaPath) + '.ai.md';
         if (aiTextSource(mediaPath) && !fs.existsSync(aiMd)) enqueueSummary(mediaPath);
       }
       if (win && !win.isDestroyed() && (!win.isVisible() || win.isMinimized()) && Notification.isSupported()) {
@@ -603,7 +603,7 @@ app.whenReady().then(() => {
         if (!ai.ready()) return;   // 未配 AI 接口：静默跳过，开关开着也不骚扰
         const src = aiTextSource(mediaPath);
         if (!src) return;
-        const base = mediaPath.replace(/\.[^.]+$/, '');
+        const base = stripFileExt(mediaPath);
         const out = base + '.ai.md';
         if (fs.existsSync(out)) return;   // 已有摘要不重跑（防对旧摘要再摘要）
         const text = fs.readFileSync(src, 'utf-8');
@@ -663,7 +663,7 @@ app.whenReady().then(() => {
   // 烧字幕：优先双语 .zh.srt，否则原 .srt；ffmpeg 硬字幕（libx264 重编码 + 音频直拷）
   function burnSubs(videoPath) {
     return new Promise((resolve, reject) => {
-      const base = videoPath.replace(/\.[^.]+$/, '');
+      const base = stripFileExt(videoPath);
       const foundSub = asr.findSubtitle(videoPath);
       const srt = [base + '.zh.srt', base + '.zh-only.srt'].find(f => fs.existsSync(f)) || (foundSub && foundSub.path);
       if (!srt) return reject(new Error('该文件还没有字幕，先点 🌐 生成双语字幕'));
@@ -790,7 +790,7 @@ app.whenReady().then(() => {
         // 已有官方 .srt 的视频立即可摘，纯视频无文本源等转写完成后在 asr 链尾自动接上。
         // 与转写独立判定（旧实现被 _transcribed 的 continue 连带跳过，标记持久后更会永久跳过）
         if (settings.get().autoSummary && !t._summarized && !_summaryQueued.has(_postKey(t))) {
-          if (aiTextSource(t.filePath) && !fs.existsSync(t.filePath.replace(/\.[^.]+$/, '') + '.ai.md')) {
+          if (aiTextSource(t.filePath) && !fs.existsSync(stripFileExt(t.filePath) + '.ai.md')) {
             _summaryQueued.add(_postKey(t));
             if (body) body._summarized = true;
             t._summarized = true;
@@ -845,7 +845,7 @@ app.whenReady().then(() => {
   }
   function findNoteMd(files) {
     // 归档文本化产物（小红书/X）：视频为同名 .md，图集为目录内 note.md
-    for (const p of [files[0].replace(/\.[^.]+$/, '') + '.md', path.join(path.dirname(files[0]), 'note.md')]) {
+    for (const p of [stripFileExt(files[0]) + '.md', path.join(path.dirname(files[0]), 'note.md')]) {
       try { if (fs.existsSync(p) && fs.statSync(p).isFile()) return p; } catch (e) {}
     }
     return null;
@@ -1752,7 +1752,7 @@ app.whenReady().then(() => {
     let isDir = false;
     try { isDir = fs.statSync(p).isDirectory(); } catch (e) {}
     if (isDir) return null;
-    const base = p.replace(/\.[^.\\/]+$/, '');
+    const base = stripFileExt(p);
     const dir = path.dirname(p);
     // 转写稿 .txt 优先；其次字幕（官方语言后缀中文优先 / 原始 .srt，双语产物排最后防重复行）
     const sub = asr.findSubtitle(p);
@@ -1772,14 +1772,15 @@ app.whenReady().then(() => {
     const txts = [];
     const seenSrc = new Set();   // 图组多张图共用目录 note.md，去重防同一篇喂 N 次
     for (const p of list) {
-      const src = aiTextSource(p);
+      const src0 = aiTextSource(p);
+      const src = src0 ? insideOutDir(src0) : null;   // P2① 文本源本身也要在界内（符号链接 note.md 指向界外不读）
       if (!src || seenSrc.has(src)) continue;
       seenSrc.add(src);
       try { txts.push({ name: path.basename(src), text: fs.readFileSync(src, 'utf-8').slice(0, 8000) }); } catch (e2) {}
       if (txts.length >= 20) break;   // 防超长+费用失控
     }
     if (!txts.length) return { ok: false, reason: '该组还没有可总结的文本——先点「📝 全组转写」，或确认笔记/文章正文已归档（.md）' };
-    const content = txts.map(t => `## ${t.name.replace(/\.[^.]+$/, '')}\n${t.text}`).join('\n\n');
+    const content = txts.map(t => `## ${stripFileExt(t.name)}\n${t.text}`).join('\n\n');
     const md = await ai.run('groupSummary', content);
     // 组目录取第一个有效 path 的 dirname
     const outFile = path.join(path.dirname(list[0]), `AI摘要-${new Date().toISOString().slice(0, 10)}.md`);
@@ -2208,7 +2209,7 @@ app.whenReady().then(() => {
     try {
       filePath = insideOutDir(filePath); if (!filePath || !fs.existsSync(filePath)) return { ok: false, reason: '只允许处理下载目录内的文件' };
       const name = path.basename(filePath);
-      const stem = name.replace(/\.[^.]+$/, '');
+      const stem = stripFileExt(name);
       const isVid = /\.(mp4|mkv|webm|mov|avi|flv)$/i.test(name);
       const parts = ['# ' + stem, '文件: ' + filePath];
       // 关键帧：视频均分 4 张（-ss 均分点抽帧，复用 buildSnap 的 ffmpeg 通道）；图片直接引用原图
@@ -2236,7 +2237,7 @@ app.whenReady().then(() => {
       // 文字稿优先级：同名 .txt（转写产物）→ .srt → 目录 note.md（小红书/X 原文案）→ 同名 .md
       let script = '', scriptSrc = '';
       const _sub = asr.findSubtitle(filePath);
-      for (const cand of [filePath.replace(/\.[^.]+$/, '') + '.txt', ...(_sub ? [_sub.path] : []), path.join(path.dirname(filePath), 'note.md'), filePath.replace(/\.[^.]+$/, '') + '.md']) {
+      for (const cand of [stripFileExt(filePath) + '.txt', ...(_sub ? [_sub.path] : []), path.join(path.dirname(filePath), 'note.md'), stripFileExt(filePath) + '.md']) {
         try { if (fs.existsSync(cand) && fs.statSync(cand).size > 0) { script = fs.readFileSync(cand, 'utf-8'); scriptSrc = cand; break; } } catch (err) {}
       }
       if (script) parts.push('文字稿/原文（来自 ' + scriptSrc + '）:\n\n' + script.slice(0, 8000));
@@ -2395,13 +2396,19 @@ app.whenReady().then(() => {
   // 补 insideOutDir 校验（同文件其他文件操作都有，唯独这里漏了 → 越界读写）
   ipcMain.handle('ai:run', async (e, { p, task }) => {
     try {
-      const base = String(p || '').replace(/\.[^.]+$/, '');
+      // P2 安全组①：先把 p 本身规范化并验界，再段内剥扩展名——旧正则跨段
+      // 吞噬可让校验对象（界内 base）与读取对象（界外真实路径）分叉越界读。
+      const resolved = insideOutDir(p);
+      if (!resolved) return { ok: false, reason: '路径不在下载目录内' };
+      const base = stripFileExt(resolved);
       if (!insideOutDir(base)) return { ok: false, reason: '路径不在下载目录内' };
-      const src = aiTextSource(p);
+      const src0 = aiTextSource(resolved);
+      const src = src0 ? insideOutDir(src0) : null;   // 文本源（同名 txt/note.md/article.md）同样验界，防链接逃逸
       if (!src) return { ok: false, reason: '该内容还没有文本源——视频先点 📝 转写，笔记/文章需归档时保存正文（.md）' };
       const text = fs.readFileSync(src, 'utf-8');
       const out = await ai.run(task, text);
-      const outFile = base + '.ai.md';
+      const outFile = insideOutDir(base + '.ai.md');
+      if (!outFile) return { ok: false, reason: '路径不在下载目录内' };
       fs.writeFileSync(outFile, out);
       if (win && !win.isDestroyed()) win.webContents.send('library:changed');
       return { ok: true, text: out, file: outFile };
