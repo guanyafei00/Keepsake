@@ -2260,9 +2260,25 @@ let items = [];
 // UI v4 §2.1：body 平台类（Win 圆角收小 / Segoe 字体栈 / 自绘标题栏显隐）——UA 判断零主进程依赖
 document.body.classList.add(/Windows NT/.test(navigator.userAgent) ? 'platform-win' : (/Mac OS X|Macintosh/.test(navigator.userAgent) ? 'platform-mac' : 'platform-other'));
 
+// P3 单槽 toast 覆盖：连续操作时后一条瞬间盖掉前一条（错误提示被
+// 成功提示吞掉最常见）。改队列顺序展示：每条完整停留，错误类更久，
+// 同文案去重，队列上限 5（超限丢最旧的非错误条）。
+const _toastQ = []; let _toastBusy = false;
 function toast(msg) {
-  const t = $('toast'); t.textContent = msg; t.classList.add('on');
-  clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 2600);
+  const text = String(msg || ''); if (!text) return;
+  if (_toastQ.some(q => q.text === text)) return;
+  const isErr = /失败|错误|无法|拒绝|未成功|异常/.test(text);
+  _toastQ.push({ text, isErr });
+  while (_toastQ.length > 5) { const i = _toastQ.findIndex(q => !q.isErr); _toastQ.splice(i >= 0 ? i : 0, 1); }
+  if (!_toastBusy) _toastNext();
+}
+function _toastNext() {
+  const t = $('toast'); const cur = _toastQ.shift();
+  if (!t || !cur) { _toastBusy = false; if (t) t.classList.remove('on'); return; }
+  _toastBusy = true;
+  t.textContent = cur.text; t.classList.add('on');
+  clearTimeout(t._h);
+  t._h = setTimeout(_toastNext, cur.isErr ? 4200 : 2600);
 }
 // P2 第四批①：设置保存统一闸——IPC 抛错/回 {ok:false} 都显形失败，
 // 成功才报成功（旧一批 save* 无条件 toast 成功，落盘失败用户全无感知，
@@ -3198,8 +3214,8 @@ function renderDash() {
       const mx = Math.max(1, ...pts);
       const poly = pts.map((n, i) => (2 + i * 15.3).toFixed(1) + ',' + (19 - Math.round(n / mx * 15))).join(' ');
       refreshEngineState();
-      const engOk2 = !_engState || _engState.ready;
-      const engBadge2 = engOk2 ? '引擎就绪：yt-dlp · gallery-dl · ffmpeg'
+      const engBadge2 = !_engState ? '引擎状态检测中…'
+        : _engState.ready ? '引擎就绪：yt-dlp · gallery-dl · ffmpeg'
         : `<span style="color:var(--sem-warn);font-weight:600" role="button" tabindex="0" onclick="_gotoSettingsCard('set-engines')" title="点击去引擎设置">引擎缺失：${esc((_engState.missing || []).join(' / '))}</span>`;
       eng.innerHTML = '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">' + engBadge2 + '<button type="button" class="ks-btn" onclick="_gotoSettingsCard(\'set-engines\')">引擎与策略</button></div>' +
         '<div style="display:flex;align-items:center;gap:8px;"><span class="set-desc">近 7 日归档趋势</span><svg width="96" height="22" viewBox="0 0 96 22" aria-hidden="true"><polyline fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="' + poly + '"/></svg></div>';
@@ -3390,7 +3406,15 @@ function p2Kpi(icon, label, val, unit, foot, cls) {
 // 渲染层只缓存结果；每次 KPI 重建（15s 节奏）异步刷新一次
 let _engState = null;
 async function refreshEngineState() {
-  try { const r = await window.keepsake.engineState(); if (r) _engState = r; } catch (e) {}
+  try {
+    const r = await window.keepsake.engineState();
+    if (r && JSON.stringify(r) !== JSON.stringify(_engState)) {
+      _engState = r;
+      // 状态真变才重渲染（旧实现只更新缓存，靠 15s 周期才显形）
+      try { renderP2(); } catch (e) {}
+      try { if (typeof renderDash === 'function') renderDash(); } catch (e) {}
+    }
+  } catch (e) { /* 探测失败保持未知态，绝不默认就绪 */ }
 }
 function renderP2() {
   const top = $('p2Top'); if (!top) return;
@@ -3434,8 +3458,8 @@ function renderP2() {
     // 引擎健康徽章（借鉴 Motrix，clean-room）：真实磁盘探测，不给前端编数据；
     // 就绪=引擎就绪；缺失=点名缺谁 + 引擎卡入口。异步刷新，本轮先渲染缓存值
     refreshEngineState();
-    const engOk = !_engState || _engState.ready;
-    const engTxt = engOk ? '引擎就绪' : `<span style="color:var(--sem-warn);font-weight:600" role="button" tabindex="0" onclick="_gotoSettingsCard('set-engines')" title="点击去引擎设置">引擎缺失：${esc((_engState.missing || []).join(' / '))}</span>`;
+    const engTxt = !_engState ? '引擎状态检测中…'
+      : _engState.ready ? '引擎就绪' : `<span style="color:var(--sem-warn);font-weight:600" role="button" tabindex="0" onclick="_gotoSettingsCard('set-engines')" title="点击去引擎设置">引擎缺失：${esc((_engState.missing || []).join(' / '))}</span>`;
     // 1:1 preview taskInterrupted 崩溃恢复条（真实数据驱动：interrupted 状态任务 > 0 时出现，忽略后本次会话不再打扰）
     const interruptedN = items.filter(i => i.status === 'interrupted').length;
     const intBanner = (interruptedN > 0 && !window._intBannerHidden)
@@ -5194,17 +5218,23 @@ const dfThumb = f => f.kind === 'image'
   ? '<img class="df-thumb" loading="lazy" alt="" onerror="this.style.display=\'none\'" src="' + localImgUrl(f.path) + '">'
   : kindSvg(f.kind);
 
-let _libScanSeq = 0, _libScanning = false, _libScanAgain = false;
+let _libScanSeq = 0, _libScanning = false, _libScanAgain = false, _libScanError = '';
 async function loadLibrary(force) {
   if (libData && !force) { renderLibrary(); return; }
   if (_libScanning) { _libScanAgain = true; return; }
   _libScanning = true;
   const seq = ++_libScanSeq;
-  if (force) { try { libData = null; renderLibrary(); } catch (e) {} }
-  else if (!libData) { try { renderLibrary(); } catch (e) {} }
+  // P3 重扫骨架闪烁：已有数据时保留旧列表后台重扫（只清错误态），
+  // 首次加载才骨架；失败保留旧数据 + 错误横幅，不停在骨架/无声吞错。
+  if (!libData) { try { renderLibrary(); } catch (e) {} }
   try {
     const data = await window.keepsake.libraryScan();
-    if (seq === _libScanSeq) { libData = data; renderLibrary(); }
+    if (seq === _libScanSeq) { libData = data; _libScanError = ''; renderLibrary(); }
+  } catch (e) {
+    if (seq === _libScanSeq) {
+      _libScanError = '媒体库扫描失败：' + String((e && e.message) || e).slice(0, 120);
+      try { renderLibrary(); } catch (e2) {}
+    }
   } finally {
     _libScanning = false;
     if (_libScanAgain) { _libScanAgain = false; loadLibrary(true); }
@@ -5503,7 +5533,7 @@ function enterSubGroup(id) {
     return;
   }
   libGroup = g.key;
-  libKw = ''; const kwBox = $('libKw'); if (kwBox) kwBox.value = '';
+  _clearLibFilterState();   // 进组不继承顶层筛选（作者/站点 facet 会把组内容滤空）
   try { renderLibrary(); } catch (e) {}
   window.scrollTo(0, 0); const mc = document.querySelector('.main'); if (mc) mc.scrollTop = 0;
 }
@@ -5644,21 +5674,38 @@ function libSelScopeText(selPaths, items, visiblePaths) {
   return text;
 }
 function clearLibSel() { libSelSet.clear(); syncLibBulk(); try { renderLibrary(); } catch (e) {} }
+let _bulkDeleting = false;
 async function bulkLibDelete() {
-  if (!libSelSet.size) return;
+  if (!libSelSet.size || _bulkDeleting) return;   // P3 忙碌守卫：执行中重复点击不重入
   const scope = libSelScopeText([...libSelSet], libraryItems(), libVisibleItems.map(it => it.f.path));
   if (!confirm(`确定把选中的 ${libSelSet.size} 项移入系统回收站？（可从回收站找回）\n${scope}`)) return;
   const paths = [...libSelSet];
-  let ok = 0;
-  for (const p of paths) { try { const r = await window.keepsake.libTrash(p); if (r && r.ok !== false) ok++; } catch (e) {} }
-  toast(`已移入回收站 ${ok}/${paths.length} 项`);
-  libSelSet.clear(); syncLibBulk();
+  _bulkDeleting = true;
+  const bar = $('libBulkBar');
+  if (bar) bar.querySelectorAll('button').forEach(b => { b.disabled = true; });
+  let ok = 0; const failed = [];
+  try {
+    for (const p of paths) {
+      try { const r = await window.keepsake.libTrash(p); if (r && r.ok !== false) ok++; else failed.push(p); }
+      catch (e) { failed.push(p); }
+    }
+  } finally {
+    _bulkDeleting = false;
+    if (bar) bar.querySelectorAll('button').forEach(b => { b.disabled = false; });
+  }
+  toast(failed.length ? `已移入回收站 ${ok}/${paths.length} 项，${failed.length} 项失败（已保留选中，可重试）` : `已移入回收站 ${ok}/${paths.length} 项`);
+  // 只移除成功项；失败项保留选中（旧实现无条件清空，失败项被假装处理完）
+  for (const p of paths) if (!failed.includes(p)) libSelSet.delete(p);
+  syncLibBulk();
   libDirty = true; loadLibrary(true);
 }
 
 function renderLibrary() {
   const el=$('libList'); if(!el)return;
-  if(!libData){el.innerHTML='<div class="inset-group"><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:38%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:26%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:33%;margin:auto 14px"></span></div></div>';return;}
+  if(!libData){
+    if(_libScanError){el.innerHTML='<div class="banner-strip warn" style="margin-bottom:10px"><span class="tag warn">扫描失败</span><span>'+esc(_libScanError)+'——文件本身未受影响。</span><button type="button" class="ks-btn" onclick="loadLibrary(true)">重试扫描</button></div>';return;}
+    el.innerHTML='<div class="inset-group"><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:38%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:26%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:33%;margin:auto 14px"></span></div></div>';return;
+  }
   syncLibHead();
   // 复审第三批 P3：扫描不完整 UI 不提示——complete=false 此前只影响索引
   // 对账，用户看到残缺清单以为文件丢了。顶部横幅明示不完整+原因。
@@ -5667,6 +5714,9 @@ function renderLibrary() {
       + ({ files: '文件数达上限', depth: '目录层级过深', errors: '部分目录读取失败', symlink: '含未跟随的符号链接目录/文件', article: '有文章存档目录损坏（meta 不可读）' }[libData.truncatedBy] || '原因未知')
       + '），下方清单可能缺项——文件本身未受影响，可稍后重新扫描。</span></div>'
     : '';
+  const _errWarn = _libScanError
+    ? '<div class="banner-strip warn" style="margin-bottom:10px"><span class="tag warn">扫描失败</span><span>' + esc(_libScanError) + '——下方为上次扫描结果。</span><button type="button" class="ks-btn" onclick="loadLibrary(true)">重试扫描</button></div>'
+    : '';
   const _txtWarn = (libKw && _txtTrunc)
     ? '<div class="banner-strip warn" style="margin-bottom:10px"><span class="tag warn">文稿命中过多</span><span>文稿全文检索只展示前 50 条命中，还有更多未展示——把关键词写得更具体可缩小范围。</span></div>'
     : '';
@@ -5674,7 +5724,7 @@ function renderLibrary() {
   if($('l-fileAll'))$('l-fileAll').textContent=items.length;
   if($('l-fileOnly'))$('l-fileOnly').textContent=onlyCnt;
   if($('l-fileManual'))$('l-fileManual').textContent=manualCnt;
-  if(libView==='subs'&&!libGroup&&!libKw){renderSubsGallery();if(_scanWarn||_txtWarn)el.innerHTML=_scanWarn+_txtWarn+el.innerHTML;return;}   // P2 第四批④：有关键词=全库文件搜索，订阅视图也直达文件结果（旧实现恒渲染订阅画廊，Ctrl+K/顶栏搜索在订阅视图搜不到文件）
+  if(libView==='subs'&&!libGroup&&!libKw){renderSubsGallery();if(_scanWarn||_txtWarn)el.innerHTML=_errWarn+_scanWarn+_txtWarn+el.innerHTML;return;}   // P2 第四批④：有关键词=全库文件搜索，订阅视图也直达文件结果（旧实现恒渲染订阅画廊，Ctrl+K/顶栏搜索在订阅视图搜不到文件）
   const kw=libKw.toLowerCase();
   let list=items.filter(it=>!kw||it.f.name.toLowerCase().includes(kw)||String(it.g.uploader||'').toLowerCase().includes(kw)||String(it.g.site||'').toLowerCase().includes(kw)||txtHit(it.f));
   if(libView==='only')list=list.filter(it=>it.only);
@@ -5694,8 +5744,8 @@ function renderLibrary() {
   libVisibleItems = shown;   // P1④ 可见集锚点：组头全选/删除确认范围都以此为准
   const count=$('rvLibResult');if(count)count.textContent=`${list.length} / ${items.length} 条`;
   const author=$('rvLibAuthor');if(author){const names=[...new Set(items.map(it=>it.g.uploader||'—'))].sort((a,b)=>a.localeCompare(b,'zh-CN'));author.innerHTML='<option value="">全部作者</option>'+names.map(n=>`<option value="${escHtmlAttr(n)}" ${libFacets.author===n?'selected':''}>${esc(n)}</option>`).join('');}
-  if(!items.length){el.innerHTML=_scanWarn+_txtWarn+rvLibEmpty('还没有本地档案','粘贴链接收一条，或添加订阅自动追更。');return;}
-  if(!shown.length){el.innerHTML=_scanWarn+_txtWarn+rvLibEmpty('没有符合条件的档案','清空筛选即可回到全部。','resetLibFilters()','清空筛选');return;}
+  if(!items.length){el.innerHTML=_errWarn+_scanWarn+_txtWarn+rvLibEmpty('还没有本地档案','粘贴链接收一条，或添加订阅自动追更。');return;}
+  if(!shown.length){el.innerHTML=_errWarn+_scanWarn+_txtWarn+rvLibEmpty('没有符合条件的档案','清空筛选即可回到全部。','resetLibFilters()','清空筛选');return;}
   const date=f=>{if(!f.mtime)return '—';const d=new Date(f.mtime);return isNaN(d)?'—':d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');};
   // 1:1 preview file-row：slot-22 同位多选复选框 + 文件名 + meta + 文稿/仅文件名 tag + 打开/详情/文件夹
   const row=it=>{
@@ -5716,13 +5766,13 @@ function renderLibrary() {
   };
   const listHtml=arr=>libGrid?'<div class="lib-grid">'+arr.map(it=>card(it)).join('')+'</div>':'<div class="inset-group">'+arr.map(it=>row(it)).join('')+'</div>';
   if(libView==='only'){
-    el.innerHTML=_scanWarn+_txtWarn+listHtml(shown)+(list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'');return;
+    el.innerHTML=_errWarn+_scanWarn+_txtWarn+listHtml(shown)+(list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'');return;
   }
   // 组内下钻（libGroup）/ 关键词搜索：直接平铺命中文件，不折叠进作者组
   // （P2 第四批④：搜索结果曾藏在折叠组里，看起来像搜不到）
   if (libGroup || kw) {
     const moreIn=list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'';
-    el.innerHTML=_scanWarn+_txtWarn+listHtml(shown)+moreIn;
+    el.innerHTML=_errWarn+_scanWarn+_txtWarn+listHtml(shown)+moreIn;
     return;
   }
   // 2026-12-06 主人拍板：按人名分文件夹；1:1 preview 组头——sticky 吸顶 + 组名/站点 + 条数/大小/时间 + 全选/收起
@@ -5737,10 +5787,23 @@ function renderLibrary() {
     return `<div class="lib-group${open?'':' collapsed'}"><div class="lib-group-head" role="button" tabindex="0" aria-expanded="${open}" title="${open?'点击收起':'点击展开'}「${escAttr(up)}」的归档" onclick="toggleLibFold('${escAttr(up)}')" onkeydown="if(event.key==='Enter'){this.click()}"><span class="slot-22" style="cursor:pointer" aria-hidden="true">${open?'▾':'▸'}</span><span class="row-title">${esc(up)} <span class="row-meta" style="display:inline">${esc(sites)}</span></span><span class="row-meta">${its.length} 个文件 · 最近 ${esc(dstr(newest))||'—'}</span><span class="row-actions"><button type="button" class="ks-btn" onclick="libGroupSelectAll('${escAttr(up)}',event)">全选</button><button type="button" class="ks-btn" onclick="toggleLibFold('${escAttr(up)}')">${open?'收起':'展开'}</button></span></div>${open?(libGrid?`<div class="lib-grid" style="padding:10px 12px">${its.map(it=>card(it)).join('')}</div>`:`<div class="lib-files">${its.map(it=>row(it)).join('')}</div>`):''}</div>`;
   }).join('');
   const more=list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'';
-  el.innerHTML=_scanWarn+_txtWarn+sections+more;
+  el.innerHTML=_errWarn+_scanWarn+_txtWarn+sections+more;
   syncLibBulk();
 }
-function resetLibFilters(){libKw='';_txtHits={};_txtTrunc=false;libManualOnly=false;libFacets={site:'',kind:'',tag:'',author:'',time:'all'};const kw=$('libKw');if(kw)kw.value='';const mc=$('rvManualChip');if(mc)mc.setAttribute('aria-pressed','false');const tm=$('rvLibTime');if(tm)tm.value='all';const tg=$('rvLibTag');if(tg)tg.value='';renderLibrary();}
+// P3 筛选残留：清空筛选须覆盖全部维度（旧实现漏 libKind 类型分段、
+// subStatusFilter 订阅状态、作者 select），且控件与状态同步复位。
+function _clearLibFilterState() {
+  libKw=''; _txtHits={}; _txtTrunc=false; libManualOnly=false;
+  libFacets={site:'',kind:'',tag:'',author:'',time:'all'};
+  libKind='all'; subStatusFilter='all';
+  const kw=$('libKw'); if(kw)kw.value='';
+  const mc=$('rvManualChip'); if(mc)mc.setAttribute('aria-pressed','false');
+  const tm=$('rvLibTime'); if(tm)tm.value='all';
+  const tg=$('rvLibTag'); if(tg)tg.value='';
+  const au=$('rvLibAuthor'); if(au)au.value='';
+  try { syncKindSeg(); } catch(e) {}
+}
+function resetLibFilters(){_clearLibFilterState();renderLibrary();}
 function renderLibraryLegacy() {
   const el = $('libList');
   if (!libData) return;
@@ -5870,10 +5933,10 @@ function syncLibHead() {
   else { t.textContent = '档案库'; s2.textContent = '按发布时间排序 · 本地文件原位保存'; }
 }
 // ===== 组内视图导航 + 点卡直接打开（2026-11-23 拍板）=====
-function enterLibGroup(key) { libGroup = key; try { renderP2(); } catch (e) {} try { renderLibrary(); } catch (e) {} window.scrollTo(0, 0); const mc = document.querySelector('.main'); if (mc) mc.scrollTop = 0; }
+function enterLibGroup(key) { libGroup = key; _clearLibFilterState(); try { renderP2(); } catch (e) {} try { renderLibrary(); } catch (e) {} window.scrollTo(0, 0); const mc = document.querySelector('.main'); if (mc) mc.scrollTop = 0; }
 function backLibGroup() {
   libGroup = null;
-  libKind = 'all'; try { syncKindSeg(); } catch (e) {}   // 返回 = 回上一层顶层（组内可能停在视频/图文分段，顶层订阅卡网格只在「全部」渲染）
+  _clearLibFilterState();   // 返回顶层清组内筛选（类型分段/facet/关键词都不残留）
   try { renderP2(); } catch (e) {} try { renderLibrary(); } catch (e) {}
 }
 async function openMediaFile(p, kind) {
@@ -6947,7 +7010,7 @@ function libViewGo(v) {
   // 修 bug（用户 2026-11-23 反馈）：切视图清顶栏搜索词——残留关键词会把订阅主页/手动视图过滤到只剩 1 个/0 个
   if (libKw) { libKw = ''; const kwBox = $('libKw'); if (kwBox) kwBox.value = ''; }
   libGroup = null;   // 侧栏切视图回顶层，不残留组内视图
-  libManualOnly = false; libFacets = { site:'',kind:'',tag:'',author:'',time:'all' }; libKind = 'all'; syncKindSeg();   // 订阅主页顶层不残留类型过滤（穿透态才会用到分段）
+  _clearLibFilterState();   // 全部筛选维度+控件同步复位，不残留到新视图
   syncLibNav();
   if (typeof renderSideSubs === 'function') renderSideSubs();
   try { renderP2(); } catch (e) {}   // UI v4：视图切换同步顶栏粘贴框/搜索框

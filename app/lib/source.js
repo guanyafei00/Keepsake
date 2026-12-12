@@ -45,7 +45,24 @@ const TRACKING_EXACT = new Set(['spm', 'from', 'ref', 'referrer', 'fbclid', 'gcl
   'xsec_token', 'token', 'access_token', 'refresh_token', 'id_token', 'auth', 'authorization',
   'sign', 'signature', 'expires', 'expiry', 'key', 'api_key', 'apikey', 'secret', 'client_secret',
   'password', 'passwd', 'session', 'sessionid', 'session_id', 'cookie']);
-const isTrackingParam = k => { const l = String(k).toLowerCase(); return TRACKING_EXACT.has(l) || /^(utm_|share_|mc_)/.test(l); };
+const isTrackingParam = k => {
+  const l = String(k).toLowerCase();
+  if (TRACKING_EXACT.has(l) || /^(utm_|share_|mc_)/.test(l)) return true;
+  // P3 与 backup.cleanUrl 同口径：敏感参数变体（accessToken/api-key/
+  // auth_token/clientSecret 等）归一化后精确/后缀判定，不落盘
+  const n = l.replace(/[-_.]/g, '');
+  return /(?:token|secret|apikey|password)$/.test(n)
+    || ['auth','authorization','bearer','sign','signature','sig','expires','expiry','expire','key','credential','credentials','session','sessionid','cookie','pwd'].includes(n);
+};
+// 落盘 URL 清洗：只收 http(s)，剥凭据/fragment/敏感参数；非法给 null
+function cleanStoredUrl(url) {
+  if (typeof url !== 'string' || !url.trim() || url.length > 2048) return null;
+  try {
+    const u = new URL(url.trim());
+    if (!['https:', 'http:'].includes(u.protocol)) return null;
+    return normalizeArchiveUrl(u.toString());
+  } catch (e) { return null; }
+}
 function normalizeArchiveUrl(url) {
   const raw = String(url || '').trim();
   try {
@@ -92,7 +109,19 @@ function configure({ file, manifestFile, outDir, debounceMs }) {
     const want = r.subId ? 'sub' : 'task';
     if (r.via !== want) { r.via = want; fixed++; }
   }
-  if (fixed) save();
+  // P3 存量 URL 清洗：旧版原样落盘的敏感参数在读入时剥除并回写
+  for (const k of Object.keys(map)) {
+    const r = map[k];
+    if (r && typeof r.url === 'string') { const c = cleanStoredUrl(r.url); if (c !== r.url) { r.url = c; fixed++; } }
+    if (r && typeof r.archiveId === 'string' && /^https?:\/\//i.test(r.archiveId)) {
+      const c = cleanStoredUrl(r.archiveId); if (c && c !== r.archiveId) { r.archiveId = c; fixed++; }
+    }
+  }
+  for (const k of Object.keys(manifests)) {
+    const m = manifests[k];
+    if (m && typeof m.url === 'string') { const c = cleanStoredUrl(m.url); if (c && c !== m.url) { m.url = c; fixed++; } }
+  }
+  if (fixed) { save(); saveManifests(); }
 }
 
 function _writeIndex() {
@@ -159,7 +188,9 @@ function record(files, meta) {
     // P3：重记同一文件（重试/补下）不得抹掉既有 snap（封面/文案/时长快照，buildSnap 异步补存）——
     // meta 未带 snap 时保留旧值；带了才以新为准。
     const prev = map[f];
-    map[f] = { ...meta, archiveId: meta && meta.url ? archiveIdOf(meta) : (meta && meta.archiveId) || null, at: Date.now() };
+    const cleanMeta = { ...(meta || {}) };
+    if (cleanMeta.url !== undefined) cleanMeta.url = cleanStoredUrl(cleanMeta.url);   // P3 URL 清洗后落盘
+    map[f] = { ...cleanMeta, archiveId: meta && meta.url ? archiveIdOf(meta) : (meta && meta.archiveId) || null, at: Date.now() };
     if ((!meta || meta.snap === undefined) && prev && prev.snap) map[f].snap = prev.snap;
     dirty = true;
   }
@@ -193,7 +224,9 @@ function restoreAll(obj, opts = {}) {
     let k = k0;
     if (opts.remapFrom && opts.remapTo) k = _remapPath(k0, opts.remapFrom, opts.remapTo);
     if (map[k]) continue;
-    map[k] = r; n++;
+    const rec = { ...r };
+    if (typeof rec.url === 'string') rec.url = cleanStoredUrl(rec.url);
+    map[k] = rec; n++;
   }
   if (n) _schedule('index');
   return n;
@@ -259,10 +292,11 @@ function recordArchive(files, meta) {
   const id = archiveIdOf(meta);
   const now = Date.now();
   const m = manifests[id] || {
-    archiveId: id, url: meta.url, via: meta.via || 'task', subId: meta.subId || null, title: meta.title || '',
+    archiveId: id, url: cleanStoredUrl(meta.url) || normalizeArchiveUrl(meta.url), via: meta.via || 'task', subId: meta.subId || null, title: meta.title || '',
     capturedAt: now, expectedFiles: null, expectedKnown: false, actualFiles: 0, files: [],
   };
   m.archiveId = id;
+  m.url = cleanStoredUrl(m.url) || m.url;
   m.capturedAt = Math.min(m.capturedAt || now, now);
   if (meta.title && !m.title) m.title = String(meta.title).slice(0, 300);
   if (meta.subId && !m.subId) m.subId = meta.subId;
@@ -343,7 +377,7 @@ function restoreManifests(obj) {
     const id = inc.archiveId || id0;
     const cur = manifests[id];
     if (!cur) {
-      manifests[id] = { ...inc, archiveId: id,
+      manifests[id] = { ...inc, url: cleanStoredUrl(inc.url) || inc.url, archiveId: id,
         expectedKnown: inc.expectedKnown !== undefined ? !!inc.expectedKnown : (inc.expectedFiles ? true : false),
         expectedFiles: inc.expectedFiles ? inc.expectedFiles : null };
       n++; continue;
@@ -369,4 +403,4 @@ function restoreManifests(obj) {
 }
 
 module.exports = { configure, record, get, size, updateSnap, restoreAll, recordArchive, archiveGet, archiveByPath, archiveCount, restoreManifests,
-  save, saveManifests, flush, stats, verifyArchive, remapOutDir, normalizeArchiveUrl, archiveIdOf, expandFiles, onSaveError, lastSaveError };
+  save, saveManifests, flush, stats, verifyArchive, remapOutDir, normalizeArchiveUrl, cleanStoredUrl, archiveIdOf, expandFiles, onSaveError, lastSaveError };
