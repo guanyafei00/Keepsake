@@ -100,7 +100,7 @@ function cleanNameCorpus(name) {
 const cbzLib = require('./lib/cbz');   // #37 CBZ 漫画册打包（媒体库一键成册 library:makeCbz 用）
 const { TolerantDecoder } = require('./lib/dec');   // #46⑤ 引擎输出 UTF-8 优先、GBK 回退容错解码
 const articleLib = require('./lib/article');   // 文章引擎（M-A2/A3）：公众号/知乎/B站专栏等网页文章归档 + 删帖复查
-const { atomicWrite, stripBom, degradedFiles, recoverDegraded } = require('./lib/jsonfile');   // 迁移包导出防半截文件；stripBom 供 .bak 明文核查（复审 P2）
+const { atomicWrite, stripBom, degradedFiles, recoverDegraded, recoveryEvents } = require('./lib/jsonfile');   // 迁移包导出防半截文件；stripBom 供 .bak 明文核查（复审 P2）
 
 const CHECK_INTERVAL_MS = 10 * 60 * 1000;   // 每站 10 分钟增量检查
 const RULES_INTERVAL_MS = 6 * 3600 * 1000;  // 远程风控规则 6 小时拉一轮
@@ -1366,14 +1366,22 @@ app.whenReady().then(() => {
     setTimeout(() => app.quit(), 1500);   // 给安装器起跑时间后退出
     return { ok: true };
   });
+  // P2 第四批①：settings.set 落盘失败回滚并带 _saveOk:false——旧 handler
+  // 一律回 {ok:true}，渲染层 toast 谎报成功（磁盘满/只读保护时设置根本
+  // 没存上）。统一经此传播失败，成功才报成功。
+  function settingsSaveResult(r, extra) {
+    if (r && r._saveOk === false)
+      return { ok: false, reason: '保存失败：' + (r._saveError || '磁盘写入失败') + '——检查磁盘空间与权限后重试（改动未生效）' };
+    return { ok: true, ...(extra || {}) };
+  }
   // 更新源配置（只许写 updateUrl 字段，防 renderer 被攻破时改其它配置）
   ipcMain.handle('settings:setUpdateUrl', (e, { url }) => {
     const u = String(url || '').trim();
     // P2：updateUrl 只收 https（http 仅 localhost），与迁移包导入同口径；空串=清空回预置源
     if (u && !settings.isHttpsOrLocalhost(u)) return { ok: false, reason: '更新源须为 https 地址（http 仅限 localhost），未保存' };
-    settings.set({ updateUrl: u }); return { ok: true };
+    return settingsSaveResult(settings.set({ updateUrl: u }));
   });
-  ipcMain.handle('settings:setEngineAuto', (e, { on }) => { settings.set({ engineAutoUpdate: !!on }); return { ok: true }; });
+  ipcMain.handle('settings:setEngineAuto', (e, { on }) => settingsSaveResult(settings.set({ engineAutoUpdate: !!on })));
   // 开机自启动（用户反馈）：settings.autoStart → 系统 login item。
   // dev 下 process.execPath 是 electron.exe，注册了也没意义 → 只记设置不注册（诚实返回）
   function applyAutoStart() {
@@ -1383,7 +1391,8 @@ app.whenReady().then(() => {
   }
   applyAutoStart();
   ipcMain.handle('settings:setAutoStart', (e, { on }) => {
-    settings.set({ autoStart: !!on });
+    const _sr = settings.set({ autoStart: !!on });
+    if (_sr._saveOk === false) return settingsSaveResult(_sr);
     applyAutoStart();
     if (!app.isPackaged) return { ok: true, openAtLogin: false, dev: true };
     const cur = app.getLoginItemSettings();
@@ -1391,8 +1400,7 @@ app.whenReady().then(() => {
   });
   // 通知设置：on=是否弹下载完成通知；mode=each 单项即通知 / batch 全部完成后统一通知
   ipcMain.handle('settings:setNotify', (e, { on, mode }) => {
-    settings.set({ notifyDone: on !== false, notifyMode: mode === 'batch' ? 'batch' : 'each' });
-    return { ok: true };
+    return settingsSaveResult(settings.set({ notifyDone: on !== false, notifyMode: mode === 'batch' ? 'batch' : 'each' }));
   });
   // 远程推送设置（2026-12-04 通知渠道增强）：token/webhookUrl 由 settings 落盘加密（enc:v1:），内存明文
   ipcMain.handle('settings:setNotifyRemote', (e, cfg = {}) => {
@@ -1407,14 +1415,14 @@ app.whenReady().then(() => {
       events: { ...(cur.events || {}) },
     };
     for (const k of ['gone', 'subNew', 'queueDone', 'subPaused']) if (cfg.events && cfg.events[k] !== undefined) next.events[k] = !!cfg.events[k];
-    settings.set({ notifyRemote: next });
-    return { ok: true };
+    return settingsSaveResult(settings.set({ notifyRemote: next }));
   });
   ipcMain.handle('notify:testPush', () => notify.testPush({ settings, secure, log }));
   // #70① 磁盘挂起阈值设置（0=关闭检测）
   ipcMain.handle('settings:setMinFree', (e, { mb }) => {
     const mbN = Math.max(0, Math.floor(Number(mb) || 0));
-    settings.set({ minFreeMB: mbN });
+    const _sr = settings.set({ minFreeMB: mbN });
+    if (_sr._saveOk === false) return settingsSaveResult(_sr);   // 落盘失败不热生效，运行时与磁盘保持一致
     configure({ minFreeMB: mbN });   // 热更新必须调模块级 configure——DownloadQueue 实例没有 reconfigure 方法
     return { ok: true, minFreeMB: mbN };
   });
@@ -1425,6 +1433,7 @@ app.whenReady().then(() => {
     setCookieBrowser(r.cookieBrowser);
     subs.setCookieBrowser(r.cookieBrowser);
     // 选了未安装/正在运行的浏览器 → 立刻口头提醒（切完等下载才暴露就太晚了）
+    if (r._saveOk === false) return settingsSaveResult(r);
     const warning = r.cookieBrowser ? cookieBrowserWarning(r.cookieBrowser) : null;
     if (warning) toastMsg(warning);
     return { ok: true, cookieBrowser: r.cookieBrowser, warning: warning || undefined };
@@ -1434,44 +1443,45 @@ app.whenReady().then(() => {
     const r = settings.set({ biliLine: String(line || '') });
     setBiliLine(r.biliLine);
     subs.setBiliLine(r.biliLine);
-    return { ok: true, biliLine: r.biliLine };
+    return settingsSaveResult(r, { biliLine: r.biliLine });
   });
   // 图站任务完成后自动打包 CBZ（漫画归档）
   ipcMain.handle('settings:setCbz', (e, { on }) => {
     const r = settings.set({ autoCbz: !!on });
     setAutoCbz(r.autoCbz);
-    return { ok: true, autoCbz: r.autoCbz };
+    return settingsSaveResult(r, { autoCbz: r.autoCbz });
   });
   // 自动字幕总开关（S2）：开→新下载默认抓官方字幕，下载后无字幕则本地转写兜底
   ipcMain.handle('settings:setAutoSubtitle', (e, { on }) => {
     const r = settings.set({ autoSubtitle: !!on });
-    return { ok: true, autoSubtitle: r.autoSubtitle };
+    return settingsSaveResult(r, { autoSubtitle: r.autoSubtitle });
   });
   // 归档后自动 AI 总结（2026-12-02 立项，默认关）：开→新归档有文本源时自动生成 .ai.md
   // 双语字幕保留选项（all/bilingual/zh/original，默认 all 不删文件）
   ipcMain.handle('settings:setSrtKeep', (e, { keep }) => {
     const r = settings.set({ srtKeep: String(keep || 'all') });
-    return { ok: true, srtKeep: r.srtKeep };
+    return settingsSaveResult(r, { srtKeep: r.srtKeep });
   });
   ipcMain.handle('settings:setAutoSummary', (e, { on }) => {
     const r = settings.set({ autoSummary: !!on });
-    return { ok: true, autoSummary: r.autoSummary };
+    return settingsSaveResult(r, { autoSummary: r.autoSummary });
   });
   // U6 外观设置（theme/accent；layout 留给 U6.2）。渲染层负责即时生效，主进程只持久化
   ipcMain.handle('settings:setUi', (e, ui) => {
     const r = settings.set({ ui: ui || {} });
-    return { ok: true, ui: r.ui };
+    return settingsSaveResult(r, { ui: r.ui });
   });
   // ★★#5 剪贴板监听开关（热启停：开=启动轮询，关=停止并丢弃实例）
   ipcMain.handle('settings:setClipboard', (e, { on }) => {
     const r = settings.set({ clipboardWatch: !!on });
     applyClipboardWatch(r.clipboardWatch);
-    return { ok: true, clipboardWatch: r.clipboardWatch };
+    return settingsSaveResult(r, { clipboardWatch: r.clipboardWatch });
   });
   ipcMain.handle('settings:setQueue', (e, { max, rate }) => {
     const maxN = Math.min(5, Math.max(1, Math.floor(Number(max) || 2)));
     const rateN = Math.min(100, Math.max(0, Math.floor(Number(rate) || 0)));
-    settings.set({ maxConcurrent: maxN, rateLimitMB: rateN });
+    const _sr = settings.set({ maxConcurrent: maxN, rateLimitMB: rateN });
+    if (_sr._saveOk === false) return settingsSaveResult(_sr);
     configure({ maxConcurrent: maxN, rateLimitMB: rateN });
     try { queue.tick(); } catch (er) {}   // 调大并发立即补位启动排队任务（调小由 tick 自然收敛）
     return { ok: true, maxConcurrent: maxN, rateLimitMB: rateN };
@@ -1480,7 +1490,8 @@ app.whenReady().then(() => {
   ipcMain.handle('settings:setBackfillParallel', (e, { n }) => {
     const parsed = Number(n);
     const nN = Math.min(6, Math.max(1, Number.isFinite(parsed) ? Math.floor(parsed) : 3));
-    settings.set({ backfillParallel: nN });
+    const _sr = settings.set({ backfillParallel: nN });
+    if (_sr._saveOk === false) return settingsSaveResult(_sr);
     try { drainBackfills(); } catch (er) {}   // 调大后立刻补位，无需等待其他回溯结束或下载队列变化
     return { ok: true, backfillParallel: nN };
   });
@@ -1529,6 +1540,7 @@ app.whenReady().then(() => {
       });
       if (mb.response !== 1) return { ok: false, reason: '已取消' };
       const setterErrors = [];   // settingsSetter 内校验失败的键经此上报（apply 的 errors 数组此时还没返回）
+      subs.beginBatch();   // P2 第四批⑨：导入期订阅只标脏，整包合并后单次落盘（旧逐条全量落盘 O(n²) 冻结主进程）
       const needRestart = [];    // 复审第二批 P2：导入后无法热生效的项明示需重启，不再 toast 谎报全生效
       let droppedOutDir = false;
       const out = await backup.apply(bundle, {
@@ -1631,7 +1643,13 @@ app.whenReady().then(() => {
           return a;
         },
         subsUrls: subs.list().map(su => su.url), subsMerge: (url, inc) => { const ex = subs.findByUrl(url); return ex ? subs.restoreIncrement(ex.id, inc) : false; },
-      });
+      }).catch(e => { subs.endBatch(); throw e; });
+      // P2 第四批⑨：整包单次落盘结果显形——失败则导入的订阅只在内存、
+      // 重启即丢，绝不报导入完成（设置已落盘部分如实说明，可重导同一包）
+      const _batchSave = subs.endBatch();
+      if (!_batchSave.ok) {
+        return { ok: false, reason: '订阅落盘失败：' + (_batchSave.reason || '磁盘写入失败') + '——设置可能已导入，订阅仅在内存中、重启会丢失；检查磁盘空间与权限后可重新导入同一迁移包', settingsApplied: out.settingsApplied || 0, subsAdded: 0, subsMerged: 0, subsSkipped: out.subsSkipped || 0, errors: out.errors || [] };
+      }
       if (out.ok) {
         if (droppedOutDir) out.settingsApplied = Math.max(0, out.settingsApplied - 1);   // 被剔除的键不计入成功数
         if (setterErrors.length) out.errors.push(...setterErrors);
@@ -1864,7 +1882,8 @@ app.whenReady().then(() => {
     try { const nu = new URL(p), ou = new URL(settings.get().proxy || '');
       if (p && !nu.username && ou.username && nu.host === ou.host) { nu.username = ou.username; nu.password = ou.password; p = nu.toString(); } } catch (e) {}
     if (p && !/^https?:\/\/\S+|^socks5:\/\/\S+/i.test(p)) return { ok: false, reason: '格式示例：http://127.0.0.1:7890 或 socks5://127.0.0.1:7890' };
-    settings.set({ proxy: p });
+    const _sr = settings.set({ proxy: p });
+    if (_sr._saveOk === false) return settingsSaveResult(_sr);   // 落盘失败不热生效（旧实现运行时改了、重启又变回去且 toast 谎报）
     configure({ proxy: p });
     identify.setProxy(p);
     subs.setProxy(p);
@@ -1981,8 +2000,8 @@ app.whenReady().then(() => {
   ipcMain.handle('pixiv:logout', async () => { const r = pixivauth.pixivLogout ? pixivauth.pixivLogout(userData) : { ok: false, reason: '登出不可用' }; const fails = []; if (!r || r.ok === false) fails.push((r && r.reason) || 'Pixiv 凭据删除失败'); for (const n of ['pixiv-auth.json', 'gdl-pixiv.json']) { const d = cred.deleteCredential(userData, n); if (!d.ok) fails.push(d.reason); } try { const ses = require('electron').session.fromPartition('persist:pixiv'); await ses.clearStorageData(); } catch (e) {} return fails.length ? { ok: false, reason: [...new Set(fails)].join('；') } : { ok: true }; });   // P2 两件凭据（含 gdl 配置里的 refresh token）密文一并删，崩溃重启不复活
 
   // ===== MCP 设置与配置片段（功能②）=====
-  ipcMain.handle('settings:setMcp', (e, { on }) => { settings.set({ mcpOn: !!on }); return { ok: true, on: !!on }; });
-  ipcMain.handle('settings:setMcpTool', (e, { tool, on }) => { const tools = { ...(settings.get().mcpTools || {}), [String(tool)]: !!on }; settings.set({ mcpTools: tools }); return { ok: true, mcpTools: tools }; });
+  ipcMain.handle('settings:setMcp', (e, { on }) => settingsSaveResult(settings.set({ mcpOn: !!on }), { on: !!on }));
+  ipcMain.handle('settings:setMcpTool', (e, { tool, on }) => { const tools = { ...(settings.get().mcpTools || {}), [String(tool)]: !!on }; return settingsSaveResult(settings.set({ mcpTools: tools }), { mcpTools: tools }); });
   ipcMain.handle('mcp:conf', () => {
     const exePath = process.execPath;   // 打包态=Keepsake.exe；开发态=electron.exe（配置里带 env KEEPSAKE_MCP=1）
     const conf = JSON.stringify({ mcpServers: { keepsake: { command: exePath, args: [], env: { KEEPSAKE_MCP: '1' } } } }, null, 2);
@@ -2080,9 +2099,14 @@ app.whenReady().then(() => {
   });
   ipcMain.handle('bridge:state', () => bridge.state());
   ipcMain.handle('bridge:pairToken', () => bridge.newPairToken());
-  ipcMain.handle('bridge:revoke', (e, { deviceId } = {}) => { bridge.revoke(deviceId); return { ok: true }; });
+  ipcMain.handle('bridge:revoke', (e, { deviceId } = {}) => bridge.revoke(deviceId));   // P2 第四批①：透传落盘失败，不谎报已撤销
   ipcMain.handle('bridge:setOn', async (e, { on }) => {
-    settings.set({ bridgeOn: !!on });
+    const _sr = settings.set({ bridgeOn: !!on });
+    if (_sr._saveOk === false) {
+      // 落盘失败：开启不启动（重启即消失的桥不谎报开启）；关闭仍停运行时（安全优先）但如实报保存失败
+      if (!on) await bridge.stop();
+      return settingsSaveResult(_sr);
+    }
     if (on) {
       const r = await bridge.start();
       return { ok: r.ok, port: r.port || null, reason: r.reason || null };
@@ -2286,7 +2310,8 @@ app.whenReady().then(() => {
   ipcMain.handle('ai:saveConfig', (e, cfg) => {
     const _k = String(cfg.key || '').trim();
     const _newUrl = String(cfg.url || '').trim(); const _urlChanged = _newUrl !== (settings.get().aiUrl || '');
-    settings.set({ aiUrl: _newUrl, ...(_k ? { aiKey: secure.encryptSecret(_k) } : (_urlChanged ? { aiKey: '' } : {})), aiModel: String(cfg.model || '').trim() });
+    const _sr = settings.set({ aiUrl: _newUrl, ...(_k ? { aiKey: secure.encryptSecret(_k) } : (_urlChanged ? { aiKey: '' } : {})), aiModel: String(cfg.model || '').trim() });
+    if (_sr._saveOk === false) return settingsSaveResult(_sr, { ready: ai.ready() });   // 落盘失败不重配运行时
     const c = settings.get();
     ai.configure({ url: c.aiUrl, key: secure.decryptSecret(c.aiKey), model: c.aiModel });
     return { ok: true, ready: ai.ready() };
@@ -3224,8 +3249,8 @@ app.whenReady().then(() => {
   setInterval(checkBiliCookie, 24 * 3600 * 1000);
 
   // ===== 本地转写（Whisper，照 VidBee 方法：模型自选下载 + 镜像切换）=====
-  ipcMain.handle('asr:models', () => ({ models: asr.listModels(), mirrors: asr.MIRRORS, activeModel: asr.anyModel(), engineReady: asr.engineReady() }));
-  ipcMain.handle('asr:setMirror', (e, { id }) => { asr.setMirror(id); settings.set({ asrMirror: id }); return { ok: true }; });   // 镜像选择持久化，重启不再退回默认
+  ipcMain.handle('asr:models', () => ({ models: asr.listModels(), mirrors: asr.MIRRORS, mirror: asr.getMirror(), activeModel: asr.anyModel(), engineReady: asr.engineReady() }));
+  ipcMain.handle('asr:setMirror', (e, { id }) => { const _prev = asr.getMirror(); asr.setMirror(id); const _sr = settings.set({ asrMirror: asr.getMirror() }); if (_sr._saveOk === false) { asr.setMirror(_prev); return settingsSaveResult(_sr); } return { ok: true, mirror: asr.getMirror() }; });   // 镜像选择持久化，重启不再退回默认；落盘失败回滚运行时不谎报
   // 设默认转写模型（已下载的模型可互相切换）
   ipcMain.handle('asr:setModel', (e, { id }) => {
     const ok = asr.setActive(id);
@@ -3362,6 +3387,17 @@ app.whenReady().then(() => {
 
   createWindow();
   createTray();
+
+  // P2 第四批⑧：数据文件损坏恢复/回退显形——启动期已发生的恢复事件
+  // 写日志 + toast 告知（详情在设置页横幅），不再静默回滚一代/回退空值
+  {
+    const _rec = recoveryEvents();
+    if (_rec.length) {
+      for (const ev of _rec) log.warn('jsonfile', `恢复事件 ${ev.kind} ${ev.file}${ev.quarantined ? ' 隔离=' + ev.quarantined : ''} ${ev.reason || ''}`);
+      const _names = [...new Set(_rec.map(x => x.file.split(/[\\/]/).pop()))].join('、');
+      setTimeout(() => toastMsg('⚠ 数据文件曾损坏并已自动恢复/回退（' + _names + '），最近改动可能丢失——详情见设置页顶部横幅'), 2500);
+    }
+  }
 
   // UI 冒烟：策略页 DOM 渲染检查（仅 autotest 时）
   if (process.env.FETCHIE_AUTOTEST && win) {

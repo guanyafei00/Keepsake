@@ -52,6 +52,7 @@ const MIRRORS = [
 ];
 let mirror = 'mirror';
 function setMirror(id) { if (MIRRORS.some(m => m.id === id)) mirror = id; }
+function getMirror() { return mirror; }
 
 function modelPath(id) {
   const m = MODELS.find(x => x.id === id);
@@ -492,4 +493,4 @@ function transcribe(mediaPath, opts = {}) {
   });
 }
 
-module.exports = { configure, MODELS, MIRRORS, setMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, validateTranscribeOutputs };
+module.exports = { configure, MODELS, MIRRORS, setMirror, getMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, validateTranscribeOutputs };

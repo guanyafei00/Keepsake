@@ -5,7 +5,7 @@
 const fs = require('fs');
 const crypto = require('crypto');
 const path = require('path');
-const { atomicWrite, readJson, stripBom, degradedFiles } = require('./jsonfile');
+const { atomicWrite, readJson, stripBom, degradedFiles, recoveryEvents } = require('./jsonfile');
 const secure = require('./secure');
 
 function isHttpsOrLocalhost(u) {
@@ -307,6 +307,9 @@ function publicGet() {
   // 全路径供人工处置定位；均为本机路径，无密钥内容）
   const _deg = degradedFiles();
   if (_deg.length) out.degradedFiles = _deg.map(x => ({ name: path.basename(x.file), file: x.file, reason: x.reason, state: x.state, quarantined: x.quarantined }));
+  // P2 第四批⑧：损坏恢复/回退事件透传设置页横幅（文件名+类型+隔离路径）
+  const _rec = recoveryEvents();
+  if (_rec.length) out.recoveryEvents = _rec.map(x => ({ name: path.basename(x.file), file: x.file, kind: x.kind, at: x.at, count: x.count, quarantined: x.quarantined, reason: x.reason }));
   out.bridgePaired = !!(Array.isArray(data.bridgeDevices) && data.bridgeDevices.length) || !!data.bridgeDeviceKey;
   return out;
 }

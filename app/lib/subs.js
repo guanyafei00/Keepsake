@@ -257,7 +257,23 @@ let _lastSaveError = null;
 let _onSaveError = null;
 function onSaveError(cb) { _onSaveError = typeof cb === 'function' ? cb : null; }
 function lastSaveError() { return _lastSaveError; }
+// 批量落盘（P2 第四批⑨）：迁移包导入逐条 add/update/restoreIncrement
+// 每条全量 stringify+atomicWrite，n 条 = O(n²) IO 冻结主进程。导入期
+// beginBatch 后 save 只标脏，endBatch 单次落盘；最终落盘失败由调用方
+// 显形（批内单条不再逐条回滚——整批以 endBatch 结果为准）。
+let _batchDepth = 0, _batchDirty = false;
+function beginBatch() { _batchDepth++; }
+function endBatch() {
+  if (_batchDepth > 0) _batchDepth--;
+  if (_batchDepth > 0) return { ok: true, deferred: true };
+  if (!_batchDirty) return { ok: true, written: false };
+  _batchDirty = false;
+  const r = save();
+  return { ...r, written: !!r.ok };
+}
+function inBatch() { return _batchDepth > 0; }
 function save() {
+  if (_batchDepth > 0) { _batchDirty = true; return { ok: true, deferred: true }; }
   if (!FILE) return { ok: false, reason: '未配置 subs 文件' };
   try { atomicWrite(FILE, JSON.stringify(subs, null, 2)); _lastSaveError = null; return { ok: true }; }
   catch (e) {
@@ -1465,4 +1481,4 @@ function itemUrl(sub, it) {
   return null;
 }
 
-module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl };
+module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl, beginBatch, endBatch, inBatch };
