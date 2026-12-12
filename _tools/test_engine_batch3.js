@@ -76,6 +76,10 @@ const big = (dir, name, fill = 'x') => {
       script('gallery-dl.exe', 0); script('ffmpeg.exe', 0);
       script('yt-dlp.exe', 0); script('bili-probe.exe', 0);
       script(path.join('whisper', 'whisper-cli.exe'), 0);
+      // P2 DLL 全集：好 whisper 须 exe+12 DLL+安装基线齐全（旧 fixture 只有 exe，
+      // 正是「DLL 缺失不自愈」的 bug 形态）
+      for (const f of boot.WIN_WHISPER_FILES.slice(1)) fs.writeFileSync(path.join(dir, 'whisper', f), Buffer.alloc(2048, f.length));
+      boot._writeWhisperBaseline(dir, 'test', boot._whisperDiskFiles(dir));
       assert.deepStrictEqual(await boot._needEngines(dir, 'win32'), [], '五件好→fresh（已有不重复下载）');
       script('gallery-dl.exe', 1);
       assert.deepStrictEqual(await boot._needEngines(dir, 'win32'), ['gallery-dl'], '损坏→重装名单');
