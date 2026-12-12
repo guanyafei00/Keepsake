@@ -285,7 +285,10 @@ function save() {
 }
 // 1.4 ID 唯一：UUID（同毫秒批量导入不撞）；存量重复 ID 在 configure 时修复
 function newSubId() { return 's' + crypto.randomUUID(); }
-function findByUrl(url) { const u = String(url || '').trim(); return subs.find(x => x.url === u) || null; }
+// P3 去重口径统一：findByUrl 按 urlnorm 归一比较（协议/www/尾斜杠/
+// 锚点/userinfo 差异视为同一订阅），与 backup 导入去重共用同一口径。
+const urlnorm = require('./urlnorm');
+function findByUrl(url) { const u = String(url || '').trim(); return subs.find(x => x.url && urlnorm.samePage(x.url, u)) || null; }
 // P2（v0.4.5 审查第三批⑤⑦）：known 混了「基线见过」与「已下载」两种语义，
 // 回溯拿 known 过滤会把基线条目（见过没下过）全跳过、拿它不过滤又全量重下。
 // doneIds 单独记「已处置」（下载产出记账 / 用户忽略，均经 markKnown 落账），
@@ -670,7 +673,23 @@ function wereadFallbackName(url) {
 // M-A5 公众号专用入口（只经 weread:add IPC 创建，classify 不自动识别——防与 RSS/单篇语义混淆）。
 // intervalMin 强制 30 起步（设计 §4.1）；不维护 gone/lastSeen（同 RSS：列表只保留最近窗口）
 function addWeread({ mpId, biz, url, name } = {}) {
-  if (!mpId) return { ok: false, reason: '缺少公众号 mpId' };
+  // P3 weread 字段钳制（导入包是不可信输入）：mpId/biz 限字符集长度，
+  // url 只收 https 公众号链接——超长/对象/危险 URL 不得落盘。
+  const mpIdS = (typeof mpId === 'string' || typeof mpId === 'number') ? String(mpId).trim() : '';
+  if (!/^[A-Za-z0-9_-]{1,64}$/.test(mpIdS)) return { ok: false, reason: '公众号 mpId 非法' };
+  const bizS = biz === undefined || biz === null || biz === '' ? null
+    : (typeof biz === 'string' && /^[A-Za-z0-9_~=-]{1,64}$/.test(biz.trim()) ? biz.trim() : undefined);
+  if (bizS === undefined) return { ok: false, reason: '公众号 biz 非法' };
+  let urlS = null;
+  if (url !== undefined && url !== null && url !== '') {
+    try {
+      const u = new URL(String(url));
+      if (u.protocol !== 'https:' || u.hostname !== 'mp.weixin.qq.com') return { ok: false, reason: '公众号链接非法（只收 mp.weixin.qq.com 的 https 链接）' };
+      u.username = ''; u.password = '';
+      urlS = u.toString().slice(0, 2048);
+    } catch (e) { return { ok: false, reason: '公众号链接非法' }; }
+  }
+  mpId = mpIdS; biz = bizS; url = urlS;
   if (subs.some(s => s.kind === 'weread' && s.mpId === String(mpId))) return { ok: false, reason: '该公众号已在订阅中' };
   const auto = !String(name || '').trim() && url ? wereadFallbackName(url) : null;
   const sub = {

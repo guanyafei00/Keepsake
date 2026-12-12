@@ -55,6 +55,9 @@ const ARTICLE_PAGE_TIMEOUT_MS = 5000;    // 文章页探针超时（实测正文
 const NO_BIZ_REASON = '这条链接读不到公众号标识。请在微信里打开该公众号任意一篇文章 → 右上角「…」→「复制链接」，再粘贴到这里';
 
 let STATE_FILE = null;
+let _lastSaveError = null, _onSaveError = null;   // P3 旁路保存失败显形（旧静默吞）
+function onSaveError(cb) { _onSaveError = typeof cb === 'function' ? cb : null; }
+function lastSaveError() { return _lastSaveError; }
 let state = { nickname: null, lastRenewalAt: 0, expired: false, riskAt: 0 };
 
 function configure({ userData }) {
@@ -65,7 +68,13 @@ function configure({ userData }) {
 }
 function saveState() {
   if (!STATE_FILE) return;
-  try { atomicWrite(STATE_FILE, JSON.stringify(state, null, 2)); } catch (e) { /* 状态文件写失败不致命 */ }
+  try { atomicWrite(STATE_FILE, JSON.stringify(state, null, 2)); _lastSaveError = null; return { ok: true }; }
+  catch (e) {
+    _lastSaveError = e;
+    console.warn('[state] 保存失败:', e.message);
+    if (_onSaveError) { try { _onSaveError(e); } catch (e2) {} }
+    return { ok: false, reason: e.message };
+  }
 }
 
 // ---- 失效判定矩阵（纯函数，单测覆盖；§3.3）----
@@ -611,7 +620,7 @@ async function fetchArticleNickname(articleUrl) {
   return meta ? meta.nickname : null;
 }
 
-module.exports = {
+module.exports = { onSaveError, lastSaveError,
   configure, wereadState, logout, openLoginWindow, closeLoginWindow, clearExpired, markExpired,
   shelfSync, bookIds, mpContent, mpCover, mpSearch, fetchForSub, fetchArticleMeta, fetchArticleNickname,
   // 纯函数（离线单测）

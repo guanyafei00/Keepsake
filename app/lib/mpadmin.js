@@ -233,6 +233,9 @@ function createDailyQuota(cap = DAILY_API_CAP, now = () => Date.now(), initial =
 
 // ---- 状态与登录态（Electron 侧）----
 let STATE_FILE = null;
+let _lastSaveError = null, _onSaveError = null;   // P3 旁路保存失败显形（旧静默吞）
+function onSaveError(cb) { _onSaveError = typeof cb === 'function' ? cb : null; }
+function lastSaveError() { return _lastSaveError; }
 let state = { nickname: null, expired: false, riskAt: 0 };
 let quota = createDailyQuota();
 let _token = null;
@@ -248,7 +251,13 @@ function configure({ userData }) {
 function saveState() {
   if (!STATE_FILE) return;
   state.quota = quota.snapshot();
-  try { atomicWrite(STATE_FILE, JSON.stringify(state, null, 2)); } catch (e) { /* 状态文件写失败不致命 */ }
+  try { atomicWrite(STATE_FILE, JSON.stringify(state, null, 2)); _lastSaveError = null; return { ok: true }; }
+  catch (e) {
+    _lastSaveError = e;
+    console.warn('[state] 保存失败:', e.message);
+    if (_onSaveError) { try { _onSaveError(e); } catch (e2) {} }
+    return { ok: false, reason: e.message };
+  }
 }
 
 async function sessionCookies() {
@@ -447,7 +456,7 @@ function openLoginWindow() {
   });
 }
 
-module.exports = {
+module.exports = { onSaveError, lastSaveError,
   configure, mpState, logout, openLoginWindow, closeLoginWindow, probeToken, searchBiz, fetchHistoryPage,
   // 纯函数（离线单测）
   classifyBaseResp, parseSearchBiz, pickCandidate, parsePublishPage, normalizeArticle,

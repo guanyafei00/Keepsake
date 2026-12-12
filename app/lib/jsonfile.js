@@ -7,6 +7,7 @@
 // 再 rename（最终切换仍原子）→ 全部失败才退化直接 copy。
 const fs = require('fs');
 const path = require('path');
+const crypto = require('crypto');
 
 function sleepSync(ms) {
   try { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms); return; } catch (e) {}
@@ -136,6 +137,21 @@ function pruneQuarantine(file, keep = 3) {
   } catch (e) {}
   return removed;
 }
+const sha256Of = v => crypto.createHash('sha256').update(v).digest('hex');
+// P3 陈旧 .bak mtime 误判：atomicWrite 写 .bak 时同步写配对元数据
+// <file>.bak.meta.json {bakSha256, mainSha256, at}。恢复判定优先用
+// 哈希配对：主文件被 touch/同步改 mtime 但内容哈希仍与元数据一致
+// → .bak 确为上一代，可恢复；主文件内容与 mtime 都已越过元数据
+// （被其他路径改写多代）→ 陈旧拒绝。无元数据（旧数据）回落 mtime 规则。
+function writeBakMeta(file, bakRaw, mainData) {
+  try {
+    const meta = { v: 1, bakSha256: sha256Of(bakRaw), mainSha256: sha256Of(mainData), at: Date.now() };
+    const tmp = file + '.bak.meta.tmp';
+    fs.writeFileSync(tmp, JSON.stringify(meta));
+    fsyncFile(tmp);
+    if (!renameRetry(tmp, file + '.bak.meta.json')) { try { fs.unlinkSync(tmp); } catch (e) {} }
+  } catch (e) { /* 元数据写失败回落 mtime 判定，不阻断主写 */ }
+}
 function atomicWrite(file, data, opts) {
   if (!(opts && opts.force) && isDegraded(file)) {
     const e = new Error('数据文件读取失败已进入只读保护，拒绝覆盖: ' + file); e.code = 'KS_DEGRADED'; throw e;
@@ -145,10 +161,12 @@ function atomicWrite(file, data, opts) {
   fsyncFile(tmp);
   // 上一代备份：仅当现有文件是合法 JSON 时复制（损坏的现有文件不覆盖好备份；
   // 非 JSON 用途也走此路时 parse 失败即跳过备份，不影响主写）
+  let _bakRaw = null;
   try {
     const cur = fs.readFileSync(file, 'utf-8');
     if (cur) {
       JSON.parse(stripBom(cur));
+      _bakRaw = cur;
       // P3 .bak 原子化：先写 .bak.tmp + fsync 再 rename 切换——旧 copyFileSync 直写 .bak，
       // 复制中途崩溃/断电会把唯一好备份写成半截，下次恢复反而无 bak 可用。
       const bakTmp = file + '.bak.tmp';
@@ -156,10 +174,15 @@ function atomicWrite(file, data, opts) {
       fsyncFile(bakTmp);
       if (!renameRetry(bakTmp, file + '.bak')) { try { fs.unlinkSync(bakTmp); } catch (e2) {} }
     }
-  } catch (e) { /* 无现有文件/现有已损坏：保留旧 .bak 不动 */ }
+  } catch (e) {
+    // 主文件缺失（如 .bak 恢复回写）：旧配对元数据失效，删除防误判陈旧
+    if (e && e.code === 'ENOENT') { try { fs.unlinkSync(file + '.bak.meta.json'); } catch (e2) {} }
+    /* 现有已损坏：保留旧 .bak 与配对元数据不动 */
+  }
+  const _done = () => { if (_bakRaw !== null) writeBakMeta(file, _bakRaw, data); return { ok: true }; };
   let lastErr = null;
   for (let i = 0; i < 3; i++) {
-    try { fs.renameSync(tmp, file); fsyncDir(path.dirname(file)); return { ok: true }; }
+    try { fs.renameSync(tmp, file); fsyncDir(path.dirname(file)); return _done(); }
     catch (e) { lastErr = e; if (i < 2) sleepSync(40 * (i + 1)); }
   }
   try {
@@ -167,7 +190,7 @@ function atomicWrite(file, data, opts) {
     fs.copyFileSync(tmp, tmp2);
     fsyncFile(tmp2);
     for (let i = 0; i < 3; i++) {
-      try { fs.renameSync(tmp2, file); try { fs.unlinkSync(tmp); } catch (e2) {} fsyncDir(path.dirname(file)); return { ok: true }; }
+      try { fs.renameSync(tmp2, file); try { fs.unlinkSync(tmp); } catch (e2) {} fsyncDir(path.dirname(file)); return _done(); }
       catch (e) { lastErr = e; if (i < 2) sleepSync(40 * (i + 1)); }
     }
     fs.copyFileSync(tmp2, file);
@@ -175,7 +198,7 @@ function atomicWrite(file, data, opts) {
     fsyncFile(file);
     try { fs.unlinkSync(tmp2); } catch (e2) {}
     try { fs.unlinkSync(tmp); } catch (e2) {}
-    return { ok: true };
+    return _done();
   } catch (e) {
     throw lastErr || e;
   }
@@ -209,7 +232,18 @@ function readJsonEx(file, fallback, validate) {
     let mainMtime = null, bakMtime = null;
     try { mainMtime = fs.statSync(file).mtimeMs; } catch (e2) {}
     try { bakMtime = fs.statSync(file + '.bak').mtimeMs; } catch (e2) {}
-    const staleBak = mainMtime !== null && bakMtime !== null && bakMtime < mainMtime - 5 * 60 * 1000;
+    let staleBak = mainMtime !== null && bakMtime !== null && bakMtime < mainMtime - 5 * 60 * 1000;
+    // 配对元数据优先：哈希证明 .bak 是上一代且主文件未被改写多代时，
+    // mtime 差异（touch/同步/时钟）不判陈旧；内容+mtime 双越界才陈旧。
+    try {
+      const meta = JSON.parse(fs.readFileSync(file + '.bak.meta.json', 'utf-8'));
+      const bakRaw0 = fs.readFileSync(file + '.bak', 'utf-8');
+      if (meta && meta.bakSha256 === sha256Of(bakRaw0)) {
+        const mainSame = meta.mainSha256 === sha256Of(raw);
+        const mainRewritten = !mainSame && mainMtime !== null && Number(meta.at) > 0 && mainMtime > Number(meta.at) + 5 * 60 * 1000;
+        staleBak = mainRewritten;
+      }
+    } catch (e2) { /* 无元数据：mtime 规则兜底 */ }
     let quarantined = null;
     try { quarantined = file + '.bad-' + Date.now(); fs.renameSync(file, quarantined); pruneQuarantine(file); } catch (e2) { quarantined = null; }
     if (staleBak) {

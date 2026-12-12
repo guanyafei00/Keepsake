@@ -79,7 +79,29 @@ function reindex(entries, opts = {}) {
   // 残缺 entries 会把没扫到但仍存在的文稿误摘；完整扫描时才 prune 清僵尸。
   let indexed = 0, skipped = 0, removed = 0;
   const want = new Set();
+  // P3 同 key 多标题永不 skip：图组每张图一条 entry 共用目录 key、标题
+  // 各异，旧实现同轮内反复 remove/reindex、下一轮首条标题与上轮末条
+  // 不同永不 skip。入口先按 key 合并：标题/作者确定性取排序首个，
+  // nameCorpus 并集，src 取排序首个——指纹跨轮稳定。
+  const merged = new Map();
   for (const e of (entries || [])) {
+    if (!e || typeof e !== 'object') continue;
+    const k = e.key || e.src || e.path;
+    if (!k) continue;
+    const prev = merged.get(k);
+    if (!prev) { merged.set(k, { ...e, _titles: e.title ? [e.title] : [], _ups: e.up ? [e.up] : [] }); continue; }
+    if (e.title && !prev._titles.includes(e.title)) prev._titles.push(e.title);
+    if (e.up && !prev._ups.includes(e.up)) prev._ups.push(e.up);
+    if (e.nameCorpus && !(prev.nameCorpus || '').includes(e.nameCorpus)) prev.nameCorpus = ((prev.nameCorpus || '') + ' ' + e.nameCorpus).trim();
+    if (!prev.src && e.src) prev.src = e.src;
+  }
+  const deduped = [...merged.values()].map(e => {
+    e.title = e._titles.slice().sort()[0] || e.title;
+    e.up = e._ups.slice().sort()[0] || e.up;
+    delete e._titles; delete e._ups;
+    return e;
+  });
+  for (const e of deduped) {
     // 文稿源：同名 .txt 转写稿优先；无则认字幕（官方语言后缀/原始 .srt，中文优先），
     // 使只有官方字幕的视频也能进全文检索与 MCP library_query。
     let src = e.src;
@@ -144,8 +166,17 @@ function removeDoc(p) {
   delete data.docs[p];
 }
 
-function flush() {   // #46⑥：索引持久化失败原先静默——磁盘满/权限坏会导致索引悄悄回退丢失，warn 一声
-  try { atomicWrite(FILE, JSON.stringify(data)); } catch (e) { console.warn('[textindex] 索引落盘失败:', e.message); }
+let _lastSaveError = null, _onSaveError = null;
+function onSaveError(cb) { _onSaveError = typeof cb === 'function' ? cb : null; }
+function lastSaveError() { return _lastSaveError; }
+function flush() {   // #46⑥/P3：索引持久化失败显形（warn + onSaveError 回调 + 结构化返回）
+  try { atomicWrite(FILE, JSON.stringify(data)); _lastSaveError = null; return { ok: true }; }
+  catch (e) {
+    _lastSaveError = e;
+    console.warn('[textindex] 索引落盘失败:', e.message);
+    if (_onSaveError) { try { _onSaveError(e); } catch (e2) {} }
+    return { ok: false, reason: e.message };
+  }
 }
 
 // 查询：所有查询词的 2-gram/词都命中的文档（AND）；按命中 token 数排序。
@@ -224,4 +255,4 @@ function search(q, limit = 30) {
 
 function stats() { return { docs: Object.keys(data.docs).length, tokens: Object.keys(data.index).length }; }
 
-module.exports = { configure, reindex, search, stats };
+module.exports = { onSaveError, lastSaveError, configure, reindex, search, stats };

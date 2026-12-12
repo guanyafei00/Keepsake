@@ -542,6 +542,7 @@ app.whenReady().then(() => {
   library.configure({ outDir, sourceGet: p => source.get(p) });
   textindex.configure({ file: path.join(userData, 'text-index.json') });   // #70③：文稿全文检索索引
   source.configure({ file: path.join(userData, 'source-index.json'), manifestFile: path.join(userData, 'archive-manifest.json'), outDir });
+  try { weread.onSaveError(e => log.warn('weread', '状态保存失败: ' + e.message)); mpadmin.onSaveError(e => log.warn('mpadmin', '状态保存失败: ' + e.message)); textindex.onSaveError(e => log.warn('textindex', '索引保存失败: ' + e.message)); } catch(e) {}
   try { source.onSaveError(r => log.warn('source', '保存失败: ' + (r.reason || ''))); subs.onSaveError(r => { log.warn('subs', '保存失败: ' + (r.reason || '')); toastMsg('订阅保存失败：' + (r.reason || '')); }); strategy.onSaveError(r => log.warn('strategy', '保存失败: ' + (r.reason || ''))); } catch(e) {}   // 来源索引+归档清单（A2）持久化（此前从未接线：重启清零导致手动下载判定全丢、订阅角标消失）
   asr.configure({
     binDir: binDir(), enginesDir, modelsDir: path.join(userData, 'asr-models'),
@@ -1377,6 +1378,14 @@ app.whenReady().then(() => {
       const srcApp = path.join(mnt, apps[0]);
       const parent = path.dirname(bundle);
       const name = path.basename(bundle);
+      // P3 .old 累积：清扫历次更新残留的同名 .old-<ts>（当前运行版已
+      // 确认可用，旧副本无回滚价值）；范围严格限定同目录同名模式。
+      try {
+        for (const f of fs.readdirSync(parent)) {
+          if (new RegExp('^' + name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\.old-\\d+$').test(f))
+            fs.rmSync(path.join(parent, f), { recursive: true, force: true });
+        }
+      } catch (e) {}
       const bak = path.join(parent, name + '.old-' + Date.now());
       // 旧 bundle 先 rename 让位（unix 允许移动运行中的 app）；失败即中止，不动原安装
       try { fs.renameSync(bundle, bak); }
@@ -1393,15 +1402,32 @@ app.whenReady().then(() => {
       }
       run('hdiutil', ['detach', mnt, '-force']).catch(() => {});
       persistInstalledHighest(mu.version);   // bundle 已替换成功=安装提交点
-      // 清理：旧版本与 dmg 延迟删除（新 app 起跑确认后再删旧版更稳，但简化为延迟 30s）
-      setTimeout(() => { try { fs.rmSync(bak, { recursive: true, force: true }); } catch (e2) {} }, 30000);
-      setTimeout(() => { try { fs.unlinkSync(inst); } catch (e2) {} }, 30000);
+      // P3 清理改 detached 子进程延迟删除：旧 setTimeout 30s 在 app.quit
+      // 后随进程被杀，.old 每更新累积一份完整 app。路径经 argv 传递不拼 shell。
+      try {
+        spawn('/bin/sh', ['-c', 'sleep 30; rm -rf -- "$1"; rm -f -- "$2"', 'keepsake-cleanup', bak, inst],
+          { detached: true, stdio: 'ignore' }).unref();
+      } catch (e) {}
       setTimeout(() => { spawn('open', [bundle], { detached: true, stdio: 'ignore' }).unref(); app.quit(); }, 1500);
       return { ok: true, restarting: true };
     }
-    // NSIS /D= 必须不带引号（含空格目录也裸写），改用 shell 串拼装
+    // NSIS /D= 必须不带引号（含空格目录也裸写），改用 shell 串拼装——
+    // P3 shell 拼接守卫：路径含 cmd 元字符（& ^ % | < > " 换行）时
+    // 引号也救不了（%VAR% 展开/& 分隔），拒绝自动更新改手动安装。
     const dir = path.dirname(process.execPath).replace(/[\\"]+$/, '');
+    if (/[&^%|<>"\r\n]/.test(inst) || /[&^%|<>"\r\n]/.test(dir))
+      return { ok: false, reason: '安装路径含特殊字符，自动更新已取消——请手动运行安装包：' + inst };
     const child = spawn(`"${inst}" /S /D=${dir}`, { detached: true, stdio: 'ignore', shell: true });
+    // P3 查失败：确认安装器真起跑（spawn 成功且 800ms 内未异常退出）
+    // 才记已安装并退出；起跑失败如实返回、不退出、不记账。
+    const started = await new Promise(resolve => {
+      let settled = false;
+      const done = v => { if (!settled) { settled = true; resolve(v); } };
+      child.on('error', e => done({ ok: false, reason: String(e.message || e) }));
+      child.on('exit', code => { if (code !== 0) done({ ok: false, reason: '安装器退出码 ' + code }); });
+      setTimeout(() => done({ ok: true }), 800);
+    });
+    if (!started.ok) return { ok: false, reason: '安装器未能启动（' + started.reason + '）——请手动运行安装包：' + inst };
     child.unref();
     persistInstalledHighest(mu.version);   // 安装器已起跑=安装提交点（失败残留靠对账回退）
     setTimeout(() => app.quit(), 1500);   // 给安装器起跑时间后退出
@@ -1565,12 +1591,15 @@ app.whenReady().then(() => {
       // 导入前明示影响面（覆盖设置项数 / 订阅数 / AI 密钥），用户确认才执行
       const bs = (bundle && bundle.settings) || {};
       const pendingKeys = backup.SETTINGS_KEYS.filter(k => bs[k] !== undefined && bs[k] !== null && bs[k] !== '');
-      const pendingSubs = Array.isArray(bundle.subs) ? bundle.subs.filter(x => x && typeof x === 'object' && String(x.url || '').trim()).length : 0;
+      const pendingSubs = Array.isArray(bundle.subs) ? bundle.subs.filter(x => x && typeof x === 'object' && (String(x.url || '').trim() || (x.kind === 'weread' && x.mpId))).length : 0;   // P3 公众号订阅计入披露
+      const pendingIndex = bundle.sourceIndex && typeof bundle.sourceIndex === 'object' ? Object.keys(bundle.sourceIndex).length : 0;
+      const pendingManifest = bundle.sourceManifest && typeof bundle.sourceManifest === 'object' ? Object.keys(bundle.sourceManifest).length : 0;
       const mb = await dialog.showMessageBox(win, {
         type: 'warning',
         title: '确认导入迁移包',
         message: `将覆盖 ${pendingKeys.length} 项设置${pendingKeys.includes('aiUrl') || pendingKeys.includes('aiKey') ? '（含 AI 接口地址/密钥）' : ''}，并合并 ${pendingSubs} 个订阅。`,
-        detail: '订阅增量状态与删帖记录随包恢复；AI Key 不随包迁移（请重填）；包内可能含订阅清单、本地路径、归档标题与原文案，请勿分享给他人。'
+        detail: '订阅增量状态与删帖记录随包恢复（已有订阅合并增量、不重复添加）；AI Key 不随包迁移（请重填）；包内可能含订阅清单、本地路径、归档标题与原文案，请勿分享给他人。'
+        + (pendingIndex || pendingManifest ? `\n来源索引 ${pendingIndex} 条、归档清单 ${pendingManifest} 个档案将合并恢复（本机已有保留）。` : '')
         + (bs.aiUrl ? `\nAI 接口：${settings.get().aiUrl || '(未设置)'} → ${bs.aiUrl}（变更后将清空本机 AI Key）` : '')
         + (bs.outDir ? `\n下载目录：${settings.get().outDir} → ${bs.outDir}（仅接受已存在目录）` : '')
         // P2：敏感设置逐项披露新旧值（代理/更新源/bridge/mcp/自启/剪贴板/Cookie 浏览器），确认才覆盖
@@ -3374,7 +3403,18 @@ app.whenReady().then(() => {
   ipcMain.handle('lib:trash', async (e, { filePath }) => {
     const resolved = insideOutDir(filePath);
     if (!resolved) return { ok: false, reason: '只允许删除下载目录内的文件' };
-    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isFile()) return { ok: false, reason: '只允许删除单个文件（整组删除走分组入口）' };
+    if (!fs.existsSync(resolved)) return { ok: false, reason: '文件不存在（可能已被删除，刷新即可）' };
+    if (!fs.statSync(resolved).isFile()) {
+      // P3 文章删不掉：文章条目 path 是存档目录。仅当目录含可信文章
+      // 标记（meta.json kind=keepsake-article + index.html）才整目录
+      // 入回收站；任意目录仍拒绝（防借删除通道删整组/任意文件夹）。
+      let isArticle = false;
+      try {
+        const meta = JSON.parse(fs.readFileSync(path.join(resolved, 'meta.json'), 'utf-8'));
+        isArticle = meta && meta.kind === 'keepsake-article' && fs.existsSync(path.join(resolved, 'index.html'));
+      } catch (e) {}
+      if (!isArticle) return { ok: false, reason: '只允许删除单个文件或文章存档（整组删除走分组入口）' };
+    }
     try {
       await shell.trashItem(resolved);   // 回收站失败（如文件被占用）要给出明确反馈，不能静默吞掉
     } catch (err) {
@@ -3706,21 +3746,24 @@ app.on('window-all-closed', () => {
   if (quitting) app.quit();
 });
 
-app.on('before-quit', () => { try { source.flush(); } catch(e) {}
+app.on('before-quit', () => {
   quitting = true;
-  // #39 干净退出标记：正常退出先写 userData/cleanExit.flag——启动时标记缺失即判上次异常退出。
-  // 仅真实运行过的实例写（booted=false 的重复启动实例不写，防把常驻实例误报成异常退出）
-  try { if (booted) fs.writeFileSync(path.join(app.getPath('userData'), 'cleanExit.flag'), String(Date.now())); } catch (e) {}
-  // 未完成任务续跑（用户反馈）：退出不再取消任务——
-  // downloading 杀子进程防孤儿后标 queued，queued/held 原样落盘；下次启动 restore 自动续跑。
-  // （旧行为 before-quit 全取消，重启后队列是空的，与「自启动后继续未完成项目」矛盾）
-  try {
-    if (queue) queue.killRunning();
-  } catch (e) {}
+  // P3 cleanExit.flag 先于刷盘：旧实现先写标记再刷任务状态，刷盘失败/
+  // 被杀时下次启动误判干净退出。现全部关键刷盘成功后最后写标记；
+  // 任一失败不写（下次按异常退出走恢复横幅，宁可多提示不谎报干净）。
+  let flushOk = true;
+  try { if (queue) queue.killRunning(); } catch (e) { flushOk = false; }
   try { if (embed) embed.closeAll(); } catch (e) {}   // #32 退出前关受控窗口与轮询（persist 会话保留在磁盘）
-  try { if (credClean) credClean(); } catch (e) {}   // R1.4b：凭据收编加密 + 临时明文删除（明文不过夜）
-  try { killEngineSubprocesses(); } catch (e) {}   // 双保险：清掉残留的引擎子进程树
-  try { store.flushNow(); } catch (e) {}   // 防抖中的任务状态强制落盘
+  try { if (credClean) credClean(); } catch (e) { flushOk = false; }   // R1.4b：凭据收编加密 + 临时明文删除
+  try { killEngineSubprocesses(); } catch (e) {}
+  try { const r = source.flush(); if (r && r.ok === false) flushOk = false; } catch (e) { flushOk = false; }
+  try { const r = subs.save(); if (r && r.ok === false) flushOk = false; } catch (e) { flushOk = false; }
+  try { const r = store.flushNow(); if (r && r.ok === false) flushOk = false; } catch (e) { flushOk = false; }
+  // #39 干净退出标记：仅真实运行过的实例写（booted=false 的重复启动
+  // 实例不写，防把常驻实例误报成异常退出）；刷盘全成功才写。
+  try {
+    if (booted && flushOk) fs.writeFileSync(path.join(app.getPath('userData'), 'cleanExit.flag'), String(Date.now()));
+  } catch (e) {}
 });
 }   // 单实例锁 else 分支闭合：只有拿到锁的实例才注册以上生命周期
 
