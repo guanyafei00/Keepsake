@@ -27,11 +27,23 @@ on:
         description: '挂资产的 Release tag（空=最新已发布 Release）'
         required: false
         type: string
+      artifact_only:
+        description: '只产 artifact 不挂 Release（发布流水线汇总用）'
+        required: false
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       release_tag:
         required: false
         type: string
+      # P2 第五批④：发布流水线以 artifact_only 调用——mac 引擎先产
+      # artifact，publish needs 全部资产 job 后一次性建 draft，
+      # 不再先建 draft 后挂资产（人工提前发布即资产不全）。
+      artifact_only:
+        required: false
+        type: boolean
+        default: false
   # P1②：月度定时重建已停用——它覆盖已发布 Release 的清单+二进制资产，
   # 会让已出货客户端随包 pin 摘要失效（引擎装不上）。mac 引擎只随新
   # Release 由 release.yml workflow_call 构建，引擎更新骑 app 版本。
@@ -327,6 +339,7 @@ jobs:
           PYEOF
 
       - name: Upload to latest Keepsake release (replace assets, manifests last)
+        if: ${{ !inputs.artifact_only }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -400,6 +413,7 @@ jobs:
           echo "uploaded to release $TAG"
 
       - name: Verify uploaded assets (download back + sha256 compare)
+        if: ${{ !inputs.artifact_only }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -436,6 +450,7 @@ jobs:
           [ "$FAIL" = "0" ] || exit 1
 
       - name: Remove legacy single-arch assets (after verify)
+        if: ${{ !inputs.artifact_only }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -449,3 +464,48 @@ jobs:
               if [ -n "$ID" ]; then gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$ID" || echo "legacy asset $A 删除失败（不阻断）"; fi
             done
           fi
+
+      - name: Verify manifests locally (artifact mode)
+        if: ${{ inputs.artifact_only }}
+        run: |
+          set -euo pipefail
+          # artifact 模式无 Release 可回下载：本地校验 manifest sha256
+          # 与 dist 二进制一致（publish 侧再做资产全集断言）
+          python3 - <<'PYEOF'
+          import hashlib, json, sys
+          pairs = [('gallery-dl-mac.json',), ('ffmpeg-mac.json',),
+                   ('bili-probe-mac.json',), ('whisper-mac.json',)]
+          bad = []
+          for (mf,) in pairs:
+              m = json.load(open('dist/' + mf))
+              for arch in ('x64', 'arm64'):
+                  ent = m[arch]
+                  h = hashlib.sha256(open('dist/' + ent['asset'], 'rb').read()).hexdigest()
+                  if h != ent['sha256']:
+                      bad.append(f"{mf} {arch} manifest sha256 与资产不一致")
+          if bad:
+              print('FAIL:', '; '.join(bad)); sys.exit(1)
+          print('manifest sha256 local cross-check OK (artifact mode)')
+          PYEOF
+          ls -la dist/
+
+      - name: Upload mac engine artifacts (artifact mode)
+        if: ${{ inputs.artifact_only }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          if-no-files-found: error
+          name: dist-mac-engines
+          path: |
+            dist/gallery-dl-macos-x64
+            dist/gallery-dl-macos-arm64
+            dist/ffmpeg-macos-x64
+            dist/ffmpeg-macos-arm64
+            dist/bili-probe-macos-x64
+            dist/bili-probe-macos-arm64
+            dist/whisper-macos-x64
+            dist/whisper-macos-arm64
+            dist/gallery-dl-mac.json
+            dist/ffmpeg-mac.json
+            dist/bili-probe-mac.json
+            dist/whisper-mac.json
+            dist/binary-manifest.json

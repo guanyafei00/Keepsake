@@ -1,9 +1,12 @@
-# Keepsake 发布流水线（2.2/2.4/4.4）：tag → test 前置门禁 → Win/mac 构建（只产 artifact）
-# → 单一 publish job 汇总建 draft release → mac 引擎资产自动挂到同一 tag。
+# Keepsake 发布流水线（2.2/2.4/4.4）：tag → test 前置门禁 → Win/mac 构建 +
+# mac 引擎构建（全部只产 artifact）→ 单一 publish job needs 全部资产 job、
+# 资产全集断言后一次性建 draft release（P2 第五批④：不再先建 draft 后挂
+# mac 资产，人工提前发布也不会资产不全）。
 # 发布前人工步骤：
 #   1. 写 docs/release-notes/vX.Y.Z.md（预检校验存在且含版本号，缺失即红）
 #   2. tag 必须等于 v${app/package.json version}
-#   3. draft 发布后签更新清单：node tools/sign_update.js x.y.z <资产URL> <sha256> > update.json
+#   3. draft 发布后签更新清单（带 issuedAt/expiresAt，180 天有效期，过期前重签）：
+#      node tools/sign_update.js x.y.z <资产URL> <sha256> > update.json
 #      并用 node _tools/check_release.js --tag vX.Y.Z --notes <notes> --update-manifest update.json 复检
 name: Release
 
@@ -218,13 +221,24 @@ jobs:
             app/dist/*.dmg
             app/dist/SHA256SUMS-mac.txt
 
+  mac-engines:
+    # 4.4 + P2 第五批④：mac 引擎资产纳入发布流水线，但只产 artifact；
+    # publish needs 它并汇总全部资产后才建 draft（消除提前发布窗口）
+    needs: [test, e2e-smoke]
+    uses: ./.github/workflows/gallery-dl-mac.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+      artifact_only: true
+    permissions:
+      contents: read
+
   publish:
     # 单一 publish job：汇总双平台 artifact 建 draft，消除并行 attach 竞态
     permissions:
       contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    needs: [build-win, build-mac]
+    needs: [build-win, build-mac, mac-engines]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -243,6 +257,12 @@ jobs:
           STATE=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name==\"$GITHUB_REF_NAME\") | .draft" | head -1)
           if [ "$STATE" = "false" ]; then echo "FAIL: $GITHUB_REF_NAME 已正式发布，拒绝重跑 publish 把它打回 draft"; exit 1; fi
           echo "publish guard OK: $GITHUB_REF_NAME state=${STATE:-not-found(draft 将新建)}" 
+      - name: Assert release assets complete
+        # P2 第五批④：建 draft 前资产全集断言（安装包/双 dmg/mac 引擎
+        # 8 件/清单 7 份/win 引擎全集/双 SHA256SUMS），缺一不建 draft
+        run: |
+          ls -la dist-all/
+          node _tools/check_release_assets.js dist-all
       - name: Attach to draft release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
@@ -254,14 +274,15 @@ jobs:
             dist-all/*.dll
             dist-all/*-win.json
             dist-all/*.dmg
+            dist-all/gallery-dl-macos-x64
+            dist-all/gallery-dl-macos-arm64
+            dist-all/ffmpeg-macos-x64
+            dist-all/ffmpeg-macos-arm64
+            dist-all/bili-probe-macos-x64
+            dist-all/bili-probe-macos-arm64
+            dist-all/whisper-macos-x64
+            dist-all/whisper-macos-arm64
+            dist-all/*-mac.json
+            dist-all/binary-manifest.json
             dist-all/SHA256SUMS.txt
             dist-all/SHA256SUMS-mac.txt
-
-  mac-engines:
-    # 4.4：mac 引擎资产纳入发布流水线，自动挂到同一 tag（不再靠人工记得重跑）
-    needs: publish
-    uses: ./.github/workflows/gallery-dl-mac.yml
-    with:
-      release_tag: ${{ github.ref_name }}
-    permissions:
-      contents: write

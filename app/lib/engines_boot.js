@@ -64,15 +64,9 @@ function validateStableEntry(key, entry) {
   if (!autoupdate.validateEngineUrl(spec.engine, entry.url, 'stable')) throw new Error('stable 条目 URL 不在 allowlist，拒绝: ' + entry.url);
   return { version: entry.version, url: entry.url, sha256: String(entry.sha256).toLowerCase(), asset: spec.asset };
 }
-// win ffmpeg pin（1.2）：gyan.dev 9.1 essentials 固定版本包（非滚动 zip）。
-// 哈希三源核对（2026-12-10）：gyan.dev 官方 .zip.sha256、GyanD/codexffmpeg 9.1 Release 资产 digest、
-// 本地实下载 zip 与内含 ffmpeg.exe 分别算哈希，三者一致。升级 pin 时三源重核并同步改四字段。
-const FFMPEG_WIN_PIN = {
-  version: '9.1',
-  url: 'https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip',
-  sha256: 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd',
-  exeSha256: 'ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07',
-};
+// win ffmpeg pin：定义在 autoupdate.FFMPEG_WIN_PIN（P2 第五批①更新通道
+// 与首启共用同一锚），此处别名保持既有引用/导出不变。
+const FFMPEG_WIN_PIN = autoupdate.FFMPEG_WIN_PIN;
 
 async function dlOnce(url, dest, onProgress, opts = {}) {
   const fetchImpl = opts.fetchImpl || fetch;
@@ -583,7 +577,159 @@ async function installWinReleaseEngine(engine, binDir, onProgress, opts = {}) {
   // 全集下载+哈希校验全过才写基线（P2 DLL 自愈的比对锚）；中途失败不写，
   // 下启无基线/哈希不符判缺失整套重下，不留半套冒充好版
   if (engine === 'whisper') writeWhisperBaseline(binDir, parsed.version, parsed.files);
+  recordEngineVersion(binDir, engine, m.engineVersion || parsed.version, parsed.files[0] && parsed.files[0].sha256);
   return engine + '-win(' + parsed.version + ')';
+}
+
+// 引擎安装记录（P2 第五批①）：BIN/.engine-versions.json，autoupdate
+// checkAll 本地身份判定读它（whisper 无自报版本、bili 清单口径过渡）。
+function recordEngineVersion(binDir, base, version, sha256) {
+  try {
+    const file = path.join(binDir, '.engine-versions.json');
+    let j = {};
+    try { j = JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch (e) {}
+    j[base] = { version: String(version || ''), sha256: String(sha256 || '').toLowerCase(), at: new Date().toISOString() };
+    const part = file + '.part';
+    const fd = fs.openSync(part, 'w');
+    try { fs.writeFileSync(fd, JSON.stringify(j, null, 2)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    fs.renameSync(part, file);
+  } catch (e) { /* 记录失败不阻断已装好的引擎，哈希同一性仍可判 upToDate */ }
+}
+
+// 清单驱动引擎更新安装（P2 第五批①：bili-probe/whisper/Win ffmpeg）。
+// entry 来自主进程 checkAll 的受信清单条目（渲染层只传意图）：
+// {version,url,sha256,files?,exeSha256?,zip?}。流程：allowlist+枚举
+// 校验 → staging 全量下载+逐文件 sha256 → 备份旧版 → 整套换装 →
+// 装后探测 → 失败回滚旧版。任一步失败旧版保留（下载/校验阶段根本
+// 不动现装文件）。opts 注入点供确定性单测：fetchImpl/probeImpl/
+// expandImpl/platform/localVersion/allowDowngrade。
+function updateManifestEngine(engine, entry, binDir, onProgress, opts = {}) {
+  const base = String(engine || '').replace(/\.exe$/, '').replace(/^whisper-cli$/, 'whisper');
+  return withEngineLock(base, () => updateManifestEngineInner(engine, base, entry, binDir, onProgress, opts));
+}
+async function updateManifestEngineInner(engine, base, entry, binDir, onProgress, opts = {}) {
+  const platform = opts.platform || process.platform;
+  const isWin = platform === 'win32';
+  if (!['bili-probe', 'whisper', 'ffmpeg'].includes(base)) throw new Error('清单更新未知引擎，拒绝: ' + engine);
+  if (base === 'ffmpeg' && !isWin) throw new Error('mac ffmpeg 走 autoupdate 单文件通道');
+  if (!entry || !entry.version || !entry.url || !/^[0-9a-f]{64}$/i.test(String(entry.sha256 || '')))
+    throw new Error('更新清单条目不完整（version/url/sha256），拒绝安装');
+  // 防降级前置闸（与 autoupdate.updateEngine 同口径）：本地可比版本已知
+  // 且目标更旧、未显式确认回退 → 不下载直接拒绝。
+  const localVersion = opts.localVersion || null;
+  if (localVersion && !opts.allowDowngrade) {
+    const c = autoupdate.cmpVer(entry.version, localVersion);
+    if (c !== null && c < 0)
+      throw new Error('拒绝降级：本地 ' + localVersion + ' → 目标 ' + entry.version + '（如需回退请显式确认）');
+  }
+  const allowKey = base === 'whisper' ? (isWin ? 'whisper-cli.exe' : 'whisper')
+    : base === 'bili-probe' ? (isWin ? 'bili-probe.exe' : 'bili-probe') : 'ffmpeg.exe';
+  // 目标文件集（dest 相对 binDir）：win whisper 整套、其余单文件
+  let targets;   // [{asset, url, sha256, destRel, minBytes}]
+  if (base === 'whisper' && isWin) {
+    const files = Array.isArray(entry.files) ? entry.files : [];
+    const seen = new Set(files.map(f => f && f.asset));
+    if (files.length !== WIN_WHISPER_FILES.length || !WIN_WHISPER_FILES.every(f => seen.has(f)))
+      throw new Error('whisper 更新清单文件全集不齐，拒绝整套替换');
+    targets = files.map(f => ({ asset: f.asset, url: f.url, sha256: String(f.sha256 || '').toLowerCase(),
+      destRel: path.join('whisper', f.asset), minBytes: f.asset.endsWith('.dll') ? 1024 : 200 * 1024 }));
+  } else if (base === 'ffmpeg') {
+    targets = [{ asset: 'ffmpeg.exe', url: entry.url, sha256: String(entry.sha256).toLowerCase(),
+      exeSha256: String(entry.exeSha256 || '').toLowerCase(), zip: true, destRel: 'ffmpeg.exe', minBytes: 200 * 1024 }];
+  } else {
+    const asset = base === 'whisper' ? 'whisper-cli' : (isWin ? 'bili-probe.exe' : 'bili-probe');
+    targets = [{ asset, url: entry.url, sha256: String(entry.sha256).toLowerCase(),
+      destRel: base === 'whisper' ? path.join('whisper', asset) : asset, minBytes: 200 * 1024 }];
+  }
+  for (const t of targets) {
+    if (!/^[0-9a-f]{64}$/i.test(t.sha256)) throw new Error('更新清单 sha256 不合法，拒绝: ' + t.asset);
+    if (!autoupdate.validateEngineUrl(allowKey, t.url, 'stable'))
+      throw new Error('更新来源不在 allowlist，拒绝: ' + t.asset);
+  }
+  fs.mkdirSync(binDir, { recursive: true });
+  const staging = path.join(binDir, '.update-staging-' + base + '-' + process.pid + '-' + Date.now());
+  const backupDir = path.join(staging, '.backup');
+  fs.mkdirSync(backupDir, { recursive: true });
+  const cleanup = () => { try { fs.rmSync(staging, { recursive: true, force: true }); } catch (e) {} };
+  try {
+    // ① staging 全量下载+哈希（dl 内 expectSha 硬闸，镜像投毒同样被拒）
+    const totalAll = targets.reduce((n, t) => n + (Number(t.size) || 0), 0);
+    let doneBytes = 0;
+    for (const t of targets) {
+      if (t.zip) {
+        const zip = path.join(staging, 'ffmpeg-dl.zip');
+        await dl(t.url, zip, (rc) => onProgress && onProgress(engine, rc, totalAll || rc),
+          { expectSha: t.sha256, fetchImpl: opts.fetchImpl });
+        const expand = opts.expandImpl || winExpand;
+        await expand(zip, staging, { exeSha256: t.exeSha256 || undefined });
+        if (!fs.existsSync(path.join(staging, 'ffmpeg.exe'))) throw new Error('zip 内未找到 ffmpeg.exe');
+        try { fs.unlinkSync(zip); } catch (e) {}
+      } else {
+        await dl(t.url, path.join(staging, t.asset),
+          (rc) => onProgress && onProgress(engine, doneBytes + rc, totalAll || rc),
+          { expectSha: t.sha256, minBytes: t.minBytes, fetchImpl: opts.fetchImpl });
+      }
+      doneBytes += Number(t.size) || 0;
+    }
+    // ② 备份现装全集（不存在的记 absent，回滚时删新装恢复缺失态）
+    for (const t of targets) {
+      const dest = path.join(binDir, t.destRel);
+      t.hadOld = fs.existsSync(dest);
+      if (t.hadOld) fs.copyFileSync(dest, path.join(backupDir, t.asset));
+    }
+    const rollback = () => {
+      for (const t of targets) {
+        const dest = path.join(binDir, t.destRel);
+        try {
+          if (t.hadOld) {
+            const part = dest + '.part';
+            fs.copyFileSync(path.join(backupDir, t.asset), part);
+            fs.renameSync(part, dest);
+          } else if (fs.existsSync(dest)) fs.unlinkSync(dest);
+        } catch (e) { /* 回滚单文件失败不掩盖原始错误，.backup 随 staging 清理前已尽力 */ }
+      }
+    };
+    // ③ 整套换装（DLL 先、exe 最后：中断时 exe 缺失/探测失败，下启自愈重下）
+    const ordered = [...targets].sort((a, b) => (a.asset.endsWith('.exe') || a.asset === 'whisper-cli' || a.asset === 'bili-probe' ? 1 : 0)
+      - (b.asset.endsWith('.exe') || b.asset === 'whisper-cli' || b.asset === 'bili-probe' ? 1 : 0));
+    try {
+      for (const t of ordered) {
+        const dest = path.join(binDir, t.destRel);
+        fs.mkdirSync(path.dirname(dest), { recursive: true });
+        const part = dest + '.part';
+        fs.copyFileSync(path.join(staging, t.asset), part);
+        const fd = fs.openSync(part, 'r'); fs.fsyncSync(fd); fs.closeSync(fd);
+        if (!isWin) { try { fs.chmodSync(part, 0o755); } catch (e) {} }
+        fs.renameSync(part, dest);
+      }
+    } catch (e) {
+      rollback();
+      throw new Error('换装失败已回滚旧版：' + String(e.message || e).slice(0, 100));
+    }
+    // ④ 装后探测（mac 先 xattr/codesign 加固同 boot）；失败回滚旧版
+    const mainDest = path.join(binDir, targets.find(t => t.asset.endsWith('.exe') || t.asset === 'whisper-cli' || t.asset === 'bili-probe').destRel);
+    if (platform === 'darwin') await macHarden(mainDest);
+    const probe = opts.probeImpl || (p => quickProbe(p, PROBE_ARGS[base] || ['--version'], 30000));
+    if (!(await probe(mainDest, base))) {
+      rollback();
+      cleanup();
+      return { engine, newVersion: null, probeError: '新版安装后探测失败', rolledBack: true,
+        hashChecked: true, fromVersion: localVersion, installDir: binDir };
+    }
+    // ⑤ 成功才落记录/基线（失败保留旧版且不污染身份记录）
+    if (base === 'whisper' && isWin)
+      writeWhisperBaseline(binDir, entry.releaseVersion || entry.version,
+        targets.map(t => ({ asset: t.asset, sha256: t.sha256, size: fs.statSync(path.join(binDir, t.destRel)).size })));
+    recordEngineVersion(binDir, base, entry.version, targets[0].sha256);
+    const downgraded = !!(localVersion && autoupdate.cmpVer(entry.version, localVersion) !== null
+      && autoupdate.cmpVer(entry.version, localVersion) < 0);
+    cleanup();
+    return { engine, newVersion: entry.version, probeError: null, hashChecked: true,
+      fromVersion: localVersion, downgraded, installDir: binDir };
+  } catch (e) {
+    cleanup();
+    throw e;
+  }
 }
 
 async function ensureEngines(binDir, onProgress, opts = {}) {
@@ -593,6 +739,8 @@ async function ensureEngines(binDir, onProgress, opts = {}) {
   fs.mkdirSync(binDir, { recursive: true });
   // 只清陈旧 .part（>1h，崩溃残骸）；新鲜 .part 可能是并发更新/导入正在写的暂存（P2 互斥外围）
   try { for (const f of fs.readdirSync(binDir)) { const fp = path.join(binDir, f); if (f.endsWith('.part') && Date.now() - fs.statSync(fp).mtimeMs > 3600000) fs.unlinkSync(fp); } } catch (e) {}
+  // P2 第五批①：清单更新 staging 崩溃残骸（>1h）同口径清理，新鲜的可能是并发更新在用
+  try { for (const f of fs.readdirSync(binDir)) { const fp = path.join(binDir, f); if (f.startsWith('.update-staging-') && Date.now() - fs.statSync(fp).mtimeMs > 3600000) fs.rmSync(fp, { recursive: true, force: true }); } } catch (e) {}
   const out = { ok: true, installed: [], healed: [] };
   const isWin = process.platform === 'win32';
   const isMac = process.platform === 'darwin';
@@ -917,4 +1065,4 @@ function manifestExpect(m, arch, prefix) {
   if (ent && ent.asset === prefix + arch && ent.sha256 && m.version) return { sha: ent.sha256, ver: m.version, asset: ent.asset };
   return null;
 }
-module.exports = { ensureEngines, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, MIGRATE_MARKER, _migrateFingerprint: migrateFingerprint, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce, _mirrorCandidates: mirrorCandidates, _fetchTextMirrored: fetchTextMirrored, _gdlTag: gdlTag, _gdlExpected: gdlExpected, _whisperSetOk: whisperSetOk, _writeWhisperBaseline: writeWhisperBaseline, _whisperDiskFiles: whisperDiskFiles, WHISPER_BASELINE };
+module.exports = { ensureEngines, updateManifestEngine, recordEngineVersion, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, MIGRATE_MARKER, _migrateFingerprint: migrateFingerprint, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce, _mirrorCandidates: mirrorCandidates, _fetchTextMirrored: fetchTextMirrored, _gdlTag: gdlTag, _gdlExpected: gdlExpected, _whisperSetOk: whisperSetOk, _writeWhisperBaseline: writeWhisperBaseline, _whisperDiskFiles: whisperDiskFiles, WHISPER_BASELINE };

@@ -3,18 +3,32 @@
 // 私钥路径：环境变量 DGO_UPDATE_KEY 或默认 ../update-signing/private.pem（相对本脚本）
 // notesFile：更新内容文本文件路径；传 '-' 从 stdin 读。notes/page 会进签名原文（防篡改）
 // 输出：可直接发布的 update.json（含 sig）
+// P2 第五批③：清单带 issuedAt/expiresAt 入签（canonical v2，与客户端
+// app/lib/update_sign.js 同一份实现防漂移）；无日期 legacy 格式客户端
+// 只兼容到 LEGACY_SUNSET（2027-03-31），之后拒绝防重放。有效期默认
+// 180 天（KEEPSAKE_UPDATE_VALID_DAYS 可调，客户端上限一年）；过期前
+// 作者须重签部署，否则存量客户端更新通道如实报「清单已过期」。
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const updateSign = require('../app/lib/update_sign');
 
-// 供 CI / 测试直接 require 调用
-function signManifest(version, url, sha256, keyPath, notes, page) {
+const DEFAULT_VALID_DAYS = 180;
+
+// 供 CI / 测试直接 require 调用；opts: { now, validDays }
+function signManifest(version, url, sha256, keyPath, notes, page, opts = {}) {
   keyPath = keyPath || process.env.DGO_UPDATE_KEY || path.join(__dirname, '..', 'update-signing', 'private.pem');
   if (!fs.existsSync(keyPath)) throw new Error('找不到私钥: ' + keyPath);
+  const now = opts.now || Date.now();
+  const days = Number(opts.validDays || process.env.KEEPSAKE_UPDATE_VALID_DAYS || DEFAULT_VALID_DAYS);
+  if (!Number.isFinite(days) || days <= 0 || days * 24 * 3600 * 1000 > updateSign.MAX_VALIDITY_MS)
+    throw new Error('有效期天数不合法（须 >0 且不超过客户端一年上限）: ' + days);
   const j = { version, url, sha256: sha256 || '' };
   if (notes) j.notes = notes;
   if (page) j.page = page;
-  j.sig = crypto.sign(null, Buffer.from(`${version}|${url}|${j.sha256}|${notes || ''}|${page || ''}`), fs.readFileSync(keyPath)).toString('base64');
+  j.issuedAt = now;
+  j.expiresAt = now + days * 24 * 3600 * 1000;
+  j.sig = crypto.sign(null, Buffer.from(updateSign.canonical(j)), fs.readFileSync(keyPath)).toString('base64');
   return j;
 }
 
@@ -30,4 +44,4 @@ if (require.main === module) {
   else if (notesPath) notes = fs.readFileSync(notesPath, 'utf-8').trim();
   console.log(JSON.stringify(signManifest(version, url, sha256, undefined, notes, page), null, 2));
 }
-module.exports = { signManifest };
+module.exports = { signManifest, DEFAULT_VALID_DAYS };

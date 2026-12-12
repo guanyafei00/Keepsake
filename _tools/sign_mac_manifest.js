@@ -31,7 +31,15 @@ if (!version) {
 }
 if (!fs.existsSync(PRIV)) { console.error('私钥不存在：' + PRIV); process.exit(1); }
 
-const manifest = { version, notes: notes || '', page, built: new Date().toISOString().slice(0, 10) };
+// P2 第五批③：issuedAt/expiresAt 入签（v3 canonical 含日期字段）；
+// 无日期清单客户端只兼容到 2027-03-31（LEGACY_SUNSET），之后拒绝防重放。
+const _now = Date.now();
+const _validDays = Number(process.env.KEEPSAKE_UPDATE_VALID_DAYS || 180);
+if (!Number.isFinite(_validDays) || _validDays <= 0 || _validDays * 24 * 3600 * 1000 > updateSign.MAX_VALIDITY_MS) {
+  console.error('有效期天数不合法（须 >0 且不超过客户端一年上限）: ' + _validDays); process.exit(1);
+}
+const manifest = { version, notes: notes || '', page, built: new Date().toISOString().slice(0, 10),
+  issuedAt: _now, expiresAt: _now + _validDays * 24 * 3600 * 1000 };
 const dual = ['arm64', 'x64'].some(a => arg(a + '-url') || arg(a + '-sha256'));
 if (dual) {
   manifest.builds = {};

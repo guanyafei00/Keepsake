@@ -18,6 +18,13 @@ const WHISPER_FILES = ['whisper-cli.exe', 'whisper.dll', 'ggml.dll', 'ggml-base.
   'ggml-cpu-cannonlake.dll', 'ggml-cpu-cascadelake.dll', 'ggml-cpu-icelake.dll',
   'ggml-cpu-sandybridge.dll', 'ggml-cpu-skylakex.dll'];
 
+// bili-probe 自报版本单一来源：app/tools/bili_probe.py PROBE_VERSION
+function biliProbeVersion() {
+  const src = fs.readFileSync(path.join(ROOT, 'app', 'tools', 'bili_probe.py'), 'utf8');
+  const m = /PROBE_VERSION\s*=\s*'([^']+)'/.exec(src);
+  if (!m) throw new Error('app/tools/bili_probe.py 未找到 PROBE_VERSION，win manifest 生成中止');
+  return m[1];
+}
 function sha256File(p) {
   return crypto.createHash('sha256').update(fs.readFileSync(p)).digest('hex');
 }
@@ -55,6 +62,11 @@ function generate(outDir, opts = {}) {
     const pub = files.map(({ asset, sha256, size }) => ({ asset, sha256, size }));
     const manifest = {
       version,
+      // P2 第五批①：bili-probe 引擎自报版本（PROBE_VERSION 日期版）与
+      // app 列车版本分离，客户端版本比较/防降级以 engineVersion 为准；
+      // whisper 上游版本未登记（docs/BINARIES.md 待回填），暂以列车
+      // version+哈希同一性判定，不编造上游版本号。
+      ...(engine === 'bili-probe' ? { engineVersion: biliProbeVersion() } : {}),
       asset: pub[0].asset,
       sha256: pub[0].sha256,
       size: pub[0].size,
@@ -78,4 +90,4 @@ if (require.main === module) {
     console.log('WIN ENGINE ASSETS PASS: ' + written.join(', '));
   } catch (e) { console.error('FAIL:', e.message); process.exit(1); }
 }
-module.exports = { generate, WHISPER_FILES };
+module.exports = { generate, WHISPER_FILES, biliProbeVersion };
