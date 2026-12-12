@@ -20,7 +20,7 @@ const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
 const autoupdate = require('./autoupdate');   // 1.2 boot/update 共用 ENGINE_ALLOW
 const { withEngineLock } = require('./engine_lock');   // P2 per-engine 互斥（与更新/手动导入共用）
-const updateSign = require('./update_sign');
+const manifestPin = require('./manifest_pin');   // P1② 清单 pin 锚（签名优先、未签名必须与随包 pin 一致）
 
 const HDRS = { headers: { 'User-Agent': 'Keepsake/0.1 (github release bootstrap)' } };
 
@@ -167,22 +167,24 @@ async function fetchTextMirrored(url, fetchImpl, opts = {}) {
   }
   throw last || new Error('拉取失败: ' + url);
 }
-// 拉 JSON 清单并验签（带 sig 必须验过，复用更新公钥；未签名靠 allowlist+sha256）
+// 拉 JSON 清单并采信判定（P1②）：带 sig 必须验过；未签名必须与随包
+// pin 摘要一致——镜像只作传输，伪造清单+二进制自洽哈希也过不了 pin。
+// opts.pins 仅供测试注入（生产走随包 engine_manifest_pins.json）。
 async function fetchManifestJson(url, fetchImpl, opts = {}) {
+  const name = String(url || '').split(/[?#]/)[0].split('/').pop();
   let last;
   for (const cand of mirrorCandidates(url)) {
     try {
       const j = await fetchCandidate(cand, fetchImpl, r => r.json(), opts.timeoutMs);
-      const entries = j && j.entries && typeof j.entries === 'object' ? j.entries : j;
-      const v = updateSign.verifyEngineManifest({ entries, sig: j && j.sig, issuedAt: j && j.issuedAt, expiresAt: j && j.expiresAt, version: j && j.version });
+      const v = manifestPin.verifyManifest(name, j, { pins: opts.pins, requireSig: opts.requireSig });
       if (!v.ok) throw new Error(v.reason);
       return j;
     } catch (e) { last = e; }
   }
-  throw new Error('清单拉取失败（直连+镜像均不通）: ' + String((last && last.message) || last));
+  throw new Error('清单拉取失败（直连+镜像均不通或未通过 pin/签名校验）: ' + String((last && last.message) || last));
 }
-async function fetchStableEntry(key, fetchImpl) {
-  const j = await fetchManifestJson('https://guanyafei00.github.io/fetchie-rules/engine-stable.json', fetchImpl);
+async function fetchStableEntry(key, fetchImpl, opts = {}) {
+  const j = await fetchManifestJson('https://guanyafei00.github.io/fetchie-rules/engine-stable.json', fetchImpl, opts);
   const entries = j.entries && typeof j.entries === 'object' ? j.entries : j;
   return validateStableEntry(key, entries && entries[key]);
 }
@@ -190,7 +192,7 @@ async function fetchStableEntry(key, fetchImpl) {
 // gallery-dl 官方 sha256 pin（版本→exe 哈希，抄自 Codeberg SHA256SUMS；离线可用，新版本靠 gdlExpected 拉 SHA256SUMS 自校验）
 const GDL_PIN = { '1.32.15': 'd6c8ac8ffdc9194e90787225e70d0a7c9eeed23dd41c9574e235632b6f9593a4' };
 // 自家 Release 兜底源（官方 gallery-dl.exe 原样上传到 Keepsake Release 资产即生效；github.com URL 自动吃镜像链）
-const SELF_GDL_URL = 'https://github.com/guanyafei00/Keepsake/releases/latest/download/gallery-dl.exe';
+const SELF_GDL_URL = (manifestPin.releaseBase() || 'https://github.com/guanyafei00/Keepsake/releases/latest/download') + '/gallery-dl.exe';   // 哈希另有官方 SHA256SUMS 硬闸
 
 // 期望哈希 fail-closed——pin 表优先，否则拉 Codeberg 官方 SHA256SUMS（覆盖未来新版本，无需发版更新 pin 表）
 const _sumsCache = {};   // tag → sha256
@@ -560,8 +562,9 @@ function migrateBundledEngines({ fromDir, toDir, platform = process.platform, pr
 // resources/bin 源文件算哈希生成）。manifest 拉不到/不合枚举/哈希不符一律拒装；
 // whisper DLL 先落、exe 最后落（中断时 exe 缺失/探测失败，下启整套重下自愈）。
 async function installWinReleaseEngine(engine, binDir, onProgress, opts = {}) {
-  const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
-  const m = await fetchManifestJson(base + '/' + engine + '-win.json', opts.fetchImpl);
+  const base = manifestPin.releaseBase({ pins: opts.pins });   // P1② 版本化 pinTag，不走 latest（latest 会被新 Release 替换、pin 对不上）
+  if (!base) throw new Error('引擎清单 pin 缺 releaseTag，拒绝安装（fail-closed）');
+  const m = await fetchManifestJson(base + '/' + engine + '-win.json', opts.fetchImpl, { pins: opts.pins });
   const parsed = parseWinEngineManifest(engine, m);
   const allowKey = engine === 'whisper' ? 'whisper-cli.exe' : 'bili-probe.exe';
   const destDir = engine === 'whisper' ? path.join(binDir, 'whisper') : binDir;
@@ -684,7 +687,7 @@ async function ensureEngines(binDir, onProgress, opts = {}) {
           // 降级链：latest manifest → engine-stable.json 的 gallery-dl-macos-x64/-arm64（固定 tag 直链，含 sha256）
           // manifest 拉不到或哈希不符一律 fail-closed 拒装（同 win 供应链口径）
           const ARCH_KEY = process.arch === 'arm64' ? 'arm64' : 'x64';
-          const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
+          const base = manifestPin.releaseBase();   // P1② 版本化 pinTag，不走 latest（latest 会被新 Release 替换、pin 对不上）
           let expect = null, srcUrl = null;
           try {
             const m = await fetchManifestJson(base + '/gallery-dl-mac.json');
@@ -720,7 +723,7 @@ async function ensureEngines(binDir, onProgress, opts = {}) {
           //    github.com URL 自动吃镜像链，sha256 硬闸）② engine-stable.json 固定 tag 直链兜底
           const ARCH_KEY = process.arch === 'arm64' ? 'arm64' : 'x64';
           const dest = path.join(binDir, 'ffmpeg');
-          const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
+          const base = manifestPin.releaseBase();   // P1② 版本化 pinTag，不走 latest（latest 会被新 Release 替换、pin 对不上）
           let expect = null, srcUrl = null;
           try {
             const m = await fetchManifestJson(base + '/ffmpeg-mac.json');
@@ -747,7 +750,7 @@ async function ensureEngines(binDir, onProgress, opts = {}) {
         // ① bili-probe-mac.json manifest（per-arch + sha256 硬闸）② engine-stable.json 兜底
         const ARCH_KEY = process.arch === 'arm64' ? 'arm64' : 'x64';
         const dest = path.join(binDir, 'bili-probe');
-        const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
+        const base = manifestPin.releaseBase();   // P1② 版本化 pinTag，不走 latest（latest 会被新 Release 替换、pin 对不上）
         let expect = null, srcUrl = null;
         try {
           const m = await fetchManifestJson(base + '/bili-probe-mac.json');
@@ -775,7 +778,7 @@ async function ensureEngines(binDir, onProgress, opts = {}) {
         const ARCH_KEY = process.arch === 'arm64' ? 'arm64' : 'x64';
         const dest = path.join(binDir, 'whisper', 'whisper-cli');
         fs.mkdirSync(path.dirname(dest), { recursive: true });
-        const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
+        const base = manifestPin.releaseBase();   // P1② 版本化 pinTag，不走 latest（latest 会被新 Release 替换、pin 对不上）
         let expect = null, srcUrl = null;
         try {
           const m = await fetchManifestJson(base + '/whisper-mac.json');

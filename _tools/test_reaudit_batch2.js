@@ -126,10 +126,13 @@ const script = (p, code) => {
              { id: 'a1', type: 'feed', url: 'https://mp.weixin.qq.com/s/1' }];
     r = await subs.checkSub(subs.get('w1'), (s, it) => { seen.push(it.id); return true; });
     assert.strictEqual(subs.get('w1').baselined, true, '完整清单建基线');
-    assert.deepStrictEqual(seen, [], '基线旧内容不整批下载');
+    // P1（v0.4.5 审查①）语义更新：a2 是锚点 a1 之后发布的新篇，恢复轮补入队；
+    // 锚点及订阅前历史仍只记 known 不整批下载
+    assert.deepStrictEqual(seen, ['a2'], '锚点后新篇补入队、基线旧内容不整批下载');
+    subs.markKnown('w1', ['a2']);
     items = [{ id: 'a3', type: 'feed', url: 'https://mp.weixin.qq.com/s/3' }, ...items];
     await subs.checkSub(subs.get('w1'), (s, it) => { seen.push(it.id); return true; });
-    assert.deepStrictEqual(seen, ['a3'], '基线后新内容增量');
+    assert.deepStrictEqual(seen, ['a2', 'a3'], '基线后新内容增量');
     // 导入恢复：baselined=false + checked>0 不得翻成已基线
     subs.restoreIncrement('w1', { baselined: false, checked: 5 });
     assert.strictEqual(subs.get('w1').baselined, true, '已基线不回退（单调）');

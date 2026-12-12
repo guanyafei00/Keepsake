@@ -47,3 +47,20 @@ bili-probe.exe 与 whisper/ 全集由 CI（`_tools/gen_win_engine_manifests.js`�
 | ffmpeg（Win） | 以首启下载源为准 | gyan.dev（备选 BtbN） | 上游构建原样分发 | 以下载校验为准 | LGPL-2.1+/GPL（依构建） |
 | ffmpeg-macos-x64/arm64 | 6.1.1（tag b6.1.1） | https://github.com/eugeneware/ffmpeg-static | 上游静态构建原样转发 | `binary-manifest.json` | GPL-3.0 |
 | bili-probe-macos-x64/arm64 | 构建日期版 | 本仓库 `app/tools/bili_probe.py` | Keepsake CI PyInstaller（锁定工具链） | `binary-manifest.json` | MIT（Keepsake） |
+
+## 引擎清单 pin（防镜像投毒，P1 v0.4.5 审查②）
+
+引擎清单（`*-mac.json` / `*-win.json` / `engine-stable.json` / `engine-dev.json`）
+未签名时，客户端只采信与随包 pin 摘要（`app/lib/engine_manifest_pins.json`，
+算法 `app/lib/manifest_pin.js`）一致的清单；清单与二进制都从 pin 记录的
+`releaseTag` 拉取（不走 `latest`），国内镜像只作传输。清单带有效 Ed25519
+签名时以签名为准（`_tools/sign_engine_manifest.js`），不受 pin 约束。
+
+发版时 pin 如何更新：`release.yml` 两个 build job 在打包前自动执行——
+从上一个已发布 Release 直连下载 6 份引擎清单、从 Pages 拉
+`engine-stable.json` / `engine-dev.json`，跑
+`node _tools/gen_manifest_pins.js --tag <上一个 tag> --dir .manifest-pins`
+覆盖 pin 文件后才打包；任一清单缺失即构建失败。代价：引擎版本滞后一个
+app 版本，stable/dev 清单更新须等下个 app 版本刷新 pin（或给清单签名）。
+mac 引擎月度定时重建已停用（覆盖已发布资产会让已出货 pin 失效），
+只随新 Release 构建。手动补 pin：把 8 份清单放同一目录后跑同一命令。

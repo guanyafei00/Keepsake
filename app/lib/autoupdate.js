@@ -6,7 +6,7 @@ const path = require('path');
 const fs = require('fs');
 const https = require('https');
 const crypto = require('crypto');
-const updateSign = require('./update_sign');
+const manifestPin = require('./manifest_pin');   // P1② 清单 pin 锚（签名优先、未签名必须与随包 pin 一致）
 const { withEngineLock } = require('./engine_lock');   // P2 per-engine 互斥（与首启下载/手动导入共用）
 
 let BIN = null;          // 可写引擎目录（userData/engines）：更新落这里（装到 Program Files 时 resources/bin 只读）
@@ -347,10 +347,13 @@ async function latestGalleryDl() {
 async function latestGalleryDlMac(deps = {}) {
   const gj = deps.getJson || getJsonMirrored;
   const stable = deps.stable || getStableMeta;
-  const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
+  const base = manifestPin.releaseBase({ pins: deps.pins });   // P1② 版本化 pinTag，不走 latest
   let firstErr = null;
   try {
+    if (!base) throw new Error('引擎清单 pin 缺 releaseTag，拒绝采信清单');
     const m = await gj(base + '/gallery-dl-mac.json');
+    const pv = manifestPin.verifyManifest('gallery-dl-mac.json', m, { pins: deps.pins });
+    if (!pv.ok) throw new Error(pv.reason);
     const ent = m && m[ARCH_KEY];
     if (m && m.version && ent && ent.asset === 'gallery-dl-macos-' + ARCH_KEY && ent.sha256) {
       return { version: m.version, url: base + '/' + ent.asset, sha256: ent.sha256,
@@ -399,10 +402,13 @@ function normFfVer(firstLine) {
 async function latestFfmpegMac(deps = {}) {
   const gj = deps.getJson || getJsonMirrored;
   const stable = deps.stable || getStableMeta;
-  const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
+  const base = manifestPin.releaseBase({ pins: deps.pins });   // P1② 版本化 pinTag，不走 latest
   let firstErr = null;
   try {
+    if (!base) throw new Error('引擎清单 pin 缺 releaseTag，拒绝采信清单');
     const m = await gj(base + '/ffmpeg-mac.json');
+    const pv = manifestPin.verifyManifest('ffmpeg-mac.json', m, { pins: deps.pins });
+    if (!pv.ok) throw new Error(pv.reason);
     const ent = m && m[ARCH_KEY];
     if (m && m.version && ent && ent.asset === 'ffmpeg-macos-' + ARCH_KEY && ent.sha256) {
       return { version: m.version, url: base + '/' + ent.asset, sha256: ent.sha256,
@@ -445,9 +451,9 @@ async function getDevMeta() {
   for (const metaUrl of DEV_META_URLS) {
   try {
     const j = await getJson(metaUrl);
-    // 1.2 签名清单：带 sig 必须验过（现有更新公钥）；未签名旧清单靠 allowlist+sha256，生成侧应签名
+    // P1②：带 sig 必须验过；未签名必须与随包 pin 一致（镜像伪造清单拒采信）
     const entries = j && j.entries && typeof j.entries === 'object' ? j.entries : j;
-    if (j && typeof j === 'object' && updateSign.verifyEngineManifest({ entries, sig: j.sig, expiresAt: j.expiresAt, issuedAt: j.issuedAt, version: j.version }).ok) { _devMeta = entries; break; }
+    if (j && typeof j === 'object' && manifestPin.verifyManifest('engine-dev.json', j).ok) { _devMeta = entries; break; }
     _devMeta = {};
   } catch (e) { _devMeta = {}; }   // 直连不通试 jsdelivr 镜像；全拉不到 = 无 dev 通道，静默
   }
@@ -471,7 +477,7 @@ async function getStableMeta() {
       const j = await getJson(u);
       if (j && typeof j === 'object' && !Array.isArray(j)) {
         const entries = j.entries && typeof j.entries === 'object' ? j.entries : j;
-        if (!updateSign.verifyEngineManifest({ entries, sig: j.sig, expiresAt: j.expiresAt, issuedAt: j.issuedAt, version: j.version }).ok) continue;
+        if (!manifestPin.verifyManifest('engine-stable.json', j).ok) continue;   // P1② pin/签名闸
         _stableMeta = entries; _stableMetaAt = Date.now(); return entries;
       }
     } catch (e) {}   // 试下一个源
