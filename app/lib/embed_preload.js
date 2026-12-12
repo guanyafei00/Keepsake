@@ -36,9 +36,20 @@ function isSaneBarGeometry(btn, host, ev) {
     if (btn.offsetWidth && Math.abs(br.width / btn.offsetWidth - 1) > 0.15) return false;
     if (btn.offsetHeight && Math.abs(br.height / btn.offsetHeight - 1) > 0.15) return false;
     let el = host;
-    while (el && el !== document.documentElement) {
+    while (el) {
       const cs = getComputedStyle(el);
       if (parseFloat(cs.opacity) < 0.99 || cs.visibility !== 'visible' || cs.display === 'none') return false;
+      // P2（第五批）：filter/mask/clip-path 等隐藏手法不在旧校验内——页面把 host
+      // 挪进 filter:opacity(0)/mask/clip 的容器（或给 html/body 加）即可让浮条
+      // 不可见却可点，叠在诱饵 UI 上劫持。祖先链任一命中即拒；transform 祖先
+      // 会让 fixed 浮条被平移/旋转到诱饵位置（缩放已被 rect/offset 比拦截），一并拒。
+      if (cs.filter && cs.filter !== 'none') return false;
+      const mask = cs.maskImage || cs.webkitMaskImage;
+      if (mask && mask !== 'none') return false;
+      if (cs.clipPath && cs.clipPath !== 'none') return false;
+      if (cs.contentVisibility && cs.contentVisibility !== 'visible') return false;
+      if (el !== host && cs.transform && cs.transform !== 'none') return false;
+      if (el === document.documentElement) break;
       el = el.parentElement;
     }
     if (ev && (ev.clientX < br.left || ev.clientX > br.right || ev.clientY < br.top || ev.clientY > br.bottom)) return false;
@@ -59,7 +70,9 @@ function guardHost(host, kind) {
     restoring = true;
     try {
       if (host.style.cssText !== HOST_STYLE[kind]) host.style.cssText = HOST_STYLE[kind];
-      if (!host.isConnected && document.body) document.body.appendChild(host);
+      // P2（第五批）：被页面挪进隐藏容器（filter/mask/clip 祖先）也要抢回 body 直挂，
+      // 旧实现只在断开连接时重挂，挪窝不触发
+      if (document.body && host.parentElement !== document.body) document.body.appendChild(host);
     } catch (e) {}
     restoring = false;
   };

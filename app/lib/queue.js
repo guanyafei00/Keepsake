@@ -620,6 +620,9 @@ class DownloadQueue {
   // 优雅停止：不再接新任务，已开始的跑完自然停（onDone/tick 后保持空转）；取消即恢复接新
   setGracefulStop(on) {
     this.stopNew = !!on;
+    // P2（第五批）：恢复接新必须 tick——旧实现只翻标志，排队任务要等下一个
+    // 入队/完成事件才被调度，用户取消优雅停止后队列无限期不动
+    if (!this.stopNew) this.tick();
     this.push();
     return this.stopNew;
   }

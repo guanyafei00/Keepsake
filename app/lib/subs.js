@@ -746,15 +746,28 @@ function latestCut(items, latestN, newestAtTail) {
 // pages：翻页数。登录态下充电专属图文会占满动态列表前排，多翻页才能看到穿插其中的投稿视频。
 // B站专栏清单（2026-12-03 图文源扩展）：公开接口未登录直连（实测 code 0），仿 biliName 走 getJson。
 // pages='all' 回溯翻页（30 页上限 ~600 篇，每页 400ms 间隔防风控）；增量检查翻 2 页
-async function fetchBiliArticles(uid, pages = 1) {
+async function fetchBiliArticles(uid, pages = 1, getJsonFn, pageDelayMs = 400) {
   const items = [];
   const seen = new Set();
   const maxPage = pages === 'all' ? 30 : Math.max(1, Number(pages) || 1);
+  const fetchJson = typeof getJsonFn === 'function' ? getJsonFn : getJson;   // 注入点：单测离线验 partial 标记
+  // P2（第五批）：部分清单不得当完整——中途页失败/风控、或回溯撞 30 页上限且末页仍满，
+  // 都标 items.partial（checkSub 据此不建基线/冻结删帖证据，backfill 据此不算回溯完成）。
+  // 增量检查只翻 2 页是设计窗口（最新在前），满页不算 partial。
+  const markPartial = (reason) => { items.partial = true; items.partialReason = reason; };
   for (let pn = 1; pn <= maxPage; pn++) {
     let j;
-    try { j = await getJson(`https://api.bilibili.com/x/space/article?mid=${uid}&pn=${pn}&ps=20&sort=publish_time`); }
-    catch (e) { if (pn === 1) throw new Error('B站专栏接口请求失败: ' + e.message); break; }
-    if (j.code !== 0) { if (pn === 1) throw new Error('B站专栏接口风控 code=' + j.code + '（稍后自动重试）'); break; }
+    try { j = await fetchJson(`https://api.bilibili.com/x/space/article?mid=${uid}&pn=${pn}&ps=20&sort=publish_time`); }
+    catch (e) {
+      if (pn === 1) throw new Error('B站专栏接口请求失败: ' + e.message);
+      markPartial(`B站专栏清单不完整：第 ${pn} 页请求失败，已拿到 ${items.length} 篇，未观察到的将在下轮补查`);
+      break;
+    }
+    if (j.code !== 0) {
+      if (pn === 1) throw new Error('B站专栏接口风控 code=' + j.code + '（稍后自动重试）');
+      markPartial(`B站专栏清单不完整：第 ${pn} 页风控 code=${j.code}，已拿到 ${items.length} 篇，未观察到的将在下轮补查`);
+      break;
+    }
     const arts = (j.data && j.data.articles) || [];
     for (const a of arts) {
       const id = String(a.id || '');
@@ -768,7 +781,10 @@ async function fetchBiliArticles(uid, pages = 1) {
       });
     }
     if (arts.length < 20) break;
-    if (maxPage > 1) await new Promise(r => setTimeout(r, 400));
+    if (pn === maxPage && pages === 'all') {
+      markPartial(`B站专栏回溯撞 ${maxPage} 页上限（已拿到 ${items.length} 篇），更早的专栏未拉完，不算回溯完成`);
+    }
+    if (maxPage > 1 && pn < maxPage) await new Promise(r => setTimeout(r, pageDelayMs));
   }
   return items;
 }
@@ -792,7 +808,10 @@ function fetchBiliDynamic(uid, pages = 1) {
       try {
         const j = JSON.parse(out.trim().split('\n').pop() || '{}');
         if (j.code !== 0) return reject(new Error('探针风控 code=' + j.code + '（稍后自动重试，或登录账号解除）'));
-        resolve(j.items || []);
+        const items = j.items || [];
+        // P2（第五批）：探针明示 partial（has_more 但游标丢失等）透传，不当完整清单
+        if (j.partial) { items.partial = true; items.partialReason = j.partialReason || 'B站动态清单不完整（部分返回），未观察到的内容将在下轮补查'; }
+        resolve(items);
       } catch (e) { reject(new Error('探针输出异常: ' + (err || out).slice(0, 80))); }
     });
   });
@@ -1198,12 +1217,18 @@ async function backfill(id, onItem) {
     items = await _wereadFetch(sub, 5);
   }
   if (!items) throw new Error('未知订阅类型');
+  // P2（第五批）：gdl 回溯只拉最近 200 项，恰好拉满 = 更早的可能没拉完，标 partial 不算完成
+  // （maxBackfill≤200 时用户本就只要这么多，不算残缺）
+  if (sub.kind === 'gdl' && items.length >= 200 && !(sub.maxBackfill > 0 && sub.maxBackfill <= 200)) {
+    items.partial = true;
+    items.partialReason = items.partialReason || 'gallery-dl 回溯只拉最近 200 项且已拉满，更早内容未确认拉完';
+  }
   const media = items.filter(it => it.type !== 'text');
   // #42 回溯上限：从最新往回数 N 条，超出部分跳过（后续追新增量不受该限制影响——
   // 增量走 checkSub 的 fresh 通道与 known 记录，与本截取无关）
   const cut = latestCut(media, sub.maxBackfill, sub.kind === 'bili-collection');
   for (const it of cut.enqueue) { if (onItem) await onItem(sub, it); }   // 回调可返回 Promise（小红书逐条解析入队），await 后计数才准
-  return { total: items.length, media: cut.enqueue.length, skipped: cut.skipped, partial: !!items.partial };   // P1：残缺清单不算回溯完成（main 据此不清 autoBackfill）
+  return { total: items.length, media: cut.enqueue.length, skipped: cut.skipped, partial: !!items.partial, partialReason: items.partialReason || undefined };   // P1：残缺清单不算回溯完成（main 据此不清 autoBackfill）
 }
 
 function itemUrl(sub, it) {
