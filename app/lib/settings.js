@@ -119,6 +119,10 @@ function scrubBak() {
     const dir = path.dirname(FILE), base = path.basename(FILE);
     for (const ent of fs.readdirSync(dir)) {
       if (ent.startsWith(base + '.bad-')) note(path.join(dir, ent), scrubResidualFile(path.join(dir, ent), { deleteUnparsed: false }));
+      // P3 夜审计持久化⑤：atomicWrite tmp 已唯一化（.tmp-<pid>-<rand> 等），
+      // 崩溃残留同样可能含明文密钥，按前缀一并 scrub/删除
+      else if (/\.(bak\.tmp|tmp2?|bak\.meta\.tmp)-/.test(ent.slice(base.length)) && ent.startsWith(base))
+        note(path.join(dir, ent), scrubResidualFile(path.join(dir, ent), { deleteUnparsed: true }));
     }
   } catch (e) {}
   if (report.unparsed.length || report.failed.length)

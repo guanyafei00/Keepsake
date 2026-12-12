@@ -29,6 +29,11 @@ let MODELS_DIR = null;
 let PERSIST = null;      // 持久化回调（settings.set），存 active 模型
 let activeModelId = null;
 const activeDownloads = {};   // id -> { tmp, req, out, reject }：活跃中的模型下载（#21 取消用）
+// P3 夜审计持久化⑧：模型在用登记——transcribe 在途计数 + 转写队列
+// 待转/在转计数。deleteModel 旧检查只认 activeModelId，未显式设默认
+// 时 anyModel() 回退的实际在用模型可被删，转写跑一半模型文件消失。
+const _modelInUse = new Map();   // modelId -> 在途 transcribe 数
+let _queueBusy = 0;              // 全部转写队列 pending+current 数
 
 function configure({ binDir, modelsDir, onPersist, enginesDir }) {
   BIN = binDir; MODELS_DIR = modelsDir; PERSIST = onPersist || null;
@@ -97,6 +102,8 @@ function deleteModel(id) {
   if (!m) return { ok: false, reason: '未知模型' };
   if (!downloaded(id)) return { ok: false, reason: '该模型未下载' };
   if (activeModelId === id) return { ok: false, reason: '该模型正在使用中，请先切换到其他模型' };
+  if ((_modelInUse.get(id) || 0) > 0) return { ok: false, reason: '该模型正在转写中，转写完成后再删除' };
+  if (_queueBusy > 0 && anyModel() === id) return { ok: false, reason: '转写队列还有待转文件且该模型是当前实际使用的模型（未显式设默认时按顺序回退），队列清空或切换默认模型后再删除' };
   try {
     const sizeMB = Math.round(fs.statSync(modelPath(id)).size / 1048576);
     fs.unlinkSync(modelPath(id));
@@ -314,6 +321,7 @@ function createTranscribeQueue(run, onChange, opts = {}) {
           });
           current._resolve(r);
         } catch (e) { current._reject(e); }
+        _queueBusy = Math.max(0, _queueBusy - 1);
         current = null;
         persist();
         emit();
@@ -331,6 +339,7 @@ function createTranscribeQueue(run, onChange, opts = {}) {
         const k = keyOf(it.mediaPath);
         if (seenKeys.has(k) || !fs.existsSync(it.mediaPath)) continue;
         seenKeys.add(k);
+        _queueBusy++;
         const item = { id: ++seq, mediaPath: it.mediaPath, source: it.source || 'task', status: 'pending', pct: null, phase: null };
         item._promise = new Promise((resolve, reject) => { item._resolve = resolve; item._reject = reject; });
         item._promise.catch(() => {});   // 恢复项无人等待，防 unhandled rejection
@@ -353,6 +362,7 @@ function createTranscribeQueue(run, onChange, opts = {}) {
       if (current && keyOf(current.mediaPath) === key && src !== 'manual') {
         return { id: current.id, promise: current._promise, duplicate: true };
       }
+      _queueBusy++;
       const item = { id: ++seq, mediaPath, source: src, status: 'pending', pct: null, phase: null };
       item._promise = new Promise((resolve, reject) => { item._resolve = resolve; item._reject = reject; });
       pending.push(item);
@@ -365,6 +375,7 @@ function createTranscribeQueue(run, onChange, opts = {}) {
       const i = pending.findIndex(x => x.id === id);
       if (i < 0) return false;   // 正在转的不取消（whisper 无安全中断点），只取消待转项
       const [item] = pending.splice(i, 1);
+      _queueBusy = Math.max(0, _queueBusy - 1);
       item._resolve({ cancelled: true });
       persist();
       emit();
@@ -393,38 +404,64 @@ function validateTranscribeOutputs(tmpBase) {
   return { ok: true };
 }
 function installTranscribeOutputs(tmpBase, base) {
+  // P3 夜审计持久化⑧：txt/srt 成对一致性——旧实现 txt 先装、srt 后装，
+  // srt 安装失败时新 txt 已配旧 srt；txt 缺失/为空时旧 txt 与新 srt
+  // 配对，文稿检索与字幕内容不一致。现：①txt 缺失/为空由 srt 派生
+  // 纯文本补齐；②两件先 staging 到目标同目录 tmp + 备份旧件，再成对
+  // rename，任一失败回滚已装件（有备份恢复备份、无备份移除新件）。
+  const srtSrc = tmpBase + '.srt', txtSrc = tmpBase + '.txt';
+  const readTrim = f => { try { return fs.readFileSync(f, 'utf-8'); } catch (e) { return null; } };
+  const srtText = readTrim(srtSrc);
+  const txtText = readTrim(txtSrc);
+  if (srtText && srtText.trim() && (!txtText || !txtText.trim())) {
+    const derived = srtText.split(/\r?\n/)
+      .filter(l => l.trim() && !/^\d+$/.test(l.trim()) && !l.includes('-->'))
+      .join('\n') + '\n';
+    if (derived.trim()) { try { fs.writeFileSync(txtSrc, derived); } catch (e) {} }
+  }
+  const plan = [];
+  for (const ext of ['.txt', '.srt']) {
+    const src = tmpBase + ext, dest = base + ext;
+    const text = readTrim(src);
+    if (!text || !text.trim()) { try { fs.unlinkSync(src); } catch (e) {} continue; }   // 空产物绝不覆盖已有文件
+    plan.push({ ext, src, dest, tmpDest: dest + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 8), bak: null, hadDest: fs.existsSync(dest), installed: false });
+  }
   const backups = [];
   const installed = {};
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-  // .txt 先装、.srt（主产物）后装：中途失败时好字幕仍在原位
-  for (const ext of ['.txt', '.srt']) {
-    const src = tmpBase + ext, dest = base + ext;
-    if (!fs.existsSync(src)) continue;
-    // 空产物绝不覆盖已有文件（校验层之外的第二道闸）
-    try { if (!fs.readFileSync(src, 'utf-8').trim()) { try { fs.unlinkSync(src); } catch (e) {} continue; } } catch (e) { continue; }
-    if (fs.existsSync(dest)) {
-      let same = false;
-      try { same = fs.readFileSync(dest).equals(fs.readFileSync(src)); } catch (e) {}
-      if (!same) {
-        let bak = dest + '.bak-' + stamp, i = 1;
-        while (fs.existsSync(bak)) bak = dest + '.bak-' + stamp + '-' + (++i);
-        fs.copyFileSync(dest, bak);
-        backups.push(bak);
+  try {
+    // staging + 备份：此阶段失败目标文件原样不动
+    for (const it of plan) {
+      fs.copyFileSync(it.src, it.tmpDest);
+      if (it.hadDest) {
+        let same = false;
+        try { same = fs.readFileSync(it.dest).equals(fs.readFileSync(it.src)); } catch (e) {}
+        if (!same) {
+          let bak = it.dest + '.bak-' + stamp, i = 1;
+          while (fs.existsSync(bak)) bak = it.dest + '.bak-' + stamp + '-' + (++i);
+          fs.copyFileSync(it.dest, bak);
+          it.bak = bak; backups.push(bak);
+        }
       }
     }
-    // P2（第五批）：原子安装——先拷到目标同目录临时文件再 rename，崩溃/断电
-    // 不会把已有好字幕截成半截（旧 copyFileSync 直写目标）
-    const tmpDest = dest + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 8);
-    try {
-      fs.copyFileSync(src, tmpDest);
-      fs.renameSync(tmpDest, dest);
-    } catch (e) {
-      try { fs.unlinkSync(tmpDest); } catch (e2) {}
-      throw e;
+    // 成对 rename：srt（主产物）先装、txt 后装；失败回滚已装件
+    for (const it of [...plan].sort((a, b) => (a.ext === '.srt' ? -1 : 1))) {
+      fs.renameSync(it.tmpDest, it.dest);
+      it.installed = true;
+      installed[it.ext.slice(1)] = it.dest;
     }
-    installed[ext.slice(1)] = dest;
-    try { fs.unlinkSync(src); } catch (e) {}
+  } catch (e) {
+    for (const it of plan) {
+      try { if (fs.existsSync(it.tmpDest)) fs.unlinkSync(it.tmpDest); } catch (e2) {}
+      if (!it.installed) continue;
+      try {
+        if (it.bak) fs.copyFileSync(it.bak, it.dest);        // 恢复旧件，成对回到转写前
+        else if (!it.hadDest) fs.unlinkSync(it.dest);        // 原本没有：移除新件不留半对
+      } catch (e2) {}
+    }
+    throw e;
   }
+  for (const it of plan) { try { fs.unlinkSync(it.src); } catch (e) {} }
   // P3 .bak-<ts> 永不清理：每 dest 只留最近 3 份字幕备份，更旧的删
   // （范围严格限定同目录同 dest 前缀，不碰用户其他文件）
   for (const ext of ['.srt', '.txt']) {
@@ -442,8 +479,11 @@ function installTranscribeOutputs(tmpBase, base) {
 // 转写：媒体文件 → 16k wav → whisper-cli → 同目录 SRT + TXT
 // onProgress(pct) 来自 whisper-cli 的 -pp 进度输出
 function transcribe(mediaPath, opts = {}) {
+  const _pinId = opts.modelId || anyModel();
+  if (_pinId) _modelInUse.set(_pinId, (_modelInUse.get(_pinId) || 0) + 1);
+  const _unpin = () => { if (_pinId) _modelInUse.set(_pinId, Math.max(0, (_modelInUse.get(_pinId) || 1) - 1)); };
   return new Promise((resolve, reject) => {
-    const modelId = opts.modelId || anyModel();
+    const modelId = _pinId;
     if (!modelId) return reject(new Error('尚未下载任何转写模型（去设置页选一个）'));
     const mp = modelPath(modelId);
     const wav = path.join(MODELS_DIR, 'tmp-' + Date.now() + '.wav');
@@ -528,7 +568,7 @@ function transcribe(mediaPath, opts = {}) {
         });
       });
     });
-  });
+  }).finally(_unpin);
 }
 
 module.exports = { configure, MODELS, verifyModelFile, MIRRORS, setMirror, getMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, validateTranscribeOutputs };

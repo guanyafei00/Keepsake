@@ -2297,8 +2297,11 @@ function saveFailed(r) {
 function swapAnim(el) { if (!el) return; el.classList.remove('anim-pagein'); void el.offsetWidth; el.classList.add('anim-pagein'); }
 
 // UI 键盘可达性——给所有带 onclick 的非按钮元素补 tabindex/role，回车/空格触发
-function a11yEnhance() {
-  document.querySelectorAll('[onclick]:not(button):not(a):not(input):not(select):not(textarea):not([tabindex])')
+function a11yEnhance(root) {
+  const scope = root && root.querySelectorAll ? root : document;
+  const sel = '[onclick]:not(button):not(a):not(input):not(select):not(textarea):not([tabindex])';
+  if (scope !== document && scope.matches && scope.matches(sel)) { scope.setAttribute('tabindex', '0'); scope.setAttribute('role', 'button'); }
+  scope.querySelectorAll(sel)
     .forEach(el => { el.setAttribute('tabindex', '0'); el.setAttribute('role', 'button'); });
 }
 document.addEventListener('keydown', e => {
@@ -2332,7 +2335,26 @@ document.addEventListener('click', e => {
   chk.onchange.call(chk);   // 内联 onchange="saveXxx(this.checked)" 以 chk 为 this，切换后立即落盘
 });
 let _a11yT = null;
-new MutationObserver(() => { clearTimeout(_a11yT); _a11yT = setTimeout(a11yEnhance, 150); }).observe(document.body, { childList: true, subtree: true });
+const _a11yRoots = new Set();
+// P3 夜审计渲染④：旧实现任何 DOM 变动（顶栏每秒心跳）都触发全文档
+// querySelectorAll 扫描。现只收集新增节点子树、且仅当新增内容含
+// 待增强元素时才排程，a11yEnhance 限定在新增子树内扫。
+new MutationObserver(muts => {
+  let hit = false;
+  for (const m of muts) for (const n of m.addedNodes) {
+    if (n.nodeType !== 1) continue;
+    if ((n.matches && n.matches('[onclick]:not(button):not(a):not(input):not(select):not(textarea):not([tabindex])'))
+      || (n.querySelector && n.querySelector('[onclick]:not(button):not(a):not(input):not(select):not(textarea):not([tabindex])'))) {
+      _a11yRoots.add(n); hit = true;
+    }
+  }
+  if (!hit) return;
+  clearTimeout(_a11yT);
+  _a11yT = setTimeout(() => {
+    const roots = [..._a11yRoots]; _a11yRoots.clear();
+    for (const r of roots) if (r.isConnected) a11yEnhance(r);
+  }, 150);
+}).observe(document.body, { childList: true, subtree: true });
 document.addEventListener('DOMContentLoaded', a11yEnhance);
 
 // 错误翻译层（把引擎的工程师语言翻译成用户能懂的行动建议；原文悬停可见
@@ -2423,7 +2445,7 @@ function errLineHtml(t) {
   const e = t.error && t.errCode && ERR_UI[t.errCode];
   if (!e) return null;
   const act = e.act === 'douyin' ? `<span class="act" style="cursor:pointer;flex:none;color:var(--acc);font-weight:600" onclick="openDouyinWin()">${esc(e.label)}</span>`
-    : e.act === 'retry' ? `<span class="act" style="cursor:pointer;flex:none;color:var(--acc);font-weight:600" onclick="retryTask('${t.id}')">${esc(e.label)}</span>` : '';
+    : e.act === 'retry' ? `<span class="act" style="cursor:pointer;flex:none;color:var(--acc);font-weight:600" onclick="retryTask('${escAttr(t.id)}')">${esc(e.label)}</span>` : '';
   return `<span class="errrow"><span style="color:var(--${e.tone});flex:none;display:inline-flex">${ico(e.ico,13)}</span><span style="min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${esc(e.title)}——${esc(e.hint)}</span>${act}</span>`;
 }
 
@@ -2489,6 +2511,7 @@ async function _doAddTasks(urls, opts) {
   if (dup) msg += '；' + dup + ' 个已在队列中，已跳过';
   if (inv) msg += '；' + inv + ' 个链接无法识别，未加入';
   toast(msg);
+  return { added: n, duplicates: dup, invalid: inv };
 }
 // ★★#41 粘贴先探测再确认卡片：单条链接点「加入队列」→ 先 identify 探测（25s 超时）拿标题/作者/封面，
 // 弹确认卡片，用户点「开始下载」才真正入队；探测失败给「仍要添加」兜底；多条链接维持直通批量入队
@@ -2536,7 +2559,10 @@ async function addUrls(fromId) {
   const accepted = () => { const cur = $(srcId) || srcEl; if (cur && cur.value === submittedValue) cur.value = ''; const card = $('omniCard'); if (card) { card.classList.remove('open'); card.innerHTML = ''; } subAddError(''); };
   try {
     if (urls.length > 1) {
-      await _doAddTasks(urls, currentOpts()); accepted(); $('probeStrip').style.display = 'none'; return;
+      const _mr = await _doAddTasks(urls, currentOpts());
+      // P3 夜审计渲染③：全无效时不清空输入框，链接保留可改后重试
+      if (_mr.added || _mr.duplicates) accepted(); else subAddError('链接无法识别，未加入队列——检查链接格式后重试');
+      $('probeStrip').style.display = 'none'; return;
     }
     const url = urls[0];
     if (isProfileUrl(url)) { const r = await addSubFromUrl(url, 0); if (r && r.ok) accepted(); else subAddError(friendlySubFail((r && r.reason) || '添加订阅失败')); return; }
@@ -2639,8 +2665,12 @@ async function doConfirmAdd() {
       opts.playlistItems = parts.join(',');
     }
   }
-  _confirm = null;
-  try { await _doAddTasks([url], opts); } catch (err) { toast('加入队列失败：' + (err && err.message ? err.message : '未知错误') + '——检查链接格式或网络后重试'); }
+  // P3 夜审计渲染③：入队失败/全无效不清 _confirm——closeModal 据此把
+  // 链接恢复回来源输入框（旧实现先清 _confirm，失败后链接无处找回）
+  try {
+    const _r = await _doAddTasks([url], opts);
+    if (_r.added || _r.duplicates) _confirm = null;
+  } catch (err) { toast('加入队列失败：' + (err && err.message ? err.message : '未知错误') + '——链接已恢复到输入框，检查格式或网络后重试'); }
   closeModal();
 }
 function cancelConfirm() { closeModal(); }   // 恢复链接统一在 closeModal（取消/Esc/点遮罩/关闭钮同路）
@@ -2818,12 +2848,16 @@ function openFileFolder(p) { window.keepsake.openFolder(p).then(r => { if (r && 
 
 async function removeTask(id) {
   if (!confirm('删除这条任务记录？\n（只清除列表记录，磁盘上的文件不会被删除）')) return;
-  await window.keepsake.removeTask(id);
+  // P3 夜审计渲染①：判 IPC 结果再清本地映射，失败不假装已删
+  let _rmr;
+  try { _rmr = await window.keepsake.removeTask(id); } catch (e) { return toast('删除失败：' + translateError(e && e.message) + '——重试一次'); }
+  if (_rmr === false || (_rmr && _rmr.ok === false)) return toast('删除失败：任务不存在或已被移除，列表将自动刷新');
   _filePathMap.delete(id);
 }
 async function clearFinishedTasks() {
   if (!confirm('清空全部已完成/失败/已取消的任务记录？\n（磁盘文件保留，仅清除列表）')) return;
-  const n = await window.keepsake.clearFinished();
+  let n;
+  try { n = await window.keepsake.clearFinished(); } catch (e) { return toast('清空失败：' + translateError(e && e.message) + '——重试一次'); }
   toast(n ? `已清空 ${n} 条记录（磁盘文件保留）` : '没有可清空的记录');
 }
 
@@ -3092,7 +3126,8 @@ async function showIgnoredList() {
 }
 async function unignoreUrl(url) {
   try {
-    await window.keepsake.unignore(url);
+    const _ur = await window.keepsake.unignore(url);
+    if (_ur === false || (_ur && _ur.ok === false)) return toast('解除失败：该链接不在忽略名单中（可能已解除）');
     try { items = await window.keepsake.snapshot(); } catch (e) {}
     closeModal(); render();
     toast('已解除忽略：订阅追新恢复正常');
@@ -3272,7 +3307,7 @@ function renderDash() {
         const docTag = it.f.hasText ? '<span class="tag ok">文稿</span>' : '';
         const pill = gone ? '<span class="tag gone">源头已删</span>' : '<span class="tag ok">已归档</span>';
         const kindIco = ico(it.f.kind === 'audio' ? 'headphone' : it.f.kind === 'image' ? 'image' : it.f.kind === 'video' ? 'video' : 'doc', 12);
-        return '<div class="ks-row media-row">' + dashBadge(it.g.site) + '<span class="thumb-mini">' + kindIco + '</span><span class="row-title" title="' + escAttr(stem) + '">' + esc(stem) + '</span><span class="row-meta">' + meta + '</span><span class="row-gone">' + docTag + '</span><span class="row-status">' + pill + '</span><span class="row-actions"><button type="button" class="ks-btn" onclick="openMediaFile(\'' + escAttr(it.f.path) + '\',\'' + it.f.kind + '\')">打开</button></span></div>';
+        return '<div class="ks-row media-row">' + dashBadge(it.g.site) + '<span class="thumb-mini">' + kindIco + '</span><span class="row-title" title="' + escAttr(stem) + '">' + esc(stem) + '</span><span class="row-meta">' + meta + '</span><span class="row-gone">' + docTag + '</span><span class="row-status">' + pill + '</span><span class="row-actions"><button type="button" class="ks-btn" onclick="openMediaFile(\'' + escAttr(it.f.path) + '\',\'' + escAttr(it.f.kind) + '\')">打开</button></span></div>';
       }).join('');
     }
   }
@@ -4488,7 +4523,7 @@ function editSubOpts(id) {
         </select>
       </div>
     </div>
-    <div style="text-align:right;margin-top:14px"><button class="btn-mini" style="color:var(--acc2)" onclick="saveSubOpts('${id}')">保存</button></div>`);
+    <div style="text-align:right;margin-top:14px"><button class="btn-mini" style="color:var(--acc2)" onclick="saveSubOpts('${escAttr(id)}')">保存</button></div>`);
   refreshSubTranscribeHint();
 }
 // 自动转写引导：引擎未就绪（mac 首启下载中/失败）时提示可重启重试；未下载模型时给一键下载推荐模型 Small
@@ -4545,7 +4580,7 @@ function goneBadge(s) {
     let html = url ? `<a href="#" onclick="openSrc('${escAttr(url)}');return false">${esc(id)}</a>` : esc(id);
     const local = fmap[id] || [];
     if (local.length) {
-      html += ` — <a href="#" onclick="locateGoneFile('${s.id}','${escAttr(id)}');return false" style="color:var(--acc2)">本地文件</a>`;
+      html += ` — <a href="#" onclick="locateGoneFile('${escAttr(s.id)}','${escAttr(id)}');return false" style="color:var(--acc2)">本地文件</a>`;
     }
     return `<li>${html}</li>`;
   }).join('');
@@ -4839,7 +4874,7 @@ function editKw(id) {
   openModal('关键词过滤 · ' + s.name, `
     <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:8px">多个关键词用逗号或空格分隔；<b>留空 = 全部下载</b>。新内容的标题/文件名含任一关键词才会自动下载（跟踪计数照常更新）。</div>
     <input id="kwInput" value="${esc((s.kw || []).join(', '))}" style="width:100%;box-sizing:border-box;padding:9px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;font-size:13px;background:var(--panel2);color:var(--txt)">
-    <div style="text-align:right;margin-top:10px"><button class="btn-mini" style="color:var(--acc2)" onclick="saveKw('${id}')">保存</button></div>`);
+    <div style="text-align:right;margin-top:10px"><button class="btn-mini" style="color:var(--acc2)" onclick="saveKw('${escAttr(id)}')">保存</button></div>`);
   setTimeout(() => { const i = $('kwInput'); if (i) i.focus(); }, 60);
 }
 async function saveKw(id) {
@@ -4930,7 +4965,9 @@ async function aiRun(p, task) {
 }
 
 async function openSubFolder(id) {
-  await window.keepsake.subsOpenFolder(id);
+  let r;
+  try { r = await window.keepsake.subsOpenFolder(id); } catch (e) { return toast('打开文件夹失败：' + translateError(e && e.message)); }
+  if (r && r.ok === false) toast('打开文件夹失败：' + (r.reason || '未知原因'));
 }
 // UI v4：从 URL 直接建订阅的核心（顶栏粘贴识别/订阅页粘贴框共用）
 async function addSubFromUrl(url, maxBackfill) {
@@ -5043,13 +5080,17 @@ async function wereadLoginFlow() {
 }
 async function wereadLogoutFlow() {
   if (!confirm('退出公众号追更登录？\n已添加的公众号订阅会保留，但检查会暂停，重新登录后自动恢复。')) return;
-  await window.keepsake.wereadLogout();
+  let _wr;
+  try { _wr = await window.keepsake.wereadLogout(); } catch (e) { return toast('退出登录失败：' + translateError(e && e.message) + '——重试一次'); }
+  if (_wr && _wr.ok === false) { loadWereadState(); return toast('退出登录失败：' + (_wr.reason || '未知原因')); }
   toast('已退出登录');
   loadWereadState();
 }
 // 用户在失效提示条点「重试检查」：主进程清失效标记并立即补一轮
 async function wereadClearExpiredFlow() {
-  await window.keepsake.wereadClearExpired();
+  let _cr;
+  try { _cr = await window.keepsake.wereadClearExpired(); } catch (e) { return toast('重试检查失败：' + translateError(e && e.message)); }
+  if (_cr && _cr.ok === false) { loadWereadState(); return toast('重试检查失败：' + (_cr.reason || '公众号追更未开启')); }
   toast('已重试检查');
   loadSubs(); loadWereadState();
 }
@@ -5144,7 +5185,11 @@ async function removeSub(id) {
   const s = (subsItems || []).find(x => x.id === id);
   const who = s ? `「${s.name}」（${subKindLabel(s.kind)}${s.url ? ' · ' + s.url : ''}）` : '这条订阅';
   if (!confirm(`取消订阅${who}？\n（不再追更；已下载的文件全部保留）`)) return;
-  await window.keepsake.subsRemove(id);
+  // P3 夜审计渲染①：subsRemove 返回 false=没删成（不存在/落盘失败回滚），
+  // 旧实现不判结果照样关抽屉刷列表，用户以为已取消其实还在追更
+  let _rr;
+  try { _rr = await window.keepsake.subsRemove(id); } catch (e) { return toast('取消订阅失败：' + translateError(e && e.message) + '——重试一次'); }
+  if (_rr === false || (_rr && _rr.ok === false)) { loadSubs(); return toast('取消订阅失败：订阅不存在或保存失败，仍在追更——重试一次'); }
   if (isLibDrawerOpen()) closeLibDrawer();   // P3：抽屉内取消订阅后关闭抽屉，不展示已取消订阅的管理区
   loadSubs();
   try { renderLibrary(); } catch (e) {}   // 订阅主页卡墙即时移除该卡
@@ -5233,7 +5278,10 @@ function doRiskBypassCheck() {
   closeModal();
   if (!id) return;
   toast('检查中…（已确认绕过冷却，本地审计已留痕）');
-  window.keepsake.subsCheck(id, true).then(() => loadSubs()).catch(() => {});
+  window.keepsake.subsCheck(id, true).then(r => {
+    loadSubs();
+    if (r && r.ok === false) toast('检查未执行：' + (r.reason || '未知原因'));
+  }).catch(e => { loadSubs(); toast('检查失败：' + translateError(e && e.message) + '——重试一次'); });
 }
 // ===== R4 观察档批准 + 账号风险摘要 =====
 async function approveObserve(id) {
@@ -5718,7 +5766,7 @@ function toggleLibSort() { libSortAsc=!libSortAsc; const b=$('rvLibSort');if(b)b
 function libFacetHTML(items) {
   const base = libGroup ? items.filter(it=>it.g.key===libGroup) : items;
   const tally = fn => {const m=new Map();base.forEach(it=>{const k=fn(it);if(k)m.set(k,(m.get(k)||0)+1);});return [...m].sort((a,b)=>a[0].localeCompare(b[0],'zh-CN'));};
-  const row = (key,label,pairs) => `<h2>${label}</h2>${pairs.map(([name,n])=>`<button class="rv-facet__item" data-facet-key="${key}" data-facet-value="${escHtmlAttr(name)}" aria-pressed="${libFacets[key]===name?'true':'false'}" onclick="libFacetSet('${key}','${libFacets[key]===name?'':escAttr(name)}')"><span>${esc(name)}</span><b class="rv-num">${n}</b></button>`).join('')}`;
+  const row = (key,label,pairs) => `<h2>${label}</h2>${pairs.map(([name,n])=>`<button class="rv-facet__item" data-facet-key="${escHtmlAttr(key)}" data-facet-value="${escHtmlAttr(name)}" aria-pressed="${libFacets[key]===name?'true':'false'}" onclick="libFacetSet('${escAttr(key)}','${libFacets[key]===name?'':escAttr(name)}')"><span>${esc(name)}</span><b class="rv-num">${n}</b></button>`).join('')}`;
   const tags=[];
   if(base.some(it=>it.f.hasText))tags.push(['有文稿',base.filter(it=>it.f.hasText).length]);
   if(base.some(it=>it.manual))tags.push(['手动保存',base.filter(it=>it.manual).length]);
@@ -5994,7 +6042,7 @@ function renderLibraryLegacy() {
     const d = new Date(f.mtime || Date.now());
     const date = isNaN(d) ? '' : d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
     const openTip = f.kind === 'article' ? '阅读这篇存档' : '用系统默认程序打开';
-    return '<article class="lcard" style="animation-delay:' + Math.min(i, 12) * 32 + 'ms" onclick="openMediaFile(\'' + escAttr(f.path) + '\',\'' + f.kind + '\')" title="' + escAttr(stem) + ' · ' + openTip + '">' +
+    return '<article class="lcard" style="animation-delay:' + Math.min(i, 12) * 32 + 'ms" onclick="openMediaFile(\'' + escAttr(f.path) + '\',\'' + escAttr(f.kind) + '\')" title="' + escAttr(stem) + ' · ' + openTip + '">' +
       '<div class="lthumb">' + cover +
         '<button type="button" class="lcard-info" onclick="event.stopPropagation();openFileDrawer(\'' + escAttr(g.key) + '\',\'' + escAttr(f.path) + '\')" title="这条内容的详情与操作（转写/AI/来源/删除检测）" aria-label="这条内容的详情与操作">' + ico('info',14) + '</button>' +
         '<div class="lbadge-tl">' + kindPill + onlyPill + '</div>' +
@@ -6104,7 +6152,9 @@ function transcribeGroup(key) {
   if (!g) return;
   const paths = g.files.filter(f => /\.(mp4|mkv|webm|mov|avi|flv|m4a|mp3|wav)$/i.test(f.name)).map(f => f.path);
   if (!paths.length) return toast('该组没有可转写的音视频');
-  window.keepsake.asrBatch(paths);
+  window.keepsake.asrBatch(paths).then(r => {
+    if (r && r.ok === false) toast('批量转写未加入：' + (r.reason || '未知原因'));
+  }).catch(e => toast('批量转写失败：' + translateError(e && e.message) + '——重试一次'));
 }
 
 // #37 媒体库一键成册：把图片所在目录的散图打包成 .cbz 漫画册（成功 toast 显示册子路径）
@@ -6331,8 +6381,10 @@ async function openLogin() {
 }
 async function logoutBili() {
   if (!confirm('确定退出 B 站登录吗？退出后部分内容的下载可能受站点限流。')) return;
-  await window.keepsake.logout();
+  let _lr;
+  try { _lr = await window.keepsake.logout(); } catch (e) { refreshLoginBadge(); return toast('退出登录失败：' + translateError(e && e.message) + '——重试一次'); }
   refreshLoginBadge();
+  if (_lr && _lr.ok === false) return toast('退出登录未完成：' + (_lr.reason || '未知原因'));
   toast('已退出 B 站登录');
 }
 refreshLoginBadge();
@@ -7067,7 +7119,9 @@ function renderTbStatus() {
       .filter(x => x.u > Date.now()).sort((a, b) => a.u - b.u)[0];
     if (cool) html += '<span class="tb-cool">' + esc(subKindLabel(cool.s.kind)) + '冷却 <b>' + coolFmt(cool.u - Date.now()) + '</b></span>';
   } catch (e) {}
-  el.innerHTML = html;
+  // P3 夜审计渲染④：内容不变不重写 innerHTML——旧实现每秒重写触发
+  // MutationObserver + 布局，静止状态也 churn。冷却倒计时变化时才写。
+  if (el._tbHtml !== html) { el._tbHtml = html; el.innerHTML = html; }
 }
 setInterval(renderTbStatus, 1000);
 
