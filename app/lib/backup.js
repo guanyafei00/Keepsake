@@ -134,6 +134,23 @@ function extractIncrement(sub) {
   const inc = {};
   const known = cleanIdList(sub.known, 100000);   // 3.5 known 不截断（仅防注入上限）
   if (known) inc.known = known;
+  // P2（第三批⑤⑦）：已处置账/失败尝试账随包走——否则换机后回溯全量重下、
+  // 确定性失败条目在新机重新每轮打站点。字段钳制同 known 口径。
+  const doneIds = cleanIdList(sub.doneIds, 100000);
+  if (doneIds) inc.doneIds = doneIds;
+  if (sub.failAttempts && typeof sub.failAttempts === 'object' && !Array.isArray(sub.failAttempts)) {
+    const fa = {};
+    for (const fid of Object.keys(sub.failAttempts).slice(0, 500)) {
+      const f = sub.failAttempts[fid];
+      if (!f || typeof f !== 'object' || !fid || fid.length > 300) continue;
+      const n = cleanInt(f.n, 1, 99);
+      if (n === undefined) continue;
+      fa[fid] = { n, lastAt: cleanInt(f.lastAt, 0, Date.now() + 86400000) || 0,
+        nextAt: cleanInt(f.nextAt, 0, Date.now() + 30 * 86400000) || null,
+        error: typeof f.error === 'string' ? f.error.slice(0, 160) : null };
+    }
+    if (Object.keys(fa).length) inc.failAttempts = fa;
+  }
   const lastSeen = cleanIdList(sub.lastSeen, 100);
   if (lastSeen) inc.lastSeen = lastSeen;
   const goneSeen = cleanRoundMap(sub.goneSeen, 500);

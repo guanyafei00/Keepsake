@@ -1,7 +1,14 @@
 # bili-probe 构建与溯源
 
 `app/resources/bin/bili-probe.exe` 是 B 站 UP 主动态列表探针：只读列表，不下载内容，
-下载一律交给官方引擎。源码是 `app/tools/bili_probe.py`（191 行，只用 Python 标准库）。
+下载一律交给官方引擎。源码是 `app/tools/bili_probe.py`（只用 Python 标准库）。
+
+> ⚠️ 待重打（2026-12-12 v0.4.5 审查第三批④）：源码已修条目字段错位
+> （补 `text` 全文字段、PROBE_VERSION 2026.12.12），已分发二进制仍是旧版。
+> 下次引擎构建/发版必须按下方命令重打 bili-probe（Win exe + Mac 引擎包），
+> 并更新下方基线哈希。过渡期消费端 `subs.normalizeBiliItems` 已做
+> title→text 归一化，旧二进制下关键词过滤不再全吞；但图文动态 text
+> 只有旧探针截断的 30 字，30 字之后的关键词要等新二进制才匹配得到。
 
 ## 构建命令
 

@@ -101,18 +101,20 @@ test('观察期过期：滑出窗口的残留计数 30 分钟后清除（防自�
 });
 
 test('gdl 型 20 条窗口：挤出不误判 + 真缺席 3 轮确认', () => {
-  const ids = Array.from({ length: 20 }, (_, i) => 'id' + i);
+  // 清单最新在前（与 latestCut 同假设）：id19 最新 … id0 最老。
+  // 第三批①位置模型后旧夹具（id0 在队首）与枚举顺序语义冲突，按真实顺序修正、断言意图不变。
+  const ids = Array.from({ length: 20 }, (_, i) => 'id' + (19 - i));
   const sub = mkSub({ kind: 'gdl', known: ids, lastSeen: ids });
-  // 新帖 id20 挤出 id0：fresh=1，missing=1 → 全宽容，不计
-  const r1 = judgeGone(sub, ['id20', ...ids.slice(1)].map(id => ({ id })), NOW);
+  // 新帖 id20 挤出最老 id0：尾部缺席被 fresh 位移解释，不计
+  const r1 = judgeGone(sub, ['id20', ...ids.slice(0, 19)].map(id => ({ id })), NOW);
   assert.strictEqual(Object.keys(r1.suspected).length, 0);
-  // id0 真删（无新帖）：连续 3 轮
+  // id0 真删（无新帖、清单变短）：连续 3 轮确认
   let gs = {};
-  let r = judgeGone({ ...sub, goneSeen: gs }, ids.slice(1).map(id => ({ id })), NOW);
+  let r = judgeGone({ ...sub, goneSeen: gs }, ids.slice(0, 19).map(id => ({ id })), NOW);
   gs = r.gs;
-  r = judgeGone({ ...sub, goneSeen: gs }, ids.slice(1).map(id => ({ id })), NOW + 3600 * 1000);
+  r = judgeGone({ ...sub, goneSeen: gs }, ids.slice(0, 19).map(id => ({ id })), NOW + 3600 * 1000);
   gs = r.gs;
-  r = judgeGone({ ...sub, goneSeen: gs }, ids.slice(1).map(id => ({ id })), NOW + 2 * 3600 * 1000);
+  r = judgeGone({ ...sub, goneSeen: gs }, ids.slice(0, 19).map(id => ({ id })), NOW + 2 * 3600 * 1000);
   assert.deepStrictEqual(r.gone, ['id0']);
 });
 

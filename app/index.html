@@ -5390,13 +5390,16 @@ function renderSubsGallery() {
     const gone = delN ? `<span class="tag gone" role="button" tabindex="0" onclick="event.stopPropagation();openGoneCompare('${escAttr(s.id)}')" style="cursor:pointer">已删 ${delN}</span>` : '';
     // P1：公众号待基线中间篇待补显形——articles 接口不可用期间只追最新篇，中间篇等接口恢复自动补
     const gap = s.baselineGapPending ? `<span class="tag warn" title="公众号文章列表接口暂不可用：当前只追到最新一篇，中间篇将在接口恢复后自动补齐">中间篇待补</span>` : '';
+    // P2（第三批⑦）：确定性失败条目显形——退避中/已达上限不再每轮重打站点，
+    // 手动点「同步」可立即重试；不显形用户只会以为内容没更新。
+    const failTag = s.failedCount ? `<span class="tag warn" title="${s.failedExhausted ? s.failedExhausted + ' 条已达自动重试上限、其余退避中' : '失败条目退避重试中'}——点「同步」可立即重试">${s.failedExhausted ? '下载失败 ' + s.failedCount + '（已停自动重试）' : '下载失败 ' + s.failedCount + '（退避中）'}</span>` : '';
     // 订阅健康度=数字对（借鉴 Sonarr have/total，clean-room）：已归档总数 + 近 7 天新增（真实 mtime 统计）
     const sGrp = findGroupForSub(s);
     const week7 = Date.now() - 7 * 864e5;
     const sWeek = sGrp && Array.isArray(sGrp.files) ? sGrp.files.filter(f => (f.mtime || 0) > week7).length : 0;
     const meta = `${esc(subKindLabel(s.kind))} · 已归档 ${s.knownCount == null ? '<span style="color:var(--text-tertiary)">–</span>' : s.knownCount}${sWeek ? ' · 近 7 天 +' + sWeek : ''}${bf ? ' · 回溯 ' + bf.pct + '%' : ''} · ${s.lastCheck ? esc(timeAgo(s.lastCheck)) + '检查' : (ui.recentFail ? '首检失败' : '尚未检查')}`;
     const bar = bf ? `<div class="row-progress"><i style="transform:scaleX(${Math.max(0.02, bf.pct / 100)});background:var(--sem-warn)"></i></div>` : '';
-    return `<div class="ks-row" role="button" tabindex="0" style="cursor:pointer" onclick="enterSubGroup('${escAttr(s.id)}')" title="进入「${escAttr(s.name)}」的归档" onkeydown="if(event.key==='Enter'){this.click()}">${dashBadge(subKindPlat(s.kind))}<span class="row-title">${esc(s.name || '—')} <span class="row-meta" style="display:inline">${esc(subKindLabel(s.kind))}</span> ${srcIc(s.url)}</span><span class="row-meta">${meta}</span><span class="row-gone">${gap}${sus}${gone}</span><span class="row-status"><span class="tag ${toneCls(ui.tone)}">${esc(ui.label)}</span></span><span class="row-actions">${pri}<button type="button" class="ks-btn sgc-more" onclick="subMoreMenu('${escAttr(s.id)}',event)" aria-label="更多操作" title="查看归档 / 复制源地址 / 暂停 · 取消订阅" style="min-width:28px;width:28px;padding:0">···</button></span>${bar}</div>`;
+    return `<div class="ks-row" role="button" tabindex="0" style="cursor:pointer" onclick="enterSubGroup('${escAttr(s.id)}')" title="进入「${escAttr(s.name)}」的归档" onkeydown="if(event.key==='Enter'){this.click()}">${dashBadge(subKindPlat(s.kind))}<span class="row-title">${esc(s.name || '—')} <span class="row-meta" style="display:inline">${esc(subKindLabel(s.kind))}</span> ${srcIc(s.url)}</span><span class="row-meta">${meta}</span><span class="row-gone">${gap}${failTag}${sus}${gone}</span><span class="row-status"><span class="tag ${toneCls(ui.tone)}">${esc(ui.label)}</span></span><span class="row-actions">${pri}<button type="button" class="ks-btn sgc-more" onclick="subMoreMenu('${escAttr(s.id)}',event)" aria-label="更多操作" title="查看归档 / 复制源地址 / 暂停 · 取消订阅" style="min-width:28px;width:28px;padding:0">···</button></span>${bar}</div>`;
   }).join('');
   const claimed = new Set(list.map(s => { const g = findGroupForSub(s); return g ? g.key : null; }).filter(Boolean));
   const others = (libData?.groups || []).filter(g => !claimed.has(g.key));

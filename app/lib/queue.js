@@ -277,6 +277,19 @@ function reconcileKnownIds(knownIds, outputFiles, producedIds) {
     return unique && baseKeys.has(bk);
   });
 }
+// P2（v0.4.5 审查第三批②）：partial/error 单条任务记账。旧口径非 done 一律
+// 按文件名对账——单条任务的产出文件名常是标题命名、与条目 id 对不上，对账
+// 永不命中 → 不记 known → 每轮检查 fresh 重入队无限循环。单条非容器任务
+// 的产出归属无歧义（任务 URL 就是该条目），有产出即记账；未下全的部分由
+// 任务 partial 态显形、用户可手动 ⟳ 补齐，不再靠订阅每轮重推。容器型
+// （range/分P/整页）位置会漂移，维持对账口径防记错条目永久漏下。
+function knownIdsToMark(it, ids, outputFiles) {
+  const list = Array.isArray(ids) ? ids : [];
+  const outs = (Array.isArray(outputFiles) ? outputFiles : []).filter(Boolean);
+  if (it && it.status === 'done' && !(it.engine === 'gallery-dl' && it._range)) return list;
+  if (list.length === 1 && outs.length && !isContainerTask(it)) return list;
+  return reconcileKnownIds(list, outs, it && it._producedIds);
+}
 // 产出文件 → 条目 id 映射记录：gdl 打印产出行时即与任务 knownIds（含 duplicate 合并的
 // _knownExtra）按归一化文件名对账，命中记 _producedIds + _outputMap，随任务快照落盘，
 // 重启/重试后对账仍有据，不依赖 _files 捕获是否完整。歧义（多个候选同键且父目录
@@ -361,6 +374,21 @@ function collectOutputs(items) {
   return out;
 }
 
+// P2（v0.4.5 审查第三批③）：任务身份键。direct 型任务（小红书等）的 url
+// 是带签名时效的 CDN 直链，每次解析都不同——拿它做去重/串行/忽略键等于
+// 没去重：同笔记并发双任务写同一 destPath/.part 互相踩。页面 URL
+// （_pageUrl）才是稳定身份：去重、tick 串行、dying 占位、忽略名单统一
+// 以身份键判定（无 _pageUrl 时回落 url，存量任务行为不变）。
+function taskIdentity(x) {
+  if (!x) return '';
+  return String(x._pageUrl || x.url || '');
+}
+function sameTaskIdentity(it, url, meta) {
+  const a = taskIdentity(it);
+  const b = String((meta && meta._pageUrl) || url || '');
+  return !!a && a === b;
+}
+
 class DownloadQueue {
   constructor(broadcast) {
     this.broadcast = broadcast;
@@ -381,13 +409,14 @@ class DownloadQueue {
     const child = it && it._child;
     if (!child || typeof child.once !== 'function') return;
     try { if (child.exitCode !== null && child.exitCode !== undefined) return; } catch (e) {}
-    let set = this._dying.get(it.url);
-    if (!set) { set = new Set(); this._dying.set(it.url, set); }
+    const key = taskIdentity(it);
+    let set = this._dying.get(key);
+    if (!set) { set = new Set(); this._dying.set(key, set); }
     if (set.has(child)) return;
     set.add(child);
     const clear = () => {
       set.delete(child);
-      if (!set.size) this._dying.delete(it.url);
+      if (!set.size) this._dying.delete(key);
       this.tick(); this.push();
     };
     child.once('close', clear);
@@ -396,17 +425,18 @@ class DownloadQueue {
     const t = setTimeout(clear, 60 * 1000);
     if (t.unref) t.unref();
   }
-  _hasDying(url) { const s = this._dying.get(url); return !!(s && s.size); }
+  _hasDying(x) { const s = this._dying.get(typeof x === 'string' ? x : taskIdentity(x)); return !!(s && s.size); }
 
   add(url, meta = {}) {
     const u = String(url || '').trim();
     if (!u) return null;
     // 忽略名单拦截：订阅追新/插件/粘贴再扫到同链，直接落成 ignored 终态（可见、可解除），不占队列
     // P1：容器型任务不吃黑名单——存量毒化条目（主页 URL 已在名单里）也由此自愈，后续更新照常入队
-    if (!isContainerTask(meta) && isIgnored(u)) {
-      // 同 URL 已有 ignored 记录则复用（订阅每轮扫描都会撞名单，不挡会无限堆积重复记录）
+    const identity = String(meta._pageUrl || u);
+    if (!isContainerTask(meta) && (isIgnored(u) || isIgnored(identity))) {
+      // 同身份已有 ignored 记录则复用（订阅每轮扫描都会撞名单，不挡会无限堆积重复记录）
       for (const it of this.items.values()) {
-        if (it.status === 'ignored' && it.url === u) return { ...it, duplicate: true };
+        if (it.status === 'ignored' && taskIdentity(it) === identity) return { ...it, duplicate: true };
       }
       const id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
       const item = {
@@ -417,6 +447,7 @@ class DownloadQueue {
         _playlistItems: meta._playlistItems || null,
         _subs: !!meta._subs, _audio: !!meta._audio, _transcribe: !!meta._transcribe,
         _subId: meta._subId || null, _knownIds: Array.isArray(meta._knownIds) ? meta._knownIds : null, _pageUrl: meta._pageUrl || null,
+        _backfill: !!meta._backfill, _backfillAuto: !!meta._backfillAuto,
         _directPayload: meta._directPayload || null,
         _directFingerprint: directPayloadFingerprint(meta._directPayload),
         _producedIds: Array.isArray(meta._producedIds) ? [...meta._producedIds] : [],
@@ -433,7 +464,19 @@ class DownloadQueue {
     // 手工挑安全字段——整包展开会把 _child/_files/_diskTimer/_runSeq 等内部
     // 句柄泄漏进 IPC 序列化（spawn 子进程对象/大数组跨进程传递是事故隐患）
     for (const it of this.items.values()) {
-      if (it.url === u && ['queued', 'downloading', 'held'].includes(it.status) && sameDownloadIntent(it, meta)) {
+      // P2（第三批③）：同页面 direct 任务签名直链/载荷指纹每次解析都不同，
+      // sameDownloadIntent 必然判异——同身份 + 同引擎即 duplicate（先到者
+      // 下载，后来者只合并记账），不再并发双下共写 .part。
+      const samePageDirect = sameTaskIdentity(it, u, meta) && !!meta._pageUrl
+        && ((it._intentEngine || it.engine) || 'unknown') === (meta.engine || 'unknown');
+      // xsec_token 轮换时页面 URL 身份对不上：direct 单条 knownId 相同即同条目
+      // （同订阅或同页面 host 才认，防跨站 id 撞名误合并）
+      const hostOf = u => { try { return new URL(u).hostname; } catch (e) { return ''; } };
+      const sameKnownDirect = meta.engine === 'direct' && Array.isArray(meta._knownIds) && meta._knownIds.length === 1
+        && Array.isArray(it._knownIds) && it._knownIds.includes(meta._knownIds[0])
+        && ((meta._subId && it._subId === meta._subId) || (meta._pageUrl && hostOf(taskIdentity(it)) === hostOf(meta._pageUrl)));
+      if ((sameTaskIdentity(it, u, meta) || sameKnownDirect) && ['queued', 'downloading', 'held'].includes(it.status)
+        && (sameDownloadIntent(it, meta) || samePageDirect || sameKnownDirect)) {
         // duplicate 合并订阅记账：活跃任务成功后须替后来者 markKnown，否则该条目下轮重复/漏记
         if (meta._subId && Array.isArray(meta._knownIds) && meta._knownIds.length) {
           if (!it._subId) { it._subId = meta._subId; it._knownIds = [...meta._knownIds]; }
@@ -462,6 +505,7 @@ class DownloadQueue {
       _knownIds: Array.isArray(meta._knownIds) ? meta._knownIds : null,   // 下载成功后回写订阅 known
       _knownExtra: Array.isArray(meta._knownExtra) ? meta._knownExtra : null,   // duplicate 合并的其他订阅记账
       _pageUrl: meta._pageUrl || null,   // direct 任务页面 URL（重启恢复重新解析，不用过期直链）
+      _backfill: !!meta._backfill, _backfillAuto: !!meta._backfillAuto,   // 回溯任务标记（autoBackfill 真完成判定用，随快照落盘）
       _directPayload: meta._directPayload || null,   // #32 受控浏览器/一键归档预填充载荷（免嗅探直落；快照/落盘时剔除）
       _directFingerprint: directPayloadFingerprint(meta._directPayload),   // P2 载荷指纹随快照落盘（本体不落盘）
       _producedIds: Array.isArray(meta._producedIds) ? [...meta._producedIds] : [],   // gdl 产出↔条目映射（对账记 known 的据，随快照落盘）
@@ -540,7 +584,7 @@ class DownloadQueue {
     const it = this.items.get(id);
     if (!it) return { ok: false, reason: '任务不存在' };
     if (!RETRYABLE_STATUSES.includes(it.status)) return { ok: false, reason: '任务状态 ' + it.status + ' 不可重试', status: it.status };
-    if (it.status === 'ignored' && !isContainerTask(it)) this._unignoreUrl(it.url);   // 重跑已忽略任务 = 用户改主意，顺带解除黑名单（容器型从未入名单，不误删条目级条目）
+    if (it.status === 'ignored' && !isContainerTask(it)) { this._unignoreUrl(it.url); this._unignoreUrl(taskIdentity(it)); }   // 重跑已忽略任务 = 用户改主意，顺带解除黑名单（容器型从未入名单，不误删条目级条目）
     it.status = strategy.isBreakered(it.url) ? 'held' : 'queued';
     it.error = null;
     it.progress = 0;
@@ -588,7 +632,8 @@ class DownloadQueue {
       this._unignoreUrl(it.url);   // 顺带清掉存量毒化条目（旧版把主页写进过名单）
     } else {
       it.error = '此链接已被忽略（可在队列页「已忽略」里解除）';
-      _ignoreUrls.set(urlNorm(it.url), { url: it.url, title: it.title || null, at: Date.now() });
+      const idKey = taskIdentity(it);   // P2（第三批③）：黑名单记页面身份，签名直链下次解析就变、记了也拦不住
+      _ignoreUrls.set(urlNorm(idKey), { url: idKey, title: it.title || null, at: Date.now() });
       saveIgnore();
     }
     if (typeof this.onIgnore === 'function') { try { this.onIgnore(it); } catch (e) {} }
@@ -644,7 +689,7 @@ class DownloadQueue {
       // _runSeq 是 run 序号（内部幂等标记），_directPayload 是内嵌归档载荷（含媒体直链/UA，不外泄渲染层）；
       // _directReq 是下载中挂着的 http.ClientRequest（含 TLSSocket 循环引用）：不剔除会导致
       // JSON.stringify 抛 circular structure（store 落盘全断）+ IPC 结构化克隆失败（UI 停更）——均不得泄漏
-      const { _child, _wasActive, _files, _diskTimer, _diskHeld, _runSeq, _articleCtl, _directPayload, _directReq, _removed, ...rest } = this.items.get(id);
+      const { _child, _wasActive, _files, _diskTimer, _diskHeld, _runSeq, _articleCtl, _directPayload, _directReq, _removed, _lineBufs, ...rest } = this.items.get(id);
       // 3.5 产出文件增量持久化：_files 本体不入快照，但 outputFiles 随 tasks.json 落盘，
       // 启动对账（collectOutputs）据此补 source/manifest
       rest.outputFiles = [...new Set([...(Array.isArray(_files) ? _files : []), ...(Array.isArray(rest.outputFiles) ? rest.outputFiles : [])])];
@@ -702,8 +747,11 @@ class DownloadQueue {
         // 同 URL 串行：异参任务（不同 range/音频）可并存排队，但不得同时跑——
         // gallery-dl/yt-dlp 写同一批路径并发会互相踩文件。held 同样占位（恢复后先跑它）。
         .find(it => it.status === 'queued' && !strategy.isBreakered(it.url)   // P2：每日预算只计/只挡订阅检查，不挡已入队下载（回溯几百任务曾被挂到次日）
-          && !this._hasDying(it.url)   // 取消/看门狗/磁盘挂起的旧进程未死透前同 URL 不启动
-          && !this.order.some(i => { const o = this.items.get(i); return o !== it && o.url === it.url && (o.status === 'downloading' || o.status === 'held'); }));
+          && !this._hasDying(it)   // 取消/看门狗/磁盘挂起的旧进程未死透前同身份不启动
+          && !this.order.some(i => { const o = this.items.get(i); return o !== it && (o.status === 'downloading' || o.status === 'held')
+            && (taskIdentity(o) === taskIdentity(it)
+              || (it.engine === 'direct' && Array.isArray(it._knownIds) && it._knownIds.length === 1
+                && Array.isArray(o._knownIds) && o._knownIds.includes(it._knownIds[0]) && o._subId === it._subId)); }));
       if (!next) break;
       if (diskLow()) { next.status = 'held'; next._diskHeld = true; next.error = '磁盘空间不足，已暂停——清理空间后自动继续'; continue; }
       this.run(next);
@@ -757,6 +805,7 @@ class DownloadQueue {
       if (this.onDone && ((Array.isArray(it._files) && it._files.length) || (Array.isArray(it._producedIds) && it._producedIds.length))) {
         try { this.onDone(it); } catch (e) { console.warn('[queue] onDone hook fail:', e.message); }
       }
+      if (this.onTerminal) { try { this.onTerminal(it); } catch (e) { console.warn('[queue] onTerminal hook fail:', e.message); } }
       this.tick(); this.push();
     }
   }
@@ -785,6 +834,7 @@ class DownloadQueue {
     it._lastOutput = Date.now();  // 看门狗：无输出判定基准
     it._probing = true;           // B 级探测阶段文案：还没拿到真实进度时任务卡显示「正在读取视频信息」（_runDirectDownload 入口清除）
     if (!Array.isArray(it._files)) it._files = [];   // 本次尝试产出的文件清单（跨重试累积；重试时引擎会跳过已存在文件）
+    it._lineBufs = { out: '', err: '' };   // P2（第三批⑥）：引擎输出行缓冲（stdout/stderr 分开，见 parseOutput）
     this.active++;
     it._wasActive = true;
     const done = (status, extra = {}) => {
@@ -807,6 +857,12 @@ class DownloadQueue {
         || (Array.isArray(it._producedIds) && it._producedIds.length > 0);
       if ((isOk || hasProduced) && this.onDone) {
         try { this.onDone(it); } catch (e) { console.warn('[queue] onDone hook fail:', e.message); }   // 来源索引（媒体库溯源用）
+      }
+      // P2（第三批⑦）：终态回调（main 据此给未记账条目记失败尝试/退避）。
+      // held 是冷却挂起不是终态、任务还会自动续跑，不触发——否则熔断一轮
+      // 就把条目尝试账打满。onDone 先行记账，onTerminal 只算未记账部分。
+      if (['done', 'partial', 'error'].includes(status) && this.onTerminal) {
+        try { this.onTerminal(it); } catch (e) { console.warn('[queue] onTerminal hook fail:', e.message); }
       }
       if (status === 'done' && AUTO_CBZ) {   // partial 不打包漫画册（不完整图集，补齐后重试成功时触发）
         this._maybeCbz(it).catch(e => console.warn('[queue] cbz fail:', e.message));   // 异步打包，不阻塞队列补位
@@ -857,8 +913,8 @@ class DownloadQueue {
     }, 30 * 1000);
     const clearDiskTimer = () => { if (it._diskTimer) { clearInterval(it._diskTimer); it._diskTimer = null; } };
 
-    child.stdout.on('data', d => this.parseOutput(it, decOut.decode(d, { stream: true })));
-    child.stderr.on('data', d => this.parseOutput(it, decErr.decode(d, { stream: true })));
+    child.stdout.on('data', d => this.parseOutput(it, decOut.decode(d, { stream: true }), 'out'));
+    child.stderr.on('data', d => this.parseOutput(it, decErr.decode(d, { stream: true }), 'err'));
     child.on('error', e => {
       if (seq !== it._runSeq) return;   // 旧 run 的 spawn 错误事件，新 run 已接管
       // 引擎文件缺失（首启在线引导还没下载完 / 杀软误删）→ 给出可行动的提示而非裸 ENOENT
@@ -871,6 +927,7 @@ class DownloadQueue {
     child.on('close', code => {
       if (seq !== it._runSeq) return;   // 旧 run 的进程退出事件——不得清新一轮的 _diskTimer、不得判结果
       clearDiskTimer();
+      this.flushOutput(it);   // P2（第三批⑥）：末行无换行时行缓冲里还压着半行（常是 filepath），判结果前先冲刷
       if (!it._wasActive || it.status === 'canceled') return;   // 幂等守卫（含 cancel 后的 close）
       if (code === 0) {
         strategy.reportSuccess(it.url);
@@ -1446,9 +1503,21 @@ class DownloadQueue {
     });
   }
 
-  parseOutput(it, chunk) {
+  // P2（v0.4.5 审查第三批⑥）：引擎输出无行缓冲时 chunk 分片会截断行——
+  // filepath 行被切成两半，前半截可能被当完整路径记账、后半截丢失，
+  // _files 对账/记 known 全错位。现按流（stdout/stderr 分开，交错不串行）
+  // 缓冲：只处理以 \n 结尾的完整行，尾巴留到下一 chunk；进程 close 时
+  // flushOutput 冲刷无换行的末行。缓冲设 64KB 上限防引擎无换行狂吐撑内存
+  // （超限整段按一行处理，进度行本就短，filepath 行不会到这个量级）。
+  parseOutput(it, chunk, stream) {
     if (it.status === 'downloading') it._lastOutput = Date.now();   // 看门狗：任何输出都算活着的信号
-    for (const rawLine of chunk.split(/\r?\n/)) {
+    if (!it._lineBufs) it._lineBufs = { out: '', err: '' };
+    const key = stream === 'err' ? 'err' : 'out';
+    const buf = it._lineBufs[key] + String(chunk == null ? '' : chunk);
+    const parts = buf.split('\n');
+    it._lineBufs[key] = parts.pop();
+    if (it._lineBufs[key].length > 65536) { parts.push(it._lineBufs[key]); it._lineBufs[key] = ''; }
+    for (const rawLine of parts) {
       const line = rawLine.trim();
       if (!line) continue;
       if (it.engine === 'yt-dlp') {
@@ -1492,6 +1561,15 @@ class DownloadQueue {
     this.pushThrottled();
   }
 
+  // 冲刷行缓冲残行（进程 close 时调用）：残行按完整行再走一遍 parseOutput
+  flushOutput(it) {
+    if (!it || !it._lineBufs) return;
+    for (const key of ['out', 'err']) {
+      const rest = it._lineBufs[key];
+      if (rest) { it._lineBufs[key] = ''; this.parseOutput(it, rest + '\n', key); }
+    }
+  }
+
   pushThrottled() {
     // P3：节流窗内的更新必须排尾随定时器——旧实现只标 _dirty、等下一次非节流调用才补推，
     // 下载收尾后若再无输出，最后一次进度/状态更新永远到不了渲染层（界面停在旧值）。
@@ -1519,4 +1597,4 @@ function engineState() {
   return { ready: missing.length === 0, missing };
 }
 
-module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash };   // isRateLimitError：#46③ 词边界单测用
+module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, knownIdsToMark, taskIdentity, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash };   // isRateLimitError：#46③ 词边界单测用
