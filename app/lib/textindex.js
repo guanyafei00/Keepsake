@@ -8,6 +8,7 @@ const { atomicWrite, readJson } = require('./jsonfile');
 const subtitles = require('./subtitles');
 
 let FILE = null;
+let READ_ONLY = false;   // P3 夜审计持久化⑤：MCP 只读工具以 readOnly 配置——不自愈落盘、不隔离损坏文件
 // docs/index 必须是 null 原型对象——普通对象的原型链上有 constructor/toString/hasOwnProperty，
 // 文稿内容含这些词时 reindex 写入会命中原型键、search 的 `data.index[tk]` 判断被原型污染
 let data = { version: 1, docs: Object.create(null), index: Object.create(null) };   // docs: path → { mtime, title, up, size } ; index: token → [path,...]
@@ -19,12 +20,27 @@ function toNullProto(obj) {
     : Object.create(null);
 }
 
-function configure({ file }) {
+function configure({ file, readOnly }) {
   FILE = file;
-  data = readJson(FILE, { version: 1, docs: {}, index: {} },
-    v => v && typeof v === 'object' && !Array.isArray(v)
-      && v.docs && typeof v.docs === 'object' && !Array.isArray(v.docs)
-      && v.index && typeof v.index === 'object' && !Array.isArray(v.index));
+  READ_ONLY = !!readOnly;
+  _saveDirty = false; _saveAttempts = 0;
+  if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; }
+  if (READ_ONLY) {
+    // 只读：纯解析，损坏/缺失给空索引——绝不走 readJson 的隔离/degraded
+    // 写路径（那是主进程的处置权，只读工具不得动用户数据文件）
+    try {
+      const v = JSON.parse(fs.readFileSync(FILE, 'utf-8').replace(/^\uFEFF/, ''));
+      data = (v && typeof v === 'object' && !Array.isArray(v)
+        && v.docs && typeof v.docs === 'object' && !Array.isArray(v.docs)
+        && v.index && typeof v.index === 'object' && !Array.isArray(v.index))
+        ? v : { version: 1, docs: {}, index: {} };
+    } catch (e) { data = { version: 1, docs: {}, index: {} }; }
+  } else {
+    data = readJson(FILE, { version: 1, docs: {}, index: {} },
+      v => v && typeof v === 'object' && !Array.isArray(v)
+        && v.docs && typeof v.docs === 'object' && !Array.isArray(v.docs)
+        && v.index && typeof v.index === 'object' && !Array.isArray(v.index));
+  }
   data.docs = toNullProto(data.docs);
   data.index = toNullProto(data.index);
   // P3 条目级清洗：顶层类型对不代表条目合法——docs 值非对象、index 值非字符串数组
@@ -56,7 +72,7 @@ function configure({ file }) {
     const d = data.docs[p];
     if (!referenced.has(p) && d && Number(d.tokens) > 0) { delete data.docs[p]; healed = true; }
   }
-  if (healed && FILE) { try { atomicWrite(FILE, JSON.stringify(data)); } catch (e) { console.warn('[textindex] 自愈落盘失败:', e.message); } }
+  if (healed && FILE && !READ_ONLY) flush();   // 自愈落盘走 flush：失败进重试队列（见下）
 }
 
 // 分词：中英文混排通用。中文 → 相邻 2 字组（覆盖绝大多数短语查询）；英文/数字 → 小写词（≥2 字符）。
@@ -152,8 +168,8 @@ function reindex(entries, opts = {}) {
       if (!want.has(p) || !fs.existsSync(p)) { removeDoc(p); removed++; }
     }
   }
-  if (indexed || removed) flush();
-  return { indexed, skipped, removed };
+  const save = (indexed || removed) ? flush() : (_saveDirty ? flush() : { ok: true });
+  return { indexed, skipped, removed, save };
 }
 
 function removeDoc(p) {
@@ -167,15 +183,34 @@ function removeDoc(p) {
 }
 
 let _lastSaveError = null, _onSaveError = null;
+let _saveDirty = false, _saveAttempts = 0, _saveTimer = null;
 function onSaveError(cb) { _onSaveError = typeof cb === 'function' ? cb : null; }
 function lastSaveError() { return _lastSaveError; }
+function savePending() { return _saveDirty; }
+// P3 夜审计持久化⑥：落盘失败曾只 warn 不重试——内存索引与磁盘分叉，
+// 重启后本轮索引成果全丢且无声。现失败标 dirty 并退避重试（0.3s 起
+// 翻倍、上限 30s、最多 8 次），期间任何 reindex/flush 也顺带重试；
+// 重试耗尽仍 dirty，下轮 reindex 再试，lastSaveError 持续显形。
+function scheduleSaveRetry() {
+  if (_saveTimer || READ_ONLY || _saveAttempts >= 8) return;
+  const delay = Math.min(300 * Math.pow(2, _saveAttempts), 30000);
+  _saveTimer = setTimeout(() => { _saveTimer = null; if (_saveDirty) flush(); }, delay);
+  if (_saveTimer.unref) _saveTimer.unref();
+}
 function flush() {   // #46⑥/P3：索引持久化失败显形（warn + onSaveError 回调 + 结构化返回）
-  try { atomicWrite(FILE, JSON.stringify(data)); _lastSaveError = null; return { ok: true }; }
-  catch (e) {
-    _lastSaveError = e;
-    console.warn('[textindex] 索引落盘失败:', e.message);
+  if (READ_ONLY) return { ok: false, reason: '只读模式不落盘', readOnly: true };
+  if (!FILE) return { ok: false, reason: '索引未配置' };
+  try {
+    atomicWrite(FILE, JSON.stringify(data));
+    _lastSaveError = null; _saveDirty = false; _saveAttempts = 0;
+    if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; }
+    return { ok: true };
+  } catch (e) {
+    _lastSaveError = e; _saveDirty = true; _saveAttempts++;
+    console.warn('[textindex] 索引落盘失败（将自动重试）:', e.message);
     if (_onSaveError) { try { _onSaveError(e); } catch (e2) {} }
-    return { ok: false, reason: e.message };
+    scheduleSaveRetry();
+    return { ok: false, reason: e.message, retrying: _saveAttempts < 8 };
   }
 }
 
@@ -255,4 +290,4 @@ function search(q, limit = 30) {
 
 function stats() { return { docs: Object.keys(data.docs).length, tokens: Object.keys(data.index).length }; }
 
-module.exports = { onSaveError, lastSaveError, configure, reindex, search, stats };
+module.exports = { onSaveError, lastSaveError, savePending, flush, configure, reindex, search, stats };

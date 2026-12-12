@@ -85,7 +85,12 @@ function buildComicInfoXml(meta = {}) {
     xml += el('Month', d.getMonth() + 1);
   }
   xml += el('LanguageIso', meta.language || 'zh-CN');
-  xml += el('Web', meta.web);
+  // P3 夜审计持久化⑨：内嵌来源 URL 未清洗——xsec_token/签名参数/内嵌
+  // 凭据/fragment 随 .cbz 分享外泄。与迁移包同口径清洗（backup.cleanUrl
+  // 延迟 require 防循环）；非 http(s) 的 web 不内嵌。
+  let web = null;
+  if (meta.web) { try { web = require('./backup').cleanUrl(String(meta.web)); } catch (e) { web = null; } }
+  xml += el('Web', web);
   xml += '</ComicInfo>\n';
   return xml;
 }

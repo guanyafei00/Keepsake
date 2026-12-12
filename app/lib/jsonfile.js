@@ -56,7 +56,7 @@ function degradedMarkerPath(file) { return path.resolve(file) + '.degraded.json'
 function persistDegraded(entry) {
   try {
     const marker = degradedMarkerPath(entry.file);
-    const tmp = marker + '.tmp';
+    const tmp = marker + '.tmp-' + process.pid + '-' + crypto.randomBytes(6).toString('hex');
     fs.writeFileSync(tmp, JSON.stringify({ v: 1, reason: entry.reason, code: entry.code, at: entry.at, quarantined: entry.quarantined, state: entry.state, kind: entry.kind || null }));
     fsyncFile(tmp);
     if (!renameRetry(tmp, marker)) { try { fs.unlinkSync(tmp); } catch (e) {} throw new Error('rename 失败'); }
@@ -198,6 +198,10 @@ function pruneQuarantine(file, keep = 3) {
   return removed;
 }
 const sha256Of = v => crypto.createHash('sha256').update(v).digest('hex');
+// P3 夜审计持久化⑤：tmp 名唯一化——旧固定 <file>.tmp，主进程与 MCP
+// 子进程（或两个实例）并发写同一数据文件时互踩同一 tmp，rename 出的
+// 可能是对方的半截内容。pid+随机后缀，残留 scrub 按前缀 glob 覆盖。
+const uniqTmp = (file, tag) => file + tag + '-' + process.pid + '-' + crypto.randomBytes(6).toString('hex');
 // P3 陈旧 .bak mtime 误判：atomicWrite 写 .bak 时同步写配对元数据
 // <file>.bak.meta.json {bakSha256, mainSha256, at}。恢复判定优先用
 // 哈希配对：主文件被 touch/同步改 mtime 但内容哈希仍与元数据一致
@@ -206,7 +210,7 @@ const sha256Of = v => crypto.createHash('sha256').update(v).digest('hex');
 function writeBakMeta(file, bakRaw, mainData) {
   try {
     const meta = { v: 1, bakSha256: sha256Of(bakRaw), mainSha256: sha256Of(mainData), at: Date.now() };
-    const tmp = file + '.bak.meta.tmp';
+    const tmp = uniqTmp(file, '.bak.meta.tmp');
     fs.writeFileSync(tmp, JSON.stringify(meta));
     fsyncFile(tmp);
     if (!renameRetry(tmp, file + '.bak.meta.json')) { try { fs.unlinkSync(tmp); } catch (e) {} }
@@ -216,7 +220,7 @@ function atomicWrite(file, data, opts) {
   if (!(opts && opts.force) && isDegraded(file)) {
     const e = new Error('数据文件读取失败已进入只读保护，拒绝覆盖: ' + file); e.code = 'KS_DEGRADED'; throw e;
   }
-  const tmp = file + '.tmp';
+  const tmp = uniqTmp(file, '.tmp');
   fs.writeFileSync(tmp, data);
   fsyncFile(tmp);
   // 上一代备份：仅当现有文件是合法 JSON 时复制（损坏的现有文件不覆盖好备份；
@@ -229,7 +233,7 @@ function atomicWrite(file, data, opts) {
       _bakRaw = cur;
       // P3 .bak 原子化：先写 .bak.tmp + fsync 再 rename 切换——旧 copyFileSync 直写 .bak，
       // 复制中途崩溃/断电会把唯一好备份写成半截，下次恢复反而无 bak 可用。
-      const bakTmp = file + '.bak.tmp';
+      const bakTmp = uniqTmp(file, '.bak.tmp');
       fs.copyFileSync(file, bakTmp);
       fsyncFile(bakTmp);
       if (!renameRetry(bakTmp, file + '.bak')) { try { fs.unlinkSync(bakTmp); } catch (e2) {} }
@@ -246,7 +250,7 @@ function atomicWrite(file, data, opts) {
     catch (e) { lastErr = e; if (i < 2) sleepSync(40 * (i + 1)); }
   }
   try {
-    const tmp2 = file + '.tmp2';
+    const tmp2 = uniqTmp(file, '.tmp2');
     fs.copyFileSync(tmp, tmp2);
     fsyncFile(tmp2);
     for (let i = 0; i < 3; i++) {
