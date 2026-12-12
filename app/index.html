@@ -5495,6 +5495,10 @@ function renderSubsGallery() {
     const gone = delN ? `<span class="tag gone" role="button" tabindex="0" onclick="event.stopPropagation();openGoneCompare('${escAttr(s.id)}')" style="cursor:pointer">已删 ${delN}</span>` : '';
     // P1：公众号待基线中间篇待补显形——articles 接口不可用期间只追最新篇，中间篇等接口恢复自动补
     const gap = s.baselineGapPending ? `<span class="tag warn" title="公众号文章列表接口暂不可用：当前只追到最新一篇，中间篇将在接口恢复后自动补齐">中间篇待补</span>` : '';
+    // 夜审计②⑥①：增量断档/回溯窗口拉满/自动回溯连续失败显形，不静默假完成
+    const gapTag = s.gapPending ? `<span class="tag warn" title="本轮检查窗口与已知内容零重叠，中间可能有漏下条目——可补的平台已自动补回溯，补不了的请手动回溯确认">疑似断档</span>` : '';
+    const bfTag = s.backfillWindowCapped ? `<span class="tag warn" title="公众号回溯已拉满 5 页（约 100 篇）且仍有更早文章，未确认拉完——更早历史请用公众平台后台回溯">回溯未拉完</span>`
+      : s.backfillFailedAt ? `<span class="tag warn" title="自动回溯连续失败已停自动重试${s.backfillLastError ? '：' + escAttr(s.backfillLastError) : ''}——排查后可手动回溯重试">回溯失败</span>` : '';
     // P2（第三批⑦）：确定性失败条目显形——退避中/已达上限不再每轮重打站点，
     // 手动点「同步」可立即重试；不显形用户只会以为内容没更新。
     const failTag = s.failedCount ? `<span class="tag warn" title="${s.failedExhausted ? s.failedExhausted + ' 条已达自动重试上限、其余退避中' : '失败条目退避重试中'}——点「同步」可立即重试">${s.failedExhausted ? '下载失败 ' + s.failedCount + '（已停自动重试）' : '下载失败 ' + s.failedCount + '（退避中）'}</span>` : '';
@@ -5504,7 +5508,7 @@ function renderSubsGallery() {
     const sWeek = sGrp && Array.isArray(sGrp.files) ? sGrp.files.filter(f => (f.mtime || 0) > week7).length : 0;
     const meta = `${esc(subKindLabel(s.kind))} · 已归档 ${s.knownCount == null ? '<span style="color:var(--text-tertiary)">–</span>' : s.knownCount}${sWeek ? ' · 近 7 天 +' + sWeek : ''}${bf ? ' · 回溯 ' + bf.pct + '%' : ''} · ${s.lastCheck ? esc(timeAgo(s.lastCheck)) + '检查' : (ui.recentFail ? '首检失败' : '尚未检查')}`;
     const bar = bf ? `<div class="row-progress"><i style="transform:scaleX(${Math.max(0.02, bf.pct / 100)});background:var(--sem-warn)"></i></div>` : '';
-    return `<div class="ks-row" role="button" tabindex="0" style="cursor:pointer" onclick="enterSubGroup('${escAttr(s.id)}')" title="进入「${escAttr(s.name)}」的归档" onkeydown="if(event.key==='Enter'){this.click()}">${dashBadge(subKindPlat(s.kind))}<span class="row-title">${esc(s.name || '—')} <span class="row-meta" style="display:inline">${esc(subKindLabel(s.kind))}</span> ${srcIc(s.url)}</span><span class="row-meta">${meta}</span><span class="row-gone">${gap}${failTag}${sus}${gone}</span><span class="row-status"><span class="tag ${toneCls(ui.tone)}">${esc(ui.label)}</span></span><span class="row-actions">${pri}<button type="button" class="ks-btn sgc-more" onclick="subMoreMenu('${escAttr(s.id)}',event)" aria-label="更多操作" title="查看归档 / 复制源地址 / 暂停 · 取消订阅" style="min-width:28px;width:28px;padding:0">···</button></span>${bar}</div>`;
+    return `<div class="ks-row" role="button" tabindex="0" style="cursor:pointer" onclick="enterSubGroup('${escAttr(s.id)}')" title="进入「${escAttr(s.name)}」的归档" onkeydown="if(event.key==='Enter'){this.click()}">${dashBadge(subKindPlat(s.kind))}<span class="row-title">${esc(s.name || '—')} <span class="row-meta" style="display:inline">${esc(subKindLabel(s.kind))}</span> ${srcIc(s.url)}</span><span class="row-meta">${meta}</span><span class="row-gone">${gap}${gapTag}${bfTag}${failTag}${sus}${gone}</span><span class="row-status"><span class="tag ${toneCls(ui.tone)}">${esc(ui.label)}</span></span><span class="row-actions">${pri}<button type="button" class="ks-btn sgc-more" onclick="subMoreMenu('${escAttr(s.id)}',event)" aria-label="更多操作" title="查看归档 / 复制源地址 / 暂停 · 取消订阅" style="min-width:28px;width:28px;padding:0">···</button></span>${bar}</div>`;
   }).join('');
   // P2 第四批⑤：归属判定用全部订阅而非筛选后 list——旧实现筛选（状态/
   // 关键词）掉的订阅其归档组被误标「没有订阅归属的本地文件」

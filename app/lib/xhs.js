@@ -255,7 +255,13 @@ async function fetchPosted(uid, opts = {}) {
       e.xhsParseEmpty = true;
       throw e;
     }
-    return { items, mpName: nickname || null };
+    // P2（夜审计漏下③）：SSR 首屏（最新一页）解析不到、只剩 hook 翻页 =
+    // 清单缺头部，截断清单会把最新笔记的缺席误判删帖——标 partial，
+    // subs 据此冻结删帖证据/不覆盖 lastSeen。hook 页缺失（只剩 SSR）不标
+    // partial（头部完整、增量可用），窗口收缩由 subs windowVariable 冻结尾部证据。
+    const partial = !ssr.length;
+    return { items, mpName: nickname || null, partial: partial || undefined,
+      partialReason: partial ? '小红书主页首屏未解析到，本轮清单缺最新一页，不判删帖' : undefined };
   } finally {
     try { win.destroy(); } catch (e) {}
   }

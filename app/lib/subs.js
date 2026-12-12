@@ -66,6 +66,7 @@ function judgeGone(sub, items, nowMs, opts = {}) {
   }
   let candidates;
   let displacementExplained = new Set();
+  let shrinkFrozen = 0;
   if (sub.kind === 'bili-collection') {
     candidates = [...known].filter(id => !visible.has(id));
   } else {
@@ -96,7 +97,17 @@ function judgeGone(sub, items, nowMs, opts = {}) {
       if (!known.has(it.id) || i < lastVisibleOldIdx) displacing++;
       else pulledInKnown++;   // 已知旧条目出现在尾部 = 被删帖/窗口扩大拉入
     });
-    const explainedN = Math.min(suffixMissing.length, Math.max(0, displacing - pulledInKnown));
+    let explainedN = Math.min(suffixMissing.length, Math.max(0, displacing - pulledInKnown));
+    // P2（夜审计漏下③）：小红书/快手/知乎是滚动窗口抓取（items.windowVariable），
+    // 每轮窗口深度随滚动/hook 命中浮动——窗口收缩造成的尾部缺席与删帖不可区分，
+    // 旧实现抓取器不标 partial，收缩量被当删帖证据累加、3 轮后误报确认删除。
+    // 窗口型订阅：收缩量（lastSeen 长 − 本轮长）解释同等数量的尾部缺席（冻结
+    // 不计数，shrinkFrozen 显形）；中间缺席（非尾部）与删帖拉入旧条目
+    // （pulledInKnown 抵扣后仍有候选）照常判——只降尾部删帖灵敏度，不关检测。
+    if (items.windowVariable && items.length < lastSeen.length) {
+      shrinkFrozen = Math.max(0, Math.min(suffixMissing.length - explainedN, lastSeen.length - items.length));
+      explainedN += shrinkFrozen;
+    }
     displacementExplained = new Set(suffixMissing.slice(suffixMissing.length - explainedN));
     candidates = [...nonSuffixMissing, ...suffixMissing.slice(0, suffixMissing.length - explainedN)];
   }
@@ -129,7 +140,7 @@ function judgeGone(sub, items, nowMs, opts = {}) {
   }
   const suspected = {};
   for (const id of Object.keys(gs)) if (gs[id].n >= 1) suspected[id] = { ...gs[id] };
-  return { fresh, gone, goneAtNew, rounds, suspected, gs, blocked: false, revived };
+  return { fresh, gone, goneAtNew, rounds, suspected, gs, blocked: false, revived, shrinkFrozen };
 }
 const GONE_CONFIRM_ROUNDS = 3;
 const GONE_OBSERVE_MS = 30 * 60 * 1000;
@@ -1204,6 +1215,40 @@ function refreshName(id) {
   return null;
 }
 
+// P2（夜审计漏下⑦）：intervalMin 到期判定。旧实现只看 lastCheck（成功才更新），
+// 失败订阅 lastCheck 不动 → 30/60 分钟档实际每轮（10 分钟）重试，风控面放大。
+// 到期基准 = max(lastCheck, lastFailAt, lastAttemptAt)：失败/登录失效跳过也算
+// 一次尝试，间隔从尝试时刻起算。globalMin=全局轮询间隔（分钟），档位不大于
+// 全局间隔时恒到期（跟随全局轮）。
+function intervalDue(sub, nowMs, globalMin) {
+  const iv = Number(sub && sub.intervalMin) || 0;
+  if (!(iv > (Number(globalMin) || 0))) return true;
+  const last = Math.max(Number(sub.lastCheck) || 0, Number(sub.lastFailAt) || 0, Number(sub.lastAttemptAt) || 0);
+  return (nowMs || Date.now()) - last >= iv * 60 * 1000;
+}
+
+// P2（夜审计漏下②）：增量窗口断档检测。停更/暂停/关机期间发帖超过检查窗口时，
+// 本轮清单整窗都是 fresh、与 known 零重叠——窗口尾部与上轮头部之间可能还有
+// 没观察到的中间篇，旧实现静默漏下且 lastSeen 被整窗覆盖、再无痕迹。
+// 判定（纯函数）：已建基线、有 known、本轮非 partial、整窗 fresh（零重叠）、
+// 且窗口已拉满（条数 ≥ 该 kind 检查窗口上限，或 weread articles 页拉满
+// windowFull）→ 疑似断档。latestN>0 是用户主动只要最新 N 条，不报断档；
+// bili-collection 拉全量无窗口，不报。cap 未知 kind（滚动窗口/feed）用 10
+// 作下限：小作者删光旧帖+发 ≥10 新帖会误报疑似，补回溯锚点限定无害。
+const CHECK_WINDOW_CAP = { x: 20, gdl: 20, youtube: 25, 'bili-articles': 40 };
+function detectWindowGap(sub, items, freshCount) {
+  if (!sub || !sub.baselined || !(sub.known || []).length) return false;
+  if (sub.kind === 'bili-collection' || (Number(sub.latestN) || 0) > 0) return false;
+  if (!items || items.partial || !items.length) return false;
+  if (freshCount !== items.length) return false;   // 有重叠 = 连续性已证明
+  if (items.windowFull) return true;
+  const cap = CHECK_WINDOW_CAP[sub.kind] || 10;
+  return items.length >= cap;
+}
+// 能靠更深回溯补断档的 kind（回溯窗口 > 检查窗口）；其余（rss/小红书/快手/
+// 知乎回溯同窗）只能显形，补不了的诚实降级（手动回溯=用户确认后清除标记）。
+const GAP_BACKFILL_KINDS = new Set(['bilibili', 'bili-articles', 'youtube', 'gdl', 'x', 'weread']);
+
 // 检查一轮。回调 onNew(sub, item) 通知新内容
 async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动单查绕过失败退避/上限（用户明确要重试）
   let items = null;
@@ -1227,6 +1272,8 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
     if (!_xhsFetch) throw new Error('小红书模块未就绪');
     const xr = await _xhsFetch(sub);
     items = xr.items;
+    items.windowVariable = true;   // 滚动窗口深度浮动：judgeGone 收缩冻结（夜审计③）
+    if (xr.partial) { items.partial = true; items.partialReason = xr.partialReason || '小红书主页清单不完整（首屏未解析到），本轮不判删帖'; }
     if (xr.mpName) items.mpName = xr.mpName;   // 作者昵称走 adoptName 通道（同 weread mpName）
   }
   // 快手主页：受控会话隐藏窗抓 visionProfilePhotoList 清单（游客态可看部分主页；被跳登录拋 e.ksExpired 由 main 短路）
@@ -1234,6 +1281,8 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
     if (!_ksFetch) throw new Error('快手模块未就绪');
     const kr = await _ksFetch(sub);
     items = kr.items;
+    items.windowVariable = true;
+    if (kr.partial) { items.partial = true; items.partialReason = kr.partialReason || '快手主页清单不完整（首屏未解析到），本轮不判删帖'; }
     if (kr.mpName) items.mpName = kr.mpName;
   }
   // 知乎用户：受控会话隐藏窗真实渲染抓文章/回答链接（游客态可看最近窗口；被跳登录/风控页拋 e.zhihuExpired 由 main 短路）
@@ -1241,6 +1290,8 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
     if (!_zhihuFetch) throw new Error('知乎模块未就绪');
     const zr = await _zhihuFetch(sub);
     items = zr.items;
+    items.windowVariable = true;
+    if (zr.partial) { items.partial = true; items.partialReason = zr.partialReason || '知乎主页清单不完整（页面未完整渲染），本轮不判删帖'; }
     if (zr.mpName) items.mpName = zr.mpName;
   }
   // B站专栏：公开 API 直连（未登录实测可用 2026-12-03），无需浏览器窗口
@@ -1271,7 +1322,7 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
   const gone = judgment.gone;
   sub.goneSeen = judgment.gs;
   sub.goneSuspected = judgment.suspected;   // UI：「疑似消失 N（M 轮未观察）」橙色徽章
-  sub.evidenceBlocked = (judgment.blocked || !!items.partial) || undefined;   // 本轮证据不可用（部分返回，含公众号 cover-only 降级），UI 可显形「暂时无法判断」
+  sub.evidenceBlocked = (judgment.blocked || !!items.partial || judgment.shrinkFrozen > 0) || undefined;   // shrinkFrozen：窗口收缩尾部证据冻结（夜审计③）   // 本轮证据不可用（部分返回，含公众号 cover-only 降级），UI 可显形「暂时无法判断」
   {
     const ev = sub.goneEvents || [];
     const latestType = id => { const m = ev.filter(e => e.id === id); return m.length ? (m[m.length - 1].type || 'gone') : null; };
@@ -1296,7 +1347,21 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
   // 复审第二批 P2：清单不完整（引擎 partial/限流残缺，或 judgeGone 判定部分返回）
   const partialList = !!items.partial || !!judgment.blocked;
   // 1.6 部分返回轮不覆盖 lastSeen 基线（否则下一轮基线被残缺窗口污染）
-  if (!partialList && sub.kind !== 'rss' && sub.kind !== 'weread') sub.lastSeen = (sub.kind === 'bili-collection' ? seenIds.slice(-100) : seenIds.slice(0, 100));
+  // 夜审计③：窗口型订阅本轮窗口收缩时不覆盖 lastSeen 基线——覆盖成小窗口后
+  // 下轮基线变短、冻结的尾部条目再无从复核；保留大窗口等深度恢复轮再更新。
+  const windowShrank = items.windowVariable && seenIds.length < (sub.lastSeen || []).length;
+  if (!partialList && !windowShrank && sub.kind !== 'rss' && sub.kind !== 'weread') sub.lastSeen = (sub.kind === 'bili-collection' ? seenIds.slice(-100) : seenIds.slice(0, 100));
+  // 夜审计②：断档检测须在 known 被本轮 fresh 并入前判定（fresh 已由 judgeGone
+  // 按旧 known 算出）；锚点=上轮完整清单头部 id，补回溯只补锚点之前（更新）
+  // 的条目，不把用户没要的历史整批拉进来。已 pending 时保留原锚点/时刻。
+  const gapDetected = !partialList && detectWindowGap(sub, items, fresh.length);
+  if (gapDetected && !sub.gapPending) {
+    sub.gapPending = true;
+    sub.gapAt = Date.now();
+    sub.gapAnchorId = sub.windowHeadId || (sub.lastSeen || [])[0] || null;
+    delete sub.gapNextAt; delete sub.gapFailStreak;
+  }
+  if (!partialList && items.length) sub.windowHeadId = items[0].id;   // 下轮断档锚点（完整轮才更新）
 
   // 基线判定（P1-6）：只认 baselined 标记。旧条件含 !known.length——订阅时作者 0 帖
   // 首检基线 known=[]，下轮首批新帖仍命中基线被全记 known 不下载，永久漏。
@@ -1412,8 +1477,11 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
   // P1：残缺清单显形——warning 透传 UI toast（公众号 cover-only 时明示中间篇待补，不静默当完整）
   const partialWarn = partialList ? (items.partialReason || '本轮清单不完整（部分返回），未观察到的内容将在下轮补查') : null;
   const failWarn = failSkipped ? `有 ${failSkipped} 条内容多次下载失败，已暂停自动重试（退避/达上限），可在订阅卡查看，手动同步可立即重试` : null;
-  const warning = [cbWarn, partialWarn, failWarn].filter(Boolean).join('；') || undefined;
-  return { ok: true, fresh: fresh.length, enqueued: sub.lastNew || 0, newCount: sub.lastNew || 0, total: items.length, gone: gone.length, skippedLatest: sub.lastSkippedLatest || 0, failSkipped, warning, partial: partialList || undefined, baselined: !!sub.baselined, baselineGapPending: !!sub.baselineGapPending || undefined, items: items.map(i => ({ id: i.id, type: i.type })) };
+  const gapWarn = sub.gapPending ? (GAP_BACKFILL_KINDS.has(sub.kind)
+    ? '疑似增量断档：本轮窗口与已知内容零重叠，中间可能有漏下条目，已安排补回溯'
+    : '疑似增量断档：本轮窗口与已知内容零重叠，中间可能有漏下条目（该平台回溯窗口与检查相同，无法自动补齐，可手动回溯确认）') : null;
+  const warning = [cbWarn, partialWarn, failWarn, gapWarn].filter(Boolean).join('；') || undefined;
+  return { ok: true, fresh: fresh.length, enqueued: sub.lastNew || 0, newCount: sub.lastNew || 0, total: items.length, gone: gone.length, skippedLatest: sub.lastSkippedLatest || 0, failSkipped, warning, partial: partialList || undefined, baselined: !!sub.baselined, baselineGapPending: !!sub.baselineGapPending || undefined, gapPending: !!sub.gapPending || undefined, gapAnchorId: sub.gapAnchorId || undefined, items: items.map(i => ({ id: i.id, type: i.type })) };
 }
 
 // 回溯下载（用户需求「订阅后立即下载」）：拉全部动态并逐条回调。
@@ -1438,13 +1506,56 @@ function shouldRunAutoBackfill(sub, checkResult) {
 //   clear-done：gdl/x 整页型任务已 done（无逐条 doneIds 可查，整页完成即清）；
 //   run：无活跃任务，跑一轮回溯，main 据 added/pendingActive 决定清不清标记
 //        （added=0 且无活跃重复 = 全部已处置/已耗尽，真正完成才清）。
-function autoBackfillDecision(sub, tasks) {
+// P2（夜审计漏下①）：自动回溯失败退避 + 完成/取消证据持久化在订阅本体。
+// 旧实现证据只活在队列任务里：gdl/X 整页任务失败 → 下轮检查 decision=run
+// 立即整页重跑（X 敏感站每 10 分钟整页打站、无退避）；任务被终态淘汰
+// （pruneFinished 上限 200/清终态/删记录）后 done/canceled 证据消失，
+// 已完成/已取消的自动回溯复活重跑。现终态当刻由 main 调
+// recordBackfillOutcome 写回 sub（随 subs.json 落盘），decision 先看
+// sub 证据、任务列表只作存量兜底。失败退避 30m→2h→6h→12h→24h，
+// 连续 5 次停自动回溯并显形（backfillFailedAt，手动回溯仍可重试）。
+const BACKFILL_FAIL_MAX = 5;
+const BACKFILL_BACKOFF_MS = [30, 120, 360, 720, 1440].map(m => m * 60 * 1000);
+function recordBackfillOutcome(sub, status, nowMs, error) {
+  if (!sub) return null;
+  const now = nowMs || Date.now();
+  if (status === 'done') {
+    sub.autoBackfill = false;
+    sub.backfillDoneAt = now;
+    delete sub.backfillFailStreak; delete sub.backfillNextAt; delete sub.backfillFailedAt; delete sub.backfillLastError;
+    return 'clear-done';
+  }
+  if (status === 'canceled' || status === 'ignored') {
+    sub.autoBackfill = false;
+    sub.backfillCanceledAt = now;
+    delete sub.backfillNextAt;
+    return 'clear-canceled';
+  }
+  if (status === 'error' || status === 'partial') {
+    const n = (Number(sub.backfillFailStreak) || 0) + 1;
+    sub.backfillFailStreak = n;
+    sub.backfillLastError = String(error || '').slice(0, 160) || sub.backfillLastError || null;
+    if (n >= BACKFILL_FAIL_MAX) {
+      sub.autoBackfill = false;
+      sub.backfillFailedAt = now;
+      delete sub.backfillNextAt;
+      return 'clear-failed';
+    }
+    sub.backfillNextAt = now + BACKFILL_BACKOFF_MS[Math.min(n - 1, BACKFILL_BACKOFF_MS.length - 1)];
+    return 'wait';
+  }
+  return null;
+}
+function autoBackfillDecision(sub, tasks, nowMs) {
   if (!sub || !sub.autoBackfill) return 'none';
+  const now = nowMs || Date.now();
+  if ((Number(sub.backfillFailStreak) || 0) >= BACKFILL_FAIL_MAX) return 'clear-failed';
+  if (sub.backfillNextAt && sub.backfillNextAt > now) return 'wait';   // 失败退避未到期（夜审计①）
   const mine = (Array.isArray(tasks) ? tasks : []).filter(t => t && t._subId === sub.id && t._backfillAuto);
   if (mine.some(t => ['queued', 'downloading', 'held'].includes(t.status))) return 'wait';
   // 失败条目退避未到期：等退避，不每轮重拉全量清单确认（退避到期后 run 补下）
   const fa = sub.failAttempts || {};
-  if (Object.values(fa).some(f => f && (Number(f.n) || 0) < ITEM_FAIL_MAX && f.nextAt && f.nextAt > Date.now())) return 'wait';
+  if (Object.values(fa).some(f => f && (Number(f.n) || 0) < ITEM_FAIL_MAX && f.nextAt && f.nextAt > now)) return 'wait';
   if (mine.some(t => t.status === 'canceled' || t.status === 'ignored')) return 'clear-canceled';
   if ((sub.kind === 'gdl' || sub.kind === 'x') && mine.some(t => t.status === 'done')) return 'clear-done';
   return 'run';
@@ -1465,17 +1576,20 @@ async function backfill(id, onItem, opts = {}) {   // opts.force：手动回溯�
   else if (sub.kind === 'xhs-user') {
     // 小红书回溯：与检查共用一页窗口（~10-20 条，诚实边界）
     if (!_xhsFetch) throw new Error('小红书模块未就绪');
-    items = (await _xhsFetch(sub)).items;
+    const _xr = await _xhsFetch(sub); items = _xr.items;
+    if (_xr.partial) { items.partial = true; items.partialReason = _xr.partialReason || '小红书主页清单不完整（首屏未解析到）'; }
   }
   else if (sub.kind === 'kuaishou-user') {
     // 快手回溯：与检查共用一页窗口（~10-24 条，诚实边界）
     if (!_ksFetch) throw new Error('快手模块未就绪');
-    items = (await _ksFetch(sub)).items;
+    const _kr = await _ksFetch(sub); items = _kr.items;
+    if (_kr.partial) { items.partial = true; items.partialReason = _kr.partialReason || '快手主页清单不完整（首屏未解析到）'; }
   }
   else if (sub.kind === 'zhihu-user') {
     // 知乎回溯：与检查共用一页窗口（游客态可见范围，诚实边界）
     if (!_zhihuFetch) throw new Error('知乎模块未就绪');
-    items = (await _zhihuFetch(sub)).items;
+    const _zr = await _zhihuFetch(sub); items = _zr.items;
+    if (_zr.partial) { items.partial = true; items.partialReason = _zr.partialReason || '知乎主页清单不完整（页面未完整渲染）'; }
   }
   else if (sub.kind === 'bili-articles') items = await fetchBiliArticles(sub.uid, 'all');   // 专栏回溯：公开 API 翻页全量（30 页上限）
   else if (sub.kind === 'weread') {
@@ -1490,7 +1604,29 @@ async function backfill(id, onItem, opts = {}) {   // opts.force：手动回溯�
     items.partial = true;
     items.partialReason = items.partialReason || 'gallery-dl 回溯只拉最近 200 项且已拉满，更早内容未确认拉完';
   }
-  const media = items.filter(it => it.type !== 'text');
+  // P2（夜审计漏下⑥）：weread 回溯拉满 5 页且末页仍有内容（windowFull）=
+  // 更早历史可能没拉完，旧实现当完整清单、autoBackfill 假完成。标 partial
+  // 不清标记；但每轮重拉 5 页（60s 节流约 5 分钟）同样是风控面——main 对
+  // windowCapped 的处置是显形后停自动重试（backfillWindowCapped 落 sub），
+  // 手动回溯仍可再拉。maxBackfill 已在窗口内时不算残缺（同 gdl 口径）。
+  let windowCapped = false;
+  if (sub.kind === 'weread' && items.windowFull && !items.partial
+      && !(sub.maxBackfill > 0 && sub.maxBackfill <= items.length)) {
+    items.partial = true;
+    windowCapped = true;
+    items.partialReason = items.partialReason || '公众号回溯已拉满 5 页（约 100 篇）且仍有更早文章，未确认拉完——更早历史请用公众平台后台回溯';
+  }
+  // 夜审计② 断档补回溯锚点限定：只补锚点（上轮窗口头部）之前更新的条目，
+  // 锚点及更早历史不入队（用户没要全量回溯时不偷拉历史）。锚点不在清单里
+  // （被删/超出回溯深度）→ 整表候选但标 partial 显形未证连续。
+  let anchorFound = !opts.untilId;
+  let scoped = items;
+  if (opts.untilId) {
+    const idx = items.findIndex(it => it.id === opts.untilId);
+    if (idx >= 0) { anchorFound = true; scoped = items.slice(0, idx); }
+    else { items.partial = true; items.partialReason = items.partialReason || '断档锚点未在回溯清单中出现（可能已删或超出回溯深度），中间篇未证补齐'; }
+  }
+  const media = scoped.filter(it => it.type !== 'text');
   // #42 回溯上限：从最新往回数 N 条，超出部分跳过（后续追新增量不受该限制影响——
   // 增量走 checkSub 的 fresh 通道与 known 记录，与本截取无关）
   const cut = latestCut(media, sub.maxBackfill, sub.kind === 'bili-collection');
@@ -1506,7 +1642,7 @@ async function backfill(id, onItem, opts = {}) {   // opts.force：手动回溯�
     return true;
   });
   for (const it of todo) { if (onItem) await onItem(sub, it); }   // 回调可返回 Promise（小红书逐条解析入队），await 后计数才准
-  return { total: items.length, media: todo.length, skipped: cut.skipped, skippedDone, skippedFailed, skippedBackoff, partial: !!items.partial, partialReason: items.partialReason || undefined };   // P1：残缺清单不算回溯完成（main 据此不清 autoBackfill）
+  return { total: items.length, media: todo.length, skipped: cut.skipped, skippedDone, skippedFailed, skippedBackoff, partial: !!items.partial, partialReason: items.partialReason || undefined, windowCapped: windowCapped || undefined, anchorFound };   // P1：残缺清单不算回溯完成（main 据此不清 autoBackfill）
 }
 
 function itemUrl(sub, it) {
@@ -1528,4 +1664,4 @@ function itemUrl(sub, it) {
   return null;
 }
 
-module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl, normalizeYtDlpItems, beginBatch, endBatch, inBatch };
+module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordBackfillOutcome, BACKFILL_FAIL_MAX, intervalDue, detectWindowGap, GAP_BACKFILL_KINDS, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl, normalizeYtDlpItems, beginBatch, endBatch, inBatch };

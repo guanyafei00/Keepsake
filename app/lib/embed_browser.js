@@ -438,6 +438,7 @@ class EmbedBrowserManager {
         site: cfg.site, kind: 'video', directUrl: cap.mediaUrl, directUrls: null,
         title: meta.title || cap.title || '', uploader: meta.uploader || cap.uploader || '',
         vid: meta.vid || '', coverUrl: cap.coverUrl || null, headers: cap.headers,
+        pageUrl: cap.pageUrl || win.webContents.getURL(),   // 夜审计④ 页面身份：载荷过期/重启后现取锚点
       }, siteKey);
     }
     this._emit({ siteKey, type: 'archive-fail', msg: cfg.hint });

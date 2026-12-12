@@ -446,7 +446,13 @@ async function fetchForSub(sub, pages = 1, _get = apiGet) {
     }
     if (!raw.length) { articlesComplete = true; break; }   // 空页=历史到头，清单完整
     offset += raw.length;             // 按原始条数推进，被过滤的无效条目不会造成重复拉取
-    if (i === n - 1) articlesComplete = true;   // 请求页数全部成功拉完（窗口上限内完整）
+    if (i === n - 1) {
+      articlesComplete = true;        // 请求页数全部成功拉完
+      // P2（夜审计漏下⑥②）：末页仍有内容 = 窗口拉满、更早可能还有——
+      // windowFull 显形给调用方：回溯 5 页拉满不得当完整历史（subs 标
+      // partial），增量 1 页拉满+整窗 fresh 是断档信号（subs 断档检测）。
+      out.windowFull = true;
+    }
   }
   if (!articlesComplete) {
     out.partial = true;
