@@ -65,6 +65,9 @@
       "identity": null,
       "darkModeSupport": true
     },
+    "dmg": {
+      "artifactName": "${productName}-${version}-${arch}.${ext}"
+    },
     "win": {
       "target": "nsis",
       "icon": "resources/app.ico",

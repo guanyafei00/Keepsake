@@ -138,7 +138,9 @@ jobs:
         working-directory: app
         run: |
           cd dist
-          # 双架构 dmg 必须齐全（缺一/多出 universal 直接红，不产残缺校验文件）
+          ls -la
+          # 双架构 dmg 必须齐全（缺一/多出 universal 直接红，不产残缺校验文件；
+          # x64 后缀靠 build.dmg.artifactName 显式 ${arch}，默认命名会剥掉默认架构后缀）
           ls *-x64.dmg *-arm64.dmg >/dev/null
           test "$(ls *.dmg | wc -l | tr -d ' ')" = "2" || { echo 'FAIL: dmg 应恰好双架构两份'; ls *.dmg; exit 1; }
           shasum -a 256 *.dmg > SHA256SUMS-mac.txt

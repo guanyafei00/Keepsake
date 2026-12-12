@@ -54,6 +54,11 @@ function checkConfig() {
     fails.push(`mac target arch 须为 ["x64","arm64"] 分架构（现: ${JSON.stringify(macArch)}）`);
   if (!pkg.build || pkg.build.compression !== 'maximum')
     fails.push(`build.compression 须为 "maximum"（现: ${pkg.build && pkg.build.compression}）`);
+  // dmg 文件名必须显式带 ${arch}：electron-builder 默认命名剥掉默认架构（x64）后缀，
+  // x64 包会变成无后缀名，release.yml 双 dmg 断言与 README 选包说明全对不上（v0.4.4 首跑实证）
+  const dmgName = pkg.build && pkg.build.dmg && pkg.build.dmg.artifactName;
+  if (dmgName !== '${productName}-${version}-${arch}.${ext}')
+    fails.push(`build.dmg.artifactName 须为 "\${productName}-\${version}-\${arch}.\${ext}"（现: ${dmgName}）`);
   // Win 安装包不带引擎（五件套首启下载）：extraResources 禁 resources/bin 回潮
   const winExtra = (pkg.build && pkg.build.win && pkg.build.win.extraResources) || [];
   for (const e of winExtra) {
