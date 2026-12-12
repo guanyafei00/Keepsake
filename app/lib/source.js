@@ -14,11 +14,11 @@ const path = require('path');
 const crypto = require('crypto');
 
 let FILE = null;
-let map = {};
+let map = Object.create(null);   // P2 安全组② 空原型：迁移包键 __proto__ 不得污染 Object.prototype
 const MAX = 20000;
 let MFILE = null;
 let OUTDIR = null;
-let manifests = {};
+let manifests = Object.create(null);   // 同上
 const MAX_ARCHIVES = 2000;
 const MAX_FILES_PER_ARCHIVE = 5000;
 let _evictedIndex = 0;
@@ -36,6 +36,18 @@ function _reportSaveError(e) {
   _lastSaveError = e;
   if (_onSaveError) { try { _onSaveError(e); } catch (e2) {} }
   return { ok: false, error: e, reason: e && e.message };
+}
+// P2 安全组② 原型污染：迁移包 archiveId/索引键可为 __proto__——普通对象上
+// manifests['__proto__'] 读到 Object.prototype（真值），后续 cur.files= 等
+// 赋值直接写进主进程 Object.prototype。双防：①map/manifests 恒为空原型对象
+// （赋值只建自有属性）；②导入/记录入口显式拒危险键（合法 archiveId 是
+// URL/contentId、索引键是绝对路径，永不等于这三者）。
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const isDangerousKey = k => DANGEROUS_KEYS.has(String(k));
+function toNullProto(obj) {
+  const out = Object.create(null);
+  if (obj && typeof obj === 'object') for (const k of Object.keys(obj)) out[k] = obj[k];
+  return out;
 }
 
 // 跟踪/敏感参数剥离（archiveId 规范化 + 迁移包 URL 清洗共用口径）
@@ -85,19 +97,21 @@ function configure({ file, manifestFile, outDir, debounceMs }) {
   FILE = file;
   if (manifestFile !== undefined) {
     MFILE = manifestFile;
-    manifests = MFILE ? readJson(MFILE, {}, v => v && typeof v === 'object' && !Array.isArray(v)) : {};
+    manifests = toNullProto(MFILE ? readJson(MFILE, {}, v => v && typeof v === 'object' && !Array.isArray(v)) : {});
   }
   if (outDir !== undefined) OUTDIR = outDir;
-  map = FILE ? readJson(FILE, {}, v => v && typeof v === 'object' && !Array.isArray(v)) : {};
+  map = toNullProto(FILE ? readJson(FILE, {}, v => v && typeof v === 'object' && !Array.isArray(v)) : {});
   // P3 条目级清洗：顶层是对象不代表条目合法——null/数组/字符串条目会让 _writeIndex 排序、
   // recordArchive 合并直接 TypeError。坏条目剔除（文件本身另有 .bak 兜底），好条目原样保留。
   for (const k of Object.keys(map)) {
     const r = map[k];
+    if (isDangerousKey(k)) { delete map[k]; continue; }   // P2② 存量污染键读入即剔
     if (!r || typeof r !== 'object' || Array.isArray(r)) delete map[k];
     else if (r.snap !== undefined && (!r.snap || typeof r.snap !== 'object' || Array.isArray(r.snap))) delete r.snap;
   }
   for (const k of Object.keys(manifests)) {
     const m = manifests[k];
+    if (isDangerousKey(k)) { delete manifests[k]; continue; }
     if (!m || typeof m !== 'object' || Array.isArray(m)) { delete manifests[k]; continue; }
     m.files = (Array.isArray(m.files) ? m.files : []).filter(f => f && typeof f === 'object' && typeof f.rp === 'string' && f.rp);
     if (!Number.isFinite(Number(m.capturedAt))) m.capturedAt = 0;
@@ -184,7 +198,7 @@ function record(files, meta) {
   const list = Array.isArray(files) ? files : [files];
   let dirty = false;
   for (const f of list) {
-    if (!f || typeof f !== 'string') continue;
+    if (!f || typeof f !== 'string' || isDangerousKey(f)) continue;
     // P3：重记同一文件（重试/补下）不得抹掉既有 snap（封面/文案/时长快照，buildSnap 异步补存）——
     // meta 未带 snap 时保留旧值；带了才以新为准。
     const prev = map[f];
@@ -218,12 +232,12 @@ function restoreAll(obj, opts = {}) {
   if (!obj || typeof obj !== 'object' || Array.isArray(obj)) return 0;
   let n = 0;
   for (const k0 of Object.keys(obj)) {
-    if (typeof k0 !== 'string' || !k0) continue;
+    if (typeof k0 !== 'string' || !k0 || isDangerousKey(k0)) continue;   // P2② 危险键不入索引
     const r = obj[k0];
     if (!r || typeof r !== 'object' || Array.isArray(r)) continue;
     let k = k0;
     if (opts.remapFrom && opts.remapTo) k = _remapPath(k0, opts.remapFrom, opts.remapTo);
-    if (map[k]) continue;
+    if (isDangerousKey(k) || map[k]) continue;
     const rec = { ...r };
     if (typeof rec.url === 'string') rec.url = cleanStoredUrl(rec.url);
     map[k] = rec; n++;
@@ -243,7 +257,7 @@ function _remapPath(p, from, to) {
 function remapOutDir(oldDir, newDir) {
   if (!oldDir || !newDir || oldDir === newDir) { if (newDir) OUTDIR = newDir; return { indexRemapped: 0 }; }
   let n = 0;
-  const next = {};
+  const next = Object.create(null);
   for (const k of Object.keys(map)) {
     const rel = path.relative(oldDir, k);
     if (rel && !rel.startsWith('..') && !path.isAbsolute(rel)) { next[path.join(newDir, rel)] = map[k]; n++; }
@@ -290,6 +304,7 @@ function expandFiles(files) {
 function recordArchive(files, meta) {
   if (!meta || !meta.url || typeof meta.url !== 'string') return null;
   const id = archiveIdOf(meta);
+  if (isDangerousKey(id)) return null;   // P2② contentId/archiveId 注入 __proto__ 拒记账
   const now = Date.now();
   const m = manifests[id] || {
     archiveId: id, url: cleanStoredUrl(meta.url) || normalizeArchiveUrl(meta.url), via: meta.via || 'task', subId: meta.subId || null, title: meta.title || '',
@@ -325,7 +340,7 @@ function recordArchive(files, meta) {
 }
 
 function archiveGet(urlOrId) {
-  if (!urlOrId) return null;
+  if (!urlOrId || isDangerousKey(urlOrId)) return null;
   return manifests[urlOrId] || manifests[normalizeArchiveUrl(urlOrId)] || null;
 }
 function archiveByPath(p) {
@@ -375,6 +390,7 @@ function restoreManifests(obj) {
     const inc = obj[id0];
     if (!inc || typeof inc !== 'object' || !inc.url || !Array.isArray(inc.files)) continue;
     const id = inc.archiveId || id0;
+    if (typeof id !== 'string' || !id || isDangerousKey(id) || isDangerousKey(id0)) continue;   // P2② 原型污染入口
     const cur = manifests[id];
     if (!cur) {
       manifests[id] = { ...inc, url: cleanStoredUrl(inc.url) || inc.url, archiveId: id,
