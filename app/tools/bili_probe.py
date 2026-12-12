@@ -1,6 +1,7 @@
 """bili-probe: B站UP主动态列表探针（只读列表，不下载）。
 用法: bili-probe.exe <UID> [cookies.txt] [pages]
-输出(JSON stdout): {"code":0,"items":[{"id","type":"video|opus|text","title"}]}
+输出(JSON stdout): {"code":0,"items":[{"id","type":"video|opus|text","title","text"}]}
+text 与消费端统一字段对齐（关键词过滤读 text）；title 为截断展示名，text 为全文。
 带 wbi 签名（yt-dlp 同款算法）+ 每次刷新游客指纹，下载一律交给官方引擎。
 pages=翻页数（默认2）：登录态下充电专属图文会占据动态列表前排，多翻页才能看到穿插其中的投稿视频。
 """
@@ -77,7 +78,8 @@ def parse_items(data):
         major = dyn.get('major') or {}
         archive = major.get('archive')
         if archive and archive.get('bvid'):
-            items.append({"id": archive['bvid'], "type": "video", "title": archive.get('title', '')})
+            t = archive.get('title', '') or ''
+            items.append({"id": archive['bvid'], "type": "video", "title": t, "text": t})
             continue
         # 图文/图片动态：只有带图片的才值得下载；纯文字动态无媒体，标记 text
         opus = major.get('opus') or {}
@@ -90,15 +92,18 @@ def parse_items(data):
             desc = ''
             for n in (dyn.get('richtext') or {}).get('nodes') or []:
                 if n.get('type') == 'RICH_TEXT_NODE_TYPE_TEXT':
-                    desc = (n.get('text') or '')[:30]
+                    desc = n.get('text') or ''
                     break
-            items.append({"id": it.get('id_str'), "type": "opus", "title": desc, "pics": len(pics)})
+            # P2（v0.4.5 审查第三批④）：只出 title 时消费端 kwMatch 读 text
+            # 拿到 undefined，设关键词的订阅整批被过滤吞掉。text 出全文
+            # （关键词可能在 30 字之后），title 保留截断展示名。
+            items.append({"id": it.get('id_str'), "type": "opus", "title": desc[:30], "text": desc, "pics": len(pics)})
         else:
-            items.append({"id": it.get('id_str'), "type": "text", "title": ''})
+            items.append({"id": it.get('id_str'), "type": "text", "title": '', "text": ''})
     return items
 
 
-PROBE_VERSION = '2026.12.09'   # mac 引擎自愈闸用：engines_boot 装后 spawn --version 验证能跑
+PROBE_VERSION = '2026.12.12'   # mac 引擎自愈闸用：engines_boot 装后 spawn --version 验证能跑
 
 
 def main():

@@ -157,10 +157,10 @@ const t = (name, cond) => { if (cond) { pass++; console.log('PASS ' + name); } e
     t('P1-8 转写/摘要 main 侧 Set + 写回本体',
       mainSrc.includes('_transcribeQueued') && mainSrc.includes('body._transcribed = true')
       && mainSrc.includes('_summaryQueued') && mainSrc.includes('body._summarized = true'));
-    t('P1-5 onDone gdl range 对账后记 known', mainSrc.includes('reconcileKnownIds(ids,'));
+    t('P1-5 onDone gdl range 对账后记 known', mainSrc.includes('knownIdsToMark(it, it._knownIds, outFiles)'));   // 第三批②记账口径收敛 queue.knownIdsToMark（容器仍走 reconcileKnownIds 对账）
     t('P2 重启恢复传 _playlistItems', mainSrc.includes('_playlistItems: raw._playlistItems'));
     t('P2 回溯跳过只认活跃任务',
-      mainSrc.includes("x.url === url && ['queued', 'downloading', 'held'].includes(x.status)"));
+      mainSrc.includes("(x._pageUrl || x.url) === url && ['queued', 'downloading', 'held'].includes(x.status)"));   // 第三批③身份键（含 _pageUrl）仍只认活跃任务
     t('P2 X/gdl 回溯 maxBackfill → range', (mainSrc.match(/_range: real\.maxBackfill > 0 \? `1-\$\{real\.maxBackfill\}`/g) || []).length === 2);
     t('P2 feed 无链接返回 skip 记 known', mainSrc.includes("if (!url2) return 'skip';"));
   } finally {

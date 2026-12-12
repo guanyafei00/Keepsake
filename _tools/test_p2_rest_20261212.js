@@ -80,7 +80,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'keepsake-p2rest-'));
     assert.ok(m.includes('function subStillActive(id)'));
     assert.ok(m.includes('if (!subStillActive(real.id)) return false;'), 'checkSub onNew 守卫');
     assert.ok(m.includes('gdlSeqs.length && subStillActive(real.id)'), 'gdl 合并段守卫');
-    assert.ok(m.includes('if (!subStillActive(sub.id)) return false;'), 'xhs 解析后守卫');
+    assert.ok(m.includes("if (!subStillActive(sub.id)) return 'paused';"), 'xhs 解析后守卫（第三批③返回码化，语义同 return false 不入队）');
     assert.ok((m.match(/subStillActive\(real\.id\)/g) || []).length >= 6, '回溯各入队点守卫');
   });
   T('同订阅回溯重入闸在预算扣减之前（不双跑不双扣）', () => {
