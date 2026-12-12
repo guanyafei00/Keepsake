@@ -1,7 +1,11 @@
 'use strict';
 
 function escapeCsvCell(value) {
-  const text = String(value == null ? '' : value);
+  let text = String(value == null ? '' : value);
+  // P2 公式注入：订阅名/标题/ID 来自站点（攻击者可控），以 = + - @ | % 开头
+  // （含前导空白/制表绕过）在 Excel/Sheets 打开会被当公式执行。前缀单引号
+  // 强制按文本显示（OWASP 口径）；纯数字负数同样转义，删帖清单无数值列无损。
+  if (/^[ \t]*[=+\-@|%]/.test(text)) text = "'" + text;
   return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
 }
 

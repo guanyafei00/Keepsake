@@ -64,11 +64,17 @@ function judgeGone(sub, items, nowMs, opts = {}) {
     return { fresh, gone, goneAtNew, rounds, suspected, gs, blocked: true, revived };
   }
   let candidates;
+  let displacementExplained = new Set();
   if (sub.kind === 'bili-collection') {
     candidates = [...known].filter(id => !visible.has(id));
   } else {
     const missing = (sub.lastSeen || []).filter(id => !visible.has(id));
     candidates = missing.slice(0, Math.max(0, missing.length - fresh.length));
+    // P3 删帖观察期续期误报：missing 尾部是被 fresh 位移挤出窗口、已有合理解释的
+    // 条目，本轮不作候选；但旧实现下方续期循环对已在账的这类 id 照样 n++ 并刷新
+    // lastMissingAt（观察期永不届满），位移滑出最终被续成确认删除。这类 id 本轮
+    // 证据冻结：不计数、不续期，观察期届满自然清除。
+    displacementExplained = new Set(missing.slice(candidates.length));
   }
   const observeMs = goneObserveMs(sub);
   const counted = new Set();
@@ -81,6 +87,10 @@ function judgeGone(sub, items, nowMs, opts = {}) {
   for (const id of Object.keys(gs)) {
     if (visible.has(id)) { delete gs[id]; continue; }   // 疑似阶段复活即清除
     if (counted.has(id)) continue;
+    if (displacementExplained.has(id)) {
+      if (nowMs - (gs[id].lastMissingAt || 0) > observeMs) delete gs[id];   // 冻结不续期，届满清除
+      continue;
+    }
     if (nowMs - (gs[id].lastMissingAt || 0) <= observeMs) {
       gs[id].n++; gs[id].t = nowMs; gs[id].lastMissingAt = nowMs; gs[id].windowSize = items.length;
     } else delete gs[id];   // 观察过期（与间隔挂钩，见 goneObserveMs）
@@ -284,6 +294,20 @@ function restoreIncrement(id, patch) {
   else if (!s.baselined && (patch.baselinePending === true || (patch.baselined === false && (Number(patch.checked) || 0) > 0))) s.baselinePending = true;
   if (patch.lastCheck !== undefined) s.lastCheck = Math.max(s.lastCheck || 0, Number(patch.lastCheck) || 0);
   if (patch.sourceDeleted !== undefined) s.goneCountFloor = Math.max(s.goneCountFloor || 0, Number(patch.sourceDeleted) || 0);
+  // P3 迁移状态恢复（backup.extractIncrement 已钳制）：并集/取大/或语义，
+  // 重导不回退本机已有状态。
+  if (Array.isArray(patch.kw) && patch.kw.length) s.kw = [...new Set([...(s.kw || []), ...patch.kw])].slice(0, 20);
+  if (patch.autoBackfill === true) s.autoBackfill = true;
+  if (patch.paused === true) s.paused = true;
+  if (patch.observe === true && patch.observeUntil && patch.observeUntil > Date.now()) {
+    s.observe = true;
+    s.observeUntil = Math.max(s.observeUntil || 0, patch.observeUntil);
+    if (patch.observeSince) s.observeSince = s.observeSince ? Math.min(s.observeSince, patch.observeSince) : patch.observeSince;
+    if (Array.isArray(patch.observeSeenIds)) s.observeSeenIds = [...new Set([...(s.observeSeenIds || []), ...patch.observeSeenIds])].slice(-5000);
+    s.observeFreshCount = Math.max(s.observeFreshCount || 0, Number(patch.observeFreshCount) || 0, (s.observeSeenIds || []).length);
+  }
+  if (patch.goneCountFloor !== undefined) s.goneCountFloor = Math.max(s.goneCountFloor || 0, Number(patch.goneCountFloor) || 0);
+  if (patch.goneEventsDropped !== undefined) s.goneEventsDropped = Math.max(s.goneEventsDropped || 0, Number(patch.goneEventsDropped) || 0);
   deriveGoneState(s);
   const saved = save();
   // P2：落盘失败必须报 ok:false——旧实现恒 ok:true，导入摘要谎报增量已恢复
@@ -320,7 +344,7 @@ function setObserve(id, { until, now } = {}) {
   const s = get(id);
   if (!s) return { ok: false, reason: '订阅不存在' };
   const t = now || Date.now();
-  if (!s.observe) { s.observeSeenIds = []; s.observeFreshCount = 0; }   // 新观察期重新计数
+  if (!s.observe || (s.observeUntil && s.observeUntil <= t)) { s.observeSeenIds = []; s.observeFreshCount = 0; s.observeSince = t; }   // 新观察期（含已过期未清的旧期）重新计数，旧期计数不带入虚高
   s.observe = true;
   s.observeSince = s.observeSince || t;
   if (until) s.observeUntil = until;
@@ -695,7 +719,9 @@ function update(id, patch) {
   for (const k of UPDATABLE) {
     if (patch[k] === undefined) continue;
     if (k === 'observe') {
+      const wasObserve = !!s.observe;
       s.observe = !!patch[k];
+      if (s.observe && !wasObserve) { s.observeSeenIds = []; s.observeFreshCount = 0; s.observeSince = Date.now(); }   // P3：关→开是新观察期，导入/存量残留计数不清会虚高
       // P2：导入 observe 曾无 observeUntil 永久卡观察档——开启时无未来到期即重置到次日零点，关闭即清
       if (s.observe) { if (!s.observeUntil || s.observeUntil <= Date.now()) { const d = new Date(); d.setHours(24, 0, 0, 0); s.observeUntil = d.getTime(); } if (!s.observeSince) s.observeSince = Date.now(); }
       else { s.observeUntil = 0; s.observeSince = 0; s.observeFreshCount = 0; s.observeSeenIds = []; }
@@ -746,15 +772,28 @@ function latestCut(items, latestN, newestAtTail) {
 // pages：翻页数。登录态下充电专属图文会占满动态列表前排，多翻页才能看到穿插其中的投稿视频。
 // B站专栏清单（2026-12-03 图文源扩展）：公开接口未登录直连（实测 code 0），仿 biliName 走 getJson。
 // pages='all' 回溯翻页（30 页上限 ~600 篇，每页 400ms 间隔防风控）；增量检查翻 2 页
-async function fetchBiliArticles(uid, pages = 1) {
+async function fetchBiliArticles(uid, pages = 1, getJsonFn, pageDelayMs = 400) {
   const items = [];
   const seen = new Set();
   const maxPage = pages === 'all' ? 30 : Math.max(1, Number(pages) || 1);
+  const fetchJson = typeof getJsonFn === 'function' ? getJsonFn : getJson;   // 注入点：单测离线验 partial 标记
+  // P2（第五批）：部分清单不得当完整——中途页失败/风控、或回溯撞 30 页上限且末页仍满，
+  // 都标 items.partial（checkSub 据此不建基线/冻结删帖证据，backfill 据此不算回溯完成）。
+  // 增量检查只翻 2 页是设计窗口（最新在前），满页不算 partial。
+  const markPartial = (reason) => { items.partial = true; items.partialReason = reason; };
   for (let pn = 1; pn <= maxPage; pn++) {
     let j;
-    try { j = await getJson(`https://api.bilibili.com/x/space/article?mid=${uid}&pn=${pn}&ps=20&sort=publish_time`); }
-    catch (e) { if (pn === 1) throw new Error('B站专栏接口请求失败: ' + e.message); break; }
-    if (j.code !== 0) { if (pn === 1) throw new Error('B站专栏接口风控 code=' + j.code + '（稍后自动重试）'); break; }
+    try { j = await fetchJson(`https://api.bilibili.com/x/space/article?mid=${uid}&pn=${pn}&ps=20&sort=publish_time`); }
+    catch (e) {
+      if (pn === 1) throw new Error('B站专栏接口请求失败: ' + e.message);
+      markPartial(`B站专栏清单不完整：第 ${pn} 页请求失败，已拿到 ${items.length} 篇，未观察到的将在下轮补查`);
+      break;
+    }
+    if (j.code !== 0) {
+      if (pn === 1) throw new Error('B站专栏接口风控 code=' + j.code + '（稍后自动重试）');
+      markPartial(`B站专栏清单不完整：第 ${pn} 页风控 code=${j.code}，已拿到 ${items.length} 篇，未观察到的将在下轮补查`);
+      break;
+    }
     const arts = (j.data && j.data.articles) || [];
     for (const a of arts) {
       const id = String(a.id || '');
@@ -768,7 +807,10 @@ async function fetchBiliArticles(uid, pages = 1) {
       });
     }
     if (arts.length < 20) break;
-    if (maxPage > 1) await new Promise(r => setTimeout(r, 400));
+    if (pn === maxPage && pages === 'all') {
+      markPartial(`B站专栏回溯撞 ${maxPage} 页上限（已拿到 ${items.length} 篇），更早的专栏未拉完，不算回溯完成`);
+    }
+    if (maxPage > 1 && pn < maxPage) await new Promise(r => setTimeout(r, pageDelayMs));
   }
   return items;
 }
@@ -792,7 +834,10 @@ function fetchBiliDynamic(uid, pages = 1) {
       try {
         const j = JSON.parse(out.trim().split('\n').pop() || '{}');
         if (j.code !== 0) return reject(new Error('探针风控 code=' + j.code + '（稍后自动重试，或登录账号解除）'));
-        resolve(j.items || []);
+        const items = j.items || [];
+        // P2（第五批）：探针明示 partial（has_more 但游标丢失等）透传，不当完整清单
+        if (j.partial) { items.partial = true; items.partialReason = j.partialReason || 'B站动态清单不完整（部分返回），未观察到的内容将在下轮补查'; }
+        resolve(items);
       } catch (e) { reject(new Error('探针输出异常: ' + (err || out).slice(0, 80))); }
     });
   });
@@ -1076,7 +1121,7 @@ async function checkSub(sub, onNew) {
   const gone = judgment.gone;
   sub.goneSeen = judgment.gs;
   sub.goneSuspected = judgment.suspected;   // UI：「疑似消失 N（M 轮未观察）」橙色徽章
-  sub.evidenceBlocked = judgment.blocked || undefined;   // 本轮证据不可用（部分返回），UI 可显形「暂时无法判断」
+  sub.evidenceBlocked = (judgment.blocked || !!items.partial) || undefined;   // 本轮证据不可用（部分返回，含公众号 cover-only 降级），UI 可显形「暂时无法判断」
   {
     const ev = sub.goneEvents || [];
     const latestType = id => { const m = ev.filter(e => e.id === id); return m.length ? (m[m.length - 1].type || 'gone') : null; };
@@ -1110,6 +1155,7 @@ async function checkSub(sub, onNew) {
   // 残缺轮只把已见条目并入 known（不下载、不置 baselined），下轮拿到完整清单
   // 再建基线；待基线状态用 baselinePending 显式标记，与「存量对象 known 非空
   // 且 checked>0 但 baselined 漏标」（应走增量）区分开。
+  let observePendingIds = [];   // P3 观察档计数只计真正待批准入队的条目（见下方 recordObserveFresh）
   if (!sub.baselined && (sub.checked === 0 || !(sub.known || []).length || sub.baselinePending)) {
     if (partialList) sub.baselinePending = true;
     else { sub.baselined = true; delete sub.baselinePending; }   // 空清单（完整）基线也算建完：之后新内容一律走增量
@@ -1126,6 +1172,7 @@ async function checkSub(sub, onNew) {
     const cut = latestCut(fresh, sub.latestN, sub.kind === 'bili-collection');
     skippedLatest = cut.skipped;
     const cutIds = new Set(cut.enqueue.map(i => i.id));
+    observePendingIds = cut.enqueue.filter(i => i.type !== 'text').map(i => i.id);   // latestN 窗口外已记 known 跳过、纯文字不入队，都不算待批准
     for (const it of fresh) {
       if (!cutIds.has(it.id)) { known.add(it.id); continue; }
       // onNew 返回 false = 调用方判定本条未真正入队（如队列去重命中，而既有任务可能失败/被取消）。
@@ -1145,7 +1192,9 @@ async function checkSub(sub, onNew) {
     sub.lastNew = recorded;
     sub.lastSkippedLatest = skippedLatest;   // UI 展示「本轮因只下最新 N 条跳过 K 条」；0/undefined=未启用或无跳过
   }
-  if (sub.observe && fresh.length) recordObserveFresh(sub.id, fresh.map(i => i.id));   // 按 id 去重，逐轮不虚增
+  // P3：旧实现按全部 fresh 计数——基线轮整窗历史、latestN 跳过项、纯文字都算进
+  // 「待批准新内容」，批准后也不会入队，计数虚高且永不兑现。只计 observePendingIds。
+  if (sub.observe && observePendingIds.length) recordObserveFresh(sub.id, observePendingIds);   // 按 id 去重，逐轮不虚增
   sub.lastCheck = Date.now();
   // 复审第二批 P2：残缺清单轮不置 baselined（基线分支已处理完整清单；增量路径
   // 本就 baselined=true）。旧无条件置位会让 partial 首检冒充基线建成。
@@ -1154,7 +1203,10 @@ async function checkSub(sub, onNew) {
   // A1：派生量从 append-only 账本得出——确认过的删除不随后续轮次消失
   deriveGoneState(sub);   // 账本派生（含 retracted 撤销）
   save();
-  return { ok: true, fresh: fresh.length, total: items.length, gone: gone.length, skippedLatest: sub.lastSkippedLatest || 0, warning: cbWarn || undefined, partial: partialList || undefined, baselined: !!sub.baselined, items: items.map(i => ({ id: i.id, type: i.type })) };
+  // P1：残缺清单显形——warning 透传 UI toast（公众号 cover-only 时明示中间篇待补，不静默当完整）
+  const partialWarn = partialList ? (items.partialReason || '本轮清单不完整（部分返回），未观察到的内容将在下轮补查') : null;
+  const warning = [cbWarn, partialWarn].filter(Boolean).join('；') || undefined;
+  return { ok: true, fresh: fresh.length, total: items.length, gone: gone.length, skippedLatest: sub.lastSkippedLatest || 0, warning, partial: partialList || undefined, baselined: !!sub.baselined, items: items.map(i => ({ id: i.id, type: i.type })) };
 }
 
 // 回溯下载（用户需求「订阅后立即下载」）：拉全部动态并逐条回调，不管 known——
@@ -1195,12 +1247,18 @@ async function backfill(id, onItem) {
     items = await _wereadFetch(sub, 5);
   }
   if (!items) throw new Error('未知订阅类型');
+  // P2（第五批）：gdl 回溯只拉最近 200 项，恰好拉满 = 更早的可能没拉完，标 partial 不算完成
+  // （maxBackfill≤200 时用户本就只要这么多，不算残缺）
+  if (sub.kind === 'gdl' && items.length >= 200 && !(sub.maxBackfill > 0 && sub.maxBackfill <= 200)) {
+    items.partial = true;
+    items.partialReason = items.partialReason || 'gallery-dl 回溯只拉最近 200 项且已拉满，更早内容未确认拉完';
+  }
   const media = items.filter(it => it.type !== 'text');
   // #42 回溯上限：从最新往回数 N 条，超出部分跳过（后续追新增量不受该限制影响——
   // 增量走 checkSub 的 fresh 通道与 known 记录，与本截取无关）
   const cut = latestCut(media, sub.maxBackfill, sub.kind === 'bili-collection');
   for (const it of cut.enqueue) { if (onItem) await onItem(sub, it); }   // 回调可返回 Promise（小红书逐条解析入队），await 后计数才准
-  return { total: items.length, media: cut.enqueue.length, skipped: cut.skipped };
+  return { total: items.length, media: cut.enqueue.length, skipped: cut.skipped, partial: !!items.partial, partialReason: items.partialReason || undefined };   // P1：残缺清单不算回溯完成（main 据此不清 autoBackfill）
 }
 
 function itemUrl(sub, it) {

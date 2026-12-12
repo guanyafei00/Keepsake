@@ -166,6 +166,24 @@ function planBackfillItems(items, { mpId, knownIds, queuedUrls } = {}) {
 // 提高 cap 也被重复计数吃掉、被截断篇目永远补不齐。现以 pageOffset 记
 // 当前页内已处理条数（随断点持久化），续跑只取 offset 之后的新条目：
 // 返回 { items: 本轮新条目, nextOffset, pageDone: 本页是否扫完, truncated: 是否被 cap 截断 }
+// P3 断点位置偏移跳篇：pageOffset 是页内下标，暂停期间有新篇发布/旧篇删除时
+// 同一 begin 页内容整体平移，按旧下标续跑会跳过平移进已扫区的新篇（或重复）。
+// 锚点 = 上轮最后处理条目的稳定键（aid/link）；续跑先在页内定位锚点，
+// 锚点之后才是未扫区。锚点找不到（被删/页形态大变）宁可整页重扫（known/队列
+// 去重兜底）也不按偏移跳篇。
+function itemAnchorKey(item) {
+  if (!item) return null;
+  if (item.aid) return 'aid:' + item.aid;
+  if (item.link) return 'link:' + item.link;
+  return null;
+}
+function anchorOffset(items, pageOffset, anchor) {
+  const list = Array.isArray(items) ? items : [];
+  const offset = Math.min(Math.max(0, Math.floor(Number(pageOffset) || 0)), list.length);
+  if (!anchor || offset <= 0) return offset;
+  const idx = list.findIndex(it => itemAnchorKey(it) === anchor);
+  return idx >= 0 ? idx + 1 : 0;
+}
 function capWindow(items, pageOffset, remainCap) {
   const list = Array.isArray(items) ? items : [];
   const offset = Math.min(Math.max(0, Math.floor(Number(pageOffset) || 0)), list.length);
@@ -435,7 +453,7 @@ module.exports = {
   configure, mpState, logout, openLoginWindow, closeLoginWindow, probeToken, searchBiz, fetchHistoryPage,
   // 纯函数（离线单测）
   classifyBaseResp, parseSearchBiz, pickCandidate, parsePublishPage, normalizeArticle,
-  linkToken, knownIdFor, planBackfillItems, capWindow, createThrottleGate, createDailyQuota, extractToken, dayKey,
+  linkToken, knownIdFor, planBackfillItems, capWindow, itemAnchorKey, anchorOffset, createThrottleGate, createDailyQuota, extractToken, dayKey,
   // 常量
   PARTITION, ENDPOINTS, PAGE_COUNT, MIN_GAP_MS, DAILY_API_CAP, SEARCH_CLOSED_REASON, EXPIRED_REASON, RISK_REASON,
 };

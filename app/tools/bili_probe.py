@@ -178,6 +178,8 @@ def main():
     items = []
     offset = ''
     page = 0
+    partial = False
+    partial_reason = ''
     while True:
         page += 1
         params = {'offset': offset} if offset else {}
@@ -187,11 +189,19 @@ def main():
             break
         offset = data.get('offset') or ''
         if not offset:
+            # P2：has_more 却无游标 = 清单残缺，明示 partial 不当完整
+            # （增量检查翻满设计窗口页数时游标缺失无关，不标，免基线永建不成）
+            partial = (pages == 'all' or page < pages)
+            partial_reason = 'B站动态清单不完整：还有更多但翻页游标丢失，未观察到的内容将在下轮补查'
             break
         if pages != 'all' and page >= pages:
             break
         time.sleep(1.5)   # 翻页间隔，防触发频率风控
-    print(json.dumps({"code": 0, "items": items}, ensure_ascii=False))
+    out = {"code": 0, "items": items}
+    if partial:
+        out["partial"] = True
+        out["partialReason"] = partial_reason
+    print(json.dumps(out, ensure_ascii=False))
     return 0
 
 

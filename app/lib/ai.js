@@ -33,7 +33,21 @@ let CFG = { url: '', key: '', model: '' };
 function configure(c) { CFG = { ...CFG, ...c }; }
 function ready() { return !!(CFG.url && CFG.key && CFG.model && validateAiUrl(CFG.url).ok); }
 
-async function run(taskId, text) {
+// P3 AI 请求无超时：接口挂死时 fetch 永不返回，摘要/翻译任务无限期悬挂。
+// run 默认 120s（长文稿生成慢）、fetchModels 每候选 15s；AbortController
+// 同时覆盖响应头与正文读取。opts 注入点供单测。
+async function fetchWithTimeout(url, opts, timeoutMs, fetchImpl) {
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), timeoutMs);
+  try { return await (fetchImpl || fetch)(url, { ...opts, signal: ctl.signal }); }
+  catch (e) {
+    if (e && (e.name === 'AbortError' || /abort/i.test(String(e.message || ''))))
+      throw new Error('AI 接口请求超时（' + Math.round(timeoutMs / 1000) + ' 秒无响应），请检查接口地址/网络后重试');
+    throw e;
+  } finally { clearTimeout(timer); }
+}
+
+async function run(taskId, text, opts = {}) {
   const task = TASKS[taskId];
   if (!task) throw new Error('未知任务类型');
   const vu = validateAiUrl(CFG.url);
@@ -47,11 +61,11 @@ async function run(taskId, text) {
     ],
     temperature: 0.4,
   });
-  const res = await fetch(CFG.url.replace(/\/+$/, '') + '/chat/completions', {
+  const res = await fetchWithTimeout(CFG.url.replace(/\/+$/, '') + '/chat/completions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + CFG.key },
     body,
-  });
+  }, opts.timeoutMs || 120000, opts.fetchImpl);
   if (!res.ok) throw new Error('AI 接口 ' + res.status + ': ' + (await res.text()).slice(0, 200));
   const j = await res.json();
   const out = j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
@@ -62,7 +76,7 @@ async function run(taskId, text) {
 // 拉取模型列表：GET {base}/models（OpenAI 兼容格式），失败再试 {base}/v1/models
 // 解析 OpenAI 格式 { data:[{id:'gpt-4o'}, ...] } → 返回 id 字符串数组（Ollama/LM Studio 的 {name} 也兼容）
 // 空数组表示接口正常但无模型（调用方据此回退手动输入）；任何异常抛带人话的 Error
-async function fetchModels(baseUrl, apiKey) {
+async function fetchModels(baseUrl, apiKey, opts = {}) {
   if (!baseUrl) throw new Error('拉取失败：未填写接口地址（aiUrl）');
   const vu2 = validateAiUrl(baseUrl);
   if (!vu2.ok) throw new Error('拉取失败：' + vu2.reason);
@@ -72,10 +86,10 @@ async function fetchModels(baseUrl, apiKey) {
   for (let i = 0; i < candidates.length; i++) {
     const url = candidates[i];
     try {
-      const res = await fetch(url, {
+      const res = await fetchWithTimeout(url, {
         method: 'GET',
         headers: { Authorization: 'Bearer ' + (apiKey || '') },
-      });
+      }, opts.timeoutMs || 15000, opts.fetchImpl);
       if (!res.ok) {
         lastErr = new Error('拉取失败：接口返回 HTTP ' + res.status);
         continue;   // 非 200 试下一个候选
@@ -102,4 +116,4 @@ async function fetchModels(baseUrl, apiKey) {
   throw lastErr || new Error('拉取失败：未知错误');
 }
 
-module.exports = { configure, ready, run, TASKS, fetchModels, validateAiUrl };
+module.exports = { configure, ready, run, TASKS, fetchModels, validateAiUrl, fetchWithTimeout };

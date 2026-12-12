@@ -29,11 +29,18 @@ function fileKind(ext) {
 // 只有存在 index.html 的目录才读一次 meta.json）
 // #22：全程 fs.promises，不阻塞事件循环
 async function readArticleEntry(dir, rel) {
+  // 返回：文章条目 | null（非文章目录）| { broken:true }（像文章但 meta 损坏/不可读）。
+  // P2：损坏曾与非文章同为 null——walk 深入 assets 把图拆散进库、文章条目消失，
+  // 上层却当扫全做索引对账，文章文稿被误摘索引。broken 必须让扫描标不完整。
   try {
-    try { await fsp.access(path.join(dir, 'index.html')); } catch { return null; }   // index.html 不存在直接跳过
+    try { await fsp.access(path.join(dir, 'index.html')); }
+    catch (e) { return e && e.code === 'ENOENT' ? null : { broken: true }; }
     let meta;
     try { meta = JSON.parse(await fsp.readFile(path.join(dir, 'meta.json'), 'utf-8')); }
-    catch (e) { meta = JSON.parse(await fsp.readFile(path.join(dir, 'meta.json.bak'), 'utf-8')); }
+    catch (e) {
+      try { meta = JSON.parse(await fsp.readFile(path.join(dir, 'meta.json.bak'), 'utf-8')); }
+      catch (e2) { return { broken: true }; }   // index.html 在但 meta 双坏：损坏的文章存档
+    }
     if (!meta || meta.kind !== 'keepsake-article') return null;
     let size = 0;
     for (const f of ['index.html', 'article.md', 'meta.json']) {
@@ -65,7 +72,7 @@ async function readArticleEntry(dir, rel) {
         lastCheckedAt: meta.lastCheckedAt || null,
       },
     };
-  } catch (e) { return null; }
+  } catch (e) { return { broken: true }; }   // meta 已确认是文章、后续 stat 失败：不完整而非非文章
 }
 
 function fmtSize(bytes) {
@@ -89,8 +96,8 @@ async function walk(dir, base, out, ctx) {
   let entries;
   try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'errors'; ctx.errors = (ctx.errors || 0) + 1; return; }
   if (ctx.depth >= ctx.maxDepth) {
-    const hasMedia = entries.some(e => !e.isSymbolicLink() && (e.isDirectory()
-      || (e.isFile() && (VIDEO_EXT.has(path.extname(e.name).toLowerCase()) || IMG_EXT.has(path.extname(e.name).toLowerCase())))));
+    const hasMedia = entries.some(e => e.isSymbolicLink() || e.isDirectory()
+      || (e.isFile() && (VIDEO_EXT.has(path.extname(e.name).toLowerCase()) || IMG_EXT.has(path.extname(e.name).toLowerCase()))));
     if (hasMedia) { ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'depth'; }
     return;
   }
@@ -102,11 +109,29 @@ async function walk(dir, base, out, ctx) {
     // 上层拿残缺清单做全量对账会误摘没扫到的文稿索引
     if (ctx.files >= ctx.maxFiles) { ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'files'; return; }
     const full = path.join(dir, ent.name);
-    if (ent.isSymbolicLink()) continue;   // junction/symlink：防目录循环与越界扫描
+    if (ent.isSymbolicLink()) {
+      // junction/symlink 不跟随（防目录循环与越界扫描），但 P2：静默跳过曾被当扫全，
+      // 链接指向的媒体/文稿索引被全量对账误摘。只 stat 分类：指向目录或媒体文件、
+      // 或目标不可达（断链，原索引可能在链接路径下）→ 标不完整不摘索引；
+      // 指向非媒体普通文件则与扫描无关，不误标。
+      let target = null;
+      try { target = await fsp.stat(full); } catch (e) {}
+      let ext = path.extname(ent.name).toLowerCase();
+      if (target && target.isFile() && !VIDEO_EXT.has(ext) && !IMG_EXT.has(ext)) {
+        try { ext = path.extname(await fsp.realpath(full)).toLowerCase(); } catch (e) {}
+      }
+      if (!target || target.isDirectory() || VIDEO_EXT.has(ext) || IMG_EXT.has(ext)) {
+        ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'symlink'; ctx.errors = (ctx.errors || 0) + 1;
+      }
+      continue;
+    }
     if (ent.isDirectory()) {
       // 文章归档目录：整目录一个条目，不再深入（assets 图不拆散）
       const art = await readArticleEntry(full, path.relative(base, full));
-      if (art) { out.push(art); ctx.files++; continue; }
+      if (art && !art.broken) { out.push(art); ctx.files++; continue; }
+      if (art && art.broken) {   // 损坏文章目录：深入保可见性，但扫描不完整、不摘索引
+        ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'article'; ctx.errors = (ctx.errors || 0) + 1;
+      }
       ctx.depth++;
       await walk(full, base, out, ctx);
       ctx.depth--;

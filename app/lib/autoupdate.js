@@ -42,12 +42,17 @@ function urlCandidates(url) {
 }
 
 // 通用超时 GET（GitHub 半开连接不再让检查永久挂死）
+// P2 全阶段超时：socket 空闲超时之外再加绝对期限——响应头不来、handler 等正文
+// 挂死、细水长流 trickle 都在期限内 reject，不再锁死引擎更新锁。
 function getWithTimeout(url, headers, handler, timeoutMs = 15000) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    const done = (fn, v) => { if (!settled) { settled = true; clearTimeout(deadline); fn(v); } };
     const req = https.get(url, { headers }, res => {
-      try { handler(res, resolve, reject); } catch (e) { reject(e); }
+      try { handler(res, v => done(resolve, v), e => done(reject, e)); } catch (e) { done(reject, e); }
     });
-    req.on('error', reject);
+    const deadline = setTimeout(() => { try { req.destroy(new Error('timeout')); } catch (e) {} done(reject, new Error('timeout')); }, timeoutMs);
+    req.on('error', e => done(reject, e));
     req.setTimeout(timeoutMs, () => req.destroy(new Error('timeout')));
   });
 }
@@ -65,50 +70,71 @@ function getJson(url, opts = {}) {
   const attempt = (u, redirects) => new Promise((resolve, reject) => {
     if (!/^https:\/\//i.test(String(u))) return reject(new Error('getJson 只许 https: ' + String(u).slice(0, 80)));
     if (redirects > maxRedirects) return reject(new Error('too many redirects'));
-    let req;
+    let req, settled = false;
+    const timeoutMs = opts.timeoutMs || 15000;
+    // P2 绝对期限：覆盖连接/响应头/正文全阶段（socket 空闲超时挡不住 trickle，
+    // 响应头永不来时 setTimeout 在部分 mock/代理下也不触发）
+    const deadline = setTimeout(() => {
+      if (settled) return; settled = true;
+      try { if (req && req.destroy) req.destroy(new Error('timeout')); } catch (e) {}
+      reject(new Error('timeout'));
+    }, timeoutMs);
+    const finish = (fn, v) => { if (!settled) { settled = true; clearTimeout(deadline); fn(v); } };
     try {
       req = transport(u, { headers: { 'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json' } }, res => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           if (res.resume) res.resume();
           let next = null;
           try { next = new URL(res.headers.location, u).toString(); } catch (e) {}
-          if (!next) return reject(new Error('bad redirect'));
-          return resolve(attempt(next, redirects + 1));
+          if (!next) return finish(reject, new Error('bad redirect'));
+          return finish(resolve, attempt(next, redirects + 1));
         }
-        if (res.statusCode !== 200) { if (res.resume) res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
+        if (res.statusCode !== 200) { if (res.resume) res.resume(); return finish(reject, new Error('HTTP ' + res.statusCode)); }
         const chunks = []; let size = 0;
-        res.on('data', c => { size += c.length; if (size > maxBytes) { reject(new Error('响应超过上限 ' + maxBytes)); if (req.destroy) req.destroy(); return; } chunks.push(c); });
-        res.on('error', reject);
-        res.on('end', () => { try { resolve(JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (e) { reject(e); } });
+        res.on('data', c => { size += c.length; if (size > maxBytes) { finish(reject, new Error('响应超过上限 ' + maxBytes)); if (req.destroy) req.destroy(); return; } chunks.push(c); });
+        res.on('error', e => finish(reject, e));
+        res.on('end', () => { try { finish(resolve, JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (e) { finish(reject, e); } });
       });
-    } catch (e) { return reject(e); }
-    if (req.on) req.on('error', reject);
-    if (req.setTimeout) req.setTimeout(opts.timeoutMs || 15000, () => req.destroy && req.destroy(new Error('timeout')));
+    } catch (e) { return finish(reject, e); }
+    if (req.on) req.on('error', e => finish(reject, e));
+    if (req.setTimeout) req.setTimeout(timeoutMs, () => req.destroy && req.destroy(new Error('timeout')));
   });
   return attempt(url, 0);
 }
-function getText(url, redirects = 0) {
+function getText(url, redirects = 0, opts = {}) {
   // 2026-12-06 修复：GitHub release 资产链接（含 SHA2-256SUMS）一律 302 到 objects.githubusercontent.com——
   // 旧版不跟重定向、不拒非 200，302 空文本被当「成功」resolve → expect=null → fail-closed 必炸；
   // 且镜像回退只在抛异常时触发，空文本不算异常 → gh-proxy 镜像从未被用上。改为：跟重定向 + 非 200 拒绝。
   if (redirects > 5) return Promise.reject(new Error('too many redirects'));
+  const transport = opts.transport || https.get;
+  const timeoutMs = opts.timeoutMs || 20000;
   return new Promise((resolve, reject) => {
-    const req = https.get(url, { headers: { 'User-Agent': 'Mozilla/5.0' } }, res => {
-      if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-        res.resume();
-        let next = null;
-        try { next = new URL(res.headers.location, url).toString(); } catch (e) {}
-        if (!next || !/^https:\/\//i.test(next)) return reject(new Error('bad redirect: ' + res.headers.location));
-        return resolve(getText(next, redirects + 1));
-      }
-      if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
-      const chunks = []; let size = 0;
-      res.on('data', c => { size += c.length; if (size > 5 * 1024 * 1024) { res.destroy(new Error('响应超过上限')); return; } chunks.push(c); });
-      res.on('error', e => reject(e));
-      res.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
-    });
-    req.on('error', reject);
-    req.setTimeout(20000, () => req.destroy(new Error('timeout')));
+    let req, settled = false;
+    // P2 绝对期限覆盖连接/响应头/正文全阶段（同 getJson）
+    const deadline = setTimeout(() => {
+      if (settled) return; settled = true;
+      try { if (req && req.destroy) req.destroy(new Error('timeout')); } catch (e) {}
+      reject(new Error('timeout'));
+    }, timeoutMs);
+    const finish = (fn, v) => { if (!settled) { settled = true; clearTimeout(deadline); fn(v); } };
+    try {
+      req = transport(url, { headers: { 'User-Agent': 'Mozilla/5.0' } }, res => {
+        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+          res.resume();
+          let next = null;
+          try { next = new URL(res.headers.location, url).toString(); } catch (e) {}
+          if (!next || !/^https:\/\//i.test(next)) return finish(reject, new Error('bad redirect: ' + res.headers.location));
+          return finish(resolve, getText(next, redirects + 1, opts));
+        }
+        if (res.statusCode !== 200) { res.resume(); return finish(reject, new Error('HTTP ' + res.statusCode)); }
+        const chunks = []; let size = 0;
+        res.on('data', c => { size += c.length; if (size > 5 * 1024 * 1024) { finish(reject, new Error('响应超过上限')); res.destroy(new Error('响应超过上限')); return; } chunks.push(c); });
+        res.on('error', e => finish(reject, e));
+        res.on('end', () => finish(resolve, Buffer.concat(chunks).toString('utf8')));
+      });
+    } catch (e) { return finish(reject, e); }
+    if (req.on) req.on('error', e => finish(reject, e));
+    if (req.setTimeout) req.setTimeout(timeoutMs, () => req.destroy && req.destroy(new Error('timeout')));
   });
 }
 // 带镜像重试的文本拉取（yt-dlp SHA2-256SUMS 在 github.com，直连不通时走镜像）
@@ -127,40 +153,76 @@ async function getTextMirrored(url) {
 }
 // onProgress(received, total) 可选：引擎下载 20~30MB 要几十秒，没进度条用户以为卡死
 // 直连失败自动换镜像前缀重试（用户反馈）
-function download(url, dest, onProgress) {
+function download(url, dest, onProgress, opts = {}) {
   const cands = urlCandidates(url);
+  const transport = opts.transport || https.get;
+  const headerTimeoutMs = opts.headerTimeoutMs || 20000;   // 连接/响应头阶段
+  const stallTimeoutMs = opts.stallTimeoutMs || 60000;     // 正文停滞
+  const totalTimeoutMs = opts.totalTimeoutMs || 600000;    // 单候选总时长（对齐 engines_boot dlOnce 正文 10 分钟）
   const attempt = u => new Promise((resolve, reject) => {
+    // P2 全阶段超时：此前只有正文停滞超时，响应头永不来（半开连接/镜像挂死）
+    // 时 promise 永不 settle，per-engine 锁被永久占住、更新链整条锁死。
+    // 现每跳响应头 20s、正文停滞 60s、单候选总时长 10 分钟，任一触发即
+    // destroy 并 reject，外层换下一个镜像候选。
+    let settled = false, req = null, res = null, file = null;
+    const timers = [];
+    const cleanup = () => { for (const t of timers) clearTimeout(t); };
+    const fail = e => {
+      if (settled) return; settled = true; cleanup();
+      try { if (res && res.destroy) res.destroy(); } catch (e2) {}
+      try { if (req && req.destroy) req.destroy(); } catch (e2) {}
+      try { if (file && file.destroy) file.destroy(); } catch (e2) {}
+      reject(e);
+    };
+    const succeed = v => { if (!settled) { settled = true; cleanup(); resolve(v); } };
+    timers.push(setTimeout(() => fail(new Error('下载总时长超过 ' + Math.round(totalTimeoutMs / 1000) + ' 秒，已中断')), totalTimeoutMs));
     const get = (uu, redirects = 0) => {
-      if (redirects > 5) return reject(new Error('too many redirects'));
-      https.get(uu, { headers: { 'User-Agent': 'Mozilla/5.0' } }, res => {
-        res.on('error', reject);   // 网络半途断开不再变未捕获异常（
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
-          // 镜像可能回相对路径重定向（实测 ghfast.top 回 '/https://...' 形式）——
-          // new URL 解析成绝对再跟进；解析失败 reject 而不是让同步抛错击穿（ERR_INVALID_URL 实锤）
-          try {
-            const next = new URL(res.headers.location, uu).toString();
-            if (!/^https:\/\//i.test(next)) return reject(new Error('bad redirect (non-https): ' + res.headers.location));
-            try { return get(next, redirects + 1); }
-            catch (e) { return reject(e); }   // https.get 对怪 URL 会同步抛，res 回调里必须接住
-          } catch (e) { return reject(new Error('bad redirect: ' + res.headers.location)); }
-        }
-        if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
-        // 停滞超时：连接挂起/半路断开时 https.get 可以永远不触发 error（实测 TLS 被网络层掐时直挂）。
-        // 60s 无任何数据流动就主动断，别让「更新中」卡成无底洞
-        res.setTimeout(60000);
-        res.on('timeout', () => res.destroy(new Error('下载停滞超过 60 秒（网络中断？）')));
-        const total = parseInt(res.headers['content-length'] || '0', 10) || 0;
-        let received = 0;
-        res.on('data', c => { received += c.length; if (received > 1024 * 1024 * 1024) res.destroy(new Error('下载超过 1GB 上限')); if (onProgress) { try { onProgress(received, total); } catch (e) {} } });
-        const part = dest + '.part';
-        const f = fs.createWriteStream(part, { mode: 0o600 });
-        res.pipe(f);
-        f.on('finish', () => f.close(() => {
-          try { const fd = fs.openSync(part, 'r'); fs.fsyncSync(fd); fs.closeSync(fd); fs.renameSync(part, dest); resolve(dest); }
-          catch (e) { try { fs.unlinkSync(part); } catch (e2) {} reject(e); }
-        }));
-        f.on('error', e => { try { fs.unlinkSync(part); } catch (e2) {} reject(e); });
-      }).on('error', reject);
+      if (settled) return;
+      if (redirects > 5) return fail(new Error('too many redirects'));
+      const headerTimer = setTimeout(() => fail(new Error('连接/响应头超时（' + Math.round(headerTimeoutMs / 1000) + ' 秒无响应）')), headerTimeoutMs);
+      timers.push(headerTimer);
+      try {
+        req = transport(uu, { headers: { 'User-Agent': 'Mozilla/5.0' } }, r => {
+          clearTimeout(headerTimer);
+          res = r;
+          res.on('error', fail);   // 网络半途断开不再变未捕获异常
+          if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+            // 镜像可能回相对路径重定向（实测 ghfast.top 回 '/https://...' 形式）——
+            // new URL 解析成绝对再跟进；解析失败 reject 而不是让同步抛错击穿（ERR_INVALID_URL 实锤）
+            try {
+              const next = new URL(res.headers.location, uu).toString();
+              if (!/^https:\/\//i.test(next)) return fail(new Error('bad redirect (non-https): ' + res.headers.location));
+              if (res.resume) res.resume();
+              return get(next, redirects + 1);
+            } catch (e) { return fail(new Error('bad redirect: ' + res.headers.location)); }
+          }
+          if (res.statusCode !== 200) { if (res.resume) res.resume(); return fail(new Error('HTTP ' + res.statusCode)); }
+          // 停滞超时：60s 无任何数据流动就主动断（自管计时，不依赖 res.setTimeout
+          // 的 socket 语义，mock/代理下同样生效）
+          let stallTimer = setTimeout(() => fail(new Error('下载停滞超过 ' + Math.round(stallTimeoutMs / 1000) + ' 秒（网络中断？）')), stallTimeoutMs);
+          timers.push(stallTimer);
+          const total = parseInt(res.headers['content-length'] || '0', 10) || 0;
+          let received = 0;
+          res.on('data', c => {
+            clearTimeout(stallTimer);
+            stallTimer = setTimeout(() => fail(new Error('下载停滞超过 ' + Math.round(stallTimeoutMs / 1000) + ' 秒（网络中断？）')), stallTimeoutMs);
+            timers.push(stallTimer);
+            received += c.length;
+            if (received > 1024 * 1024 * 1024) return fail(new Error('下载超过 1GB 上限'));
+            if (onProgress) { try { onProgress(received, total); } catch (e) {} }
+          });
+          const part = dest + '.part';
+          file = fs.createWriteStream(part, { mode: 0o600 });
+          res.pipe(file);
+          file.on('finish', () => file.close(() => {
+            if (settled) return;
+            try { const fd = fs.openSync(part, 'r'); fs.fsyncSync(fd); fs.closeSync(fd); fs.renameSync(part, dest); succeed(dest); }
+            catch (e) { try { fs.unlinkSync(part); } catch (e2) {} fail(e); }
+          }));
+          file.on('error', e => { try { fs.unlinkSync(part); } catch (e2) {} fail(e); });
+        });
+      } catch (e) { clearTimeout(headerTimer); return fail(e); }
+      if (req && req.on) req.on('error', fail);
     };
     get(u);
   });
@@ -283,7 +345,7 @@ async function latestGalleryDl() {
 // 降级链：latest manifest → engine-stable.json 的 gallery-dl-macos-x64/-arm64 条目（固定 tag 直链 + sha256，
 // 教训同 11-19 engine-dev.json：固定 tag 直链，禁 latest/download）
 async function latestGalleryDlMac(deps = {}) {
-  const gj = deps.getJson || getJson;
+  const gj = deps.getJson || getJsonMirrored;
   const stable = deps.stable || getStableMeta;
   const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
   let firstErr = null;
@@ -335,7 +397,7 @@ function normFfVer(firstLine) {
   return m ? m[1].replace(/^n/, '').replace(/^v/, '').replace(/-[a-z].*$/i, '') : null;
 }
 async function latestFfmpegMac(deps = {}) {
-  const gj = deps.getJson || getJson;
+  const gj = deps.getJson || getJsonMirrored;
   const stable = deps.stable || getStableMeta;
   const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
   let firstErr = null;
@@ -367,15 +429,28 @@ async function latestFfmpegMac(deps = {}) {
 // 我们用 PyInstaller 从上游源码构建后传到 Keepsake Release（构建命令见工作区 2026-10-25 日志）。
 // 为什么 yt-dlp 不需要：官方 yt-dlp/yt-dlp-master-builds 仓库每天发构建。
 const DEV_META_URL = 'https://guanyafei00.github.io/fetchie-rules/engine-dev.json';
+const DEV_META_URLS = [DEV_META_URL, 'https://cdn.jsdelivr.net/gh/guanyafei00/fetchie-rules@main/engine-dev.json'];
+// 清单 JSON 镜像回退（直连优先）：github/codeberg 清单直连不通时走镜像，
+// 与 engines_boot.fetchManifestJson 同口径（下游 allowlist+sha256 闸不变）
+async function getJsonMirrored(url) {
+  let last;
+  for (const u of urlCandidates(url)) {
+    try { return await getJson(u); } catch (e) { last = e; }
+  }
+  throw last || new Error('清单拉取失败: ' + url);
+}
 let _devMeta = null, _devMetaAt = 0, _stableMeta = null, _stableMetaAt = 0;
 async function getDevMeta() {
   if (_devMeta && Date.now() - _devMetaAt < 600000) return _devMeta;   // 10 分钟缓存
+  for (const metaUrl of DEV_META_URLS) {
   try {
-    const j = await getJson(DEV_META_URL);
+    const j = await getJson(metaUrl);
     // 1.2 签名清单：带 sig 必须验过（现有更新公钥）；未签名旧清单靠 allowlist+sha256，生成侧应签名
     const entries = j && j.entries && typeof j.entries === 'object' ? j.entries : j;
-    _devMeta = (j && typeof j === 'object' && updateSign.verifyEngineManifest({ entries, sig: j.sig, expiresAt: j.expiresAt, issuedAt: j.issuedAt, version: j.version }).ok) ? entries : {};
-  } catch (e) { _devMeta = {}; }   // 拉不到 = 无 dev 通道，静默
+    if (j && typeof j === 'object' && updateSign.verifyEngineManifest({ entries, sig: j.sig, expiresAt: j.expiresAt, issuedAt: j.issuedAt, version: j.version }).ok) { _devMeta = entries; break; }
+    _devMeta = {};
+  } catch (e) { _devMeta = {}; }   // 直连不通试 jsdelivr 镜像；全拉不到 = 无 dev 通道，静默
+  }
   _devMetaAt = Date.now();
   return _devMeta;
 }
@@ -416,6 +491,14 @@ function cmpVer(a, b) {
   const n = Math.max(pa.length, pb.length);
   for (let i = 0; i < n; i++) { const x = pa[i] || 0, y = pb[i] || 0; if (x > y) return 1; if (x < y) return -1; }
   return 0;
+}
+// 是否严格新版（P2 防降级）：本地缺失=需装；可比版本只认 remote>local；
+// 不可比（无数字段）退回字符串不等。needUpdate 用它——旧实现字符串不等即
+// 「有更新」，清单滞后/本地 dev 时手动更新会静默降回旧版。
+function isNewer(remote, local) {
+  if (!local) return true;
+  const c = cmpVer(remote, local);
+  return c === null ? String(remote).replace(/^v/, '') !== String(local).replace(/^v/, '') : c > 0;
 }
 // dev 构建识别：-dev / -nightly / master 字样的版本号（自动更新绝不碰这类本地版本）
 function isDevVer(v) { return /-dev|-nightly|master/i.test(String(v || '')); }
@@ -494,7 +577,7 @@ async function checkAll() {
   if (yUse) out.push({
     engine: IS_MAC ? 'yt-dlp' : 'yt-dlp.exe', local: yLocal,
     remote: yUse.version, url: yUse.url,
-    needUpdate: yLocal !== String(yUse.version).replace(/^v/, ''),
+    needUpdate: isNewer(yUse.version, yLocal),
     // sha256 语义：win 继承清单（那是 yt-dlp.exe 的哈希）；mac 清单哈希对应 .exe 资产不可复用，
     // 置空走 updateEngine 的官方 SUMS 实时校验（yt-dlp_macos 行），拉不到 SUMS 时 fail-closed 拒装
     stable: { version: yUse.version, url: yUse.url, sha256: IS_MAC ? '' : (yUse.sha256 || ''), notes: yUse.notes || '', page: yUse.page || (yRemote ? yRemote.page : '') || '' },
@@ -503,14 +586,14 @@ async function checkAll() {
   if (gUse && IS_MAC) out.push({
     engine: 'gallery-dl', local: gLocal,
     remote: gUse.version, url: gUse.url,
-    needUpdate: gLocal !== String(gUse.version).replace(/^v/, ''),
+    needUpdate: isNewer(gUse.version, gLocal),
     stable: { version: gUse.version, url: gUse.url, sha256: gUse.sha256 || '', notes: gUse.notes || '', page: gUse.page || '' },
     dev: null
   });
   if (gUse && !IS_MAC) out.push({
     engine: 'gallery-dl.exe', local: gLocal,
     remote: gUse.version, url: gUse.url,
-    needUpdate: gLocal !== String(gUse.version).replace(/^v/, ''),
+    needUpdate: isNewer(gUse.version, gLocal),
     stable: { version: gUse.version, url: gUse.url, sha256: gUse.sha256 || '', notes: gUse.notes || '', page: gUse.page || (gRemote ? gRemote.page : '') || '' },
     dev: (devMeta && devMeta['gallery-dl.exe']) ? { ...devMeta['gallery-dl.exe'], page: 'https://codeberg.org/mikf/gallery-dl/commits/branch/master' } : null
   });
@@ -525,7 +608,7 @@ async function checkAll() {
       out.push({
         engine: 'ffmpeg', local: fLocal,
         remote: fRemote.version, url: fRemote.url,
-        needUpdate: fLocal !== String(fRemote.version),
+        needUpdate: isNewer(fRemote.version, fLocal),
         stable: { version: fRemote.version, url: fRemote.url, sha256: fRemote.sha256 || '', notes: fRemote.notes || '', page: fRemote.page || '' },
         dev: null
       });
@@ -577,7 +660,7 @@ function updateEngine(engine, url, onProgress, expectSha, opts = {}) {
 async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) {
   const downloadImpl = opts.downloadImpl || download;       // 以下注入点供确定性单测（mock）
   const probeImpl = opts.probeImpl || probeEngine;
-  const getTextImpl = opts.getTextImpl || getText;
+  const getTextImpl = opts.getTextImpl || getTextMirrored;   // P2 SUMS 镜像回退（直连优先，哈希仍是硬闸）
   const sleepImpl = opts.sleepImpl || sleep;
   if (!validateEngineUrl(engine, url, opts.channel)) throw new Error('update url not allowed');
   // 目标目录必须先建：userData/engines 平时不存在（Windows 引擎装在随包 resources/bin，
@@ -595,6 +678,23 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
   const tmp = exe + '.new';
   const bak = exe + '.bak';
   const tmpMeta = tmp + '.json';
+  // P2 防降级（前置闸）：目标版本已知且低于本地时，未显式强制（allowDowngrade，
+  // 渲染层回退确认后才传）一律拒绝且不下载——此前只有自动更新在 main 侧比版本，
+  // 手动更新选到滞后清单/稳定通道会静默把 dev/新版降回旧版。
+  // 本地版本调用方可传（checkAll 已探过），未传则现探（含随包 fallback）。
+  let localVersion = opts.localVersion !== undefined ? opts.localVersion : null;
+  if (opts.localVersion === undefined) {
+    try { localVersion = (await probeImpl(engine)).version; } catch (e) { localVersion = null; }
+  }
+  const targetVersion = opts.targetVersion || null;
+  const allowDowngrade = opts.allowDowngrade === true;
+  if (targetVersion && localVersion && !allowDowngrade) {
+    const c = cmpVer(targetVersion, localVersion);
+    if (c !== null && c < 0) {
+      throw new Error('拒绝降级：本地 ' + localVersion + ' → 目标 ' + targetVersion
+        + '（如需回退请在引擎页选带「回退」标注的版本并显式确认）');
+    }
+  }
   const clearStaged = () => { try { fs.unlinkSync(tmp); } catch (e) {} try { fs.unlinkSync(tmpMeta); } catch (e) {} };
   // 已暂存的新版（上次下载完但没换成）且够新 → 跳过重复下载，直接进替换。
   // P3 staged 版本一致：暂存必须带 sidecar 元数据且 url/expectSha 与本次请求一致才复用——
@@ -606,7 +706,8 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
     staged = fs.existsSync(tmp) && Date.now() - fs.statSync(tmp).mtimeMs < 30 * 60000
       && fs.statSync(tmp).size > 1_000_000
       && meta && meta.url === url
-      && String(meta.expectSha || '').toLowerCase() === String(expectSha || '').toLowerCase();
+      && String(meta.expectSha || '').toLowerCase() === String(expectSha || '').toLowerCase()
+      && String(meta.targetVersion || '') === String(targetVersion || '');
   } catch (e) { staged = false; }
   if (!staged) {
     clearStaged();
@@ -618,7 +719,7 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
     }
     const size = fs.existsSync(tmp) ? fs.statSync(tmp).size : 0;
     if (size < 1_000_000) { clearStaged(); throw new Error('downloaded file too small: ' + size); }
-    try { fs.writeFileSync(tmpMeta, JSON.stringify({ url, expectSha: expectSha || '', at: Date.now() })); } catch (e) {}
+    try { fs.writeFileSync(tmpMeta, JSON.stringify({ url, expectSha: expectSha || '', targetVersion: targetVersion || '', at: Date.now() })); } catch (e) {}
   }
   // R1.6 供应链 fail-closed（2026-11-29 收口）：校验和是硬闸不是加分项——
   //   yt-dlp 官方 SUMS 拉不到 = 拒绝安装（不再静默跳过）；无官方 SUMS 的引擎清单必须带 sha256。
@@ -627,7 +728,7 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
   const sumsUrl = sumsUrlFor(engine, url);
   let expect = null;
   if (sumsUrl) {
-    const sumsText = await getTextImpl(sumsUrl).catch(() => null);   // SUMS 只许直连官方，防与二进制同源镜像投喂
+    const sumsText = await getTextImpl(sumsUrl).catch(() => null);   // 直连优先、镜像回退（P2）；二进制下载同为直连优先
     // SUMS 行名按下载资产名（mac 的 yt-dlp 二进制在官方 SUMS 里叫 yt-dlp_macos）
     expect = sumsText ? parseEngineSha(sumsText, IS_MAC && engine === 'yt-dlp' ? 'yt-dlp_macos' : engine) : null;
     if (!expect) {
@@ -684,7 +785,29 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
     }
   }
   try { fs.unlinkSync(tmpMeta); } catch (e) {}   // 暂存已消费，元数据不留残骸
-  const probe = await probeImpl(engine);
+  // P3 装后探测单次假阴性回滚：杀软扫描/PyInstaller 冷启动/系统繁忙时首探
+  // 瞬时失败，旧实现一次失败就回滚/删除好新版。探测失败重试 2 次（间隔递增），
+  // 三次都无版本才走回滚；探到版本即停（降级判定用最终版本）。
+  let probe = await probeImpl(engine);
+  for (let attempt = 0; !probe.version && attempt < 2; attempt++) {
+    await sleepImpl(attempt === 0 ? 500 : 1500);
+    probe = await probeImpl(engine);
+  }
+  // P2 防降级（装后闸）：目标版本未知/清单谎报时前置闸看不见，装后探测版本
+  // 低于本地且未显式强制 → 回滚旧版（无 bak 删新版恢复随包 fallback），
+  // 绝不静默留下一个降级引擎。显式强制的回退在结果里 downgraded 显形。
+  const downgraded = !!(probe.version && localVersion
+    && cmpVer(probe.version, localVersion) !== null && cmpVer(probe.version, localVersion) < 0);
+  if (downgraded && !allowDowngrade) {
+    const reason = '新版 ' + probe.version + ' 低于本地 ' + localVersion + '，拒绝降级';
+    if (fs.existsSync(bak)) {
+      try { fs.copyFileSync(bak, exe); if (process.platform !== 'win32') fs.chmodSync(exe, 0o755); } catch (e) {}
+      return { engine, newVersion: null, probeError: reason + '（已回滚旧版）', rolledBack: true, downgradeBlocked: true, fromVersion: localVersion, hashChecked, installDir: BIN };
+    }
+    let removedBad = false;
+    try { fs.unlinkSync(exe); removedBad = true; } catch (e) {}
+    return { engine, newVersion: null, probeError: reason + '（已移除降级版）', rolledBack: false, removedBad, downgradeBlocked: true, fromVersion: localVersion, hashChecked, installDir: BIN };
+  }
   if (!probe.version && fs.existsSync(bak)) {
     // 探测失败但旧版还在：回滚到旧版，别让用户机器上躺一个坏引擎（旧版至少占住文件位）
     try { fs.copyFileSync(bak, exe); if (process.platform !== 'win32') fs.chmodSync(exe, 0o755); } catch (e) {}
@@ -697,7 +820,8 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
     try { fs.unlinkSync(exe); removedBad = true; } catch (e) {}
     return { engine, newVersion: null, probeError: probe.error, rolledBack: false, removedBad, hashChecked, installDir: BIN };
   }
-  return { engine, newVersion: probe.version, probeError: null, hashChecked, installDir: BIN };
+  return { engine, newVersion: probe.version, probeError: null, hashChecked, installDir: BIN,
+    fromVersion: localVersion || null, downgraded };   // 显式回退显形（UI 据此报「已回退」而非「已更新」）
 }
 
-module.exports = { configure, checkAll, updateEngine, localVersion, probeEngine, cmpVer, isDevVer, getJsonPublic: getJson, downloadPublic: download, sha256File, parseEngineSha, sumsUrlFor, _binName: binName, _allow: ENGINE_ALLOW, _isMac: () => IS_MAC, _archKey: () => ARCH_KEY, _latestGalleryDlMac: latestGalleryDlMac, _latestFfmpegMac: latestFfmpegMac, _normFfVer: normFfVer, validateEngineUrl, getTextPublic: getText };
+module.exports = { configure, checkAll, updateEngine, localVersion, probeEngine, cmpVer, isDevVer, isNewer, getJsonPublic: getJson, downloadPublic: download, sha256File, parseEngineSha, sumsUrlFor, _binName: binName, _allow: ENGINE_ALLOW, _isMac: () => IS_MAC, _archKey: () => ARCH_KEY, _latestGalleryDlMac: latestGalleryDlMac, _latestFfmpegMac: latestFfmpegMac, _normFfVer: normFfVer, validateEngineUrl, getTextPublic: getText, _getTextMirrored: getTextMirrored, _getJsonMirrored: getJsonMirrored, _urlCandidates: urlCandidates };

@@ -8,6 +8,7 @@
 
 const THROTTLE_MS = 60 * 1000;
 const _lastPush = new Map();   // key=event+title → ts（同事件同标题 60s 内去重，防检查轮询重复推）
+const _inFlight = new Set();   // P3：在途去重（成功才记节流账，失败不占节流窗）
 
 // 各渠道请求构造：返回 { url, opts }（fetch 参数）
 function isHttpsOrLocalhost(u) {
@@ -62,16 +63,18 @@ async function pushEvent(event, title, body, deps) {
   const key = event + '|' + title;
   const now = Date.now();
   if (now - (_lastPush.get(key) || 0) < THROTTLE_MS) return { ok: false, skipped: true, reason: '节流中' };
-  _lastPush.set(key, now);
-
+  if (_inFlight.has(key)) return { ok: false, skipped: true, reason: '同通知推送中' };
+  // P3 推送节流记账：旧实现发送前就记账，构造/网络/渠道失败也占满 60s
+  // 节流窗，失败后同事件重试被节流吞掉。现成功才记账，失败立即放行重试；
+  // 在途集合防并发重复推。
+  _inFlight.add(key);
   let req;
   try { req = buildRequest(channel, token, cfg.webhookUrl || '', title, body); }
-  catch (e) { return { ok: false, reason: '请求构造失败: ' + e.message }; }
+  catch (e) { _inFlight.delete(key); return { ok: false, reason: '请求构造失败: ' + e.message }; }
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 10000);
   try {
-    const ctl = new AbortController();
-    const timer = setTimeout(() => ctl.abort(), 10000);
     const res = await fetch(req.url, { ...req.opts, signal: ctl.signal });
-    clearTimeout(timer);
     const text = await res.text().catch(() => '');
     // 各渠道成功判定：Server酱 {code:0}；pushplus {code:200}；webhook 只看 2xx
     let okFlag = res.ok;
@@ -84,10 +87,14 @@ async function pushEvent(event, title, body, deps) {
       if (log) log.warn('notify', `远程推送失败(${channel}): http=${res.status} ${text.slice(0, 120)}`);
       return { ok: false, reason: `${channel} 返回 http=${res.status}` };
     }
+    _lastPush.set(key, Date.now());   // 成功才记节流账
     return { ok: true };
   } catch (e) {
     if (log) log.warn('notify', `远程推送异常(${channel}): ${String(e.message || e).slice(0, 120)}`);
     return { ok: false, reason: String(e.message || e).slice(0, 120) };
+  } finally {
+    clearTimeout(timer);
+    _inFlight.delete(key);
   }
 }
 
@@ -96,6 +103,6 @@ async function testPush(deps) {
   return pushEvent('test', 'Keepsake 测试推送 ✓', '收到这条说明推送链路配置成功。触发事件与渠道可在设置页调整。', { ...deps, settings: { get: () => ({ ...deps.settings.get(), notifyRemote: { ...(deps.settings.get().notifyRemote || {}), enable: true, events: {} } }) } });
 }
 
-function resetThrottle() { _lastPush.clear(); }   // 单测用
+function resetThrottle() { _lastPush.clear(); _inFlight.clear(); }   // 单测用
 
 module.exports = { pushEvent, testPush, buildRequest, resetThrottle, isHttpsOrLocalhost };

@@ -20,13 +20,27 @@ const REMOTE_PARTITIONS = [
 // 剪贴板「写」（用户主动复制的等价路径），clipboard-read 仍拒（防页面
 // 静默读走用户剪贴板里的密码/链接）。其余权限维持全拒。
 const ALLOWED_PERMISSIONS = new Set(['clipboard-sanitized-write']);
-function isAllowedPermission(perm) { return ALLOWED_PERMISSIONS.has(String(perm || '')); }
+// P3 剪贴板写无 origin 限制：旧实现远程 partition 内任意 origin（含子框架广告/
+// 登录页跳转到的第三方）都能静默覆写用户剪贴板。只放行受控站点自身 https
+// origin 的写请求；origin 缺失/非法一律拒（复制按钮走主进程 clipboard，不受影响）。
+const CLIPBOARD_WRITE_HOSTS = [
+  'douyin.com', 'iesdouyin.com', 'xiaohongshu.com', 'xhslink.com', 'kuaishou.com', 'gifshow.com',
+  'zhihu.com', 'bilibili.com', 'weixin.qq.com', 'weread.qq.com', 'pixiv.net',
+];
+function isAllowedPermission(perm, requestingUrl) {
+  if (!ALLOWED_PERMISSIONS.has(String(perm || ''))) return false;
+  try {
+    const u = new URL(String(requestingUrl || ''));
+    if (u.protocol !== 'https:') return false;
+    return CLIPBOARD_WRITE_HOSTS.some(h => u.hostname === h || u.hostname.endsWith('.' + h));
+  } catch (e) { return false; }
+}
 
 // 给一个 Electron session 上拒绝闸（幂等：重复调用只是重设同一 handler）
 function denySessionPermissions(ses) {
   if (!ses) return false;
-  try { ses.setPermissionRequestHandler((_wc, perm, cb) => cb(isAllowedPermission(perm))); } catch (e) {}
-  try { ses.setPermissionCheckHandler((_wc, perm) => isAllowedPermission(perm)); } catch (e) {}
+  try { ses.setPermissionRequestHandler((_wc, perm, cb, details) => cb(isAllowedPermission(perm, details && details.requestingUrl))); } catch (e) {}
+  try { ses.setPermissionCheckHandler((_wc, perm, requestingOrigin, details) => isAllowedPermission(perm, (details && details.requestingUrl) || requestingOrigin)); } catch (e) {}
   try { if (typeof ses.setDevicePermissionHandler === 'function') ses.setDevicePermissionHandler(() => false); } catch (e) {}
   try {
     if (typeof ses.setDisplayMediaRequestHandler === 'function') {
@@ -48,4 +62,4 @@ function guardAllRemoteSessions(sessionModule) {
   return n;
 }
 
-module.exports = { REMOTE_PARTITIONS, denySessionPermissions, guardPartition, guardAllRemoteSessions, isAllowedPermission };
+module.exports = { REMOTE_PARTITIONS, denySessionPermissions, guardPartition, guardAllRemoteSessions, isAllowedPermission, CLIPBOARD_WRITE_HOSTS };

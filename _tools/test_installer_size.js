@@ -52,6 +52,8 @@ const H = 'a'.repeat(64);
       script('yt-dlp.exe', 600); script('ffmpeg.exe', 600);
       script('gallery-dl.exe', 600); script('bili-probe.exe', 600);
       script(path.join('whisper', 'whisper-cli.exe'), 300);   // 真实本体 468KB < 512KB 旧闸
+      for (const f of boot.WIN_WHISPER_FILES.slice(1)) fs.writeFileSync(path.join(dir, 'whisper', f), Buffer.alloc(2048, f.length));
+      boot._writeWhisperBaseline(dir, 'test', boot._whisperDiskFiles(dir));   // P2 DLL 全集+基线才算好版
       assert.deepStrictEqual(await boot._needEngines(dir, 'win32'), [], '五件好→不重复下载');
     });
 
