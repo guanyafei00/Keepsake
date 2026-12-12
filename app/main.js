@@ -880,6 +880,13 @@ app.whenReady().then(() => {
 
   // 来源索引：任务完成 → 记录产出文件 ↔ 来源链接/订阅标记（媒体库溯源用；老文件无记录，UI 不显示徽标）
   // 注意：必须挂在 queue 创建之后——先前误放创建前，queue 为 null，whenReady 直接炸掉窗口都出不来（实测翻车 2026-10-10）
+  // P1（2026-12-12 审查）：忽略订阅任务 = 本批条目明确不要——记 known 防下轮
+  // 重推同一批。容器型（gdl/X 主页 range）不进 URL 黑名单（queue 层），靠这里
+  // 按条目 id 记账；条目级任务同理（黑名单之外再免每轮 fresh 重报）。
+  queue.onIgnore = it => {
+    if (it._subId && Array.isArray(it._knownIds) && it._knownIds.length) { try { subs.markKnown(it._subId, it._knownIds); } catch (e) {} }
+    if (Array.isArray(it._knownExtra)) for (const ex of it._knownExtra) { try { subs.markKnown(ex.subId, ex.ids); } catch (e) {} }
+  };
   queue.onDone = it => {
     // 复审第二批 P2：partial/error/held（部分失败）也落账，但只记对账命中的
     // 已产出条目——旧实现只认 done，range 一条 404 全批 error、已产出条目
@@ -2506,7 +2513,7 @@ app.whenReady().then(() => {
           // 队列忙/失败不清标记，下轮检查（10 分钟）自动重试，成功才落盘清除
           if (real.autoBackfill && r.ok) {
             runBackfill(real).then(r2 => {
-              if (r2 && r2.ok) { real.autoBackfill = false; subs.save(); }
+              if (r2 && r2.ok && !r2.partial) { real.autoBackfill = false; subs.save(); }   // P1：清单残缺（公众号 articles 不可用只剩 cover）不算回溯完成，下轮重试补齐
             }).catch(() => {});
           }
           results.push({ id: sub.id, name: sub.name, ...r });
@@ -3033,7 +3040,7 @@ app.whenReady().then(() => {
       if (ok) added++; else skipped++;
     }
     if (win && !win.isDestroyed()) win.webContents.send('queue:snapshot', queue.snapshot());
-    return { ok: true, added, skipped, total: r.total, media: r.media };
+    return { ok: true, added, skipped, total: r.total, media: r.media, partial: !!r.partial };   // P1：残缺清单显形（调用方据此不清 autoBackfill、UI 提示）
   }
   async function drainBackfills() {
     const blocked = [];   // 本轮被挡 id：循环结束后放回，本轮不再处理，防同步死循环

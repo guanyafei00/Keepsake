@@ -51,6 +51,17 @@ function saveIgnore() {
   try { atomicWrite(IGNORE_PATH, JSON.stringify([..._ignoreUrls.values()])); } catch (e) { console.warn('[queue] ignore save fail:', e.message); }
 }
 function isIgnored(url) { return _ignoreUrls.has(urlNorm(url)); }
+// P1（2026-12-12 审查）：容器型任务的 URL 是订阅主页/合集页而非条目页——
+// gdl/X 订阅增量与回溯（_range 段）、分P挑选（_playlistItems）、gdl 回溯
+// 全量（_subId 且无条目级 _knownIds）都属此类。忽略它们只能忽略本批，
+// 绝不能把主页 URL 写进黑名单，否则后续所有 range 任务被拦截、条目永不
+// 记 known、整个订阅毒化。条目级任务（单帖 URL）维持原黑名单语义。
+function isContainerTask(t) {
+  if (!t || typeof t !== 'object') return false;
+  if (t._range || t._playlistItems) return true;
+  const knownIds = Array.isArray(t._knownIds) ? t._knownIds : [];
+  return t.engine === 'gallery-dl' && !!t._subId && !knownIds.length;
+}
 
 // ===== B 级错误码映射（2026-11-29）：主进程分类一次给码，前端 ERR_UI 表只管渲染 =====
 // 码表改动两端要同步：码在此生成，title/hint/下一步按钮在 index.html ERR_UI。
@@ -391,7 +402,8 @@ class DownloadQueue {
     const u = String(url || '').trim();
     if (!u) return null;
     // 忽略名单拦截：订阅追新/插件/粘贴再扫到同链，直接落成 ignored 终态（可见、可解除），不占队列
-    if (isIgnored(u)) {
+    // P1：容器型任务不吃黑名单——存量毒化条目（主页 URL 已在名单里）也由此自愈，后续更新照常入队
+    if (!isContainerTask(meta) && isIgnored(u)) {
       // 同 URL 已有 ignored 记录则复用（订阅每轮扫描都会撞名单，不挡会无限堆积重复记录）
       for (const it of this.items.values()) {
         if (it.status === 'ignored' && it.url === u) return { ...it, duplicate: true };
@@ -528,7 +540,7 @@ class DownloadQueue {
     const it = this.items.get(id);
     if (!it) return { ok: false, reason: '任务不存在' };
     if (!RETRYABLE_STATUSES.includes(it.status)) return { ok: false, reason: '任务状态 ' + it.status + ' 不可重试', status: it.status };
-    if (it.status === 'ignored') this._unignoreUrl(it.url);   // 重跑已忽略任务 = 用户改主意，顺带解除黑名单
+    if (it.status === 'ignored' && !isContainerTask(it)) this._unignoreUrl(it.url);   // 重跑已忽略任务 = 用户改主意，顺带解除黑名单（容器型从未入名单，不误删条目级条目）
     it.status = strategy.isBreakered(it.url) ? 'held' : 'queued';
     it.error = null;
     it.progress = 0;
@@ -563,15 +575,23 @@ class DownloadQueue {
 
   // ===== 忽略/插队/优雅停止（借鉴 Tube Archivist 队列交互，clean-room）=====
   // 忽略：活跃任务先取消，状态落 ignored 终态 + URL 进黑名单（订阅追新不再重推）
+  // P1：容器型任务（主页 URL）不进黑名单，只忽略本批；本批条目由 onIgnore
+  // 回调记 known（main 接线），下轮不再重推同一批，后续新内容照常入队。
   ignore(id) {
     const it = this.items.get(id);
     if (!it || it.status === 'ignored') return false;
     if (!FINISHED_STATUSES.includes(it.status) && it.status !== 'interrupted') this.cancel(id);
     it.status = 'ignored';
-    it.error = '此链接已被忽略（可在队列页「已忽略」里解除）';
     it.progress = 0;
-    _ignoreUrls.set(urlNorm(it.url), { url: it.url, title: it.title || null, at: Date.now() });
-    saveIgnore();
+    if (isContainerTask(it)) {
+      it.error = '已忽略本批内容（订阅后续更新不受影响）';
+      this._unignoreUrl(it.url);   // 顺带清掉存量毒化条目（旧版把主页写进过名单）
+    } else {
+      it.error = '此链接已被忽略（可在队列页「已忽略」里解除）';
+      _ignoreUrls.set(urlNorm(it.url), { url: it.url, title: it.title || null, at: Date.now() });
+      saveIgnore();
+    }
+    if (typeof this.onIgnore === 'function') { try { this.onIgnore(it); } catch (e) {} }
     this.tick();   // 同上：忽略后释放同 URL 占位
     this.push();
     return true;
@@ -1496,4 +1516,4 @@ function engineState() {
   return { ready: missing.length === 0, missing };
 }
 
-module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, reconcileKnownIds, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash };   // isRateLimitError：#46③ 词边界单测用
+module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash };   // isRateLimitError：#46③ 词边界单测用

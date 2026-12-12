@@ -379,8 +379,10 @@ async function mpSearch(keyword) {
 
 // 公众号文章列表 → feed 条目。pages=1 增量检查；pages≤5 手动回溯。
 // 2026-11 实测：/api/mp/cover 是可用主路径（200，最新一篇）；/web/mp/articles 当前必现 -2041 风控，只能当增强。
-// 故 cover 打底 1 条，articles 可用再叠加历史（按 id 去重，cover 优先）；articles 任何普通失败静默忽略，
+// 故 cover 打底 1 条，articles 可用再叠加历史（按 id 去重，cover 优先）；articles 任何普通失败不抛错、
 // 绝不让风控把整个检查判失败、也绝不误计 failStreak。offset 是列表偏移量（按返回条数递增），不是时间戳。
+// P1（2026-12-12 审查）：articles 不可用时只剩 cover 最新 1 条是残缺清单——必须标 out.partial
+// 显形（subs 据此不推进基线、回 warning），否则多篇推送的中间篇被当完整清单永久漏掉。
 // _get 可注入（离线单测用假响应，不真发网络请求）；默认走共享 60s 节流闸的 apiGet。
 async function fetchForSub(sub, pages = 1, _get = apiGet) {
   if (!sub || !sub.mpId) throw new Error('订阅缺少公众号 mpId');
@@ -412,26 +414,33 @@ async function fetchForSub(sub, pages = 1, _get = apiGet) {
   out.mpName = String((coverRes.data && (coverRes.data.name || coverRes.data.nickname)) || '').slice(0, 40) || null;
   const seen = new Set(out.map(x => x.id));
 
-  // ② 增强：articles 可用时叠加。只有 r.expired 才抛（真失效信号），其余一律静默忽略、不盲翻。
+  // ② 增强：articles 可用时叠加。只有 r.expired 才抛（真失效信号），其余不抛错、不盲翻，
+  // 但标 partial：本轮清单不完整（中间篇未观察到），调用方不得当完整清单推进基线。
   let offset = 0;
+  let articlesComplete = false;
   for (let i = 0; i < n; i++) {
     let r = null;
     try { r = await _get(ENDPOINTS.articles(sub.mpId, offset)); }
-    catch (e) { break; }               // 请求失败：静默，cover 结果照常返回
+    catch (e) { break; }               // 请求失败：cover 结果照常返回，partial 显形
     if (!r || !r.ok) {
       if (r && r.expired) {
         const e = new Error(r.reason || EXPIRED_REASON);
         e.wereadExpired = true;
         throw e;
       }
-      break;                          // -2041/非零 errCode/非 200/非 JSON：静默，不抛错不判过期
+      break;                          // -2041/非零 errCode/非 200/非 JSON：不抛错不判过期，partial 显形
     }
     const raw = flattenReviews(r.data);
     for (const it of articleListToFeedItems(r.data)) {
       if (it.url && !seen.has(it.id)) { seen.add(it.id); out.push(it); }   // url null 过滤，同 cover 口径
     }
-    if (!raw.length) break;           // 空页即停
+    if (!raw.length) { articlesComplete = true; break; }   // 空页=历史到头，清单完整
     offset += raw.length;             // 按原始条数推进，被过滤的无效条目不会造成重复拉取
+    if (i === n - 1) articlesComplete = true;   // 请求页数全部成功拉完（窗口上限内完整）
+  }
+  if (!articlesComplete) {
+    out.partial = true;
+    out.partialReason = '公众号文章列表接口暂不可用，本轮仅检查到最新一篇，中间篇将在接口恢复后补查';
   }
   return out;
 }

@@ -117,9 +117,10 @@ test('backup.collect：manifestFile 随包出、counts 报档案数', () => {
   const d = tmpdir('collect');
   fs.writeFileSync(path.join(d, 'settings.json'), '{}');
   const mf = path.join(d, 'mf.json');
-  fs.writeFileSync(mf, JSON.stringify({ u7: { url: 'u7', via: 'task', files: [{ rp: 'x', size: 1, verifiedAt: 1 }] } }));
+  fs.writeFileSync(mf, JSON.stringify({ u7: { url: 'https://example.com/u7?xsec_token=SECRET', via: 'task', files: [{ rp: 'x', size: 1, verifiedAt: 1 }] } }));   // P1：导出清洗敏感参数后随包出（旧夹具非 URL 原样导出正是 bug）
   const r2 = backup.collect({ settingsFile: path.join(d, 'settings.json'), subsFile: path.join(d, 'subs.json'), manifestFile: mf });
   assert.ok(r2.ok && r2.bundle.sourceManifest && r2.bundle.sourceManifest.u7);
+  assert.ok(!JSON.stringify(r2.bundle).includes('SECRET'), 'xsec_token 不得随包');
   assert.strictEqual(r2.counts.sourceManifest, 1);
   const r3 = backup.collect({ settingsFile: path.join(d, 'settings.json'), subsFile: path.join(d, 'subs.json') });   // 无 manifestFile
   assert.strictEqual(r3.counts.sourceManifest, 0);
