@@ -94,7 +94,7 @@ const main = src('app/main.js');
 
   // ---------- ④ Ctrl+K / 订阅视图搜索 ----------
   T('④ 订阅视图关键词搜索直达文件，Ctrl+K 出文件级结果', () => {
-    assert.ok(idx.includes("if(libView==='subs'&&!libGroup&&!libKw){renderSubsGallery()"), '有关键词不得恒渲染订阅画廊');
+    assert.ok(idx.includes("if(libView==='subs'&&!libGroup&&!libKw){libVisibleItems=[];renderSubsGallery()"), '有关键词不得恒渲染订阅画廊');   // 夜审计③ 订阅主页可见集置空
     assert.ok(idx.includes('if (libGroup || kw) {'), '搜索结果须平铺不藏折叠组');
     assert.ok(idx.includes("type: 'file'") && idx.includes('openFileDrawer(r.g.key, r.f.path)'), 'Ctrl+K 须有文件级结果直达抽屉');
   });

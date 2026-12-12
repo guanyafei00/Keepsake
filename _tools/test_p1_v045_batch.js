@@ -211,7 +211,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-p1v045-'));
     ];
     const text = fn(['/a/1', '/a/2', '/b/1'], items, ['/a/1', '/a/2']);
     assert.ok(text.includes('甲（bilibili） ×2') && text.includes('乙（x） ×1'), text);
-    assert.ok(/1 项不在当前筛选/.test(text), '隐藏项显形: ' + text);
+    assert.ok(/1 项不在当前展示范围内/.test(text), '隐藏项显形: ' + text);   // 夜审计③ 文案含折叠口径
     assert.ok(html.includes("lib-card${libSelSet.has(f.path)?' sel':''}"), '网格卡 sel 类');
     assert.ok(html.includes('lib-card__sel') && html.includes('.lib-card.sel'), '网格复选框+选中样式');
     assert.ok(html.includes("closest('.ks-row, .lcard, .lib-card')"), '网格勾选同步选中态');
