@@ -31,7 +31,7 @@ const html = src('app/index.html');
   });
   T('⑱ 批量删除忙碌守卫+失败保留；文章目录可删且有标记闸（契约）', () => {
     assert.ok(html.includes('_bulkDeleting'));
-    assert.ok(html.includes('if (!failed.includes(p)) libSelSet.delete(p)'));
+    assert.ok(html.includes('for (const p of succeeded) libSelSet.delete(p)'));   // 夜审计① 只清成功项，失败/跳过保留原状态
     const main = src('app/main.js');
     assert.ok(main.includes("meta.kind === 'keepsake-article'"));
     assert.ok(main.includes('只允许删除单个文件或文章存档'));

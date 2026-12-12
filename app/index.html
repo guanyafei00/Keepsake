@@ -2711,6 +2711,33 @@ function renderTaskRow(t) {
   const bar = (t.status==='downloading'||t.status==='held') && pct > 0 ? `<div class="row-progress"><i style="transform:scaleX(${Math.min(100,Math.max(2,pct))/100});${t.status==='held'?'background:var(--sem-warn);':''}"></i></div>` : '';
   return `<div class="ks-row queue-row" data-task-id="${escAttr(t.id)}"><span class="slot-22"><input type="checkbox" data-task-check="${escAttr(t.id)}" ${selectedTaskIds.has(t.id)?'checked':''} aria-label="选择 ${escAttr(prettyTaskTitle(t))}"><span class="tico">${engIcon(t.engine)}</span></span><span class="row-title" title="${escHtmlAttr(prettyTaskTitle(t))}${titleTip}">${esc(prettyTaskTitle(t))} ${srcIc(t.url)}</span><span class="row-meta">${esc(engName(t.engine))} · ${esc(site || '—')} · ${esc(t.sizeText || '—')} · 重试 ${retryN}${options ? ' · ' + esc(options) : ''}${note ? ' · <span style="color:var(--sem-warn)">' + note + '</span>' : ''}</span><span class="row-status"><span class="tag ${tone}">${esc(tagTxt)}</span></span><span class="row-actions">${ops}${folder}${cbzFolder}</span>${bar}</div>`;
 }
+// 夜审计⑩ 焦点保持：队列/转写/档案列表全量 innerHTML 重建会销毁聚焦元素、
+// 焦点打回 body（键盘用户每来一帧进度推送就丢位置）。重建前捕获聚焦元素
+// 的稳定键（行 id/path/title + 控件 onclick/onchange/id/文案），重建后
+// 微任务里找同键元素回焦；同键元素已消失（任务被移除等）则不强抢。
+function _focusKeyOf(el) {
+  if (!el || el === document.body || !el.getAttribute) return null;
+  const row = el.closest ? el.closest('[data-task-id],[data-trans-path],.file-row,.lib-card') : null;
+  const rowKey = row ? (row.getAttribute('data-task-id') || row.getAttribute('data-trans-path') || row.getAttribute('title') || '') : '';
+  const self = el.getAttribute('data-task-check') || el.getAttribute('onclick') || el.getAttribute('onchange')
+    || (el.id ? '#' + el.id : '') || String(el.textContent || '').trim().slice(0, 40);
+  return rowKey + '|' + el.tagName + '|' + self;
+}
+function _restoreFocus(container, key) {
+  if (!container || !key) return;
+  const cur = document.activeElement;
+  if (cur && cur !== document.body && container.contains(cur)) return;   // 焦点已在容器内新元素上，不抢
+  for (const el of container.querySelectorAll('button,input,a,[tabindex]')) {
+    if (_focusKeyOf(el) === key) { try { el.focus({ preventScroll: true }); } catch (e) { try { el.focus(); } catch (e2) {} } return; }
+  }
+}
+function _captureFocus(container) {
+  const a = document.activeElement;
+  if (!container || !a || !container.contains(a)) return null;
+  const k = _focusKeyOf(a);
+  if (k) queueMicrotask(() => _restoreFocus(container, k));
+  return k;
+}
 function syncTaskSelection() {
   const visible = visibleTaskList(), ids = new Set(visible.map(t=>t.id));
   for (const id of [...selectedTaskIds]) if (!ids.has(id)) selectedTaskIds.delete(id);
@@ -2725,6 +2752,7 @@ function render() {
   if ($('q-cnt')) $('q-cnt').textContent = active.length;
   const list = visibleTaskList(), body = $('rvQueueRows');
   if (body) {
+    _captureFocus(body);   // 夜审计⑩：队列推送全量重建不打回键盘焦点
     if (!list.length) body.innerHTML = `<div class="rv-state"><div class="rv-state__title">${items.length?'当前筛选下没有任务':'队列空空如也'}</div><div class="rv-state__desc">${items.length?'切换上方状态筛选查看其他任务。':'粘贴链接，或添加订阅自动追更。'}</div><div class="rv-state__actions"><button class="rv-btn rv-btn--primary" onclick="focusPasteBox()">粘贴链接</button><button class="rv-btn" onclick="libViewGo('subs')">去添加订阅</button></div></div>`;
     else if (_taskGrouped) {
       const groups = new Map(); list.forEach(t=>{const g=taskGroupOf(t);if(!groups.has(g))groups.set(g,[]);groups.get(g).push(t);});
@@ -2741,14 +2769,20 @@ async function bulkTasks(action) {
   if (_bulkBusy) return;
   const ids = visibleTaskList().map(t=>t.id).filter(id=>selectedTaskIds.has(id));
   if (!ids.length) return;
-  _bulkBusy = true; syncTaskSelection(); let success=0, failures=0;
+  // 夜审计①：批量取消无确认框曾一键停掉全部选中任务——与单条取消/批量删除同口径先确认
+  if (action === 'cancel' && !confirm(`确定批量取消选中的 ${ids.length} 个任务？\n排队/下载中的任务将停止（已下载文件保留，之后可重新排队）。`)) return;
+  _bulkBusy = true; syncTaskSelection(); let success=0, failures=0, skipped=0; const doneIds = [];
   try {
     for (const id of ids) {
+      // 夜审计①：执行中取消勾选必须生效——逐项执行前复核选中集，
+      // 已取消勾选的跳过（旧实现按启动快照执行，取消勾选形同虚设）
+      if (!selectedTaskIds.has(id)) { skipped++; continue; }
+      doneIds.push(id);
       try { const r = await (action==='retry'?window.keepsake.retry(id):window.keepsake.cancel(id)); if (r && r.ok === false) failures++; else success++; }
       catch (e) { failures++; }
     }
-  } finally { _bulkBusy = false; selectedTaskIds.clear(); try { items = await window.keepsake.snapshot(); } catch(e) {} render(); }
-  toast(`批量${action==='retry'?'重新排队':'取消'}：成功 ${success} 项${failures?`，失败 ${failures} 项`:''}`);
+  } finally { _bulkBusy = false; doneIds.forEach(id => selectedTaskIds.delete(id)); try { items = await window.keepsake.snapshot(); } catch(e) {} render(); }
+  toast(`批量${action==='retry'?'重新排队':'取消'}：成功 ${success} 项${failures?`，失败 ${failures} 项`:''}${skipped?`，${skipped} 项已取消勾选未执行`:''}`);
 }
 document.addEventListener('change', e=>{const box=e.target.closest('[data-task-check]');if(!box)return;box.checked?selectedTaskIds.add(box.dataset.taskCheck):selectedTaskIds.delete(box.dataset.taskCheck);syncTaskSelection();});
 // 展开的分组（key = 区分视图前缀 + 组名），点箭头切换
@@ -3291,6 +3325,7 @@ function transOutputLabel(r) {
 }
 function renderTrans() {
   const el=$('transList');if(!el)return;
+  _captureFocus(el);   // 夜审计⑩：转写进度推送全量重建不打回键盘焦点
   const byPath=new Map();
   if(libData?.groups)for(const g of libData.groups)for(const f of (g.files||[]))if(f.hasText){const key=transPathKey(f.path);if(key)byPath.set(key,{g,f,asr:null});}
   for(const [p,s] of Object.entries(asrStates||{})){
@@ -3964,7 +3999,15 @@ window.keepsake.onClipboardUrl(({ url }) => {
   // v4 双粘贴框：优先当前页可见的顶栏框（tbUrl），任务页填批量粘贴台（urls）
   const box = $('tbUrl') && $('tbUrl').offsetParent !== null ? $('tbUrl') : $('urls');
   if (!box || box.value.includes(url)) return;   // 已在输入框里，不重复填
+  // 夜审计⑥：顶栏框是单行 <input>，旧实现无条件以 '\n' 拼接旧内容——
+  // 换行被 input 吞掉，两条链接粘连成一条坏 URL。单行框已有内容时不填、
+  // 不覆盖，明示用户；多行批量台才按行追加。
+  if (box.tagName === 'INPUT' && box.value.trim()) {
+    toast('检测到剪贴板链接，但输入框已有内容，未填入（清空后重新复制即可）');
+    return;
+  }
   box.value = (box.value.trim() ? box.value.trimEnd() + '\n' : '') + url;
+  box.dispatchEvent(new Event('input', { bubbles: true }));   // 触发识别提示/探测，与手动粘贴同口径
   toast('检测到剪贴板链接，已填入——确认后点「归档」');
 });
 // ★★#6 输入框探测：停止输入 600ms 后识别首条链接亮预览
@@ -4150,15 +4193,18 @@ async function saveNotifyRemote(clear) {
   if (clear && clear.clearToken) cfg.clearToken = true;
   if (clear && clear.clearWebhook) cfg.clearWebhook = true;
   const r = await saveCall(window.keepsake.settingsSetNotifyRemote(cfg));
-  if (saveFailed(r)) return;
+  if (saveFailed(r)) return r;   // 夜审计⑪：回传结果，调用方（测试推送）据此停手
   toast(clear && clear.clearToken ? '已存 Token 已清除' : clear && clear.clearWebhook ? '已存 Webhook 已清除'
     : $('nrEnableChk').checked ? '手机推送已开启 ✓（配置后点「发送测试推送」验证）' : '手机推送已关闭');
   $('nrTokenInput').value = '';   // 密文不回显，清输入防误认为明文未存
   if (clear && clear.clearToken && $('nrTokenClearBtn')) $('nrTokenClearBtn').style.display = 'none';
   if (clear && clear.clearWebhook) { $('nrWebhookInput').value = ''; if ($('nrWebhookClearBtn')) $('nrWebhookClearBtn').style.display = 'none'; }
+  return r;
 }
 async function testNotifyPush() {
-  await saveNotifyRemote();
+  // 夜审计⑪：保存失败必须停手——旧实现不理结果，拿旧配置测出「已送达」谎报新配置可用
+  const saved = await saveNotifyRemote();
+  if (!saved || saved.ok === false) { toast('配置保存失败，未发送测试推送（避免拿旧配置误报送达）'); return; }
   toast('测试推送发送中…');
   const r = await window.keepsake.notifyTestPush();
   toast(r && r.ok ? '测试推送已送达 ✓ 请看手机' : '推送失败：' + ((r && r.reason) || '未知原因') + ((r && r.skipped) ? '（未开启或事件关闭时不发）' : ''));
@@ -4518,13 +4564,34 @@ function srcIc(url, dead) {
   if (!url) return '';
   return '<button type="button" class="src-ic' + (dead ? ' dead' : '') + '" onclick="event.stopPropagation();openSrc(\'' + escAttr(url) + '\')" title="' + escAttr(url) + '" aria-label="打开源地址">' + ico('link', 15) + '</button>';
 }
+// 夜审计④ gone id 边界匹配（纯函数供单测）：旧实现裸子串 includes——
+// 短数字 id 会命中无关文件名里的数字串、id 作为更长 id 的前缀也误命中，
+// 错认「本地文件」进而谎报完好。现要求 id 长度 ≥5 且在文本中两侧均为
+// 非字母数字边界（[BV…]、id_标题、标题-id、/status/id 等真实命名形态），
+// 并允许命中来源记录 URL。宁可漏配（显「未匹配」）不可错配。
+function goneIdInText(id, text) {
+  const n = String(id || '');
+  if (n.length < 5) return false;
+  const hay = String(text || '');
+  const alnum = c => /[A-Za-z0-9]/.test(c);
+  let i = hay.indexOf(n);
+  while (i >= 0) {
+    const before = i > 0 ? hay[i - 1] : '';
+    const after = i + n.length < hay.length ? hay[i + n.length] : '';
+    if (!alnum(before) && !alnum(after)) return true;
+    i = hay.indexOf(n, i + 1);
+  }
+  return false;
+}
+function goneFileMatches(f, id) {
+  return goneIdInText(id, f && f.name) || goneIdInText(id, f && f.src && f.src.url);
+}
 // gone id → 本地文件匹配（原扫描走查在早期重构中遗失，就地重建：在订阅归属组的文件清单里按 id 匹配文件名）
 function matchGoneFiles(s) {
   const g = findGroupForSub(s); if (!g) return {};
   const out = {};
   for (const id of (s.gone || [])) {
-    const needle = String(id);
-    out[id] = (g.files || []).filter(f => f.name && f.name.includes(needle)).map(f => f.path);
+    out[id] = (g.files || []).filter(f => goneFileMatches(f, id)).map(f => f.path);
   }
   return out;
 }
@@ -4539,7 +4606,7 @@ function openGoneCompare(subId) {
     return `<button type="button" class="gone-row" onclick="openGoneItem('${escAttr(subId)}','${escAttr(id)}')">` +
       `<span class="g-tag">源头已删</span><span class="g-title">${esc(id)}</span>` +
       `<span class="g-date">${local.length ? local.length + ' 个本地文件' : '本地文件未匹配'}${gAt ? ' · ' + gAt + ' 检测到删除' : ''}</span>` +
-      `<span class="g-ok">${local.length ? '本地完好 ✓' : ''}</span></button>`;
+      `<span class="g-ok">${local.length ? '本地留存（未验完整性）' : ''}</span></button>`;
   }).join('');
   openModal('源头已删清单 · ' + s.name, `<div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:8px">这些源帖连续 3 轮检查未再出现（含窗口滑动宽容与部分返回冻结），判定为源头删除；本地文件不受影响。点任意一行看源头与本地对照。</div><div class="gone-list">${rows || '明细将在下轮检查后同步'}</div>`);
 }
@@ -4558,15 +4625,14 @@ function openGoneSuspected(subId) {
   }).join('');
   openModal('疑似消失 · ' + s.name, `<div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:8px">这些源帖连续多轮未在检查列表中观察到，但未达确认阈值（${3} 轮）——可能是删帖，也可能是窗口滑动或接口瞬断。系统继续复核，达到阈值后转入「源头已删」；本地文件不受影响。</div><div class="gone-list">${rows || '下轮检查后同步'}</div>`);
 }
-// 删帖三层 · 证据层（§5.3）：左「源头（已删除）」vs 右「本地存档（完好）」
+// 删帖三层 · 证据层（§5.3）：左「源头（已删除）」vs 右「本地存档」
 // 老数据降级（规格 §7 允许）：源封面/原文案快照旧版本未落库，左栏用帖子 ID + 源链接 + 检测说明交代，不留空
 // v4 §5.3 证据层：gone 文件对象视图（带 src 快照/大小/kind），供对比弹层左右栏渲染
 function goneFileObjs(s) {
   const g = findGroupForSub(s); if (!g) return {};
   const out = {};
   for (const id of (s.gone || [])) {
-    const needle = String(id);
-    out[id] = (g.files || []).filter(f => f.name && f.name.includes(needle));
+    out[id] = (g.files || []).filter(f => goneFileMatches(f, id));   // 夜审计④ 边界匹配，同 matchGoneFiles
   }
   return out;
 }
@@ -4624,12 +4690,14 @@ function openGoneItem(subId, gid) {
       ? `<img src="${localImgUrl(first)}" style="width:100%;max-height:180px;object-fit:cover;border-radius:var(--r-sm)" onerror="this.style.display='none'">`
       : '';
   const snapCount = snap && snap.count;
-  const verdict = snap && snap.dur ? '文件完整 · 与源头时长一致'
-    : (snapCount && objs.length && objs.filter(f => f.kind === 'image').length === snapCount) ? '张数一致'
-    : '文件完整 · 本地留存';
+  // 夜审计④：完整性结论必须有验证依据——本地时长从未实测，不得报
+  // 「文件完整/与源头时长一致」；张数是实数可报，其余只陈述留存事实。
+  const verdict = !local.length ? '未匹配到本地文件（可能已移动/改名，或文件名不含帖子 ID）'
+    : (snapCount && objs.filter(f => f.kind === 'image').length === snapCount) ? '张数与源图集一致（未验文件内容）'
+    : '本地留存（未验完整性）';
   const rightHtml = `
     ${box()}
-      <div style="display:flex;align-items:center;gap:6px;margin-bottom:8px"><b style="color:var(--green)">本地存档（完好）</b><span style="font-size:11px;color:var(--green)">✓</span></div>
+      <div style="display:flex;align-items:center;gap:6px;margin-bottom:8px"><b style="color:var(--green)">${local.length ? '本地存档' : '本地未匹配到文件'}</b></div>
       ${previewHtml}
       <div style="font-size:12px;color:var(--txt2);line-height:1.9;margin-top:8px">
         <div style="word-break:break-all;color:var(--txt)">${esc(first ? first.split(/[\\\\/]/).pop() : '')}</div>
@@ -4729,7 +4797,17 @@ setInterval(() => {
 
 // ===== 通用弹窗 =====
 let _modalReturnFocus = null;
+// 夜审计⑧：模态内嵌 video/audio（删帖对比预览等）关闭/替换内容前必须
+// 显式停播并卸 src——仅 display:none 时声音在后台继续。
+function stopModalMedia() {
+  const body = $('modalBody'); if (!body) return;
+  body.querySelectorAll('video,audio').forEach(v => {
+    try { v.pause(); } catch (e) {}
+    try { v.removeAttribute('src'); v.load(); } catch (e) {}
+  });
+}
 function openModal(title, bodyHtml) {
+  stopModalMedia();   // 夜审计⑧：替换内容前停掉上一模态的媒体
   const m = $('modal');
   // A4 无障碍（审计 P0-5）：role/aria-modal/焦点进入/关闭回焦——键盘与读屏用户不再丢焦点
   _modalReturnFocus = document.activeElement;
@@ -4749,6 +4827,7 @@ function closeModal() {
     if (el && !el.value) el.value = _confirm.url;
     _confirm = null;
   }
+  stopModalMedia();   // 夜审计⑧：关闭即停播，声音不后台继续
   $('modal').style.display = 'none'; document.querySelectorAll('body > *').forEach(el=>{try{el.inert=false}catch(e){}});
   if (_modalReturnFocus && document.contains(_modalReturnFocus)) { try { _modalReturnFocus.focus(); } catch (e) {} }
   _modalReturnFocus = null;
@@ -4862,11 +4941,27 @@ async function addSubFromUrl(url, maxBackfill) {
   if (!r || !r.ok) { const reason = friendlySubFail(r && r.reason || '添加订阅失败'); toast(reason); return { ok:false, mode:'fail', reason }; }
   toast(r.sub && r.sub.kind === 'rss' ? '订阅成功，正在拉取 feed 记录已发布文章…' : '订阅成功，正在记录内容清单…');
   if (r.warning) toast('⚠ ' + r.warning);
-  loadSubs(); try { renderLibrary(); } catch (e) {}
-  try { await window.keepsake.subsCheck(r.sub.id); } catch (e) {}
-  loadSubs(); try { renderLibrary(); } catch (e) {}
+  // 夜审计⑦：loadSubs 必须 await——旧实现不等待，确认框读的是刷新前
+  // stale subsItems（新订阅不在表里，条数恒报 0/旧值）；首检失败被
+  // catch 吞掉还报「完成，已记录 N 条」。现等刷新落地、首检 ok:false
+  // 与抛错都显形，条数未知时明说未知不编 0。
+  try { await loadSubs(); } catch (e) {}
+  try { renderLibrary(); } catch (e) {}
+  let checkErr = '';
+  try {
+    const rs = await window.keepsake.subsCheck(r.sub.id);
+    const bad = (Array.isArray(rs) ? rs : []).find(x => x && x.ok === false);
+    if (bad) checkErr = friendlySubFail(bad.reason || '检查失败');
+  } catch (e) { checkErr = friendlySubFail(e && e.message || e); }
+  try { await loadSubs(); } catch (e) {}
+  try { renderLibrary(); } catch (e) {}
   const info = subsItems.find(s => s.id === r.sub.id) || {};
-  if (confirm(`订阅「${info.name || '成功'}」完成，已记录 ${info.knownCount || 0} 条内容。\n\n要把 TA 已发布的内容现在就全部下载吗？`)) await backfillSub(r.sub.id);
+  const subName = info.name || (r.sub && r.sub.name) || '新订阅';
+  const countTxt = info.knownCount == null ? '条数未知（清单尚未同步）' : `已记录 ${info.knownCount} 条内容`;
+  const head = checkErr
+    ? `订阅「${subName}」已添加，但首检失败：${checkErr}\n${countTxt}，可能不完整——可稍后在订阅卡点「同步」重试。`
+    : `订阅「${subName}」完成，${countTxt}。`;
+  if (confirm(`${head}\n\n要把 TA 已发布的内容现在就全部下载吗？`)) await backfillSub(r.sub.id);
   else toast('之后 TA 有更新会自动下载；存量想下时点订阅卡「查看」里的「全部加入下载队列」');
   return { ok:true, mode:'sub', sub:r.sub };
 }
@@ -5409,7 +5504,9 @@ function findGroupForSub(s) {
   const subs = typeof subsItems !== 'undefined' ? subsItems : [];
   // 渲染期同订阅多次查询（行/claimed/抽屉）：按 libData 对象 + 订阅集签名缓存
   if (typeof libData !== 'undefined' && libData) {
-    const sig = subs.map(x => x.id).join(',');
+    // 夜审计⑤：签名只含 id 时改名/改址/改 kind 后缓存不失效，旧认领
+    // 结果 stale 持续（下钻/抽屉/整组删除吃错组）——签名含匹配输入全集
+    const sig = JSON.stringify(subs.map(x => [x.id, x.name || '', x.url || '', x.kind || '']));
     if (!libData._matchCache || libData._matchSig !== sig) { libData._matchCache = new Map(); libData._matchSig = sig; }
     if (libData._matchCache.has(s.id)) return libData._matchCache.get(s.id).group;
     const r = matchGroupForSub(s, groups, subs);
@@ -5633,6 +5730,17 @@ function rvLibEmpty(title,desc,action='switchPage(\'tasks\')',label='去任务�
 // ===== 档案库卡片同位多选（preview 终态：0 位移复选框 + 吸顶 bulk-bar）=====
 const libSelSet = new Set();
 let libVisibleItems = [];   // P1④ 当前渲染可见集（筛选后 + 400 上限内），renderLibrary 每轮刷新；组头全选只许选这里的项
+// 夜审计② 幽灵选中清理（纯函数供单测）：文件已被删/移走后 libSelSet
+// 里的旧 path 永不清理——bulk-bar 假计数、失败项永清不掉。渲染拿到
+// 全库清单时按现存 path 集剪除；扫描不完整时调用方不剪（防把暂时
+// 没扫到的文件误清出选中集）。
+function pruneLibSel(items) {
+  if (!libSelSet.size) return 0;
+  const valid = new Set((items || []).map(it => it.f.path));
+  let n = 0;
+  for (const path of [...libSelSet]) if (!valid.has(path)) { libSelSet.delete(path); n++; }
+  return n;
+}
 function syncLibBulk() {
   const bar = $('libBulkBar'), n = $('libBulkN'), list = $('libList');
   if (n) n.textContent = libSelSet.size;
@@ -5652,6 +5760,9 @@ function libVisibleSelectPaths(up, visibleItems) {
 }
 function libGroupSelectAll(up, ev) {
   if (ev) ev.stopPropagation();
+  // 夜审计③：折叠组内文件不在可见集——点折叠组头「全选」先展开再选，
+  // 选中项全部摆在用户眼前，不再静默选入没看见的文件
+  if (!libUnfold.has(up)) { libUnfold.add(up); renderLibrary(); }
   const paths = libVisibleSelectPaths(up, libVisibleItems);
   paths.forEach(path => libSelSet.add(path));
   syncLibBulk(); renderLibrary();
@@ -5674,38 +5785,45 @@ function libSelScopeText(selPaths, items, visiblePaths) {
   const parts = [...groups.entries()].sort((a, b) => b[1] - a[1]).map(([label, n]) => `${label} ×${n}`);
   if (unknown) parts.push(`未知来源 ×${unknown}`);
   let text = `范围：${parts.join('、') || '无'}`;
-  if (hidden) text += `\n注意：其中 ${hidden} 项不在当前筛选/展示范围内（之前选的），也会一并移入回收站`;
+  if (hidden) text += `\n注意：其中 ${hidden} 项不在当前展示范围内（被筛选/折叠/展示上限挡住，之前选的），也会一并移入回收站`;
   return text;
 }
 function clearLibSel() { libSelSet.clear(); syncLibBulk(); try { renderLibrary(); } catch (e) {} }
 let _bulkDeleting = false;
 async function bulkLibDelete() {
-  if (!libSelSet.size || _bulkDeleting) return;   // P3 忙碌守卫：执行中重复点击不重入
+  if (_bulkDeleting) return;   // P3 忙碌守卫：执行中重复点击不重入
+  // 夜审计②：确认前先剪幽灵选中，计数与范围只报现存文件
+  if (libData && libData.complete !== false) { pruneLibSel(libraryItems()); syncLibBulk(); }
+  if (!libSelSet.size) return;
   const scope = libSelScopeText([...libSelSet], libraryItems(), libVisibleItems.map(it => it.f.path));
   if (!confirm(`确定把选中的 ${libSelSet.size} 项移入系统回收站？（可从回收站找回）\n${scope}`)) return;
   const paths = [...libSelSet];
   _bulkDeleting = true;
   const bar = $('libBulkBar');
   if (bar) bar.querySelectorAll('button').forEach(b => { b.disabled = true; });
-  let ok = 0; const failed = [];
+  let ok = 0, skipped = 0; const failed = [], succeeded = [];
   try {
     for (const p of paths) {
-      try { const r = await window.keepsake.libTrash(p); if (r && r.ok !== false) ok++; else failed.push(p); }
+      // 夜审计①：执行中取消勾选必须生效——逐项删除前复核选中集，
+      // 已取消勾选的跳过不删（旧实现按启动快照删，取消勾选形同虚设）
+      if (!libSelSet.has(p)) { skipped++; continue; }
+      try { const r = await window.keepsake.libTrash(p); if (r && r.ok !== false) { ok++; succeeded.push(p); } else failed.push(p); }
       catch (e) { failed.push(p); }
     }
   } finally {
     _bulkDeleting = false;
     if (bar) bar.querySelectorAll('button').forEach(b => { b.disabled = false; });
   }
-  toast(failed.length ? `已移入回收站 ${ok}/${paths.length} 项，${failed.length} 项失败（已保留选中，可重试）` : `已移入回收站 ${ok}/${paths.length} 项`);
+  toast(`已移入回收站 ${ok}/${paths.length} 项${failed.length ? `，${failed.length} 项失败（已保留选中，可重试）` : ''}${skipped ? `，${skipped} 项已取消勾选未删除` : ''}`);
   // 只移除成功项；失败项保留选中（旧实现无条件清空，失败项被假装处理完）
-  for (const p of paths) if (!failed.includes(p)) libSelSet.delete(p);
+  for (const p of succeeded) libSelSet.delete(p);
   syncLibBulk();
   libDirty = true; loadLibrary(true);
 }
 
 function renderLibrary() {
   const el=$('libList'); if(!el)return;
+  _captureFocus(el);   // 夜审计⑩：转写进度 tick 触发的档案重建不打回键盘焦点
   if(!libData){
     if(_libScanError){el.innerHTML='<div class="banner-strip warn" style="margin-bottom:10px"><span class="tag warn">扫描失败</span><span>'+esc(_libScanError)+'——文件本身未受影响。</span><button type="button" class="ks-btn" onclick="loadLibrary(true)">重试扫描</button></div>';return;}
     el.innerHTML='<div class="inset-group"><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:38%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:26%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:33%;margin:auto 14px"></span></div></div>';return;
@@ -5725,10 +5843,13 @@ function renderLibrary() {
     ? '<div class="banner-strip warn" style="margin-bottom:10px"><span class="tag warn">文稿命中过多</span><span>文稿全文检索只展示前 50 条命中，还有更多未展示——把关键词写得更具体可缩小范围。</span></div>'
     : '';
   const items=libraryItems(), onlyCnt=items.filter(it=>it.only).length, manualCnt=items.filter(it=>it.manual).length;
+  // 夜审计②：扫描完整时剪除幽灵选中并同步计数（不完整不剪，防误清）
+  if (libData.complete !== false) pruneLibSel(items);
+  syncLibBulk();
   if($('l-fileAll'))$('l-fileAll').textContent=items.length;
   if($('l-fileOnly'))$('l-fileOnly').textContent=onlyCnt;
   if($('l-fileManual'))$('l-fileManual').textContent=manualCnt;
-  if(libView==='subs'&&!libGroup&&!libKw){renderSubsGallery();if(_scanWarn||_txtWarn)el.innerHTML=_errWarn+_scanWarn+_txtWarn+el.innerHTML;return;}   // P2 第四批④：有关键词=全库文件搜索，订阅视图也直达文件结果（旧实现恒渲染订阅画廊，Ctrl+K/顶栏搜索在订阅视图搜不到文件）
+  if(libView==='subs'&&!libGroup&&!libKw){libVisibleItems=[];renderSubsGallery();if(_scanWarn||_txtWarn)el.innerHTML=_errWarn+_scanWarn+_txtWarn+el.innerHTML;return;}   // P2 第四批④：有关键词=全库文件搜索，订阅视图也直达文件结果（旧实现恒渲染订阅画廊，Ctrl+K/顶栏搜索在订阅视图搜不到文件）
   const kw=libKw.toLowerCase();
   let list=items.filter(it=>!kw||it.f.name.toLowerCase().includes(kw)||String(it.g.uploader||'').toLowerCase().includes(kw)||String(it.g.site||'').toLowerCase().includes(kw)||txtHit(it.f));
   if(libView==='only')list=list.filter(it=>it.only);
@@ -5745,7 +5866,10 @@ function renderLibrary() {
   else if(libKind==='image')list=list.filter(it=>['image','article'].includes(it.f.kind));
   list.sort((a,b)=>libSortAsc?((a.f.mtime||0)-(b.f.mtime||0)):((b.f.mtime||0)-(a.f.mtime||0)));
   const LIMIT=400, shown=list.slice(0,LIMIT);
-  libVisibleItems = shown;   // P1④ 可见集锚点：组头全选/删除确认范围都以此为准
+  // 夜审计③：可见集 = 实际渲染出的文件，逐分支赋值——折叠组内文件
+  // 没渲染就不算可见（旧实现一律 =shown，全选选入不可见文件、删除
+  // 确认的隐藏项计数被自身口径绕过低报）
+  libVisibleItems = [];
   const count=$('rvLibResult');if(count)count.textContent=`${list.length} / ${items.length} 条`;
   const author=$('rvLibAuthor');if(author){const names=[...new Set(items.map(it=>it.g.uploader||'—'))].sort((a,b)=>a.localeCompare(b,'zh-CN'));author.innerHTML='<option value="">全部作者</option>'+names.map(n=>`<option value="${escHtmlAttr(n)}" ${libFacets.author===n?'selected':''}>${esc(n)}</option>`).join('');}
   if(!items.length){el.innerHTML=_errWarn+_scanWarn+_txtWarn+rvLibEmpty('还没有本地档案','粘贴链接收一条，或添加订阅自动追更。');return;}
@@ -5770,11 +5894,13 @@ function renderLibrary() {
   };
   const listHtml=arr=>libGrid?'<div class="lib-grid">'+arr.map(it=>card(it)).join('')+'</div>':'<div class="inset-group">'+arr.map(it=>row(it)).join('')+'</div>';
   if(libView==='only'){
+    libVisibleItems = shown;
     el.innerHTML=_errWarn+_scanWarn+_txtWarn+listHtml(shown)+(list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'');return;
   }
   // 组内下钻（libGroup）/ 关键词搜索：直接平铺命中文件，不折叠进作者组
   // （P2 第四批④：搜索结果曾藏在折叠组里，看起来像搜不到）
   if (libGroup || kw) {
+    libVisibleItems = shown;
     const moreIn=list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'';
     el.innerHTML=_errWarn+_scanWarn+_txtWarn+listHtml(shown)+moreIn;
     return;
@@ -5790,6 +5916,7 @@ function renderLibrary() {
     const open=libUnfold.has(up);
     return `<div class="lib-group${open?'':' collapsed'}"><div class="lib-group-head" role="button" tabindex="0" aria-expanded="${open}" title="${open?'点击收起':'点击展开'}「${escAttr(up)}」的归档" onclick="toggleLibFold('${escAttr(up)}')" onkeydown="if(event.key==='Enter'){this.click()}"><span class="slot-22" style="cursor:pointer" aria-hidden="true">${open?'▾':'▸'}</span><span class="row-title">${esc(up)} <span class="row-meta" style="display:inline">${esc(sites)}</span></span><span class="row-meta">${its.length} 个文件 · 最近 ${esc(dstr(newest))||'—'}</span><span class="row-actions"><button type="button" class="ks-btn" onclick="libGroupSelectAll('${escAttr(up)}',event)">全选</button><button type="button" class="ks-btn" onclick="toggleLibFold('${escAttr(up)}')">${open?'收起':'展开'}</button></span></div>${open?(libGrid?`<div class="lib-grid" style="padding:10px 12px">${its.map(it=>card(it)).join('')}</div>`:`<div class="lib-files">${its.map(it=>row(it)).join('')}</div>`):''}</div>`;
   }).join('');
+  libVisibleItems = shown.filter(it => libUnfold.has(it.g.uploader || '—'));   // 夜审计③：只有展开组的文件真渲染
   const more=list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'';
   el.innerHTML=_errWarn+_scanWarn+_txtWarn+sections+more;
   syncLibBulk();
@@ -6696,7 +6823,10 @@ function qpNav(d) { if (!_qpList.length) return; _qpIdx = (_qpIdx + d + _qpList.
 function closeQuickPreview() {
   _qpList = []; _qpIdx = 0;
   const ov = $('quickPreview');
-  if (ov) { ov.style.display = 'none'; ov.innerHTML = ''; }
+  if (ov) {
+    ov.querySelectorAll('video,audio').forEach(v => { try { v.pause(); v.removeAttribute('src'); v.load(); } catch (e) {} });   // 夜审计⑧同类：关闭即停播
+    ov.style.display = 'none'; ov.innerHTML = '';
+  }
 }
 
 function isLibDrawerOpen() { return $('libDrawer').classList.contains('open'); }
@@ -6816,7 +6946,7 @@ function openLibDrawer(key) {
           return `<button type="button" class="gone-row" onclick="openGoneItem('${escAttr(sub.id)}','${escAttr(id)}')">` +
             `<span class="g-tag">源头已删</span><span class="g-title">${esc(id)}</span>` +
             `<span class="g-date">${local.length ? local.length + ' 个本地文件' : '本地文件未匹配'}</span>` +
-            `<span class="g-ok">${local.length ? '本地完好 ✓' : ''}</span></button>`;
+            `<span class="g-ok">${local.length ? '本地留存（未验完整性）' : ''}</span></button>`;
         }).join('') || '<div style="padding:8px 10px;font-size:12px;line-height:1.6;color:var(--txt2)">明细将在下轮检查后同步</div>'}</div>
       </div>` : ''}
     <div class="d-actions">
@@ -6895,6 +7025,10 @@ document.addEventListener('keydown', e => {
   if (e.key === ' ' && !e.metaKey && !e.ctrlKey && !e.altKey) {
     const tag = (e.target.tagName || '').toLowerCase();
     if (['input', 'textarea', 'select'].includes(tag) || e.target.isContentEditable) return;
+    // 夜审计⑨：焦点在按钮/链接/组头等交互元素上时空格归其激活行为
+    // （旧实现 preventDefault 劫持成 QuickLook，键盘用户无法空格操作）；
+    // 文件行/卡片本身保留空格快速预览（Eagle 交互）
+    if (e.target.closest && e.target.closest('button,a,summary,[role="button"]:not(.file-row):not(.lib-card)')) return;
     const page = document.querySelector('.page.on');
     if (!page || page.id !== 'page-lib') return;
     if (isCmdkOpen() || ($('modal') && $('modal').style.display === 'flex') || isLibDrawerOpen()) return;
