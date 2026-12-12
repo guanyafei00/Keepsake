@@ -16,7 +16,7 @@
 //      /web/mp/articles?bookId=&offset= 仅作风控放行时的历史增强（当前必现 -2041，静默回退）。
 //      微信读书网页端搜不到公众号（scope/type 六种组合全返回出版书 type:0），按昵称搜索这条路不存在。
 const { BrowserWindow, session } = require('electron');
-const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
+const { guardRemoteWindow, hostAllowlist } = require('./session_guard');   // P1-1 权限全拒 + 第二批导航/下载中央闸
 const https = require('https');
 const zlib = require('zlib');
 const path = require('path');
@@ -25,6 +25,7 @@ const { atomicWrite, readJson } = require('./jsonfile');
 // ---- 契约常量区（⚠ 以小号实测为准；改版只动这里）----
 const PARTITION = 'persist:weread';
 const HOME = 'https://weread.qq.com/';
+const isAllowedWereadUrl = hostAllowlist(['weread.qq.com']);   // 第二批：登录窗主框架域名锁（后缀锚定防同前缀伪造域）
 // 2026-11 带有效登录 Cookie 逐条实测（wr_skey/wr_vid/wr_rt 全在）：下列 5 个端点 200；
 // 旧 mpSearch / mpSubscribe / articleList / renewal 四个端点均 404 HTML，已删除，绝不再发请求。
 // articles 的 offset 是「列表偏移量」（每页按返回条数递增），不是时间戳——旧 maxTime 游标已废弃。
@@ -473,10 +474,8 @@ function openLoginWindow() {
       return finish({ ok: false, reason: '登录窗口创建失败: ' + String(e && e.message || e).slice(0, 80) });
     }
     _loginWin = win;
-    denySessionPermissions(win.webContents.session);
-    // 导航限制：只许微信读书域名（尾锚 $|[/?#] 防 weread.qq.com.evil.com 同前缀伪造域绕过）；window.open 显式 deny（不重蹈 embed_browser QA 覆辙）
-    win.webContents.on('will-navigate', (e, url) => { if (!/^https:\/\/([a-z0-9-]+\.)*weread\.qq\.com($|[/?#])/i.test(url)) e.preventDefault(); });
-    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    guardRemoteWindow(win, isAllowedWereadUrl);   // 第二批中央闸：+子框架 https-only/下载全拒/弹窗 deny
+
     win.on('closed', () => { _loginWin = null; finish({ ok: false, reason: '登录窗口已关闭' }); });
     win.loadURL(HOME + '#login').catch(() => {});
     win.show();
@@ -619,5 +618,5 @@ module.exports = {
   isExpiredSignal, articleListToFeedItems, coverToFeedItem, flattenReviews, articleToken, bizToBookId, extractBiz,
   createThrottleGate, extractNicknameFromHtml, extractBizFromHtml, isWeixinArticleUrl, decodeArticleBody,
   // 常量（单测断言 / 校准参照 / 对外文案）
-  PARTITION, ENDPOINTS, MIN_GAP_MS, EXPIRED_CODES, RISK_CODES, LOGIN_PAGE_RE, NO_BIZ_REASON,
+  PARTITION, ENDPOINTS, MIN_GAP_MS, EXPIRED_CODES, isAllowedWereadUrl, RISK_CODES, LOGIN_PAGE_RE, NO_BIZ_REASON,
 };

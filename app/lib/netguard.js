@@ -150,6 +150,108 @@ async function guardedMediaGet(url, opts = {}, onResponse) {
   return getImpl(normalized, { headers: opts.headers || {}, lookup: pinnedLookup(addrs) }, onResponse);
 }
 
+// 公网 https URL 全校验（规范化 + DNS 全地址公网）：Chromium 页面加载等无法钉 IP
+// 的场景用它做加载前预检，返回规范化 URL（http 公网升 https）；不合格抛错。
+async function assertPublicHttpsUrl(url, lookupImpl) {
+  const normalized = normalizeMediaUrl(url);
+  if (!normalized) throw new Error('地址未通过安全校验（非 https 公网地址），已拒绝: ' + String(url || '').slice(0, 120));
+  await resolvePublicHost(new URL(normalized).hostname, lookupImpl);
+  return normalized;
+}
+
+// 通用受闸拉取（v0.4.5 审查第二批：文章图片 / RSS feed 共用）：每跳（含首跳与
+// 每次重定向）normalizeMediaUrl（https-only、http 公网升 https、userinfo/内网
+// 字面量拒）+ resolvePublicHost（DNS 全地址公网）+ 连接钉住已校验 IP；
+// 流式大小上限（超限即掐断，不整包入内存后再判）+ 总超时 + 重定向上限。
+// 成功返回 { buffer, contentType, finalUrl, status }；失败抛错并带 code
+// （SSRF / REDIRECTS / TOO_LARGE / TIMEOUT / HTTP + status）供调用方映射人话。
+async function guardedFetchBuffer(url, opts = {}) {
+  const maxBytes = opts.maxBytes > 0 ? opts.maxBytes : 20 * 1024 * 1024;
+  const timeoutMs = opts.timeoutMs > 0 ? opts.timeoutMs : 30000;
+  const maxRedirects = opts.maxRedirects != null ? opts.maxRedirects : 6;
+  const deadline = Date.now() + timeoutMs;
+  let current = String(url || '');
+  for (let hop = 0; ; hop++) {
+    if (hop > maxRedirects) {
+      const e = new Error('重定向次数过多（>' + maxRedirects + '）'); e.code = 'REDIRECTS'; throw e;
+    }
+    const normalized = normalizeMediaUrl(current);
+    if (!normalized) {
+      const e = new Error('地址未通过安全校验（非 https 公网地址），已拒绝: ' + current.slice(0, 120));
+      e.code = 'SSRF'; throw e;
+    }
+    let addrs;
+    try {
+      addrs = await resolvePublicHost(new URL(normalized).hostname, opts.lookupImpl);
+    } catch (err) { err.code = err.code || 'SSRF'; throw err; }
+    const remain = deadline - Date.now();
+    if (remain <= 0) { const e = new Error('拉取超时 ' + Math.round(timeoutMs / 1000) + 's'); e.code = 'TIMEOUT'; throw e; }
+    const getImpl = opts.getImpl || require('https').get;
+    const res = await new Promise((resolve, reject) => {
+      let req;
+      const timer = setTimeout(() => {
+        const e = new Error('拉取超时 ' + Math.round(timeoutMs / 1000) + 's'); e.code = 'TIMEOUT';
+        try { req.destroy(e); } catch (_) { reject(e); }
+      }, remain);
+      try {
+        req = getImpl(normalized, { headers: opts.headers || {}, lookup: pinnedLookup(addrs) }, r => {
+          clearTimeout(timer);
+          resolve({ req, res: r });
+        });
+      } catch (e) { clearTimeout(timer); reject(e); return; }
+      req.on('error', e => { clearTimeout(timer); reject(e); });
+      if (req.setTimeout) req.setTimeout(remain, () => {
+        const e = new Error('拉取超时 ' + Math.round(timeoutMs / 1000) + 's'); e.code = 'TIMEOUT';
+        req.destroy(e);
+      });
+    });
+    const { req, res: r } = res;
+    if ([301, 302, 303, 307, 308].includes(r.statusCode) && r.headers.location) {
+      r.resume();
+      try { current = new URL(r.headers.location, normalized).href; }
+      catch (e) { const err = new Error('重定向地址无效'); err.code = 'SSRF'; throw err; }
+      continue;   // 下一跳重新全校验（302 到内网/DNS 重绑定在连接前拒）
+    }
+    if (r.statusCode !== 200) {
+      r.resume();
+      const e = new Error('HTTP ' + r.statusCode); e.code = 'HTTP'; e.status = r.statusCode; throw e;
+    }
+    const declared = parseInt(r.headers['content-length'] || '0', 10) || 0;
+    if (declared > maxBytes) {
+      r.resume(); try { req.destroy(); } catch (e) {}
+      const e = new Error('响应过大（>' + Math.round(maxBytes / 1024 / 1024) + 'MB），已中止'); e.code = 'TOO_LARGE'; throw e;
+    }
+    const buffer = await new Promise((resolve, reject) => {
+      const chunks = [];
+      let size = 0, settled = false;
+      const done = (fn, v) => { if (!settled) { settled = true; clearTimeout(timer); fn(v); } };
+      const timer = setTimeout(() => {
+        const e = new Error('拉取超时 ' + Math.round(timeoutMs / 1000) + 's'); e.code = 'TIMEOUT';
+        try { req.destroy(e); } catch (_) {}
+        done(reject, e);
+      }, Math.max(1, deadline - Date.now()));
+      r.on('data', c => {
+        size += c.length;
+        if (size > maxBytes) {
+          const e = new Error('响应过大（>' + Math.round(maxBytes / 1024 / 1024) + 'MB），已中止'); e.code = 'TOO_LARGE';
+          try { req.destroy(e); } catch (_) {}
+          done(reject, e);
+          return;
+        }
+        chunks.push(c);
+      });
+      r.on('error', e => done(reject, e));
+      r.on('end', () => done(resolve, Buffer.concat(chunks)));
+    });
+    return {
+      buffer,
+      contentType: String(r.headers['content-type'] || '').split(';')[0].trim().toLowerCase(),
+      finalUrl: normalized,
+      status: r.statusCode,
+    };
+  }
+}
+
 // 封面拉取转 dataURL：逐跳校验（协议/host/DNS）+ 连接钉住已校验 IP（custom lookup），
 // 5s 超时 + 2MB 上限 + 重定向 ≤6 + 只收 image/*。失败抛错，调用方降级无图。
 async function fetchPublicImageDataUrl(url, opts = {}, redirects = 0) {
@@ -195,4 +297,4 @@ async function fetchPublicImageDataUrl(url, opts = {}, redirects = 0) {
   });
 }
 
-module.exports = { isPrivateIPv4, isPrivateIPv6, expandIPv6, isPrivateHost, normalizeMediaUrl, resolvePublicHost, fetchPublicImageDataUrl, guardedMediaGet, pinnedLookup };
+module.exports = { isPrivateIPv4, isPrivateIPv6, expandIPv6, isPrivateHost, normalizeMediaUrl, resolvePublicHost, fetchPublicImageDataUrl, guardedMediaGet, pinnedLookup, assertPublicHttpsUrl, guardedFetchBuffer };

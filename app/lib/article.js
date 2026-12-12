@@ -23,12 +23,14 @@ const fs = require('fs');
 const crypto = require('crypto');
 function electron() { return require('electron'); }   // 惰性：纯函数可 Node 单测
 const sites = require('./article-sites');
-const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
+const { guardRemoteWindow } = require('./session_guard');   // P1-1 权限全拒 + 第二批导航/下载中央闸
+const netguard = require('./netguard');   // 第二批 SSRF：页面/图片每跳过闸
 const { atomicWrite } = require('./jsonfile');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const LOAD_TIMEOUT_MS = 45 * 1000;    // 页面加载上限（含网络慢）
 const IMG_TIMEOUT_MS = 30 * 1000;     // 单图下载上限
+const IMG_MAX_BYTES = 20 * 1024 * 1024;   // 单图大小上限（第二批：无上限时异常图床可把内存/磁盘打满）
 const MAX_IMAGES = 300;               // 单篇图片数上限（防异常页面把队列拖死）
 const EXEC_TIMEOUT_MS = 30 * 1000;    // 页内脚本执行上限（页面死循环卡死时兜底，防窗口泄漏+队列假死）
 
@@ -305,14 +307,52 @@ function hiddenWindowOptions() {
     },
   };
 }
+// 文章页主框架谓词：只许 https 公网（字面量内网/userinfo/降级 http 一律拒；
+// 初始 http 链接在加载前已升 https，见 validateArticleUrl）
+function isAllowedArticleUrl(url) {
+  try { return new URL(String(url || '')).protocol === 'https:' && !!netguard.normalizeMediaUrl(url); }
+  catch (e) { return false; }
+}
+
+// 加载前全校验：规范化（http 公网升 https）+ DNS 全地址公网。失败抛 ArticleError。
+async function validateArticleUrl(url, lookupImpl) {
+  try { return await netguard.assertPublicHttpsUrl(url, lookupImpl); }
+  catch (e) { throw new ArticleError('network', String((e && e.message) || e).slice(0, 120)); }
+}
+
+// Chromium 请求层 SSRF 闸（第二批）：一次性 partition 的全部请求（含主框架每跳
+// 重定向、子框架、子资源、XHR/fetch、wss）逐个校验——只许 https/wss 公网、
+// 无 userinfo，域名 DNS 全地址公网（按 host 缓存 60s 防逐请求查 DNS）。
+// 降级说明：Chromium 自行解析 DNS，无法像 Node 下载那样钉住已校验 IP，
+// 校验与连接之间仍有极小重绑定窗口；字面量内网与解析内网在请求发出前即拒。
+function installArticleRequestGate(ses, opts = {}) {
+  if (!ses || !ses.webRequest || typeof ses.webRequest.onBeforeRequest !== 'function') return false;
+  const cache = new Map();   // host -> { at, promise }
+  const hostOk = host => {
+    const hit = cache.get(host);
+    if (hit && Date.now() - hit.at < 60000) return hit.promise;
+    const promise = netguard.resolvePublicHost(host, opts.lookupImpl).then(() => true, () => false);
+    if (cache.size > 512) cache.clear();
+    cache.set(host, { at: Date.now(), promise });
+    return promise;
+  };
+  ses.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, cb) => {
+    let u;
+    try { u = new URL(String((details && details.url) || '')); } catch (e) { return cb({ cancel: true }); }
+    if (u.protocol === 'data:' || u.protocol === 'blob:' || u.protocol === 'about:') return cb({});
+    if ((u.protocol !== 'https:' && u.protocol !== 'wss:') || u.username || u.password) return cb({ cancel: true });
+    if (netguard.isPrivateHost(u.hostname)) return cb({ cancel: true });
+    hostOk(u.hostname).then(ok => cb(ok ? {} : { cancel: true }), () => cb({ cancel: true }));
+  });
+  return true;
+}
+
 function createHiddenWindow() {
   const { BrowserWindow } = electron();
   const win = new BrowserWindow(hiddenWindowOptions());
-  denySessionPermissions(win.webContents.session);   // 一次性内存 partition 同样全拒
-  // 页面弹窗/新窗口一律拒绝（防部分站点抓取过程中弹登录窗）
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('will-navigate', (e, url) => { if (!/^https?:\/\//i.test(url)) e.preventDefault(); });
-  win.webContents.on('will-redirect', (e, url) => { if (!/^https?:\/\//i.test(url)) e.preventDefault(); });
+  // 中央闸：权限/下载全拒 + 主框架 https 公网 + 子框架 https-only + 弹窗 deny
+  guardRemoteWindow(win, isAllowedArticleUrl);
+  installArticleRequestGate(win.webContents.session);   // 每跳/每请求 DNS 复检
   return win;
 }
 
@@ -389,19 +429,25 @@ function imgExt(u, contentType) {
   return 'jpg';
 }
 
-// 下载单图 → assets/img-001.jpg；失败返回 null（调用方保留原 URL，诚实降级）
-async function downloadImage(u, dir, idx) {
-  const { net } = require('electron');
-  const headers = {};
+// 下载单图 → assets/img-001.jpg；失败返回 null（调用方保留原 URL，诚实降级）。
+// 第二批 SSRF：走 netguard.guardedFetchBuffer——每跳 https-only（http 公网升
+// https）/DNS 公网/钉 IP/重定向复检 + 20MB 流式上限 + 30s 总超时；
+// 响应非图片（错误页 HTML 等）不落盘冒充图片。
+async function downloadImage(u, dir, idx, opts = {}) {
+  const headers = { 'User-Agent': UA };
   const ref = sites.refererFor(u);
   if (ref) headers.Referer = ref;   // 防盗链：按域名规则带页面 Referer（规则表见 lib/article-sites.js）
   try {
-    const resp = await net.fetch(u, { headers, userAgent: UA, signal: AbortSignal.timeout(IMG_TIMEOUT_MS) });
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
-    const buf = Buffer.from(await resp.arrayBuffer());
-    if (!buf.length) throw new Error('空响应');
-    const file = 'img-' + String(idx + 1).padStart(3, '0') + '.' + imgExt(u, resp.headers.get('content-type'));
-    fs.writeFileSync(path.join(dir, 'assets', file), buf);
+    const { buffer, contentType } = await netguard.guardedFetchBuffer(u, {
+      headers, maxBytes: IMG_MAX_BYTES, timeoutMs: IMG_TIMEOUT_MS, maxRedirects: 6,
+      lookupImpl: opts.lookupImpl, getImpl: opts.getImpl,
+    });
+    if (!buffer.length) throw new Error('空响应');
+    if (contentType && !/^image\//.test(contentType) && contentType !== 'application/octet-stream') {
+      throw new Error('响应非图片: ' + contentType);
+    }
+    const file = 'img-' + String(idx + 1).padStart(3, '0') + '.' + imgExt(u, contentType);
+    fs.writeFileSync(path.join(dir, 'assets', file), buffer);
     return 'assets/' + file;
   } catch (e) {
     return null;
@@ -486,15 +532,18 @@ ${contentHtml}
 // =====================================================================
 async function fetchArticle({ url, outDir, onProgress = () => {}, cancel = null }) {
   if (!/^https?:\/\//i.test(String(url || ''))) throw new ArticleError('network', '不是有效的 http(s) 链接');
+  // 第二批 SSRF：加载前全校验（https-only/http 公网升 https/DNS 公网），
+  // 内网文章链接在开窗前即拒；后续每跳由导航闸+请求闸复检
+  const pageUrl = await validateArticleUrl(url);
   const prog = (pct, note) => { try { onProgress(pct, note); } catch (e) {} };
-  const rule = sites.matchSite(url);
+  const rule = sites.matchSite(pageUrl);
 
   const win = createHiddenWindow();
   // 把窗口挂到 cancel 控制对象上：队列 cancel/看门狗 kill 时能 destroy 卡死的窗口（P1-1）
   if (cancel) cancel.win = win;
   try {
     prog(3, '加载页面');
-    await loadPage(win, url, cancel);
+    await loadPage(win, pageUrl, cancel);
 
     prog(15, '触发懒加载');
     await scrollAndSettle(win, rule, cancel);
@@ -510,7 +559,7 @@ async function fetchArticle({ url, outDir, onProgress = () => {}, cancel = null 
     try { await execWithTimeout(win, HTML_TO_MD_JS); } catch (e) { /* 注入失败退兜底 */ }
 
     prog(30, '提取正文');
-    const data = await execWithTimeout(win, buildExtractJs(rule, url));
+    const data = await execWithTimeout(win, buildExtractJs(rule, pageUrl));
     if (!data || typeof data !== 'object') throw new ArticleError('select', '页内脚本无返回');
     if (data.verdict === 'deleted') throw new ArticleError('deleted');
     if (data.verdict === 'paywall') throw new ArticleError('paywall');
@@ -587,15 +636,16 @@ async function recheck({ dir, cancel = null, onProgress = () => {} }) {
   try { meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')); }
   catch (e) { meta = JSON.parse(fs.readFileSync(metaPath + '.bak', 'utf-8')); }   // meta.json 坏时用 .bak 恢复
   if (!meta.url) throw new ArticleError('network', 'meta.json 缺少原文链接，无法复查');
+  const pageUrl = await validateArticleUrl(meta.url);   // 第二批 SSRF：复查同样先过闸
   const prog = pct => { try { onProgress(pct); } catch (e) {} };
-  const rule = sites.matchSite(meta.url);
+  const rule = sites.matchSite(pageUrl);
 
   const win = createHiddenWindow();
   // 同 fetchArticle：窗口挂到 cancel 控制对象上，取消时队列能 destroy 卡死窗口（P1-1）
   if (cancel) cancel.win = win;
   try {
     prog(10);
-    await loadPage(win, meta.url, cancel);
+    await loadPage(win, pageUrl, cancel);
     prog(40);
     await scrollAndSettle(win, rule, cancel);
     prog(70);
@@ -629,4 +679,6 @@ module.exports = { fetchArticle, recheck, ArticleError, hiddenWindowOptions,
   // 页内脚本构建器一并导出：QA 可离线单测提取逻辑（不抓网、只喂 DOM）
   _pageScripts: { buildExtractJs, buildRecheckJs, HTML_TO_MD_JS, readabilitySrc },
   // 目录规划函数一并导出：QA 可离线单测路径穿越防护（P0-1）
-  _pathHelpers: { sanitizeSeg, slugify, resolveDir } };
+  _pathHelpers: { sanitizeSeg, slugify, resolveDir },
+  // 网络闸一并导出：QA 可离线单测 SSRF 阻断（注入 lookup/get）
+  _netHelpers: { downloadImage, validateArticleUrl, isAllowedArticleUrl, installArticleRequestGate, IMG_MAX_BYTES, IMG_TIMEOUT_MS } };

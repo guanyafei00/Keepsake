@@ -12,7 +12,7 @@ const fs = require('fs');
 const path = require('path');
 const https = require('https');
 const cred = require('./credfile');
-const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
+const { guardRemoteWindow } = require('./session_guard');   // P1-1 权限全拒 + 第二批导航/下载中央闸
 
 const LOGIN_URL = 'https://app-api.pixiv.net/web/v1/login';
 const TOKEN_HOST = 'oauth.secure.pixiv.net';
@@ -168,7 +168,6 @@ function openPixivLoginWindow(userData, opts, onDone) {
     width: 420, height: 720, title: 'Pixiv 授权（登录后自动完成）', autoHideMenuBar: true,
     webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
-  denySessionPermissions(win.webContents.session);
   let settled = false;
   let timer = null;
   const finish = (ok, extra = {}) => {
@@ -218,13 +217,15 @@ function openPixivLoginWindow(userData, opts, onDone) {
   // ① will-navigate；② did-fail-load 的 ERR_UNKNOWN_URL_SCHEME；③ webRequest——前两层在新版
   //    Electron 仍可能拦到部分场景（window.open/子资源），全留着兜底，宁可重复回调（settled 幂等）
   _deepLinkSink = onDeepLink;
-  win.webContents.on('will-navigate', (e, url) => {
-    if (/^pixiv:\/\//i.test(url)) { e.preventDefault(); onDeepLink(url); return; }
-    // 登录窗只许访问 pixiv.net 域名（后缀锚定 + URL 解析防 userinfo 伪造）
-    if (!isAllowedLoginUrl(url)) e.preventDefault();
+  // 第二批中央闸：主框架只许 pixiv.net（后缀锚定+URL 解析防 userinfo 伪造）或
+  // pixiv:// 深链（截获后 preventDefault 不落 OS）；子框架 https-only、下载全拒
+  guardRemoteWindow(win, url => /^pixiv:\/\//i.test(String(url || '')) || isAllowedLoginUrl(url), {
+    onMainNavigate: (e, url) => {
+      if (/^pixiv:\/\//i.test(url)) { e.preventDefault(); onDeepLink(url); return true; }
+      return false;
+    },
+    windowOpenHandler: ({ url }) => { if (/^pixiv:\/\//i.test(url || '')) onDeepLink(url); return { action: 'deny' }; },
   });
-  win.webContents.on('will-redirect', (e, url) => { if (!/^pixiv:\/\//i.test(url) && !isAllowedLoginUrl(url)) e.preventDefault(); });
-  win.webContents.setWindowOpenHandler(({ url }) => { if (/^pixiv:\/\//i.test(url || '')) onDeepLink(url); return { action: 'deny' }; });
   win.webContents.on('did-fail-load', (e, errorCode, desc, url) => {
     if (/^pixiv:\/\//i.test(url || '')) onDeepLink(url);
   });
