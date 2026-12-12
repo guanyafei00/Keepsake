@@ -53,14 +53,18 @@ function cleanSettingsForBundle(settings) {
 function buildBundle({ settings, subs, sourceIndex, sourceManifest, includeSourceIndex }) {
   const cleanSettings = Object.fromEntries(Object.entries(settings || {}).filter(([k]) => !NO_MIGRATE_KEYS.includes(k)));
   const withIndex = includeSourceIndex !== false && !!sourceIndex;
+  // P1（2026-12-12 审查）：归档清单与来源索引同属来源历史——「不含来源索引」
+  // 必须一并关掉 manifest，且导出前与导入侧同口径清洗（URL 敏感参数/fragment/
+  // 内嵌凭据、绝对路径 rp、字段白名单），不得原样导出绕过清洗。
+  const cleanedManifest = (includeSourceIndex !== false && sourceManifest) ? cleanSourceManifest(sourceManifest, 2000) : undefined;
   return {
     app: 'Keepsake', bundleVersion: BUNDLE_VERSION, at: new Date().toISOString(),
-    // 3.2 明示包内容：订阅/路径/标题/原文案随包；来源索引可关（includeSourceIndex=false）
-    includes: ['settings', 'subs', ...(withIndex ? ['sourceIndex'] : []), ...(sourceManifest ? ['sourceManifest'] : [])],
+    // 3.2 明示包内容：订阅/路径/标题/原文案随包；来源索引可关（includeSourceIndex=false，含归档清单）
+    includes: ['settings', 'subs', ...(withIndex ? ['sourceIndex'] : []), ...(cleanedManifest ? ['sourceManifest'] : [])],
     _warning: 'AI Key 不随迁移包迁移（新机器请到设置重填）；包内含订阅、本地路径、标题与原文案，请妥善保管，不要分享',
     settings: cleanSettings, subs,
     ...(withIndex ? { sourceIndex } : {}),
-    ...(sourceManifest ? { sourceManifest } : {}),
+    ...(cleanedManifest ? { sourceManifest: cleanedManifest } : {}),
   };
 }
 // 导出落盘序列化单一来源（pretty 2 空格）：collect 体积估算与 main 写文件共用
@@ -214,6 +218,51 @@ function safeRp(rp) {
   return !rp.split(/[\\/]/).includes('..');
 }
 
+// P1：归档清单清洗（导出/导入共用单一口径）——字段白名单+类型钳制，
+// url/archiveId 过 cleanUrl（剥 xsec_token/签名/fragment/内嵌凭据），
+// files 只收安全相对路径。archiveId 是规范化 URL 形态时同样清洗；
+// 带 query/fragment 的非 URL id 可能藏敏感参数，回落已清洗 url 作 id。
+function cleanManifestId(rawId, cleanedUrl) {
+  const raw = typeof rawId === 'string' ? rawId.slice(0, 2048) : '';
+  const asUrl = cleanUrl(raw);
+  if (asUrl) return asUrl;
+  if (!raw || /[?#]/.test(raw)) return cleanedUrl;
+  return raw;
+}
+function cleanSourceManifest(v, cap) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const out = {};
+  for (const id of Object.keys(v).slice(0, cap)) {
+    const m = v[id];
+    if (!m || typeof m !== 'object' || Array.isArray(m) || typeof m.url !== 'string' || !Array.isArray(m.files)) continue;
+    const url = cleanUrl(m.url);
+    if (!url) continue;
+    const archiveId = cleanManifestId(typeof m.archiveId === 'string' && m.archiveId ? m.archiveId : id, url);
+    const rec = { archiveId, url, via: m.via === 'sub' ? 'sub' : 'task',
+      subId: typeof m.subId === 'string' ? m.subId.slice(0, 100) : null,
+      title: typeof m.title === 'string' ? m.title.slice(0, 300) : '',
+      capturedAt: Math.min(Math.max(Number(m.capturedAt) || 0, 0), Date.now() + 86400000),
+      expectedKnown: m.expectedFiles ? true : !!m.expectedKnown,
+      expectedFiles: Math.min(Math.max(Number(m.expectedFiles) || 0, 0), 100000) || null,
+      actualFiles: Math.min(Math.max(Number(m.actualFiles) || 0, 0), 100000),
+      files: m.files.filter(f => f && typeof f === 'object' && safeRp(f.rp)).slice(0, 5000)
+        .map(f => ({ rp: f.rp, size: Math.min(Math.max(Number(f.size) || 0, 0), 1e13) || null,
+          verifiedAt: Math.min(Math.max(Number(f.verifiedAt) || 0, 0), Date.now() + 86400000) || null,
+          sha256: typeof f.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(f.sha256) ? f.sha256 : null,
+          ...(f.missing ? { missing: true } : {}) })) };
+    if (Number.isFinite(Number(m.missingFiles))) rec.missingFiles = Math.min(Math.max(Number(m.missingFiles), 0), 100000);
+    if (Number.isFinite(Number(m.lastVerifiedAt)) && Number(m.lastVerifiedAt) > 0) rec.lastVerifiedAt = Math.min(Number(m.lastVerifiedAt), Date.now() + 86400000);
+    const prev = out[archiveId];
+    if (prev) {   // 清洗后同 id（仅敏感参数不同）= 同一档案：文件清单并集，不互相覆盖
+      const byRp = new Map(prev.files.map(f => [f.rp, f]));
+      for (const f of rec.files) if (!byRp.has(f.rp)) byRp.set(f.rp, f);
+      prev.files = [...byRp.values()].slice(0, 5000);
+      prev.capturedAt = Math.min(prev.capturedAt || rec.capturedAt, rec.capturedAt || prev.capturedAt);
+    } else out[archiveId] = rec;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 // 导出：paths = { settingsFile, subsFile, sourceIndexFile?, liveSettings? }；
 // 返回 { ok, bundle, counts } 或 { ok:false, reason }
 // P2：liveSettings = 内存态设置（proxy/notifyRemote 为明文）。settings.json
@@ -246,7 +295,8 @@ function collect(paths) {
       if (raw !== null) sourceIndex = cleanSourceIndex(raw, 20000);
     }
     let sourceManifest = null;
-    if (paths.manifestFile) {
+    // P1：「不含来源索引」时归档清单同样不读不导（同属来源历史）
+    if (paths.manifestFile && paths.includeSourceIndex !== false) {
       sourceManifest = readOptional(paths.manifestFile, '归档清单');
       if (sourceManifest !== null && (typeof sourceManifest !== 'object' || Array.isArray(sourceManifest))) {
         return { ok: false, reason: '归档清单格式非法，已中止导出' };
@@ -279,8 +329,11 @@ function collect(paths) {
       warnings.push('迁移包体积 ' + Math.round(bundleBytes / 1048576) + 'MB 超过导入上限 ' + Math.round(MAX_BUNDLE_BYTES / 1048576) + 'MB，导入时将被拒绝——建议导出时不含来源索引，或先清理订阅增量账本');
     const subsSkippedInvalid = subs.length - bundle.subs.length;
     if (subsSkippedInvalid) warnings.push('订阅文件里有 ' + subsSkippedInvalid + ' 条损坏记录（非对象）已剔除，其余正常导出');
+    const manifestKept = bundle.sourceManifest ? Object.keys(bundle.sourceManifest).length : 0;
+    if (sourceManifest && Object.keys(sourceManifest).length > manifestKept)
+      warnings.push('归档清单有 ' + (Object.keys(sourceManifest).length - manifestKept) + ' 个档案因 URL 非法或清洗后合并未原样导出（敏感参数已剥除，其余正常）');
     const warning = warnings.length ? warnings.join('；') : undefined;
-    return { ok: true, bundle, bundleBytes, ...(warning ? { warning } : {}), counts: { subs: bundle.subs.length, subsSkippedInvalid, settings: Object.keys(bundle.settings).length, sourceIndex: sourceIndex ? Object.keys(sourceIndex).length : 0, sourceManifest: sourceManifest ? Object.keys(sourceManifest).length : 0 } };
+    return { ok: true, bundle, bundleBytes, ...(warning ? { warning } : {}), counts: { subs: bundle.subs.length, subsSkippedInvalid, settings: Object.keys(bundle.settings).length, sourceIndex: sourceIndex ? Object.keys(sourceIndex).length : 0, sourceManifest: bundle.sourceManifest ? Object.keys(bundle.sourceManifest).length : 0 } };
   } catch (e) { return { ok: false, reason: '读取配置失败: ' + e.message }; }
 }
 
@@ -430,14 +483,7 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
   // 4) 归档清单随包恢复（A2）：结构校验后原样出参，合并语义由 source.restoreManifests 决定
   const sm = bundle.sourceManifest;
   if (sm && typeof sm === 'object' && !Array.isArray(sm)) {
-    const clean = {};
-    for (const id of Object.keys(sm).slice(0, 2000)) {   // 3.2 manifest 档案数上限
-      const m = sm[id];
-      if (!m || typeof m !== 'object' || typeof m.url !== 'string' || !Array.isArray(m.files)) continue;
-      const url = cleanUrl(m.url);
-      if (!url) continue;
-      clean[id] = { archiveId: typeof m.archiveId === 'string' && m.archiveId.length <= 2048 ? m.archiveId : id, url, via: m.via === 'sub' ? 'sub' : 'task', subId: typeof m.subId === 'string' ? m.subId.slice(0, 100) : null, title: typeof m.title === 'string' ? m.title.slice(0, 300) : '', capturedAt: Math.min(Math.max(Number(m.capturedAt) || 0, 0), Date.now() + 86400000), expectedKnown: m.expectedFiles ? true : !!m.expectedKnown, expectedFiles: Math.min(Math.max(Number(m.expectedFiles) || 0, 0), 100000) || null, actualFiles: Math.min(Math.max(Number(m.actualFiles) || 0, 0), 100000), files: m.files.filter(f => f && typeof f === 'object' && safeRp(f.rp)) /* 绝对 rp 无法安全相对化：计入 errors */.slice(0, 5000).map(f => ({ rp: f.rp, size: Math.min(Math.max(Number(f.size) || 0, 0), 1e13) || null, verifiedAt: Math.min(Math.max(Number(f.verifiedAt) || 0, 0), Date.now() + 86400000) || null, sha256: typeof f.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(f.sha256) ? f.sha256 : null })) };
-    }
+    const clean = cleanSourceManifest(sm, 2000) || {};   // 3.2 manifest 档案数上限；与导出侧同口径清洗（P1）
     // P3：绝对路径/穿越 rp 被 safeRp 剔除必须显形——旧实现注释写「计入 errors」但代码没计，
     // 用户换机后清单文件静默少一截无从知晓。
     let droppedRp = 0;
@@ -477,4 +523,4 @@ function sensitiveImportPreview(bundleSettings, currentSettings) {
   return lines;
 }
 
-module.exports = { collect, apply, buildBundle, serializeBundle, parseBundle, cleanSourceIndex, cleanUrl, safeRp, extractIncrement, cleanSettingsForBundle, stripProxyCreds, cleanNotifyRemote, sensitiveImportPreview, SENSITIVE_IMPORT_KEYS, SETTINGS_KEYS, NO_MIGRATE_KEYS, MAX_BUNDLE_BYTES };
+module.exports = { collect, apply, buildBundle, serializeBundle, parseBundle, cleanSourceIndex, cleanSourceManifest, cleanUrl, safeRp, extractIncrement, cleanSettingsForBundle, stripProxyCreds, cleanNotifyRemote, sensitiveImportPreview, SENSITIVE_IMPORT_KEYS, SETTINGS_KEYS, NO_MIGRATE_KEYS, MAX_BUNDLE_BYTES };

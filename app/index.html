@@ -4920,7 +4920,7 @@ async function backfillSub(id) {
     if (!r.ok) return toast(r.reason);
     if (r.queued) return toast('队列正忙，已排入待回溯队列——当前任务完成后自动开始');
     if (!r.added && !r.skipped) return toast('未发现可下载的内容（纯文字动态无媒体）');
-    toast(`已入队 ${r.added} 个任务${r.skipped ? `（${r.skipped} 个已在队列跳过）` : ''}，按限流策略自动限速下载`);
+    toast(`已入队 ${r.added} 个任务${r.skipped ? `（${r.skipped} 个已在队列跳过）` : ''}，按限流策略自动限速下载${r.partial ? '。注意：本轮清单不完整（公众号文章列表接口暂不可用，仅最新一篇），接口恢复后请再回溯补齐' : ''}`);
   } catch (e) { toast('回溯失败：' + (e.message || e)); }
   loadSubs();
 }

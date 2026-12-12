@@ -1076,7 +1076,7 @@ async function checkSub(sub, onNew) {
   const gone = judgment.gone;
   sub.goneSeen = judgment.gs;
   sub.goneSuspected = judgment.suspected;   // UI：「疑似消失 N（M 轮未观察）」橙色徽章
-  sub.evidenceBlocked = judgment.blocked || undefined;   // 本轮证据不可用（部分返回），UI 可显形「暂时无法判断」
+  sub.evidenceBlocked = (judgment.blocked || !!items.partial) || undefined;   // 本轮证据不可用（部分返回，含公众号 cover-only 降级），UI 可显形「暂时无法判断」
   {
     const ev = sub.goneEvents || [];
     const latestType = id => { const m = ev.filter(e => e.id === id); return m.length ? (m[m.length - 1].type || 'gone') : null; };
@@ -1154,7 +1154,10 @@ async function checkSub(sub, onNew) {
   // A1：派生量从 append-only 账本得出——确认过的删除不随后续轮次消失
   deriveGoneState(sub);   // 账本派生（含 retracted 撤销）
   save();
-  return { ok: true, fresh: fresh.length, total: items.length, gone: gone.length, skippedLatest: sub.lastSkippedLatest || 0, warning: cbWarn || undefined, partial: partialList || undefined, baselined: !!sub.baselined, items: items.map(i => ({ id: i.id, type: i.type })) };
+  // P1：残缺清单显形——warning 透传 UI toast（公众号 cover-only 时明示中间篇待补，不静默当完整）
+  const partialWarn = partialList ? (items.partialReason || '本轮清单不完整（部分返回），未观察到的内容将在下轮补查') : null;
+  const warning = [cbWarn, partialWarn].filter(Boolean).join('；') || undefined;
+  return { ok: true, fresh: fresh.length, total: items.length, gone: gone.length, skippedLatest: sub.lastSkippedLatest || 0, warning, partial: partialList || undefined, baselined: !!sub.baselined, items: items.map(i => ({ id: i.id, type: i.type })) };
 }
 
 // 回溯下载（用户需求「订阅后立即下载」）：拉全部动态并逐条回调，不管 known——
@@ -1200,7 +1203,7 @@ async function backfill(id, onItem) {
   // 增量走 checkSub 的 fresh 通道与 known 记录，与本截取无关）
   const cut = latestCut(media, sub.maxBackfill, sub.kind === 'bili-collection');
   for (const it of cut.enqueue) { if (onItem) await onItem(sub, it); }   // 回调可返回 Promise（小红书逐条解析入队），await 后计数才准
-  return { total: items.length, media: cut.enqueue.length, skipped: cut.skipped };
+  return { total: items.length, media: cut.enqueue.length, skipped: cut.skipped, partial: !!items.partial };   // P1：残缺清单不算回溯完成（main 据此不清 autoBackfill）
 }
 
 function itemUrl(sub, it) {
