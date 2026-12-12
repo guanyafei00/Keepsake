@@ -3704,12 +3704,12 @@ function _engChannels(u) {
   if (s.version && s.version !== local) {
     const c = local ? _cmpVer(s.version, local) : 1;
     const back = c !== null && c < 0;
-    out.push({ key: 'stable', ch: s, label: '稳定 ' + s.version.replace(/^v/, '') + (back ? '（回退）' : '') });
+    out.push({ key: 'stable', ch: s, back, local, version: s.version, label: '稳定 ' + s.version.replace(/^v/, '') + (back ? '（回退）' : '') });
   }
   const d = u.dev;
   if (d && d.version && d.version !== local) {
     const c = local ? _cmpVer(d.version, local) : 1;
-    out.push({ key: 'dev', ch: d, label: '开发 ' + d.version + (c !== null && c < 0 ? '（回退）' : '') });
+    out.push({ key: 'dev', ch: d, back: c !== null && c < 0, local, version: d.version, label: '开发 ' + d.version + (c !== null && c < 0 ? '（回退）' : '') });
   }
   return out;
 }
@@ -3730,7 +3730,7 @@ async function loadEngines() {
       const s = u.stable || { version: u.remote, url: u.url, notes: '' };
       const chans = _engChannels(u);
       window._engineCh[u.engine] = {};
-      chans.forEach(x => { window._engineCh[u.engine][x.key] = x.ch; });
+      chans.forEach(x => { window._engineCh[u.engine][x.key] = x; });
       let state;
       if (!chans.length) {
         state = '<span class="dl-state ok">最新</span>';
@@ -3776,8 +3776,16 @@ async function loadEngines() {
 async function applyEngineUpdateSel(engine) {
   const sel = $('engSel-' + engine);
   if (!sel) return toast('先在下拉框里选一个版本');
+  // P2 防降级：选中的是回退版（目标低于本地）必须显式确认才传 allowDowngrade，
+  // 取消则什么都不做；主进程 updateEngine 双闸兜底，未确认的降级一律拒绝
+  const pick = ((window._engineCh || {})[engine] || {})[sel.value];
+  let allowDowngrade = false;
+  if (pick && pick.back) {
+    if (!confirm('这是降级回退：本地 ' + (pick.local || '?') + ' → ' + String(pick.version || '').replace(/^v/, '') + '。\n确定要回退到旧版吗？')) return;
+    allowDowngrade = true;
+  }
   // R1.6：url/哈希以主进程受信清单为准，渲染层只传通道意图（stable/dev）
-  return applyEngineUpdate(engine, sel.value);
+  return applyEngineUpdate(engine, sel.value, allowDowngrade);
 }
 async function checkEngines() { toast('检查引擎版本中…'); loadEngines(); }
 async function pickLocalEngine() {
@@ -3797,20 +3805,21 @@ async function aiPackFile(p) {
   toast(`已复制 ✓ ${r.chars} 字${r.frames ? ' · ' + r.frames + ' 张关键帧路径' : ''}${r.hasScript ? ' · 含文字稿' : ''}——贴进 AI 对话即可`);
 }
 
-async function applyEngineUpdate(engine, channel) {
+async function applyEngineUpdate(engine, channel, allowDowngrade) {
   const prog = $('engProg-' + engine), bar = $('engProgBar-' + engine), txt = $('engProgTxt-' + engine);
   const btns = $('engBtns-' + engine);
   if (btns) btns.style.display = 'none';         // 防连点重复触发更新
   if (prog) prog.style.display = 'block';
   if (txt) txt.textContent = '正在下载新引擎…';
   try {
-    const r = await window.keepsake.applyUpdate(engine, channel);
+    const r = await window.keepsake.applyUpdate(engine, channel, allowDowngrade === true);
     if (prog) prog.style.display = 'none';
     if (!r || !r.ok) {
       if (btns) btns.style.display = '';
       return toast('引擎更新失败：' + ((r && r.reason) || '未知原因'));
     }
     if (r.probeError) toast('引擎已换装，但启动探测失败：' + r.probeError + (r.rolledBack ? '（已回滚旧版）' : '') + '——请截图反馈给开发者');   // 2026-12-09：探测失败不再谎报成功
+    else if (r.downgraded) toast(`引擎已回退到 ${r.newVersion || '旧版'}（原 ${r.fromVersion || '?'}，显式回退）✓`);   // P2 降级显形，不冒充更新
     else toast(`引擎已更新到 ${r.newVersion || '新版'} ✓ 之后的下载立即用上新引擎`);
     loadEngines();
   } catch (e) {

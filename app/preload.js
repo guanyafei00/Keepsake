@@ -39,7 +39,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   bridgePairToken: () => ipcRenderer.invoke('bridge:pairToken'),
   bridgeRevoke: () => ipcRenderer.invoke('bridge:revoke'),
   bridgeSetOn: (on) => ipcRenderer.invoke('bridge:setOn', { on }),
-  applyUpdate: (engine, channel) => ipcRenderer.invoke('engine:applyUpdate', { engine, channel: channel || 'stable' }),   // R1.6：url/哈希以主进程受信清单为准，渲染层只传通道意图
+  applyUpdate: (engine, channel, allowDowngrade) => ipcRenderer.invoke('engine:applyUpdate', { engine, channel: channel || 'stable', allowDowngrade: allowDowngrade === true }),   // R1.6 url/哈希以主进程清单为准；allowDowngrade 仅回退确认后显式传
   pickLocalEngine: (engine) => ipcRenderer.invoke('engine:pickLocal', { engine }),
   strategySnapshot: () => ipcRenderer.invoke('strategy:snapshot'),
   strategyRefresh: () => ipcRenderer.invoke('strategy:refresh'),

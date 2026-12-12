@@ -1126,19 +1126,20 @@ app.whenReady().then(() => {
 
   // 引擎更新（风控对抗第一防线）
   ipcMain.handle('engine:checkUpdate', async () => autoupdate.checkAll());
-  ipcMain.handle('engine:applyUpdate', async (e, { engine, channel }) => {
+  ipcMain.handle('engine:applyUpdate', async (e, { engine, channel, allowDowngrade }) => {
     // R1.6 供应链收口（2026-11-29）：渲染层只传「更新哪个引擎哪个通道」的意图——
     // url/sha256 以主进程 checkAll 受信清单为准，不再信任渲染层回传（清单劫持时可诱导装任意 exe）
     if (!engine) return { ok: false, reason: '缺少引擎名' };
     const onProgress = (received, total) => {
       if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine, received, total, pct: total ? Math.round(received / total * 100) : null });
     };
-    let src;
+    let src, localVersion = null;
     try {
       const list = await autoupdate.checkAll();
       if (!list || !list.length) throw new Error('引擎清单不可得');
       const u = list.find(x => x.engine === engine);
       if (!u) throw new Error('清单中无 ' + engine);
+      localVersion = u.local || null;
       src = channel === 'dev' ? u.dev : (u.stable || { url: u.url, sha256: '' });
       if (!src || !src.url) throw new Error(channel === 'dev' ? 'dev 通道清单不可得（无 dev 构建）' : 'stable 清单不可得');
     } catch (err) {
@@ -1147,7 +1148,13 @@ app.whenReady().then(() => {
     try {
       // ok:true 必须带上：渲染层以 r.ok 判成败——以前裸返 updateEngine 结果（无 ok 字段），
       // 更新成功也报「引擎更新失败：未知原因」（实测实锤：重启后才发现其实装上了）
-      const r = await autoupdate.updateEngine(engine, src.url, onProgress, src.sha256 || '', { channel: channel === 'dev' ? 'dev' : 'stable' });
+      const r = await autoupdate.updateEngine(engine, src.url, onProgress, src.sha256 || '', {
+        channel: channel === 'dev' ? 'dev' : 'stable',
+        // P2 防降级：目标/本地版本传给 updateEngine 前置+装后双闸；
+        // allowDowngrade 只认渲染层回退确认后的显式 true，结果 downgraded 显形
+        targetVersion: src.version || null, localVersion: localVersion || undefined,
+        allowDowngrade: allowDowngrade === true,
+      });
       return { ok: true, ...r };
     } catch (err) {
       return { ok: false, reason: err.message || String(err) };
@@ -1175,7 +1182,7 @@ app.whenReady().then(() => {
         const r = await autoupdate.updateEngine(u.engine, u.url, (received, total) => {
           // 静默自动更新也报进度：全局 chip 可见（不打断、无 toast），用户知道网络忙的原因
           if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine: u.engine, received, total, pct: total ? Math.round(received / total * 100) : null });
-        }, (u.stable && u.stable.sha256) || '', { channel: 'stable' });   // R1.6：无官方 SUMS 的引擎必须带清单哈希（fail-closed）
+        }, (u.stable && u.stable.sha256) || '', { channel: 'stable', targetVersion: u.remote || null, localVersion: u.local || undefined });   // R1.6 哈希硬闸 + P2 防降级双闸（自动更新永不强制降级）
         if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine: u.engine, done: true });
         toastMsg(`${u.engine.replace('.exe', '')} 引擎已自动更新 → ${r.newVersion}`);
       } catch (e) { /* 静默失败，下轮再试 */ }
