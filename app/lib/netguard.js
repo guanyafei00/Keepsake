@@ -71,8 +71,17 @@ function isPrivateIPv6(ip) {
   if ((g[0] & 0xffc0) === 0xfe80) return true;                // fe80::/10 链路本地
   if ((g[0] & 0xfe00) === 0xfc00) return true;                // fc00::/7 ULA
   if ((g[0] & 0xff00) === 0xff00) return true;                // 组播
-  if (g[0] === 0x2001 && g[1] === 0x0db8) return true;        // 文档段
+  if (g[0] === 0x2001 && g[1] === 0x0db8) return true;        // 文档段 2001:db8::/32
+  if ((g[0] & 0xfff0) === 0x3ff0) return true;                // 文档段 3fff::/20（RFC 9637）
+  if (g[0] === 0x5f00) return true;                           // SRv6 SIDs 5f00::/16，非公网目的地
+  // IETF 特殊登记 2001::/23（Teredo 已在上方按嵌入 v4 判定）：基准 2001:2::/48、
+  // AMT 2001:3::/32、AS112 2001:4:112::/48、ORCHIDv2 2001:20::/28 等整段非公网
+  if (g[0] === 0x2001 && g[1] < 0x0200) return true;
   if (g[0] === 0x0100 && (g[1] & 0xffc0) === 0) return true;  // 100::/64 丢弃段（近似）
+  // P3 特殊段未全覆盖收口：全局单播只有 2000::/3。段外一律非公网——含
+  // fec0::/10 站点本地（已废弃）、::ffff:0:0/96 IPv4-translated（SIIT 嵌入 v4）、
+  // 未分配保留段（4000::/3 等）。NAT64 well-known 已在上方按嵌入 v4 放行/拒绝。
+  if ((g[0] & 0xe000) !== 0x2000) return true;
   return false;
 }
 

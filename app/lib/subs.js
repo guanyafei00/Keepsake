@@ -64,11 +64,17 @@ function judgeGone(sub, items, nowMs, opts = {}) {
     return { fresh, gone, goneAtNew, rounds, suspected, gs, blocked: true, revived };
   }
   let candidates;
+  let displacementExplained = new Set();
   if (sub.kind === 'bili-collection') {
     candidates = [...known].filter(id => !visible.has(id));
   } else {
     const missing = (sub.lastSeen || []).filter(id => !visible.has(id));
     candidates = missing.slice(0, Math.max(0, missing.length - fresh.length));
+    // P3 删帖观察期续期误报：missing 尾部是被 fresh 位移挤出窗口、已有合理解释的
+    // 条目，本轮不作候选；但旧实现下方续期循环对已在账的这类 id 照样 n++ 并刷新
+    // lastMissingAt（观察期永不届满），位移滑出最终被续成确认删除。这类 id 本轮
+    // 证据冻结：不计数、不续期，观察期届满自然清除。
+    displacementExplained = new Set(missing.slice(candidates.length));
   }
   const observeMs = goneObserveMs(sub);
   const counted = new Set();
@@ -81,6 +87,10 @@ function judgeGone(sub, items, nowMs, opts = {}) {
   for (const id of Object.keys(gs)) {
     if (visible.has(id)) { delete gs[id]; continue; }   // 疑似阶段复活即清除
     if (counted.has(id)) continue;
+    if (displacementExplained.has(id)) {
+      if (nowMs - (gs[id].lastMissingAt || 0) > observeMs) delete gs[id];   // 冻结不续期，届满清除
+      continue;
+    }
     if (nowMs - (gs[id].lastMissingAt || 0) <= observeMs) {
       gs[id].n++; gs[id].t = nowMs; gs[id].lastMissingAt = nowMs; gs[id].windowSize = items.length;
     } else delete gs[id];   // 观察过期（与间隔挂钩，见 goneObserveMs）
@@ -284,6 +294,20 @@ function restoreIncrement(id, patch) {
   else if (!s.baselined && (patch.baselinePending === true || (patch.baselined === false && (Number(patch.checked) || 0) > 0))) s.baselinePending = true;
   if (patch.lastCheck !== undefined) s.lastCheck = Math.max(s.lastCheck || 0, Number(patch.lastCheck) || 0);
   if (patch.sourceDeleted !== undefined) s.goneCountFloor = Math.max(s.goneCountFloor || 0, Number(patch.sourceDeleted) || 0);
+  // P3 迁移状态恢复（backup.extractIncrement 已钳制）：并集/取大/或语义，
+  // 重导不回退本机已有状态。
+  if (Array.isArray(patch.kw) && patch.kw.length) s.kw = [...new Set([...(s.kw || []), ...patch.kw])].slice(0, 20);
+  if (patch.autoBackfill === true) s.autoBackfill = true;
+  if (patch.paused === true) s.paused = true;
+  if (patch.observe === true && patch.observeUntil && patch.observeUntil > Date.now()) {
+    s.observe = true;
+    s.observeUntil = Math.max(s.observeUntil || 0, patch.observeUntil);
+    if (patch.observeSince) s.observeSince = s.observeSince ? Math.min(s.observeSince, patch.observeSince) : patch.observeSince;
+    if (Array.isArray(patch.observeSeenIds)) s.observeSeenIds = [...new Set([...(s.observeSeenIds || []), ...patch.observeSeenIds])].slice(-5000);
+    s.observeFreshCount = Math.max(s.observeFreshCount || 0, Number(patch.observeFreshCount) || 0, (s.observeSeenIds || []).length);
+  }
+  if (patch.goneCountFloor !== undefined) s.goneCountFloor = Math.max(s.goneCountFloor || 0, Number(patch.goneCountFloor) || 0);
+  if (patch.goneEventsDropped !== undefined) s.goneEventsDropped = Math.max(s.goneEventsDropped || 0, Number(patch.goneEventsDropped) || 0);
   deriveGoneState(s);
   const saved = save();
   // P2：落盘失败必须报 ok:false——旧实现恒 ok:true，导入摘要谎报增量已恢复
@@ -320,7 +344,7 @@ function setObserve(id, { until, now } = {}) {
   const s = get(id);
   if (!s) return { ok: false, reason: '订阅不存在' };
   const t = now || Date.now();
-  if (!s.observe) { s.observeSeenIds = []; s.observeFreshCount = 0; }   // 新观察期重新计数
+  if (!s.observe || (s.observeUntil && s.observeUntil <= t)) { s.observeSeenIds = []; s.observeFreshCount = 0; s.observeSince = t; }   // 新观察期（含已过期未清的旧期）重新计数，旧期计数不带入虚高
   s.observe = true;
   s.observeSince = s.observeSince || t;
   if (until) s.observeUntil = until;
@@ -695,7 +719,9 @@ function update(id, patch) {
   for (const k of UPDATABLE) {
     if (patch[k] === undefined) continue;
     if (k === 'observe') {
+      const wasObserve = !!s.observe;
       s.observe = !!patch[k];
+      if (s.observe && !wasObserve) { s.observeSeenIds = []; s.observeFreshCount = 0; s.observeSince = Date.now(); }   // P3：关→开是新观察期，导入/存量残留计数不清会虚高
       // P2：导入 observe 曾无 observeUntil 永久卡观察档——开启时无未来到期即重置到次日零点，关闭即清
       if (s.observe) { if (!s.observeUntil || s.observeUntil <= Date.now()) { const d = new Date(); d.setHours(24, 0, 0, 0); s.observeUntil = d.getTime(); } if (!s.observeSince) s.observeSince = Date.now(); }
       else { s.observeUntil = 0; s.observeSince = 0; s.observeFreshCount = 0; s.observeSeenIds = []; }
@@ -1129,6 +1155,7 @@ async function checkSub(sub, onNew) {
   // 残缺轮只把已见条目并入 known（不下载、不置 baselined），下轮拿到完整清单
   // 再建基线；待基线状态用 baselinePending 显式标记，与「存量对象 known 非空
   // 且 checked>0 但 baselined 漏标」（应走增量）区分开。
+  let observePendingIds = [];   // P3 观察档计数只计真正待批准入队的条目（见下方 recordObserveFresh）
   if (!sub.baselined && (sub.checked === 0 || !(sub.known || []).length || sub.baselinePending)) {
     if (partialList) sub.baselinePending = true;
     else { sub.baselined = true; delete sub.baselinePending; }   // 空清单（完整）基线也算建完：之后新内容一律走增量
@@ -1145,6 +1172,7 @@ async function checkSub(sub, onNew) {
     const cut = latestCut(fresh, sub.latestN, sub.kind === 'bili-collection');
     skippedLatest = cut.skipped;
     const cutIds = new Set(cut.enqueue.map(i => i.id));
+    observePendingIds = cut.enqueue.filter(i => i.type !== 'text').map(i => i.id);   // latestN 窗口外已记 known 跳过、纯文字不入队，都不算待批准
     for (const it of fresh) {
       if (!cutIds.has(it.id)) { known.add(it.id); continue; }
       // onNew 返回 false = 调用方判定本条未真正入队（如队列去重命中，而既有任务可能失败/被取消）。
@@ -1164,7 +1192,9 @@ async function checkSub(sub, onNew) {
     sub.lastNew = recorded;
     sub.lastSkippedLatest = skippedLatest;   // UI 展示「本轮因只下最新 N 条跳过 K 条」；0/undefined=未启用或无跳过
   }
-  if (sub.observe && fresh.length) recordObserveFresh(sub.id, fresh.map(i => i.id));   // 按 id 去重，逐轮不虚增
+  // P3：旧实现按全部 fresh 计数——基线轮整窗历史、latestN 跳过项、纯文字都算进
+  // 「待批准新内容」，批准后也不会入队，计数虚高且永不兑现。只计 observePendingIds。
+  if (sub.observe && observePendingIds.length) recordObserveFresh(sub.id, observePendingIds);   // 按 id 去重，逐轮不虚增
   sub.lastCheck = Date.now();
   // 复审第二批 P2：残缺清单轮不置 baselined（基线分支已处理完整清单；增量路径
   // 本就 baselined=true）。旧无条件置位会让 partial 首检冒充基线建成。

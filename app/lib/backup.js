@@ -18,7 +18,7 @@ const BUNDLE_VERSION = 2;
 const SETTINGS_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'aiUrl', 'aiModel', 'asrMirror', 'minFreeMB', 'maxConcurrent', 'rateLimitMB',
   'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled',
   'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'updateUrl', 'proxy', 'autoStart', 'autoSummary',
-  'closeAction', 'notifyRemote'];
+  'closeAction', 'notifyRemote', 'appAutoUpdate', 'asrModel'];   // P3：appAutoUpdate/asrModel 曾不在白名单，换机丢更新开关与转写模型选择
 // A3：aiKey 永不随包（导出剔除 + 导入剔除双闸）。settings.json 里它是 safeStorage 密文，
 // 跨机器解不开——导出只会得到一串废密文，导入还会被当明文 key 配给 AI（换机 AI 必坏的根因）
 const NO_MIGRATE_KEYS = ['aiKey'];
@@ -152,6 +152,27 @@ function extractIncrement(sub) {
   if (sub.baselinePending === true) inc.baselinePending = true;   // 复审第二批 P2：残缺清单待基线状态随包走
   const lastCheck = cleanInt(sub.lastCheck, 0, Date.now() + 86400000);
   if (lastCheck !== undefined) inc.lastCheck = lastCheck;
+  // P3 迁移丢状态：关键词过滤/待回溯标记/自动暂停/观察档全状态/删帖计数下限
+  // 曾不随包恢复——换机后 kw 丢失导致全量下载、观察档计数清零、删帖数回退。
+  const kw = cleanIdList(sub.kw, 20);
+  if (kw) inc.kw = kw.map(x => x.slice(0, 50));
+  if (sub.autoBackfill === true) inc.autoBackfill = true;
+  if (sub.paused === true) inc.paused = true;
+  if (sub.observe === true) {
+    inc.observe = true;
+    const until = cleanInt(sub.observeUntil, 0, Date.now() + 7 * 86400000);
+    if (until !== undefined) inc.observeUntil = until;
+    const since = cleanInt(sub.observeSince, 0, Date.now() + 86400000);
+    if (since !== undefined) inc.observeSince = since;
+    const seen = cleanIdList(sub.observeSeenIds, 5000);
+    if (seen) inc.observeSeenIds = seen;
+    const fresh = cleanInt(sub.observeFreshCount, 0, 100000);
+    if (fresh !== undefined) inc.observeFreshCount = fresh;
+  }
+  const floor = cleanInt(sub.goneCountFloor, 0, 100000);
+  if (floor !== undefined) inc.goneCountFloor = floor;
+  const dropped = cleanInt(sub.goneEventsDropped, 0, 1000000);
+  if (dropped !== undefined) inc.goneEventsDropped = dropped;
   return Object.keys(inc).length ? inc : null;
 }
 // 3.2 来源索引字段白名单+类型长度钳制；URL 只收 http(s) 并剥敏感/跟踪 query
@@ -376,7 +397,8 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
   for (const k of ['minFreeMB', 'maxConcurrent', 'rateLimitMB', 'backfillParallel', 'bridgePort']) {
     if (patch[k] !== undefined && !Number.isFinite(Number(patch[k]))) { delete patch[k]; out.errors.push(k + ': 类型非法，已跳过'); }
   }
-  for (const k of ['notifyDone', 'autoCbz', 'autoSubtitle', 'clipboardWatch', 'wereadEnabled', 'autoStart', 'autoSummary', 'mcpOn', 'bridgeOn', 'engineAutoUpdate']) if (patch[k] !== undefined) patch[k] = !!patch[k];
+  for (const k of ['notifyDone', 'autoCbz', 'autoSubtitle', 'clipboardWatch', 'wereadEnabled', 'autoStart', 'autoSummary', 'mcpOn', 'bridgeOn', 'engineAutoUpdate', 'appAutoUpdate']) if (patch[k] !== undefined) patch[k] = !!patch[k];
+  if (patch.asrModel !== undefined) { if (typeof patch.asrModel === 'string' && patch.asrModel.length <= 100) patch.asrModel = patch.asrModel.trim(); else delete patch.asrModel; }
   for (const k of ['cookieBrowser', 'biliLine', 'notifyMode', 'aiModel', 'updateUrl', 'asrMirror', 'srtKeep', 'closeAction']) if (patch[k] !== undefined && typeof patch[k] !== 'string') { delete patch[k]; out.errors.push(k + ': 类型非法，已跳过'); }
   // P2 扩白名单配套钳制：枚举/对象型设置逐个校验，坏值剔除不落盘
   if (patch.notifyMode !== undefined && !['each', 'batch'].includes(patch.notifyMode)) delete patch.notifyMode;
@@ -469,6 +491,7 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
       const n = cleanInt(sub[k], 0, 1000000); if (n !== undefined) extra[k] = n;
     }
     if (sub.mpBackfillDone !== undefined) extra.mpBackfillDone = !!sub.mpBackfillDone;
+    if (typeof sub.mpBackfillPageAnchor === 'string' && sub.mpBackfillPageAnchor.length <= 2048) extra.mpBackfillPageAnchor = sub.mpBackfillPageAnchor;   // P3 断点锚点随包
     return extra;
   };
   if (subsIn.length > 5000) { out.errors.push('订阅条数超上限 5000，已截断'); subsIn = subsIn.slice(0, 5000); }

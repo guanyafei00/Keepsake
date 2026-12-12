@@ -327,8 +327,10 @@ function createWindow() {
   // 复审第三批 P3：全拒误伤复制（navigator.clipboard.writeText 的
   // clipboard-sanitized-write 被拒，复制源链接/MCP 配置静默失败）——
   // 只放行剪贴板写，读与其余权限维持全拒（同 session_guard 口径）。
-  try { win.webContents.session.setPermissionRequestHandler((_wc,perm,cb)=>cb(perm==='clipboard-sanitized-write')); } catch(e) {}
-  try { win.webContents.session.setPermissionCheckHandler((_wc,perm)=>perm==='clipboard-sanitized-write'); } catch(e) {}
+  // P3：主窗剪贴板写只许 app 自身 file:// origin（渲染层被导航/注入时外部 origin 不得覆写剪贴板）
+  const _clipWriteOk = (perm, url) => perm === 'clipboard-sanitized-write' && /^file:\/\//i.test(String(url || ''));
+  try { win.webContents.session.setPermissionRequestHandler((_wc,perm,cb,details)=>cb(_clipWriteOk(perm, details && details.requestingUrl))); } catch(e) {}
+  try { win.webContents.session.setPermissionCheckHandler((_wc,perm,origin,details)=>_clipWriteOk(perm, (details && details.requestingUrl) || origin)); } catch(e) {}
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   // 右键菜单（Electron 默认无）：输入框/可编辑区提供 剪切/复制/粘贴/全选（用户反馈：粘贴栏不支持右键粘贴）
   win.webContents.on('context-menu', (e, params) => {
@@ -715,6 +717,7 @@ app.whenReady().then(() => {
   const MAX_BACKFILL_PARALLEL = () => { const v = settings.get().backfillParallel; return Number.isInteger(v) && v >= 1 && v <= 6 ? v : 3; };
   let _runningBackfills = 0;
   const _activeBackfillIds = new Set();   // P2（第五批）：同订阅回溯重入闸（并发双跑+预算双扣）
+  let _pendingBackfillTimer = null;   // P3：被挡回溯的 60s 重试定时器单例——drainBackfills 被队列每次状态变化调用，旧实现每轮 blocked 都新设定时器，增殖后同刻齐发重复 drain
 
   queue = new DownloadQueue(snapshot => {
     if (win && !win.isDestroyed()) win.webContents.send('queue:snapshot', snapshot);
@@ -1576,7 +1579,7 @@ app.whenReady().then(() => {
           const applyMp = target => {   // P2：mp 回溯断点/fakeid 随包恢复（update 白名单不管这些字段，直写后 save）
             if (!extra) return;
             let dirty = false;
-            for (const k of ['mpFakeid', 'mpBackfillBegin', 'mpBackfillTotal', 'mpBackfillAdded', 'mpBackfillSkipped', 'mpBackfillScanned', 'mpBackfillPageOffset', 'mpBackfillDone']) {
+            for (const k of ['mpFakeid', 'mpBackfillBegin', 'mpBackfillTotal', 'mpBackfillAdded', 'mpBackfillSkipped', 'mpBackfillScanned', 'mpBackfillPageOffset', 'mpBackfillDone', 'mpBackfillPageAnchor']) {
               if (extra[k] !== undefined) { target[k] = extra[k]; dirty = true; }
             }
             if (dirty) { try { subs.save(); } catch (e) {} }
@@ -2592,8 +2595,10 @@ app.whenReady().then(() => {
             continue;
           }
           real.failStreak = (real.failStreak || 0) + 1;
-          if (!/cookie|登录|auth|expired/i.test(String(e.message))) { try { strategy.reportCheckFailure(real.url, /rate|limit|429|频/i.test(String(e.message)) ? 'rateLimit' : /403|forbidden/i.test(String(e.message)) ? 'forbidden' : 'other'); } catch(e2) {} }
-          strategy.recordFailType(real.url, /rate|limit|429|频/i.test(String(e.message)) ? 'rateLimit' : /403|forbidden/i.test(String(e.message)) ? 'forbidden' : /cookie|登录|auth|expired/i.test(String(e.message)) ? 'auth' : 'other');   // R4 观测：失败类型分布（本地留痕）
+          // P3 失败类型双计：reportCheckFailure 内部已 recordFailType 记账，旧实现紧接着
+          // 再 recordFailType 一次，非 auth 失败每轮记 2 次、分布虚高。只调一处：
+          // auth/other 在 reportCheckFailure 内只记账不喂熔断，rateLimit/forbidden 记账+熔断。
+          try { strategy.reportCheckFailure(real.url, /rate|limit|429|频/i.test(String(e.message)) ? 'rateLimit' : /403|forbidden/i.test(String(e.message)) ? 'forbidden' : /cookie|登录|auth|expired/i.test(String(e.message)) ? 'auth' : 'other'); } catch(e2) {}
           // 失败态显式化：lastCheck 保持旧值不动，另记 lastFailAt/lastError——
           // 旧行为失败时UI永远显示「尚未检查」，用户根本不知道该站点是缺 cookie 还是网络断了
           real.lastFailAt = Date.now();
@@ -2892,6 +2897,7 @@ app.whenReady().then(() => {
     real.mpBackfillBegin = st.begin; real.mpBackfillTotal = st.total;
     real.mpBackfillAdded = st.added; real.mpBackfillSkipped = st.skipped; real.mpBackfillScanned = st.scanned;
     real.mpBackfillPageOffset = st.pageOffset || 0;   // 复审第二批 P2：页内已扫偏移随断点持久化
+    real.mpBackfillPageAnchor = st.pageAnchor || null;   // P3：页内锚点随断点持久化（防暂停期新篇平移跳篇）
     try { subs.save(); } catch (e) {}
   }
   async function runMpBackfill(real) {
@@ -2905,6 +2911,7 @@ app.whenReady().then(() => {
       skipped: real.mpBackfillDone ? 0 : (real.mpBackfillSkipped || 0),
       scanned: real.mpBackfillDone ? 0 : (real.mpBackfillScanned || 0),
       pageOffset: real.mpBackfillDone ? 0 : (real.mpBackfillPageOffset || 0),
+      pageAnchor: real.mpBackfillDone ? null : (real.mpBackfillPageAnchor || null),
       reachedEnd: false,   // P2 显式末页标志：空页/短页/total 到顶的 break 才置位，完成判定以此为准
     };
     if (real.mpBackfillDone) { real.mpBackfillDone = false; }
@@ -2941,6 +2948,7 @@ app.whenReady().then(() => {
         // 续跑重扫整页且 scanned 重复计已扫前缀，提高 cap 也被重复计数吃掉、
         // 被截断篇目永远补不齐。现 pageOffset 记页内已处理条数，续跑只取
         // offset 之后的新条目，scanned 随新条目单调增长，提高 cap 可继续补齐。
+        st.pageOffset = mpadmin.anchorOffset(page.items, st.pageOffset, st.pageAnchor);   // P3：先用锚点校正平移后的页内位置
         const win = mpadmin.capWindow(page.items, st.pageOffset, cap - st.scanned);
         const pageItems = win.items;
         const capTruncated = win.truncated;
@@ -2960,6 +2968,7 @@ app.whenReady().then(() => {
         }
         st.scanned += pageItems.length;   // 只计本轮新扫条目（capWindow 已跳过已扫前缀）
         st.pageOffset = win.pageDone ? 0 : win.nextOffset;
+        st.pageAnchor = win.pageDone ? null : (mpadmin.itemAnchorKey(pageItems[pageItems.length - 1]) || st.pageAnchor);
         if (!capTruncated) st.begin += Math.max(page.rawCount || 0, 1);   // begin 是发布单元偏移（多图文一页多篇，按 rawCount 推进防漏页）；cap 截断不推进，续跑靠 pageOffset 接续本页
         // rawCount 是 publish_list 条数；begin 按发布单元推进，与社区实现一致（待实测校准）
         mpBackfillPersist(real, st);
@@ -2969,7 +2978,7 @@ app.whenReady().then(() => {
       }
       // cap 截停不算完成，断点保留可续；恰好扫到末页且 cap 用满也算完成（旧条件 scanned<cap 恒假永不完成）
       const finished = !st.paused && !st.pageOffset && (st.reachedEnd || (st.total && st.begin >= st.total) || (st.scanned < cap && !st.total));
-      if (finished) { real.mpBackfillDone = true; real.mpBackfillBegin = 0; real.mpBackfillPageOffset = 0; try { subs.save(); } catch (e) {} }
+      if (finished) { real.mpBackfillDone = true; real.mpBackfillBegin = 0; real.mpBackfillPageOffset = 0; real.mpBackfillPageAnchor = null; try { subs.save(); } catch (e) {} }
       return { ok: true, paused: st.paused, finished, ...mpBackfillSnapshot(real.id) };
     } finally {
       st.running = false;
@@ -3082,7 +3091,7 @@ app.whenReady().then(() => {
         finally { _runningBackfills--; _activeBackfillIds.delete(id); drainBackfills(); }   // 腾出位子给排队的回溯
       })();
     }
-    if (blocked.length) { for (const id of blocked) if (!_pendingBackfills.includes(id)) _pendingBackfills.push(id); setTimeout(() => drainBackfills(), 60000); }
+    if (blocked.length) { for (const id of blocked) if (!_pendingBackfills.includes(id)) _pendingBackfills.push(id); if (!_pendingBackfillTimer) _pendingBackfillTimer = setTimeout(() => { _pendingBackfillTimer = null; drainBackfills(); }, 60000); }
   }
   async function runBackfill(real) {
     // P2（第五批）：同订阅回溯并发重入闸——旧实现只在排队路径去重，有空位时

@@ -430,7 +430,10 @@ async function healBadCopies(binDir, bundledDir, platform = process.platform) {
   const healed = [], broken = [];
   if (!binDir) return { healed, broken };
   const redownloadable = new Set(platformEngines(platform));
-  await Promise.all(ALL_ENGINES.map(async n => {
+  await Promise.all(ALL_ENGINES.map(n => withEngineLock(n, async () => {
+    // P3 锁外隔离：探测→改名之间并发更新/手动导入可能已换上好版，锁外
+    // heal 会把刚装好的引擎改名隔离。与更新/导入/首启下载共用 per-engine 锁，
+    // 锁内复检缺失后再隔离。
     const p = engineFilePath(binDir, n, platform);
     if (!fs.existsSync(p)) return;
     if (!(await engineMissing(binDir, n, platform))) return;   // 好副本不动
@@ -444,7 +447,7 @@ async function healBadCopies(binDir, bundledDir, platform = process.platform) {
       fs.renameSync(p, bad);
       (bundledOk ? healed : broken).push(n);
     } catch (e) { broken.push(n); }
-  }));
+  })));
   return { healed, broken };
 }
 
@@ -856,9 +859,31 @@ async function installLocalEngineInner({ engine, src, destDir, platform = proces
     }
     const probeArgs = PROBE_ARGS[spec.base === 'whisper-cli' ? 'whisper' : spec.base] || ['--version'];
     const probe = probeImpl || (p => quickProbe(p, probeArgs, 30000));
-    if (!(await probe(part))) {
+    // P3 whisper 手动导入死路（win）：whisper-cli.exe 动态链接 12 个 DLL，
+    // 旧实现只复制 exe 到引擎目录再探测——DLL 缺失时探测恒失败（选对文件也
+    // 装不上），DLL 齐全时也只换 exe 留下混版整套。现：探测源文件本身
+    // （其同目录 DLL 齐全才能跑），通过后把源目录的 DLL 全集一并原子落盘，
+    // 整套同版导入；源目录缺 DLL 时明确告知选整套所在目录的 exe。
+    const isWinWhisper = spec.base === 'whisper-cli' && platform === 'win32';
+    const srcDir = path.dirname(path.resolve(src));
+    const siblingDlls = isWinWhisper ? WIN_WHISPER_FILES.filter(f => f !== 'whisper-cli.exe') : [];
+    const missingDlls = siblingDlls.filter(f => {
+      try { return fs.statSync(path.join(srcDir, f)).size < 1024; } catch (e) { return true; }
+    });
+    if (!(await probe(isWinWhisper ? src : part))) {
       try { fs.unlinkSync(part); } catch (e) {}
-      return { ok: false, reason: '所选文件无法运行（探测 ' + probeArgs.join(' ') + ' 失败，可能是选错文件或架构不符），未覆盖现有引擎' };
+      const hint = isWinWhisper && missingDlls.length
+        ? '所选 whisper-cli.exe 同目录缺少依赖 DLL（' + missingDlls.slice(0, 3).join('、') + (missingDlls.length > 3 ? ' 等 ' + missingDlls.length + ' 个' : '') + '）——请选择完整 whisper 文件夹里的 whisper-cli.exe（exe 与全部 DLL 须在同一目录），未覆盖现有引擎'
+        : '所选文件无法运行（探测 ' + probeArgs.join(' ') + ' 失败，可能是选错文件或架构不符），未覆盖现有引擎';
+      return { ok: false, reason: hint };
+    }
+    if (isWinWhisper && !missingDlls.length) {
+      for (const f of siblingDlls) {
+        const dllDest = path.join(path.dirname(dest), f);
+        const dllPart = dllDest + '.part';
+        fs.copyFileSync(path.join(srcDir, f), dllPart);
+        fs.renameSync(dllPart, dllDest);
+      }
     }
     fs.renameSync(part, dest);
   } catch (e) {
