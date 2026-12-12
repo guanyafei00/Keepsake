@@ -244,16 +244,30 @@ function probeDurationSec(mediaPath) {
 
 // 转写串行队列（可暂停/取消待转项）：run(item, setProgress) 执行单项，
 // onChange(state) 在入队/开始/进度/完成/取消/暂停时回调，供 IPC 暴露状态。
-function createTranscribeQueue(run, onChange) {
+function createTranscribeQueue(run, onChange, opts = {}) {
   const pending = [];
   let current = null, paused = false, seq = 0, pumping = false;
+  // P2（第五批）：队列去重+持久化。旧实现同文件可重复入队连转两遍，重启后
+  // 待转清单全丢（自动转写靠任务对账部分补，手动/批量入队直接消失）。
+  const persistFile = opts && opts.persistFile ? String(opts.persistFile) : null;
+  const keyOf = p => { const r = path.resolve(String(p || '')); return process.platform === 'win32' ? r.toLowerCase() : r; };
+  const persist = () => {
+    if (!persistFile) return;
+    try {
+      const items = [...(current ? [current] : []), ...pending].map(i => ({ mediaPath: i.mediaPath, source: i.source }));
+      const tmp = persistFile + '.tmp-' + process.pid;
+      fs.mkdirSync(path.dirname(persistFile), { recursive: true });
+      fs.writeFileSync(tmp, JSON.stringify({ paused, items }));
+      fs.renameSync(tmp, persistFile);   // 原子落盘，崩溃不留半截 JSON
+    } catch (e) {}
+  };
   const snapshot = () => ({
     paused,
     pendingCount: pending.length,
     pending: pending.map(i => ({ id: i.id, mediaPath: i.mediaPath, name: path.basename(i.mediaPath), source: i.source })),
     current: current ? { id: current.id, mediaPath: current.mediaPath, name: path.basename(current.mediaPath), source: current.source, pct: current.pct, phase: current.phase } : null,
   });
-  const emit = () => { if (onChange) { try { onChange(snapshot()); } catch (e) {} } };
+  const emit = () => { if (onChange) /* persist 不挂 emit：进度回调高频，写盘只在队列结构变化时 */ { try { onChange(snapshot()); } catch (e) {} } };
   async function pump() {
     if (pumping) return;
     pumping = true;
@@ -261,6 +275,7 @@ function createTranscribeQueue(run, onChange) {
       while (!paused && pending.length) {
         current = pending.shift();
         current.status = 'running';
+        persist();   // current 也落盘：重启后这条重新入队
         emit();
         try {
           const r = await run(current, (pct, phase) => {
@@ -271,28 +286,62 @@ function createTranscribeQueue(run, onChange) {
           current._resolve(r);
         } catch (e) { current._reject(e); }
         current = null;
+        persist();
         emit();
       }
     } finally { pumping = false; }
   }
+  // 启动恢复：上次未转完的（current+pending）重新入队；文件已不存在的跳过不报错
+  if (persistFile) {
+    try {
+      const saved = JSON.parse(fs.readFileSync(persistFile, 'utf-8'));
+      paused = !!saved.paused;
+      const seenKeys = new Set();
+      for (const it of (Array.isArray(saved.items) ? saved.items : [])) {
+        if (!it || typeof it.mediaPath !== 'string' || !it.mediaPath) continue;
+        const k = keyOf(it.mediaPath);
+        if (seenKeys.has(k) || !fs.existsSync(it.mediaPath)) continue;
+        seenKeys.add(k);
+        const item = { id: ++seq, mediaPath: it.mediaPath, source: it.source || 'task', status: 'pending', pct: null, phase: null };
+        item._promise = new Promise((resolve, reject) => { item._resolve = resolve; item._reject = reject; });
+        item._promise.catch(() => {});   // 恢复项无人等待，防 unhandled rejection
+        pending.push(item);
+      }
+    } catch (e) { /* 无文件/坏 JSON：空队列起步 */ }
+    if (pending.length) { emit(); pump(); }
+  }
   return {
     enqueue(mediaPath, source) {
-      const item = { id: ++seq, mediaPath, source: source || 'task', status: 'pending', pct: null, phase: null };
-      const promise = new Promise((resolve, reject) => { item._resolve = resolve; item._reject = reject; });
+      const src = source || 'task';
+      const key = keyOf(mediaPath);
+      // 去重：待转中同文件直接合流（手动 force 合流时升级 source，保留重转语义）；
+      // 正在转的同文件自动请求合流，手动请求另排一轮（当前轮可能因已有字幕被跳过）
+      const dupPending = pending.find(i => keyOf(i.mediaPath) === key);
+      if (dupPending) {
+        if (src === 'manual' && dupPending.source !== 'manual') { dupPending.source = 'manual'; persist(); emit(); }
+        return { id: dupPending.id, promise: dupPending._promise, duplicate: true };
+      }
+      if (current && keyOf(current.mediaPath) === key && src !== 'manual') {
+        return { id: current.id, promise: current._promise, duplicate: true };
+      }
+      const item = { id: ++seq, mediaPath, source: src, status: 'pending', pct: null, phase: null };
+      item._promise = new Promise((resolve, reject) => { item._resolve = resolve; item._reject = reject; });
       pending.push(item);
+      persist();
       emit();
       pump();
-      return { id: item.id, promise };
+      return { id: item.id, promise: item._promise };
     },
     cancel(id) {
       const i = pending.findIndex(x => x.id === id);
       if (i < 0) return false;   // 正在转的不取消（whisper 无安全中断点），只取消待转项
       const [item] = pending.splice(i, 1);
       item._resolve({ cancelled: true });
+      persist();
       emit();
       return true;
     },
-    setPaused(v) { paused = !!v; emit(); if (!paused) pump(); return paused; },
+    setPaused(v) { paused = !!v; persist(); emit(); if (!paused) pump(); return paused; },
     state: snapshot,
   };
 }
@@ -303,12 +352,27 @@ function createTranscribeQueue(run, onChange) {
 function cleanupPartialOutputs(tmpBase) {
   for (const ext of ['.srt', '.txt']) { try { fs.unlinkSync(tmpBase + ext); } catch (e) {} }
 }
+// P2（第五批）：产物有效性校验——whisper 退出码 0 不等于有字幕（无语音/引擎异常
+// 会产出空文件或不产文件），旧实现照样报成功、空 srt 覆盖好字幕。
+function validateTranscribeOutputs(tmpBase) {
+  const srt = tmpBase + '.srt';
+  let text = '';
+  try { text = fs.readFileSync(srt, 'utf-8'); } catch (e) { return { ok: false, reason: '转写未产出字幕文件（无语音或引擎异常），已有字幕未动' }; }
+  if (!text.trim() || !text.includes('-->')) {
+    return { ok: false, reason: '转写产物为空（无语音或引擎异常），已有字幕未动' };
+  }
+  return { ok: true };
+}
 function installTranscribeOutputs(tmpBase, base) {
   const backups = [];
+  const installed = {};
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-  for (const ext of ['.srt', '.txt']) {
+  // .txt 先装、.srt（主产物）后装：中途失败时好字幕仍在原位
+  for (const ext of ['.txt', '.srt']) {
     const src = tmpBase + ext, dest = base + ext;
     if (!fs.existsSync(src)) continue;
+    // 空产物绝不覆盖已有文件（校验层之外的第二道闸）
+    try { if (!fs.readFileSync(src, 'utf-8').trim()) { try { fs.unlinkSync(src); } catch (e) {} continue; } } catch (e) { continue; }
     if (fs.existsSync(dest)) {
       let same = false;
       try { same = fs.readFileSync(dest).equals(fs.readFileSync(src)); } catch (e) {}
@@ -319,9 +383,20 @@ function installTranscribeOutputs(tmpBase, base) {
         backups.push(bak);
       }
     }
-    fs.copyFileSync(src, dest);
+    // P2（第五批）：原子安装——先拷到目标同目录临时文件再 rename，崩溃/断电
+    // 不会把已有好字幕截成半截（旧 copyFileSync 直写目标）
+    const tmpDest = dest + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 8);
+    try {
+      fs.copyFileSync(src, tmpDest);
+      fs.renameSync(tmpDest, dest);
+    } catch (e) {
+      try { fs.unlinkSync(tmpDest); } catch (e2) {}
+      throw e;
+    }
+    installed[ext.slice(1)] = dest;
     try { fs.unlinkSync(src); } catch (e) {}
   }
+  backups.installed = installed;   // 调用方据此报真实产物，不拿存量文件冒充本轮产出
   return backups;
 }
 
@@ -399,13 +474,16 @@ function transcribe(mediaPath, opts = {}) {
         clearTimeout(wTimer);
         try { fs.unlinkSync(wav); } catch (e) {}
         if (wcode !== 0) { cleanupPartialOutputs(tmpBase); return reject(new Error('转写失败 code=' + wcode + ': ' + (err.split('\n').find(l => l.includes('error')) || err).slice(0, 150))); }
+        // P2（第五批）：空产物不报成功、不覆盖好字幕
+        const valid = validateTranscribeOutputs(tmpBase);
+        if (!valid.ok) { cleanupPartialOutputs(tmpBase); return reject(new Error(valid.reason)); }
         let backups = [];
         try { backups = installTranscribeOutputs(tmpBase, base); }
         catch (e) { cleanupPartialOutputs(tmpBase); return reject(new Error('转写产物安装失败: ' + e.message)); }
         onProg(100);
         resolve({
-          srt: fs.existsSync(base + '.srt') ? base + '.srt' : null,
-          txt: fs.existsSync(base + '.txt') ? base + '.txt' : null,
+          srt: (backups.installed && backups.installed.srt) || null,
+          txt: (backups.installed && backups.installed.txt) || null,
           backups,
           model: modelId
         });
@@ -414,4 +492,4 @@ function transcribe(mediaPath, opts = {}) {
   });
 }
 
-module.exports = { configure, MODELS, MIRRORS, setMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs };
+module.exports = { configure, MODELS, MIRRORS, setMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, validateTranscribeOutputs };

@@ -90,6 +90,21 @@ function buildComicInfoXml(meta = {}) {
   return xml;
 }
 
+// 残缺册子判定：zip 魔数 PK + 最小体积（空 zip 的 EOCD 也 22 字节）。
+// P2（第五批）：旧实现直写目标，崩溃/断电留下的半截 .cbz 被幂等检查当成功永久跳过。
+function isValidCbzFile(p) {
+  try {
+    const st = fs.statSync(p);
+    if (!st.isFile() || st.size < 22) return false;
+    const fd = fs.openSync(p, 'r');
+    try {
+      const buf = Buffer.alloc(4);
+      fs.readSync(fd, buf, 0, 4, 0);
+      return buf[0] === 0x50 && buf[1] === 0x4b && (buf[2] === 3 || buf[2] === 5 || buf[2] === 7);
+    } finally { fs.closeSync(fd); }
+  } catch (e) { return false; }
+}
+
 // 打包核心：dir 内容平铺进 zip 根（图片在册子第一层，标准 CBZ 布局）+ staging 里的 ComicInfo.xml。
 // opts.existsFn / opts.tarFn 供单测注入（不真跑 bsdtar / 不真查磁盘）；默认走真实实现。
 // 返回 { ok:true, cbz, skipped } 或 { ok:false, reason }——打包失败抛给调用方按需静默。
@@ -98,17 +113,23 @@ async function makeCbzFromDir(dir, meta = {}, opts = {}) {
     ? opts.existsFn
     : (p => { try { return fs.existsSync(p); } catch (e) { return false; } });
   const out = cbzOutPath(dir);
-  // 幂等：同名册子已存在（重试场景 / 重复点击成册）直接返回已有路径，不重打包
-  if (existsFn(out)) return { ok: true, skipped: true, cbz: out };
+  // 幂等：同名册子已存在且完整（重试场景 / 重复点击成册）直接返回，不重打包。
+  // 注入 existsFn 时信任注入（单测 mock）；真实路径验魔数——残缺文件重打包覆盖，不当成功。
+  if (existsFn(out) && (typeof opts.existsFn === 'function' || isValidCbzFile(out))) {
+    return { ok: true, skipped: true, cbz: out };
+  }
+  // P2（第五批）：先写同目录临时文件，校验完整后 rename 原子落位——
+  // 打包中途崩溃只留 .tmp 残件，目标路径要么是旧完整册子要么不存在，绝无半截冒充成功
+  const tmpOut = out + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 8);
   // ComicInfo.xml 写进系统临时目录 staging：不污染原图目录；finally 清理，不留任何临时残留
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'keepsake-cbz-'));
   try {
     fs.writeFileSync(path.join(staging, 'ComicInfo.xml'),
       buildComicInfoXml({ ...meta, title: meta.title || path.basename(dir) }));
     // 多 -C 顺序：先把 dir 内容全收进 zip 根，再切到 staging 收 ComicInfo.xml（绝对路径，见文件头）
-    const args = ['--format', 'zip', '-c', '-f', out, '-C', dir, '.', '-C', staging, 'ComicInfo.xml'];
+    const args = ['--format', 'zip', '-c', '-f', tmpOut, '-C', dir, '.', '-C', staging, 'ComicInfo.xml'];
     if (typeof opts.tarFn === 'function') {
-      await opts.tarFn({ dir, out, staging, args });   // 注入路径：单测断言参数/staging 状态
+      await opts.tarFn({ dir, out, tmpOut, staging, args });   // 注入路径：单测断言参数/staging 状态
     } else {
       // 必须调系统 bsdtar——Git Bash 环境的 GNU tar 在 PATH 里优先且不支持 zip；
       // win 用 System32 绝对路径（同上原因），mac 用 /usr/bin/tar（自带 bsdtar，原生支持 zip）
@@ -129,12 +150,18 @@ async function makeCbzFromDir(dir, meta = {}, opts = {}) {
           ? settle(resolve)
           : settle(reject, new Error('tar exit ' + code + ' ' + err.slice(0, 100))));
       });
-      if (!fs.existsSync(out)) throw new Error('打包进程正常退出但未生成 ' + out);
+      if (!isValidCbzFile(tmpOut)) throw new Error('打包产物不完整（非有效 zip），已丢弃残件: ' + tmpOut);
+    }
+    // 原子落位：注入 tarFn 的 mock 不产文件时跳过（真实路径上方已严格校验）
+    if (fs.existsSync(tmpOut)) {
+      if (!isValidCbzFile(tmpOut)) throw new Error('打包产物不完整（非有效 zip），已丢弃残件: ' + tmpOut);
+      fs.renameSync(tmpOut, out);
     }
     return { ok: true, skipped: false, cbz: out };
   } finally {
     try { fs.rmSync(staging, { recursive: true, force: true }); } catch (e) {}
+    try { if (fs.existsSync(tmpOut)) fs.unlinkSync(tmpOut); } catch (e) {}   // 失败/异常不留 .tmp 残件
   }
 }
 
-module.exports = { CBZ_MIN_IMAGES, CBZ_IMG_RE, pickImageDir, countImagesInDir, cbzOutPath, xmlEsc, buildComicInfoXml, makeCbzFromDir };
+module.exports = { CBZ_MIN_IMAGES, CBZ_IMG_RE, pickImageDir, countImagesInDir, cbzOutPath, xmlEsc, buildComicInfoXml, makeCbzFromDir, isValidCbzFile };

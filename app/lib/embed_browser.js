@@ -202,14 +202,41 @@ function isTrustedEmbedSender(e, win, siteKey) {
 
 // 几何防劫持阈值的纯函数镜像（preload 沙箱不能 require 本模块，内联同口径一份）：
 // 按钮尺寸/缩放比/host 高度/祖先透明度任一异常即拒。改阈值须两处同步。
-function isSaneBarGeometry({ btnRect, hostRect, btnOffsetWidth, btnOffsetHeight, opacities, innerWidth }) {
+function isSaneBarGeometry({ btnRect, hostRect, btnOffsetWidth, btnOffsetHeight, opacities, innerWidth, ancestorStyles }) {
   if (!btnRect || !hostRect) return false;
   if (!(btnRect.width >= 40 && btnRect.width <= 280 && btnRect.height >= 20 && btnRect.height <= 60)) return false;
   if (!(hostRect.width > 0 && hostRect.width <= Math.max(640, (innerWidth || 0) + 2) && hostRect.height > 0 && hostRect.height <= 120)) return false;
   if (btnOffsetWidth && Math.abs(btnRect.width / btnOffsetWidth - 1) > 0.15) return false;
   if (btnOffsetHeight && Math.abs(btnRect.height / btnOffsetHeight - 1) > 0.15) return false;
   if (Array.isArray(opacities) && opacities.some(o => !(parseFloat(o) >= 0.99))) return false;
+  // P2（第五批）：祖先链隐藏手法镜像校验（与 embed_preload 同口径）——
+  // filter/mask/clip-path/content-visibility 任一非默认、或祖先 transform 即拒
+  if (Array.isArray(ancestorStyles)) {
+    for (let i = 0; i < ancestorStyles.length; i++) {
+      const cs = ancestorStyles[i] || {};
+      if (cs.opacity !== undefined && !(parseFloat(cs.opacity) >= 0.99)) return false;
+      if (cs.visibility && cs.visibility !== 'visible') return false;
+      if (cs.display === 'none') return false;
+      if (cs.filter && cs.filter !== 'none') return false;
+      const mask = cs.maskImage || cs.webkitMaskImage;
+      if (mask && mask !== 'none') return false;
+      if (cs.clipPath && cs.clipPath !== 'none') return false;
+      if (cs.contentVisibility && cs.contentVisibility !== 'visible') return false;
+      if (i > 0 && cs.transform && cs.transform !== 'none') return false;   // [0]=host 本身，transform 已由 HOST_STYLE 钉 none
+    }
+  }
   return true;
+}
+
+// P2（第五批）：框架导航策略纯函数。主框架：站点域名锁（https+白名单）。
+// 子框架：登录/验证码等跨域 iframe 是刚需，不锁域名，但只许 https 与
+// about:blank——file:/data:/javascript:/外部协议（ms-*:、weixin:// 等拉起
+// 本地应用）一律拒，堵子框架逃逸。will-download 另在 open() 里全拒。
+function isAllowedFrameUrl(siteKey, url, isMainFrame) {
+  if (isMainFrame) return isAllowedUrl(siteKey, url);
+  const u = String(url || '');
+  if (u === 'about:blank' || u === 'about:srcdoc') return true;
+  try { return new URL(u).protocol === 'https:'; } catch (e) { return false; }
 }
 
 class EmbedBrowserManager {
@@ -300,6 +327,21 @@ class EmbedBrowserManager {
     });
     win.webContents.on('will-navigate', (e, url) => { if (!isAllowedUrl(siteKey, url)) e.preventDefault(); });
     win.webContents.on('will-redirect', (e, url) => { if (!isAllowedUrl(siteKey, url)) e.preventDefault(); });
+    // P2（第五批）：will-navigate 只管主框架——子框架导航单独锁（见 isAllowedFrameUrl）；
+    // 主框架已由 will-navigate 管，这里只处理子框架免双重判定口径漂移
+    try {
+      win.webContents.on('will-frame-navigate', (e) => {
+        if (e && e.isMainFrame === false && !isAllowedFrameUrl(siteKey, e.url, false)) e.preventDefault();
+      });
+    } catch (e) {}
+    // P2（第五批）：受控窗不做文件下载（归档走队列）——页面触发下载一律拒，
+    // 防下载落到系统默认目录绕过归档/校验。session 与隐藏窗共享，监听只装一次
+    try {
+      if (!ses._ksEmbedDownloadGuard) {
+        ses._ksEmbedDownloadGuard = true;
+        ses.on('will-download', (e) => { try { e.preventDefault(); } catch (err) {} });
+      }
+    } catch (e) {}
     // window.open / _blank 目标页：小红书作者头像/昵称/关注列表全是 target="_blank"，
     // 一刀切 deny 会导致点谁都没反应、进不去主页。改为：站内白名单域的新开标签在当前窗口内
     // 跳转（loadURL 不触发 will-navigate，白名单须在此自行校验）；站外仍一律 deny 防绕过。
@@ -474,4 +516,4 @@ class EmbedBrowserManager {
   }
 }
 
-module.exports = { EmbedBrowserManager, SITES, isAllowedUrl, isTrustedEmbedSender, isSaneBarGeometry };
+module.exports = { EmbedBrowserManager, SITES, isAllowedUrl, isAllowedFrameUrl, isTrustedEmbedSender, isSaneBarGeometry };
