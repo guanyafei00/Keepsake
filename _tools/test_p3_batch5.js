@@ -107,7 +107,7 @@ const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
   await t('引擎 observe 计数单口径（main 不逐条双计）', () => {
     assert.ok(!/observeFreshCount = \(real\.observeFreshCount \|\| 0\) \+ 1/.test(main),
       'main 回调不得逐条加 observeFreshCount');
-    assert.ok(/recordObserveFresh\(sub\.id, fresh\.map\(i => i\.id\)\)/.test(read('app/lib/subs.js')),   // 复审第三批：按 id 去重计数
+    assert.ok(/recordObserveFresh\(sub\.id, observePendingIds\)/.test(read('app/lib/subs.js')),   // P3 第六批：只计待批准非文字条目、按 id 去重
       'subs.checkSub 唯一计数点保留');
   });
 

@@ -82,12 +82,15 @@ function parseReplies(out, expectN) {
 }
 
 // 翻译一个分块，失败/缺行自动重试一次；仍不齐则抛错（携带缺行号，方便定位）
-async function translateChunk(blocks, translator, sysHint) {
+async function translateChunk(blocks, translator, sysHint, offset = 0) {
   let missing = [];
+  // P3 漏译行号错：旧实现 filter 后再 map 下标，报的是过滤后序号（漏第 5、9
+  // 条报成第 1、2 条），重试提示与报错都指错行。按原下标收集，报错带全局行号。
+  const missingOf = map => blocks.map((_, i) => i + 1).filter(n => !map.has(n));
   for (let attempt = 1; attempt <= 2; attempt++) {
     const out = await translator(buildPrompt(blocks), sysHint);
     const map = parseReplies(out, blocks.length);
-    missing = blocks.filter((_, i) => !map.has(i + 1)).map((_, i) => i + 1);
+    missing = missingOf(map);
     if (missing.length === 0) return blocks.map((_, i) => map.get(i + 1));
     // 每轮失败后都用本轮缺失行重建提示——第三次调用拿到的是最近一轮的缺失清单，
     // 而非 attempt 1 的陈旧清单（两轮漏的行可能不同）
@@ -95,8 +98,8 @@ async function translateChunk(blocks, translator, sysHint) {
   }
   const out = await translator(buildPrompt(blocks), sysHint);
   const map = parseReplies(out, blocks.length);
-  missing = blocks.filter((_, i) => !map.has(i + 1)).map((_, i) => i + 1);
-  if (missing.length) throw new Error('模型漏译 ' + missing.length + ' 条（第 ' + missing.slice(0, 5).join('、') + ' 行），可重试或换模型');
+  missing = missingOf(map);
+  if (missing.length) throw new Error('模型漏译 ' + missing.length + ' 条（第 ' + missing.slice(0, 5).map(n => n + offset).join('、') + ' 行），可重试或换模型');
   return blocks.map((_, i) => map.get(i + 1));
 }
 
@@ -119,7 +122,7 @@ async function translateSrt(srtPath, { translator, onProgress, keep, mediaPath }
   const translated = new Array(blocks.length);
   let done = 0, offset = 0;
   for (const chunk of chunks) {
-    const texts = await translateChunk(chunk, translator);
+    const texts = await translateChunk(chunk, translator, undefined, offset);
     chunk.forEach((_, i) => { translated[offset + i] = texts[i]; });
     offset += chunk.length;
     done = offset;
@@ -153,4 +156,4 @@ async function translateSrt(srtPath, { translator, onProgress, keep, mediaPath }
   return { ok: true, outFile, bilingualFile, zhFile, sourceFile: srtPath, removed, removeErrors, blocks: blocks.length, keep: keepMode };
 }
 
-module.exports = { parseSrt, formatSrt, chunkBlocks, buildPrompt, parseReplies, translateSrt, SRT_KEEP, normKeep };
+module.exports = { parseSrt, formatSrt, chunkBlocks, buildPrompt, parseReplies, translateChunk, translateSrt, SRT_KEEP, normKeep };

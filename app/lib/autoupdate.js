@@ -785,7 +785,14 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
     }
   }
   try { fs.unlinkSync(tmpMeta); } catch (e) {}   // 暂存已消费，元数据不留残骸
-  const probe = await probeImpl(engine);
+  // P3 装后探测单次假阴性回滚：杀软扫描/PyInstaller 冷启动/系统繁忙时首探
+  // 瞬时失败，旧实现一次失败就回滚/删除好新版。探测失败重试 2 次（间隔递增），
+  // 三次都无版本才走回滚；探到版本即停（降级判定用最终版本）。
+  let probe = await probeImpl(engine);
+  for (let attempt = 0; !probe.version && attempt < 2; attempt++) {
+    await sleepImpl(attempt === 0 ? 500 : 1500);
+    probe = await probeImpl(engine);
+  }
   // P2 防降级（装后闸）：目标版本未知/清单谎报时前置闸看不见，装后探测版本
   // 低于本地且未显式强制 → 回滚旧版（无 bak 删新版恢复随包 fallback），
   // 绝不静默留下一个降级引擎。显式强制的回退在结果里 downgraded 显形。

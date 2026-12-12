@@ -239,6 +239,19 @@ function isAllowedFrameUrl(siteKey, url, isMainFrame) {
   try { return new URL(u).protocol === 'https:'; } catch (e) { return false; }
 }
 
+// P3 媒体截获校验发起方：webRequest 是 session 级监听，同 partition 的隐藏窗/
+// 子框架广告 iframe 加载任意 .mp4 都会覆盖 _captured，归档物被污染（标题是本页、
+// 媒体是广告）。只认登记受控窗 webContents 发起、且发起 frame 在站点白名单内
+// 的请求；frame 信息缺失时退到 referrer 白名单校验，两者皆无则拒绝。
+function isTrustedCapture(details, winWebContentsId, siteKey) {
+  if (!details) return false;
+  if (details.webContentsId != null && winWebContentsId != null && details.webContentsId !== winWebContentsId) return false;
+  const frameUrl = details.frame && details.frame.url;
+  if (frameUrl) return isAllowedUrl(siteKey, frameUrl);
+  if (details.referrer) return isAllowedUrl(siteKey, details.referrer);
+  return false;
+}
+
 class EmbedBrowserManager {
   /** 管理视频号/小红书两个平台各一个前台窗口单例与持久会话。 */
   constructor() {
@@ -365,7 +378,9 @@ class EmbedBrowserManager {
     ses.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, cb) => {
       try {
         const u = details.url || '';
-        if (u && !IMG_RE.test(u) && (details.resourceType === 'media' || cfg.mediaRe.test(u))) {
+        if (u && !IMG_RE.test(u) && (details.resourceType === 'media' || cfg.mediaRe.test(u))
+          && isTrustedCapture(details, win && !win.isDestroyed() ? win.webContents.id : null, siteKey)
+          && normalizeMediaUrl(u)) {   // P3：发起方白名单 + 直链 https 公网闸，截获即拒污染源
           this._capture(siteKey, u, ses, win && !win.isDestroyed() ? win.webContents.getURL() : '');
         }
       } catch (e) {}
@@ -516,4 +531,4 @@ class EmbedBrowserManager {
   }
 }
 
-module.exports = { EmbedBrowserManager, SITES, isAllowedUrl, isAllowedFrameUrl, isTrustedEmbedSender, isSaneBarGeometry };
+module.exports = { EmbedBrowserManager, SITES, isAllowedUrl, isAllowedFrameUrl, isTrustedEmbedSender, isSaneBarGeometry, isTrustedCapture };

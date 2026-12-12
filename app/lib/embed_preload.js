@@ -135,16 +135,23 @@ function ensureToolbar() {
 
 // B 级登录信任条（抖音受控窗）：同款 closed shadow，页面无法伪造/放大劫持「完成」。
 let trustHost = null;
+let trustHostNameEl = null;
 function ensureTrustBar() {
   if (siteKey !== 'douyin') return;
-  if (trustHost && trustHost.isConnected) return;
+  // P3 信任条写死 douyin.com：实际登录页可能是 iesdouyin/snssdk 等白名单域，
+  // 写死域名会让用户对真实 origin 产生错误信任。显示当前页真实 hostname，
+  // 导航后 ensureBars 重跑时同步更新。
+  if (trustHost && trustHost.isConnected) {
+    if (trustHostNameEl) trustHostNameEl.textContent = location.hostname;
+    return;
+  }
   if (!document.body) return;
   const { host, shadow } = makeHost('keepsake-trust-host', 'trust');
   trustHost = host;
   const bar = document.createElement('div');
   bar.style.cssText = 'display:flex;gap:8px;align-items:center;background:#17181c;color:#e8e8ec;padding:9px 14px;font:500 13px/1.4 system-ui,sans-serif;border-bottom:1px solid rgba(255,255,255,.12)';
   const lk = document.createElement('span'); lk.textContent = '🔒';
-  const hostName = document.createElement('b'); hostName.textContent = 'douyin.com';
+  const hostName = document.createElement('b'); hostName.textContent = location.hostname; trustHostNameEl = hostName;
   hostName.style.cssText = 'font-weight:700;color:#fff;flex:none';
   const tip = document.createElement('span');
   tip.textContent = '· 登录只保存在这台电脑的 Keepsake 里，用于高清归档；登录完成后点「完成」';

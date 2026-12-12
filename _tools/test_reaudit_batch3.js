@@ -26,7 +26,9 @@ const big = p => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeF
   // ---------- 2 权限全拒误伤剪贴板 ----------
   const guard = require('../app/lib/session_guard');
   ok('P3 权限闸：放行剪贴板写、仍拒读与其余权限', () => {
-    assert.strictEqual(guard.isAllowedPermission('clipboard-sanitized-write'), true);
+    assert.strictEqual(guard.isAllowedPermission('clipboard-sanitized-write', 'https://www.douyin.com/video/1'), true, '受控站 origin 放行');
+    assert.strictEqual(guard.isAllowedPermission('clipboard-sanitized-write', 'https://evil.example/'), false, 'P3 第六批：外部 origin 拒');
+    assert.strictEqual(guard.isAllowedPermission('clipboard-sanitized-write'), false, 'P3 第六批：无 origin 拒');
     assert.strictEqual(guard.isAllowedPermission('clipboard-read'), false);
     assert.strictEqual(guard.isAllowedPermission('media'), false);
     assert.strictEqual(guard.isAllowedPermission('geolocation'), false);
@@ -35,13 +37,13 @@ const big = p => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeF
       setPermissionRequestHandler: fn => { reqHandler = fn; },
       setPermissionCheckHandler: fn => { checkHandler = fn; },
     });
-    let granted = null; reqHandler(null, 'clipboard-sanitized-write', v => { granted = v; });
-    assert.strictEqual(granted, true, 'request 放行复制');
+    let granted = null; reqHandler(null, 'clipboard-sanitized-write', v => { granted = v; }, { requestingUrl: 'https://www.xiaohongshu.com/explore/1' });
+    assert.strictEqual(granted, true, 'request 放行受控站复制');
     reqHandler(null, 'clipboard-read', v => { granted = v; });
     assert.strictEqual(granted, false, 'request 拒剪贴板读');
-    assert.strictEqual(checkHandler(null, 'clipboard-sanitized-write'), true);
+    assert.strictEqual(checkHandler(null, 'clipboard-sanitized-write', 'https://www.douyin.com'), true);
     assert.strictEqual(checkHandler(null, 'notifications'), false);
-    assert.ok(read('app/main.js').includes("perm==='clipboard-sanitized-write'"), '主窗同口径');
+    assert.ok(read('app/main.js').includes("_clipWriteOk"), '主窗 file:// origin 口径');
   });
 
   // ---------- 3 引擎迁移比版本 ----------
