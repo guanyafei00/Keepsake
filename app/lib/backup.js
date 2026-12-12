@@ -18,7 +18,7 @@ const BUNDLE_VERSION = 2;
 const SETTINGS_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'aiUrl', 'aiModel', 'asrMirror', 'minFreeMB', 'maxConcurrent', 'rateLimitMB',
   'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled',
   'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'updateUrl', 'proxy', 'autoStart', 'autoSummary',
-  'closeAction', 'notifyRemote'];
+  'closeAction', 'notifyRemote', 'appAutoUpdate', 'asrModel'];   // P3：appAutoUpdate/asrModel 曾不在白名单，换机丢更新开关与转写模型选择
 // A3：aiKey 永不随包（导出剔除 + 导入剔除双闸）。settings.json 里它是 safeStorage 密文，
 // 跨机器解不开——导出只会得到一串废密文，导入还会被当明文 key 配给 AI（换机 AI 必坏的根因）
 const NO_MIGRATE_KEYS = ['aiKey'];
@@ -53,14 +53,18 @@ function cleanSettingsForBundle(settings) {
 function buildBundle({ settings, subs, sourceIndex, sourceManifest, includeSourceIndex }) {
   const cleanSettings = Object.fromEntries(Object.entries(settings || {}).filter(([k]) => !NO_MIGRATE_KEYS.includes(k)));
   const withIndex = includeSourceIndex !== false && !!sourceIndex;
+  // P1（2026-12-12 审查）：归档清单与来源索引同属来源历史——「不含来源索引」
+  // 必须一并关掉 manifest，且导出前与导入侧同口径清洗（URL 敏感参数/fragment/
+  // 内嵌凭据、绝对路径 rp、字段白名单），不得原样导出绕过清洗。
+  const cleanedManifest = (includeSourceIndex !== false && sourceManifest) ? cleanSourceManifest(sourceManifest, 2000) : undefined;
   return {
     app: 'Keepsake', bundleVersion: BUNDLE_VERSION, at: new Date().toISOString(),
-    // 3.2 明示包内容：订阅/路径/标题/原文案随包；来源索引可关（includeSourceIndex=false）
-    includes: ['settings', 'subs', ...(withIndex ? ['sourceIndex'] : []), ...(sourceManifest ? ['sourceManifest'] : [])],
+    // 3.2 明示包内容：订阅/路径/标题/原文案随包；来源索引可关（includeSourceIndex=false，含归档清单）
+    includes: ['settings', 'subs', ...(withIndex ? ['sourceIndex'] : []), ...(cleanedManifest ? ['sourceManifest'] : [])],
     _warning: 'AI Key 不随迁移包迁移（新机器请到设置重填）；包内含订阅、本地路径、标题与原文案，请妥善保管，不要分享',
     settings: cleanSettings, subs,
     ...(withIndex ? { sourceIndex } : {}),
-    ...(sourceManifest ? { sourceManifest } : {}),
+    ...(cleanedManifest ? { sourceManifest: cleanedManifest } : {}),
   };
 }
 // 导出落盘序列化单一来源（pretty 2 空格）：collect 体积估算与 main 写文件共用
@@ -148,6 +152,27 @@ function extractIncrement(sub) {
   if (sub.baselinePending === true) inc.baselinePending = true;   // 复审第二批 P2：残缺清单待基线状态随包走
   const lastCheck = cleanInt(sub.lastCheck, 0, Date.now() + 86400000);
   if (lastCheck !== undefined) inc.lastCheck = lastCheck;
+  // P3 迁移丢状态：关键词过滤/待回溯标记/自动暂停/观察档全状态/删帖计数下限
+  // 曾不随包恢复——换机后 kw 丢失导致全量下载、观察档计数清零、删帖数回退。
+  const kw = cleanIdList(sub.kw, 20);
+  if (kw) inc.kw = kw.map(x => x.slice(0, 50));
+  if (sub.autoBackfill === true) inc.autoBackfill = true;
+  if (sub.paused === true) inc.paused = true;
+  if (sub.observe === true) {
+    inc.observe = true;
+    const until = cleanInt(sub.observeUntil, 0, Date.now() + 7 * 86400000);
+    if (until !== undefined) inc.observeUntil = until;
+    const since = cleanInt(sub.observeSince, 0, Date.now() + 86400000);
+    if (since !== undefined) inc.observeSince = since;
+    const seen = cleanIdList(sub.observeSeenIds, 5000);
+    if (seen) inc.observeSeenIds = seen;
+    const fresh = cleanInt(sub.observeFreshCount, 0, 100000);
+    if (fresh !== undefined) inc.observeFreshCount = fresh;
+  }
+  const floor = cleanInt(sub.goneCountFloor, 0, 100000);
+  if (floor !== undefined) inc.goneCountFloor = floor;
+  const dropped = cleanInt(sub.goneEventsDropped, 0, 1000000);
+  if (dropped !== undefined) inc.goneEventsDropped = dropped;
   return Object.keys(inc).length ? inc : null;
 }
 // 3.2 来源索引字段白名单+类型长度钳制；URL 只收 http(s) 并剥敏感/跟踪 query
@@ -214,6 +239,51 @@ function safeRp(rp) {
   return !rp.split(/[\\/]/).includes('..');
 }
 
+// P1：归档清单清洗（导出/导入共用单一口径）——字段白名单+类型钳制，
+// url/archiveId 过 cleanUrl（剥 xsec_token/签名/fragment/内嵌凭据），
+// files 只收安全相对路径。archiveId 是规范化 URL 形态时同样清洗；
+// 带 query/fragment 的非 URL id 可能藏敏感参数，回落已清洗 url 作 id。
+function cleanManifestId(rawId, cleanedUrl) {
+  const raw = typeof rawId === 'string' ? rawId.slice(0, 2048) : '';
+  const asUrl = cleanUrl(raw);
+  if (asUrl) return asUrl;
+  if (!raw || /[?#]/.test(raw)) return cleanedUrl;
+  return raw;
+}
+function cleanSourceManifest(v, cap) {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
+  const out = {};
+  for (const id of Object.keys(v).slice(0, cap)) {
+    const m = v[id];
+    if (!m || typeof m !== 'object' || Array.isArray(m) || typeof m.url !== 'string' || !Array.isArray(m.files)) continue;
+    const url = cleanUrl(m.url);
+    if (!url) continue;
+    const archiveId = cleanManifestId(typeof m.archiveId === 'string' && m.archiveId ? m.archiveId : id, url);
+    const rec = { archiveId, url, via: m.via === 'sub' ? 'sub' : 'task',
+      subId: typeof m.subId === 'string' ? m.subId.slice(0, 100) : null,
+      title: typeof m.title === 'string' ? m.title.slice(0, 300) : '',
+      capturedAt: Math.min(Math.max(Number(m.capturedAt) || 0, 0), Date.now() + 86400000),
+      expectedKnown: m.expectedFiles ? true : !!m.expectedKnown,
+      expectedFiles: Math.min(Math.max(Number(m.expectedFiles) || 0, 0), 100000) || null,
+      actualFiles: Math.min(Math.max(Number(m.actualFiles) || 0, 0), 100000),
+      files: m.files.filter(f => f && typeof f === 'object' && safeRp(f.rp)).slice(0, 5000)
+        .map(f => ({ rp: f.rp, size: Math.min(Math.max(Number(f.size) || 0, 0), 1e13) || null,
+          verifiedAt: Math.min(Math.max(Number(f.verifiedAt) || 0, 0), Date.now() + 86400000) || null,
+          sha256: typeof f.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(f.sha256) ? f.sha256 : null,
+          ...(f.missing ? { missing: true } : {}) })) };
+    if (Number.isFinite(Number(m.missingFiles))) rec.missingFiles = Math.min(Math.max(Number(m.missingFiles), 0), 100000);
+    if (Number.isFinite(Number(m.lastVerifiedAt)) && Number(m.lastVerifiedAt) > 0) rec.lastVerifiedAt = Math.min(Number(m.lastVerifiedAt), Date.now() + 86400000);
+    const prev = out[archiveId];
+    if (prev) {   // 清洗后同 id（仅敏感参数不同）= 同一档案：文件清单并集，不互相覆盖
+      const byRp = new Map(prev.files.map(f => [f.rp, f]));
+      for (const f of rec.files) if (!byRp.has(f.rp)) byRp.set(f.rp, f);
+      prev.files = [...byRp.values()].slice(0, 5000);
+      prev.capturedAt = Math.min(prev.capturedAt || rec.capturedAt, rec.capturedAt || prev.capturedAt);
+    } else out[archiveId] = rec;
+  }
+  return Object.keys(out).length ? out : undefined;
+}
+
 // 导出：paths = { settingsFile, subsFile, sourceIndexFile?, liveSettings? }；
 // 返回 { ok, bundle, counts } 或 { ok:false, reason }
 // P2：liveSettings = 内存态设置（proxy/notifyRemote 为明文）。settings.json
@@ -246,7 +316,8 @@ function collect(paths) {
       if (raw !== null) sourceIndex = cleanSourceIndex(raw, 20000);
     }
     let sourceManifest = null;
-    if (paths.manifestFile) {
+    // P1：「不含来源索引」时归档清单同样不读不导（同属来源历史）
+    if (paths.manifestFile && paths.includeSourceIndex !== false) {
       sourceManifest = readOptional(paths.manifestFile, '归档清单');
       if (sourceManifest !== null && (typeof sourceManifest !== 'object' || Array.isArray(sourceManifest))) {
         return { ok: false, reason: '归档清单格式非法，已中止导出' };
@@ -279,8 +350,11 @@ function collect(paths) {
       warnings.push('迁移包体积 ' + Math.round(bundleBytes / 1048576) + 'MB 超过导入上限 ' + Math.round(MAX_BUNDLE_BYTES / 1048576) + 'MB，导入时将被拒绝——建议导出时不含来源索引，或先清理订阅增量账本');
     const subsSkippedInvalid = subs.length - bundle.subs.length;
     if (subsSkippedInvalid) warnings.push('订阅文件里有 ' + subsSkippedInvalid + ' 条损坏记录（非对象）已剔除，其余正常导出');
+    const manifestKept = bundle.sourceManifest ? Object.keys(bundle.sourceManifest).length : 0;
+    if (sourceManifest && Object.keys(sourceManifest).length > manifestKept)
+      warnings.push('归档清单有 ' + (Object.keys(sourceManifest).length - manifestKept) + ' 个档案因 URL 非法或清洗后合并未原样导出（敏感参数已剥除，其余正常）');
     const warning = warnings.length ? warnings.join('；') : undefined;
-    return { ok: true, bundle, bundleBytes, ...(warning ? { warning } : {}), counts: { subs: bundle.subs.length, subsSkippedInvalid, settings: Object.keys(bundle.settings).length, sourceIndex: sourceIndex ? Object.keys(sourceIndex).length : 0, sourceManifest: sourceManifest ? Object.keys(sourceManifest).length : 0 } };
+    return { ok: true, bundle, bundleBytes, ...(warning ? { warning } : {}), counts: { subs: bundle.subs.length, subsSkippedInvalid, settings: Object.keys(bundle.settings).length, sourceIndex: sourceIndex ? Object.keys(sourceIndex).length : 0, sourceManifest: bundle.sourceManifest ? Object.keys(bundle.sourceManifest).length : 0 } };
   } catch (e) { return { ok: false, reason: '读取配置失败: ' + e.message }; }
 }
 
@@ -288,7 +362,7 @@ function collect(paths) {
 //   extra = 包内订阅的 group/intervalMin/userPaused/autoTranscribe（调用方自行恢复）；
 //   increment = 增量状态（known/lastSeen/goneSeen/goneEvents/账本/计数，backup 已钳制类型，A3 新参，旧调用方忽略）；
 // 返回摘要（含 out.sourceIndex 供调用方经 source.restoreAll 落盘）。全程逐条防御：单个坏元素只记 errors，绝不中断整体
-async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls, subsMerge } = {}) {
+async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls, subsMerge, currentSettings } = {}) {
   if (!bundle || !['Keepsake', 'DGO'].includes(bundle.app) || ![1, 2, 3].includes(Number(bundle.bundleVersion))) return { ok: false, reason: '不是有效的 Keepsake 迁移包（兼容旧版 DGO 包）' };
   const out = { settingsApplied: 0, subsAdded: 0, subsSkipped: 0, subsMerged: 0, errors: [] };
   // 1) 设置覆盖合并（只动白名单键；aiKey 双闸剔除——旧包/篡改包带进来的密文或明文一律不落盘）
@@ -323,7 +397,8 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
   for (const k of ['minFreeMB', 'maxConcurrent', 'rateLimitMB', 'backfillParallel', 'bridgePort']) {
     if (patch[k] !== undefined && !Number.isFinite(Number(patch[k]))) { delete patch[k]; out.errors.push(k + ': 类型非法，已跳过'); }
   }
-  for (const k of ['notifyDone', 'autoCbz', 'autoSubtitle', 'clipboardWatch', 'wereadEnabled', 'autoStart', 'autoSummary', 'mcpOn', 'bridgeOn', 'engineAutoUpdate']) if (patch[k] !== undefined) patch[k] = !!patch[k];
+  for (const k of ['notifyDone', 'autoCbz', 'autoSubtitle', 'clipboardWatch', 'wereadEnabled', 'autoStart', 'autoSummary', 'mcpOn', 'bridgeOn', 'engineAutoUpdate', 'appAutoUpdate']) if (patch[k] !== undefined) patch[k] = !!patch[k];
+  if (patch.asrModel !== undefined) { if (typeof patch.asrModel === 'string' && patch.asrModel.length <= 100) patch.asrModel = patch.asrModel.trim(); else delete patch.asrModel; }
   for (const k of ['cookieBrowser', 'biliLine', 'notifyMode', 'aiModel', 'updateUrl', 'asrMirror', 'srtKeep', 'closeAction']) if (patch[k] !== undefined && typeof patch[k] !== 'string') { delete patch[k]; out.errors.push(k + ': 类型非法，已跳过'); }
   // P2 扩白名单配套钳制：枚举/对象型设置逐个校验，坏值剔除不落盘
   if (patch.notifyMode !== undefined && !['each', 'batch'].includes(patch.notifyMode)) delete patch.notifyMode;
@@ -350,14 +425,41 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
   }
   if (patch.mcpTools !== undefined) {
     if (!patch.mcpTools || typeof patch.mcpTools !== 'object' || Array.isArray(patch.mcpTools)) delete patch.mcpTools;
-    else { const mt = {}; for (const k of Object.keys(patch.mcpTools).slice(0, 50)) if (/^[a-z0-9_]{1,40}$/i.test(k)) mt[k] = !!patch.mcpTools[k]; patch.mcpTools = mt; }
+    else {
+      // P2 部分 mcpTools 静默重启用已禁用写工具：mcpTools 语义是「缺省=
+      // 启用、false=禁用」，旧实现整表覆盖——包里只带部分工具（或空表）
+      // 就把本机 trigger_check:false 冲掉，写工具被静默重启用。改为
+      // 保守合并：本机已禁用者保持禁用（导入只能关、不能开），包未提及
+      // 的工具保留本机状态；被拦下的重启用逐项显形，用户要开去设置页
+      // 手动开（显式动作）。新机无本机状态时包内开关原样恢复。
+      const cur = (currentSettings && currentSettings.mcpTools && typeof currentSettings.mcpTools === 'object' && !Array.isArray(currentSettings.mcpTools))
+        ? currentSettings.mcpTools : {};
+      const mt = {};
+      for (const k of Object.keys(cur).slice(0, 50)) if (/^[a-z0-9_]{1,40}$/i.test(k)) mt[k] = cur[k] !== false;
+      for (const k of Object.keys(patch.mcpTools).slice(0, 50)) {
+        if (!/^[a-z0-9_]{1,40}$/i.test(k)) continue;
+        if (patch.mcpTools[k] && cur[k] === false) {
+          mt[k] = false;
+          out.errors.push('mcpTools.' + k + ': 本机已禁用，导入未静默重启用（保持禁用，如需开启请到设置页手动打开）');
+        } else mt[k] = !!patch.mcpTools[k];
+      }
+      if (Object.keys(mt).length) patch.mcpTools = mt; else delete patch.mcpTools;
+    }
   }
   if (patch.notifyRemote !== undefined) { const nr = cleanNotifyRemote(patch.notifyRemote); if (nr) patch.notifyRemote = nr; else delete patch.notifyRemote; }
   if (patch.proxy !== undefined && typeof patch.proxy !== 'string') delete patch.proxy;
   else if (patch.proxy && String(patch.proxy).startsWith('enc:v1:')) { delete patch.proxy; out.errors.push('proxy: 密文不随迁移包迁移，已忽略——请在新机器重填代理'); }
   else if (patch.proxy) patch.proxy = stripProxyCreds(patch.proxy);
   if (Object.keys(patch).length) {
-    const sr = await settingsSetter(patch);   // 复审第二批 P2：导入热生效含 bridge 启停等异步 apply，等其完成再报结果
+    let sr;
+    try { sr = await settingsSetter(patch); }   // 复审第二批 P2：导入热生效含 bridge 启停等异步 apply，等其完成再报结果
+    catch (e) {
+      // P2 setter 抛错曾整包半导入且无结构化结果：异常穿透 apply，
+      // 调用方只拿到笼统失败，订阅/索引状态不明、重试语义不清。现
+      // 在订阅导入前中止并显形可重试（导入本身幂等：订阅按 URL 去重、
+      // 设置覆盖合并，重跑同一包安全）；设置可能已部分生效如实说明。
+      return { ok: false, retryable: true, reason: '设置导入失败，导入已中止（订阅与索引未动，设置可能已部分生效；修复后可重新导入同一迁移包）: ' + String((e && e.message) || e).slice(0, 160), ...out, settingsApplied: 0 };
+    }
     // P2：settings 保存失败中止导入——旧实现忽略失败继续重映射索引，索引与设置分叉
     if (sr && (sr._saveOk === false || sr.ok === false)) {
       return { ok: false, reason: '设置保存失败，导入已中止（订阅与索引未动）: ' + (sr._saveError || sr.reason || '未知'), ...out, settingsApplied: 0 };
@@ -389,6 +491,7 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
       const n = cleanInt(sub[k], 0, 1000000); if (n !== undefined) extra[k] = n;
     }
     if (sub.mpBackfillDone !== undefined) extra.mpBackfillDone = !!sub.mpBackfillDone;
+    if (typeof sub.mpBackfillPageAnchor === 'string' && sub.mpBackfillPageAnchor.length <= 2048) extra.mpBackfillPageAnchor = sub.mpBackfillPageAnchor;   // P3 断点锚点随包
     return extra;
   };
   if (subsIn.length > 5000) { out.errors.push('订阅条数超上限 5000，已截断'); subsIn = subsIn.slice(0, 5000); }
@@ -430,14 +533,7 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
   // 4) 归档清单随包恢复（A2）：结构校验后原样出参，合并语义由 source.restoreManifests 决定
   const sm = bundle.sourceManifest;
   if (sm && typeof sm === 'object' && !Array.isArray(sm)) {
-    const clean = {};
-    for (const id of Object.keys(sm).slice(0, 2000)) {   // 3.2 manifest 档案数上限
-      const m = sm[id];
-      if (!m || typeof m !== 'object' || typeof m.url !== 'string' || !Array.isArray(m.files)) continue;
-      const url = cleanUrl(m.url);
-      if (!url) continue;
-      clean[id] = { archiveId: typeof m.archiveId === 'string' && m.archiveId.length <= 2048 ? m.archiveId : id, url, via: m.via === 'sub' ? 'sub' : 'task', subId: typeof m.subId === 'string' ? m.subId.slice(0, 100) : null, title: typeof m.title === 'string' ? m.title.slice(0, 300) : '', capturedAt: Math.min(Math.max(Number(m.capturedAt) || 0, 0), Date.now() + 86400000), expectedKnown: m.expectedFiles ? true : !!m.expectedKnown, expectedFiles: Math.min(Math.max(Number(m.expectedFiles) || 0, 0), 100000) || null, actualFiles: Math.min(Math.max(Number(m.actualFiles) || 0, 0), 100000), files: m.files.filter(f => f && typeof f === 'object' && safeRp(f.rp)) /* 绝对 rp 无法安全相对化：计入 errors */.slice(0, 5000).map(f => ({ rp: f.rp, size: Math.min(Math.max(Number(f.size) || 0, 0), 1e13) || null, verifiedAt: Math.min(Math.max(Number(f.verifiedAt) || 0, 0), Date.now() + 86400000) || null, sha256: typeof f.sha256 === 'string' && /^[0-9a-f]{64}$/i.test(f.sha256) ? f.sha256 : null })) };
-    }
+    const clean = cleanSourceManifest(sm, 2000) || {};   // 3.2 manifest 档案数上限；与导出侧同口径清洗（P1）
     // P3：绝对路径/穿越 rp 被 safeRp 剔除必须显形——旧实现注释写「计入 errors」但代码没计，
     // 用户换机后清单文件静默少一截无从知晓。
     let droppedRp = 0;
@@ -461,6 +557,11 @@ const SENSITIVE_IMPORT_KEYS = [
   ['mcpOn', 'MCP 服务'], ['autoStart', '开机自启'], ['clipboardWatch', '剪贴板监听'],
   ['cookieBrowser', 'Cookie 浏览器'],
 ];
+const fmtMcpTools = v => {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return '(未设置)';
+  const off = Object.keys(v).filter(k => v[k] === false);
+  return off.length ? '禁用: ' + off.slice(0, 10).join(', ') : '全部启用（含写工具 trigger_check）';
+};
 function fmtSensitiveValue(k, v) {
   if (v === undefined || v === null || v === '') return '(未设置)';
   if (k === 'proxy') return String(v).startsWith('enc:v1:') ? '(已设置，加密存储)' : stripProxyCreds(String(v));
@@ -474,7 +575,15 @@ function sensitiveImportPreview(bundleSettings, currentSettings) {
     if (bs[k] === undefined || bs[k] === null || bs[k] === '') continue;   // 包内未带=不覆盖，不披露
     lines.push({ key: k, label, from: fmtSensitiveValue(k, cur[k]), to: fmtSensitiveValue(k, bs[k]) });
   }
+  // P2 mcpTools 披露：包内开关与本机禁用状态一并明示（导入保守合并，
+  // 本机已禁用者保持禁用——确认框先讲清，不静默重启用写工具）
+  if (bs.mcpTools && typeof bs.mcpTools === 'object' && !Array.isArray(bs.mcpTools)) {
+    const curTools = (cur.mcpTools && typeof cur.mcpTools === 'object') ? cur.mcpTools : {};
+    const keptOff = Object.keys(bs.mcpTools).filter(k => bs.mcpTools[k] && curTools[k] === false);
+    lines.push({ key: 'mcpTools', label: 'MCP 工具开关', from: fmtMcpTools(cur.mcpTools),
+      to: fmtMcpTools(bs.mcpTools) + (keptOff.length ? '（本机已禁用的 ' + keptOff.join(', ') + ' 保持禁用，不随导入重启用）' : '') });
+  }
   return lines;
 }
 
-module.exports = { collect, apply, buildBundle, serializeBundle, parseBundle, cleanSourceIndex, cleanUrl, safeRp, extractIncrement, cleanSettingsForBundle, stripProxyCreds, cleanNotifyRemote, sensitiveImportPreview, SENSITIVE_IMPORT_KEYS, SETTINGS_KEYS, NO_MIGRATE_KEYS, MAX_BUNDLE_BYTES };
+module.exports = { collect, apply, buildBundle, serializeBundle, parseBundle, cleanSourceIndex, cleanSourceManifest, cleanUrl, safeRp, extractIncrement, cleanSettingsForBundle, stripProxyCreds, cleanNotifyRemote, sensitiveImportPreview, SENSITIVE_IMPORT_KEYS, SETTINGS_KEYS, NO_MIGRATE_KEYS, MAX_BUNDLE_BYTES };

@@ -346,23 +346,47 @@ jobs:
           asset_id() {
             gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$REL_ID/assets?per_page=100" --jq ".[] | select(.name==\"$1\") | .id" | head -1
           }
+          # P3 swap 无回滚：旧实现逐个改名且立即删旧资产，中途失败时正式名
+          # 缺席/新旧混版且旧资产已删无从恢复。现：.old 保留到整组交换成功才
+          # 删除；任一步失败整组回滚（新资产改回暂存名、旧资产改回正式名）。
           swap_assets() {
             mkdir -p stage
             for F in "$@"; do cp "dist/$F" "stage/$F.new-$GITHUB_RUN_ID"; done
             gh release upload "$TAG" stage/*.new-"$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --clobber
+            DONE_F=(); DONE_OLD=(); DONE_NEW=()
+            rollback_swap() {
+              echo "FAIL: 资产交换中途失败，整组回滚到旧资产"
+              local i
+              for (( i=${#DONE_F[@]}-1; i>=0; i-- )); do
+                gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/${DONE_NEW[$i]}" -f name="${DONE_F[$i]}.new-$GITHUB_RUN_ID" >/dev/null || echo "回滚改名失败: ${DONE_F[$i]} 新资产"
+                if [ -n "${DONE_OLD[$i]}" ]; then
+                  gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/${DONE_OLD[$i]}" -f name="${DONE_F[$i]}" >/dev/null || echo "回滚改名失败: ${DONE_F[$i]} 旧资产（保留 .old-$GITHUB_RUN_ID 可人工改回）"
+                fi
+              done
+            }
             for F in "$@"; do
               NEW_ID=$(asset_id "$F.new-$GITHUB_RUN_ID")
-              case "$NEW_ID" in ''|*[!0-9]*) echo "FAIL: 暂存资产 $F.new-$GITHUB_RUN_ID 上传后找不到"; exit 1 ;; esac
+              case "$NEW_ID" in ''|*[!0-9]*) echo "FAIL: 暂存资产 $F.new-$GITHUB_RUN_ID 上传后找不到"; rollback_swap; exit 1 ;; esac
               OLD_ID=$(asset_id "$F")
               case "$OLD_ID" in ''|*[!0-9]*) OLD_ID="" ;; esac
               if [ -n "$OLD_ID" ]; then
-                gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$OLD_ID" -f name="$F.old-$GITHUB_RUN_ID" >/dev/null
+                if ! gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$OLD_ID" -f name="$F.old-$GITHUB_RUN_ID" >/dev/null; then
+                  echo "FAIL: 旧资产 $F 改名失败"; rollback_swap; exit 1
+                fi
               fi
-              gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$NEW_ID" -f name="$F" >/dev/null
-              if [ -n "$OLD_ID" ]; then
-                gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$OLD_ID" || echo "旧资产 $F.old-$GITHUB_RUN_ID 删除失败（不阻断，残留无害）"
+              if ! gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$NEW_ID" -f name="$F" >/dev/null; then
+                echo "FAIL: 新资产 $F 改名失败"
+                if [ -n "$OLD_ID" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$OLD_ID" -f name="$F" >/dev/null || echo "旧资产 $F 改回失败（保留 .old-$GITHUB_RUN_ID 可人工改回）"; fi
+                rollback_swap; exit 1
               fi
+              DONE_F+=("$F"); DONE_OLD+=("$OLD_ID"); DONE_NEW+=("$NEW_ID")
               echo "swapped $F"
+            done
+            # 整组成功才删旧资产（回滚窗口内旧资产必须还在）
+            for i in "${!DONE_F[@]}"; do
+              if [ -n "${DONE_OLD[$i]}" ]; then
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/${DONE_OLD[$i]}" || echo "旧资产 ${DONE_F[$i]}.old-$GITHUB_RUN_ID 删除失败（不阻断，残留无害）"
+              fi
             done
             rm -rf stage
           }

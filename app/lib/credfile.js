@@ -190,7 +190,7 @@ function collectRootPlaintext(userData) {
 // 解密失败的密文绝不覆盖/删除（opts.forceFiles 显式列出的除外，如登出后重写）。
 function collect(userData, opts = {}) {
   const force = new Set(opts.forceFiles || []);
-  const report = { collected: [], errors: [] };
+  const report = { collected: [], errors: [], warnings: [] };
   for (const f of FILES) {
     const tempPath = path.join(tempDir(userData), f.plain);
     const encPath = path.join(userData, f.enc);
@@ -214,10 +214,11 @@ function collect(userData, opts = {}) {
         if (_writeEnc(userData, f.enc, text) && _readEnc(userData, f.enc).text === text) report.collected.push(f.plain);
         else report.errors.push({ file: f.plain, reason: '加密收编失败，已保留临时明文' });
       } else if (fs.existsSync(encPath)) {
-        // 临时文件被删：仅当密文可解密（正常删除语义）才同步删密文；
-        // 解不开的密文上面已 continue 保留
-        fs.unlinkSync(encPath);
-        report.collected.push(f.plain);
+        // P2 缺失≠删除：临时明文缺失可能只是被杀软/清理工具/崩溃清掉，
+        // 一律当用户删除会误删其他凭据的密文（collect 遍历全部三件，
+        // 删一件临时文件曾连带清掉其余密文）。保守保留密文并显形；
+        // 真删除只走 deleteCredential（用户主动，含登出）。
+        report.warnings.push({ file: f.plain, reason: '临时明文缺失，已保留密文未删除（如需删除凭据请在设置页主动操作）' });
       }
     } catch (e) { report.errors.push({ file: f.plain, reason: String(e.message || e).slice(0, 120) }); console.warn('[credfile] collect fail', f.plain, e.message); }
   }
@@ -228,9 +229,16 @@ function collect(userData, opts = {}) {
 function deleteCredential(userData, plainName) {
   const f = FILES.find(x => x.plain === plainName);
   if (!f) return { ok: false, reason: '未知凭据: ' + plainName };
-  for (const p of [path.join(tempDir(userData), f.plain), path.join(userData, f.enc), path.join(userData, f.plain)]) {
-    try { fs.unlinkSync(p); } catch (e) {}
+  // P2 登出彻底清除：先删密文再删明文——崩溃发生在中途时，残留的只是
+  // 临时明文（下次启动 migrateAndEnsure 先清临时区），密文残留则会在
+  // 重启时把 refresh token 解密复活。删后逐个验存，删不掉如实报失败。
+  const targets = [path.join(userData, f.enc), path.join(userData, f.plain), path.join(tempDir(userData), f.plain)];
+  const left = [];
+  for (const p of targets) {
+    try { fs.unlinkSync(p); } catch (e) { if (e && e.code !== 'ENOENT') left.push(p); }
+    if (fs.existsSync(p) && !left.includes(p)) left.push(p);
   }
+  if (left.length) return { ok: false, reason: '凭据文件删除失败（仍存在）: ' + left.map(p => path.basename(p)).join(', ') };
   return { ok: true };
 }
 
@@ -250,9 +258,14 @@ function scrubMigratedBak(dir) {
 }
 
 function collectAndClean(userData) {
-  let report = { collected: [], errors: [] };
+  let report = { collected: [], errors: [], warnings: [] };
   try { report = collect(userData); } catch (e) { report.errors.push({ file: '*', reason: String(e.message || e) }); }
-  if (!report.errors.length) { try { fs.rmSync(tempDir(userData), { recursive: true, force: true }); } catch (e) {} }
+  // P2 任一收编失败曾保留全部临时明文过夜。保留无恢复价值：下次启动
+  // migrateAndEnsure 先整清临时区再从密文重建，留下的明文永远不会被
+  // 读回，只剩暴露面。故无论成败必清临时区，失败经 report.errors 显形
+  // （密文仍是上一代，用户重新登录即可，不静默假装收编成功）。
+  try { fs.rmSync(tempDir(userData), { recursive: true, force: true }); }
+  catch (e) { report.errors.push({ file: '*', reason: '临时明文清理失败: ' + String(e.message || e).slice(0, 120) }); }
   return report;
 }
 

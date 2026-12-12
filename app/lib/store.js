@@ -8,6 +8,8 @@ let _saveTimer = null;
 let _pendingItems = null;
 let _lastSaveError = null;
 let _onSaveError = null;
+let _retryTimer = null;
+let _retryDelayMs = 5000;   // P3 保存失败重试退避：5s→15s→60s 封顶，成功复位
 function onSaveError(cb) { _onSaveError = typeof cb === 'function' ? cb : null; }
 function lastSaveError() { return _lastSaveError; }
 function configure({ userData }) {
@@ -32,12 +34,22 @@ function flushNow() {
     atomicWrite(tasksPath, JSON.stringify(items.map(({ _child, _wasActive, _files, _directReq, _articleCtl, _diskTimer, ...rest }) => rest)));
     _pendingItems = null;
     _lastSaveError = null;
+    _retryDelayMs = 5000;
+    if (_retryTimer) { clearTimeout(_retryTimer); _retryTimer = null; }
     return { ok: true };
   } catch (e) {
     // 1.8 失败显形：保留 pending 供下次 flush 重试，不逻辑清空
+    // P3 队列保存失败无重试：旧实现只留 pending 等下一次状态变化/退出 flush，
+    // 磁盘瞬时满/占用恢复后若队列静默，任务状态长期不落盘、崩溃即丢。
+    // 现退避定时重试（unref 不拖住退出），新 save 覆盖 pending 后重试写最新态。
     _lastSaveError = e;
     console.warn('[store] save fail:', e.message);
     if (_onSaveError) { try { _onSaveError(e); } catch (e2) {} }
+    if (!_retryTimer) {
+      _retryTimer = setTimeout(() => { _retryTimer = null; flushNow(); }, _retryDelayMs);
+      if (_retryTimer.unref) _retryTimer.unref();
+      _retryDelayMs = Math.min(60000, _retryDelayMs * 3);
+    }
     return { ok: false, error: e, reason: e.message };
   }
 }

@@ -97,7 +97,15 @@ function reindex(entries, opts = {}) {
       else { want.delete(key); continue; }   // P2：正文已删——移出 want，下方清理摘除僵尸条目（key 为目录时 existsSync 挡不住）
     }
     const doc = data.docs[key];
-    if (doc && doc.mtime === st.mtimeMs) { skipped++; continue; }
+    // P3 索引只比 mtime：同 mtime 内容被替换（备份还原/工具回写保留时间戳）、
+    // 正文源切换（txt↔srt）、标题/作者变更、文件名语料变更都曾被跳过，索引
+    // 长期指向旧内容。指纹 = mtime+size+src+title+up+kind（文件名语料另比语料本身）。
+    const wantSrc = (key === src || isName) ? undefined : src;
+    const wantKind = isName ? 'filename' : undefined;
+    if (doc && doc.mtime === st.mtimeMs && doc.size === st.size
+      && (doc.src || undefined) === wantSrc && (doc.kind || undefined) === wantKind
+      && doc.title === (e.title || path.basename(key)) && (doc.up || '') === (e.up || '')
+      && (!isName || doc.nameKey === text.slice(0, 500))) { skipped++; continue; }
     if (!isName) {
       try { text = fs.readFileSync(src, 'utf-8'); } catch (e2) {
         // 正文读取失败也允许文件名兜底（读取竞态/权限），但不用正文的 mtime
@@ -112,7 +120,7 @@ function reindex(entries, opts = {}) {
       if (!arr.includes(key)) arr.push(key);
     }
     const rec = { mtime: st.mtimeMs, title: e.title || path.basename(key), up: e.up || '', size: st.size, tokens: tokens.length, src: (key === src || isName) ? undefined : src };
-    if (isName) rec.kind = 'filename';   // UI 标"仅文件名"，避免误以为命中正文
+    if (isName) { rec.kind = 'filename'; rec.nameKey = text.slice(0, 500); }   // UI 标"仅文件名"；nameKey 供指纹比对语料变更
     data.docs[key] = rec;
     indexed++;
   }
@@ -146,11 +154,24 @@ function search(q, limit = 30) {
   const query = String(q || '').trim();
   if (!query) return [];
   const tokens = tokenize(query);
-  if (!tokens.length) {
-    // 单个汉字/单字符查询：退化为包含匹配（扫 docs 关键词不值得，直接不过滤返回空提示）
-    return [];
-  }
   let candidates = null;
+  if (!tokens.length) {
+    // P3 单字搜索静默失效：2-gram/词分词对单字查询产出零 token，旧实现直接
+    // 返回空，用户搜「猫」永远无结果且无提示。退化为包含匹配：含该字的
+    // 2-gram/词条目并集 + 标题/作者包含；多单字（空格分隔）取交集。
+    const chars = [...new Set(query.toLowerCase().replace(/\s+/g, '').split(''))];
+    if (!chars.length) return [];
+    for (const ch of chars) {
+      const set = new Set();
+      for (const tk of Object.keys(data.index)) if (tk.includes(ch)) for (const p of data.index[tk]) set.add(p);
+      for (const p of Object.keys(data.docs)) {
+        const d = data.docs[p];
+        if (String(d.title || '').toLowerCase().includes(ch) || String(d.up || '').toLowerCase().includes(ch)) set.add(p);
+      }
+      candidates = candidates === null ? set : new Set([...candidates].filter(p => set.has(p)));
+      if (!candidates.size) return [];
+    }
+  }
   for (const tk of tokens) {
     const arr = data.index[tk];
     if (!arr || !arr.length) return [];   // 任一 token 无文档 → AND 必空
@@ -173,7 +194,7 @@ function search(q, limit = 30) {
   const qlower = query.toLowerCase();
   const results = [...candidates].filter(p => data.docs[p]).map(p => {   // 幽灵引用不返回（自愈兜底）
     const d = data.docs[p] || {};
-    return { path: p, title: d.title || path.basename(p), up: d.up || '', hits: tokens.length, snippet: '', kind: d.kind || 'text' };
+    return { path: p, title: d.title || path.basename(p), up: d.up || '', hits: Math.max(1, tokens.length), snippet: '', kind: d.kind || 'text' };
   });
   // snippet：文件名 doc 直接回显文件名；正文读文件找首个命中位置（cap 30 篇，防大结果集读盘）
   for (const r of results.slice(0, limit)) {

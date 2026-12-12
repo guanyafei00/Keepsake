@@ -40,6 +40,7 @@ const script = (p, code) => {
     const eng = path.join(tmp, 'e2'), bun = path.join(tmp, 'bun');
     script(path.join(eng, 'yt-dlp.exe'), 1); script(path.join(bun, 'yt-dlp.exe'), 0);
     script(path.join(eng, 'whisper', 'whisper-cli.exe'), 1); script(path.join(bun, 'whisper', 'whisper-cli.exe'), 0);
+    for (const f of eb.WIN_WHISPER_FILES.slice(1)) fs.writeFileSync(path.join(bun, 'whisper', f), Buffer.alloc(2048, f.length));   // P2 备用 whisper 须 DLL 全集
     script(path.join(eng, 'bili-probe.exe'), 1);
     script(path.join(eng, 'gallery-dl.exe'), 1);
     const h = await eb._healBadCopies(eng, bun, 'win32');

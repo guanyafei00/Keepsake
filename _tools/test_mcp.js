@@ -52,7 +52,9 @@ ti.reindex([{ path: path.join(ud, 'dl', 'bilibili', 'UP甲', '视频 [BV1xx].mp4
   // S7 trigger_check：写请求文件
   const tc = await mcp.dispatch(ud, 'trigger_check', { subId: 's1' });
   assert.strictEqual(tc.accepted, 'queued', 'S7 写操作转交');
-  const req = JSON.parse(fs.readFileSync(path.join(ud, 'mcp-trigger.json'), 'utf-8'));
+  const qfiles = fs.readdirSync(path.join(ud, 'mcp-triggers')).filter(n => n.endsWith('.json'));
+  assert.strictEqual(qfiles.length, 1, 'S7 trigger 入队列目录（P3 第六批不覆盖）');
+  const req = JSON.parse(fs.readFileSync(path.join(ud, 'mcp-triggers', qfiles[0]), 'utf-8'));
   assert.strictEqual(req.subId, 's1', 'S7 请求文件内容');
   // S8 未知工具
   const unk = await mcp.dispatch(ud, 'nope', {});

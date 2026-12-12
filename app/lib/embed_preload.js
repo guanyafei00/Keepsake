@@ -36,9 +36,20 @@ function isSaneBarGeometry(btn, host, ev) {
     if (btn.offsetWidth && Math.abs(br.width / btn.offsetWidth - 1) > 0.15) return false;
     if (btn.offsetHeight && Math.abs(br.height / btn.offsetHeight - 1) > 0.15) return false;
     let el = host;
-    while (el && el !== document.documentElement) {
+    while (el) {
       const cs = getComputedStyle(el);
       if (parseFloat(cs.opacity) < 0.99 || cs.visibility !== 'visible' || cs.display === 'none') return false;
+      // P2（第五批）：filter/mask/clip-path 等隐藏手法不在旧校验内——页面把 host
+      // 挪进 filter:opacity(0)/mask/clip 的容器（或给 html/body 加）即可让浮条
+      // 不可见却可点，叠在诱饵 UI 上劫持。祖先链任一命中即拒；transform 祖先
+      // 会让 fixed 浮条被平移/旋转到诱饵位置（缩放已被 rect/offset 比拦截），一并拒。
+      if (cs.filter && cs.filter !== 'none') return false;
+      const mask = cs.maskImage || cs.webkitMaskImage;
+      if (mask && mask !== 'none') return false;
+      if (cs.clipPath && cs.clipPath !== 'none') return false;
+      if (cs.contentVisibility && cs.contentVisibility !== 'visible') return false;
+      if (el !== host && cs.transform && cs.transform !== 'none') return false;
+      if (el === document.documentElement) break;
       el = el.parentElement;
     }
     if (ev && (ev.clientX < br.left || ev.clientX > br.right || ev.clientY < br.top || ev.clientY > br.bottom)) return false;
@@ -59,7 +70,9 @@ function guardHost(host, kind) {
     restoring = true;
     try {
       if (host.style.cssText !== HOST_STYLE[kind]) host.style.cssText = HOST_STYLE[kind];
-      if (!host.isConnected && document.body) document.body.appendChild(host);
+      // P2（第五批）：被页面挪进隐藏容器（filter/mask/clip 祖先）也要抢回 body 直挂，
+      // 旧实现只在断开连接时重挂，挪窝不触发
+      if (document.body && host.parentElement !== document.body) document.body.appendChild(host);
     } catch (e) {}
     restoring = false;
   };
@@ -122,16 +135,23 @@ function ensureToolbar() {
 
 // B 级登录信任条（抖音受控窗）：同款 closed shadow，页面无法伪造/放大劫持「完成」。
 let trustHost = null;
+let trustHostNameEl = null;
 function ensureTrustBar() {
   if (siteKey !== 'douyin') return;
-  if (trustHost && trustHost.isConnected) return;
+  // P3 信任条写死 douyin.com：实际登录页可能是 iesdouyin/snssdk 等白名单域，
+  // 写死域名会让用户对真实 origin 产生错误信任。显示当前页真实 hostname，
+  // 导航后 ensureBars 重跑时同步更新。
+  if (trustHost && trustHost.isConnected) {
+    if (trustHostNameEl) trustHostNameEl.textContent = location.hostname;
+    return;
+  }
   if (!document.body) return;
   const { host, shadow } = makeHost('keepsake-trust-host', 'trust');
   trustHost = host;
   const bar = document.createElement('div');
   bar.style.cssText = 'display:flex;gap:8px;align-items:center;background:#17181c;color:#e8e8ec;padding:9px 14px;font:500 13px/1.4 system-ui,sans-serif;border-bottom:1px solid rgba(255,255,255,.12)';
   const lk = document.createElement('span'); lk.textContent = '🔒';
-  const hostName = document.createElement('b'); hostName.textContent = 'douyin.com';
+  const hostName = document.createElement('b'); hostName.textContent = location.hostname; trustHostNameEl = hostName;
   hostName.style.cssText = 'font-weight:700;color:#fff;flex:none';
   const tip = document.createElement('span');
   tip.textContent = '· 登录只保存在这台电脑的 Keepsake 里，用于高清归档；登录完成后点「完成」';

@@ -120,16 +120,39 @@ async function toolExportPaths(userData, a) {
 }
 
 // 写操作经请求文件转交主进程（主进程轮询消费，见 main.js mcpTriggerPoll）
+// P3 trigger 覆盖：旧实现单文件 mcp-trigger.json，消费轮询（30s）前连发两次
+// trigger_check，后一次覆盖前一次，前一订阅的检查请求静默丢失却都回报
+// accepted。改为队列目录 mcp-triggers/，每请求一个 nonce 文件，消费端按
+// 时间序逐个取；队列上限 20，满了如实报错不覆盖。
+const TRIGGER_DIR = 'mcp-triggers';
+const TRIGGER_QUEUE_MAX = 20;
+let _triggerSeq = 0;   // 同毫秒连发的进程内序号（文件名排序即入队序）
+function triggerQueueFiles(userData) {
+  const dir = path.join(userData, TRIGGER_DIR);
+  let names = [];
+  try { names = fs.readdirSync(dir).filter(n => /^(\d+-\d+-\d+-)?[0-9a-f]{32}\.json$/i.test(n)); } catch (e) {}
+  return names.map(n => {
+    const f = path.join(dir, n);
+    let at = 0;
+    try { at = Number(JSON.parse(fs.readFileSync(f, 'utf-8')).at) || 0; } catch (e) {}
+    if (!at) { try { at = fs.statSync(f).mtimeMs; } catch (e) {} }
+    return { f, at };
+  }).sort((x, y) => (x.f < y.f ? -1 : x.f > y.f ? 1 : 0));   // 文件名时间序前缀即入队序
+}
 function toolTriggerCheck(userData, a) {
   const settings = readJsonSafe(path.join(userData, 'settings.json')) || {};
   if (!toolVisible(settings, 'trigger_check')) return { error: 'trigger_check disabled by user settings' };
+  if (triggerQueueFiles(userData).length >= TRIGGER_QUEUE_MAX)
+    return { error: 'trigger queue full (' + TRIGGER_QUEUE_MAX + ' pending); the Keepsake app may not be running' };
   const req = { subId: a.subId ? String(a.subId) : null, at: Date.now(), nonce: crypto.randomBytes(16).toString('hex') };
-  const f = path.join(userData, 'mcp-trigger.json');
+  const dir = path.join(userData, TRIGGER_DIR);
+  fs.mkdirSync(dir, { recursive: true });
+  const f = path.join(dir, String(req.at).padStart(15, '0') + '-' + String(++_triggerSeq).padStart(6, '0') + '-' + process.pid + '-' + req.nonce + '.json');   // 时间+序号前缀：同毫秒连发也按序消费
   const tmp = f + '.tmp-' + process.pid;
   fs.writeFileSync(tmp, JSON.stringify(req), { mode: 0o600 });
   fs.renameSync(tmp, f);
   try { fs.chmodSync(f, 0o600); } catch (e) {}
-  return { accepted: 'queued', note: 'request written; the Keepsake app re-validates switches/subscription and consumes it within ~30s if running (checks respect per-site spacing). If nothing happens, the app is probably not running.' };
+  return { accepted: 'queued', note: 'request queued; the Keepsake app re-validates switches/subscription and consumes requests in order (min 60s apart, checks respect per-site spacing). If nothing happens, the app is probably not running.' };
 }
 
 // 3.3 trigger 消费复核（主进程调用）：总开关/逐工具/subId 存在/nonce+时间戳（超 2 分钟丢弃）/
@@ -138,10 +161,19 @@ function newTriggerState() { return { seenNonces: new Set(), lastAt: 0 }; }
 function consumeTrigger(userData, opts = {}) {
   const now = opts.now || Date.now();
   const state = opts.state || newTriggerState();
-  const f = path.join(userData, 'mcp-trigger.json');
-  if (!fs.existsSync(f)) return { ok: false, reason: 'no-request', empty: true };
+  // 队列目录取最旧一个；兼容旧版单文件 mcp-trigger.json（升级前残留请求）
+  const queued = triggerQueueFiles(userData);
+  const legacy = path.join(userData, 'mcp-trigger.json');
+  const f = queued.length ? queued[0].f : (fs.existsSync(legacy) ? legacy : null);
+  if (!f) return { ok: false, reason: 'no-request', empty: true };
   let req = null;
   try { req = JSON.parse(fs.readFileSync(f, 'utf-8')); } catch (e) {}
+  // P3：最小间隔内不取走请求——旧实现间隔命中直接 deny 并删文件，排队中的
+  // 第二个请求被当频繁触发丢弃。间隔未到保留文件，下轮轮询（30s）再消费；
+  // 过期判定在间隔判定之前，超 2 分钟的仍按过期丢弃不无限保留。
+  const reqAt = req && Number(req.at) || 0;
+  if (reqAt && now - reqAt <= 2 * 60 * 1000 && state.lastAt && now - state.lastAt < 60 * 1000)
+    return { ok: false, reason: '触发间隔未到，请求保留待下轮消费', empty: true, deferred: true };
   try { fs.unlinkSync(f); } catch (e) {}   // 先取走：坏请求也不留着反复消费
   const deny = (reason) => { audit(userData, { tool: 'trigger_check', status: 'denied', reason }); return { ok: false, reason }; };
   if (!req || typeof req !== 'object') return deny('请求格式错误');
@@ -301,4 +333,4 @@ function groupByDay(calls) {
   return groups;
 }
 
-module.exports = { TOOLS, toolVisible, runStdio, dispatch, readLogSlice, groupByDay, consumeTrigger, newTriggerState, createLineDecoder, MAX_LINE_BYTES };
+module.exports = { TOOLS, toolVisible, runStdio, dispatch, readLogSlice, groupByDay, consumeTrigger, newTriggerState, createLineDecoder, MAX_LINE_BYTES, triggerQueueFiles, TRIGGER_QUEUE_MAX };
