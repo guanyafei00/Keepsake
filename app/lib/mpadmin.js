@@ -145,20 +145,31 @@ function knownIdFor(mpId, item) {
   if (item && item.aid) return 'mp:' + item.aid;
   return null;
 }
-// 回溯计划（纯函数）：按 known 集合与队列已有 URL 判定每条去留。
-// 返回 { enqueue:[{item,knownId}], skippedKnown, skippedQueued, deletedKnown:[knownId] }
-function planBackfillItems(items, { mpId, knownIds, queuedUrls } = {}) {
-  const known = new Set(knownIds || []);
+// 回溯计划（纯函数）：按 doneIds（已处置账）与队列已有 URL 判定每条去留。
+// P1（2026-12-12 夜审计②）：旧口径按 known 跳过——known 混「基线见过」
+// 与「已下载」，基线期见过未下载的文章（至少最新一篇）被静默跳过且
+// 回溯报完成、永不补；deletedKnown 同口径把本地没存的记成已存、删帖
+// 账本失真。与 subs.backfill 同口径：只跳 doneIds（下载产出记账/用户
+// 忽略经 markKnown 落账），knownIds 参数不再采信（传了也忽略，防旧
+// 调用方把 known 当已处置）。存量订阅无 doneIds 时首轮回溯全量入队
+// 一轮、落账后自愈（与 subs.backfill 存量语义一致）。
+// 返回 { enqueue:[{item,knownId}], skippedDone, skippedQueued,
+//        deletedDone:[knownId] }（skippedKnown/deletedKnown 为同值别名，
+//        兼容旧消费方，语义已是 doneIds 口径）
+function planBackfillItems(items, { mpId, doneIds, queuedUrls } = {}) {
+  const done = new Set(doneIds || []);
   const queued = new Set(queuedUrls || []);
-  const out = { enqueue: [], skippedKnown: 0, skippedQueued: 0, deletedKnown: [] };
+  const out = { enqueue: [], skippedDone: 0, skippedQueued: 0, deletedDone: [] };
   for (const item of items || []) {
     const kid = knownIdFor(mpId, item);
-    if (item.deleted) { if (kid && known.has(kid)) out.deletedKnown.push(kid); continue; }
+    if (item.deleted) { if (kid && done.has(kid)) out.deletedDone.push(kid); continue; }
     if (!item.link) continue;
-    if (kid && known.has(kid)) { out.skippedKnown++; continue; }
+    if (kid && done.has(kid)) { out.skippedDone++; continue; }
     if (queued.has(item.link)) { out.skippedQueued++; continue; }
     out.enqueue.push({ item, knownId: kid });
   }
+  out.skippedKnown = out.skippedDone;
+  out.deletedKnown = out.deletedDone;
   return out;
 }
 

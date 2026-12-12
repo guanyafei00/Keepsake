@@ -3034,7 +3034,7 @@ app.whenReady().then(() => {
   // ===== 公众号历史回溯（mpadmin:*）：公众平台后台路线，与 weread 增量互补 =====
   // 回溯运行态（内存）：subId -> { paused, begin, total, added, skipped, scanned, running }
   // 断点续传：begin/added/skipped/scanned 持久化到订阅字段 mpBackfill*，暂停/重启后从 begin 继续；
-  // 已归档条目靠 known 比对跳过（planBackfillItems），重复回溯安全。
+  // 已处置条目靠 doneIds 比对跳过（planBackfillItems，P1②：known 含基线见过未下载，不得跳过），重复回溯安全。
   const _mpBackfills = new Map();
   function mpBackfillSnapshot(id) {
     const st = _mpBackfills.get(id);
@@ -3087,7 +3087,7 @@ app.whenReady().then(() => {
         real.mpFakeid = cand.fakeid;
         try { subs.save(); } catch (e) {}
       }
-      // ② 分页拉历史：节流/配额/熔断在 mpadmin 层；每页 known 比对后逐篇入 article 队列
+      // ② 分页拉历史：节流/配额/熔断在 mpadmin 层；每页 doneIds 比对后逐篇入 article 队列（P1②）
       const cap = real.maxBackfill > 0 ? real.maxBackfill : Infinity;
       while (!st.paused) {
         if (st.scanned >= cap) break;
@@ -3112,11 +3112,11 @@ app.whenReady().then(() => {
         const pageItems = win.items;
         const capTruncated = win.truncated;
         const plan = mpadmin.planBackfillItems(pageItems, {
-          mpId: real.mpId, knownIds: real.known || [],
+          mpId: real.mpId, doneIds: real.doneIds || [],   // P1② 只跳已处置，基线见过未下载照常入队补下
           queuedUrls: [...queue.items.values()].filter(x => ['queued', 'downloading', 'held'].includes(x.status)).map(x => x.url),   // 只认活跃任务：error/canceled/done 旧任务不得永久挡住重入队
         });
-        if (plan.deletedKnown.length) subs.recordGone(real.id, plan.deletedKnown);   // 源头已删且本地已存：删帖账本记账
-        st.skipped += plan.skippedKnown + plan.skippedQueued;
+        if (plan.deletedDone.length) subs.recordGone(real.id, plan.deletedDone);   // 源头已删且本地已处置存档：删帖账本记账（P1②）
+        st.skipped += plan.skippedDone + plan.skippedQueued;
         for (const { item, knownId } of plan.enqueue) {
           const t = queue.add(item.link, {
             engine: 'article',

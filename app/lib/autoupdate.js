@@ -48,8 +48,10 @@ function binName(engine) {
 }
 
 // 国内镜像回退（用户反馈：直连 GitHub/Codeberg 失败时自动换镜像重试）
-// ghfast.top / gh-proxy.com 是通用 URL 前缀代理：原样转发官方文件，不改动内容；
-// yt-dlp 下载后仍有官方 SHA2-256SUMS 校验兜底，gallery-dl 走 engine-stable.json 里的哈希（有就验）
+// P1（2026-12-12 夜审计③）：镜像只供二进制/自家 pin 清单。ghproxy 类
+// 代理 TLS 在代理处终止，可同时改写上游 SUMS 与二进制使哈希自洽——
+// 上游 SUMS 只许直连官方，期望哈希或来自直连 SUMS、或来自 pin 清单
+// expectSha；镜像二进制过不了锚定哈希即被拒。
 // 仅保留 gh-proxy.com：ghfast.top 实测 SSL 握手失败(exit 35)已失效
 // 2026-12-07 增补 ghfast.top 双镜像：单镜像早高峰抖动时 2 轮重试全撞同一故障点
 const GH_MIRRORS = ['https://gh-proxy.com/', 'https://ghfast.top/'];
@@ -155,17 +157,13 @@ function getText(url, redirects = 0, opts = {}) {
     if (req.setTimeout) req.setTimeout(timeoutMs, () => req.destroy && req.destroy(new Error('timeout')));
   });
 }
-// 带镜像重试的文本拉取（yt-dlp SHA2-256SUMS 在 github.com，直连不通时走镜像）
-// 2026-12-07 加固：用户早高峰整机网络抖动（连 B 站都超时）时单轮直连+镜像全灭 → SUMS 拉取失败被
-// fail-closed 拒装。每个候选连试两轮（间隔 1s），第一轮撞上瞬时断网时第二轮兜底。
-async function getTextMirrored(url) {
+// P1③ 上游 SUMS 直连拉取（两轮重试抗瞬时抖动，绝不走镜像）：直连
+// 不通时调用方只能靠 pin 清单 expectSha 锚定，否则 fail-closed 拒装。
+async function getTextDirect(url) {
   let lastErr = null;
-  const cands = urlCandidates(url);
   for (let round = 0; round < 2; round++) {
     if (round > 0) await new Promise(r => setTimeout(r, 1000));
-    for (const u of cands) {
-      try { return await getText(u); } catch (e) { lastErr = e; }
-    }
+    try { return await getText(url); } catch (e) { lastErr = e; }
   }
   throw lastErr;
 }
@@ -275,6 +273,7 @@ const ENGINE_ALLOW = {
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/gallery-dl-dev\.exe$/,  // 自建开发版（2026-11-19 起改为固定 tag 直链，正则必须带 tag 段——11-19 后 dev 通道一直被误拒）
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/gallery-dl-dev\.exe$/,  // latest 跳转
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/gallery-dl\.exe$/,      // 自家 Release 副本（boot 降级链）
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/gallery-dl\.exe$/,     // 同上版本化 tag（pin releaseBase，P1③ 补：此前 SELF_GDL_URL 过不了 allowlist）
     /^https:\/\/github\.com\/mikf\/gallery-dl\/releases\/download\//                                    // GitHub official
   ],
   // mac ffmpeg（2026-12-09 设置页补卡）：上游无官方 mac 发行源（evermeet.cx 已 410 下线），
@@ -893,7 +892,7 @@ function updateEngine(engine, url, onProgress, expectSha, opts = {}) {
 async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) {
   const downloadImpl = opts.downloadImpl || download;       // 以下注入点供确定性单测（mock）
   const probeImpl = opts.probeImpl || probeEngine;
-  const getTextImpl = opts.getTextImpl || getTextMirrored;   // P2 SUMS 镜像回退（直连优先，哈希仍是硬闸）
+  const getTextImpl = opts.getTextImpl || getTextDirect;   // P1③ SUMS 只许直连官方（镜像可自洽投毒）
   const sleepImpl = opts.sleepImpl || sleep;
   if (!validateEngineUrl(engine, url, opts.channel)) throw new Error('update url not allowed');
   // 目标目录必须先建：userData/engines 平时不存在（Windows 引擎装在随包 resources/bin，
@@ -961,12 +960,15 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
   const sumsUrl = sumsUrlFor(engine, url);
   let expect = null;
   if (sumsUrl) {
-    const sumsText = await getTextImpl(sumsUrl).catch(() => null);   // 直连优先、镜像回退（P2）；二进制下载同为直连优先
+    const sumsText = await getTextImpl(sumsUrl).catch(() => null);   // P1③ 只许直连官方，镜像 SUMS 不采信
     // SUMS 行名按下载资产名（mac 的 yt-dlp 二进制在官方 SUMS 里叫 yt-dlp_macos）
     expect = sumsText ? parseEngineSha(sumsText, IS_MAC && engine === 'yt-dlp' ? 'yt-dlp_macos' : engine) : null;
-    if (!expect) {
+    if (!expect && !expectSha) {
+      // 直连 SUMS 不可得且无 pin 清单 expectSha 锚定：fail-closed。
+      // 有 expectSha（engine-stable/dev 经 pin 校验的条目哈希）时以它为
+      // 锚继续——二进制可走镜像，哈希不符在下方硬闸被拒。
       clearStaged();
-      throw new Error('官方 SHA2-256SUMS 拉取失败——拒绝安装未校验的引擎更新（防供应链劫持），请稍后重试');
+      throw new Error('官方 SHA2-256SUMS 直连拉取失败且无 pin 清单哈希锚定——拒绝安装未校验的引擎更新（防镜像投毒），请稍后重试');
     }
   }
   if (expect) {
@@ -1057,4 +1059,4 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
     fromVersion: localVersion || null, downgraded };   // 显式回退显形（UI 据此报「已回退」而非「已更新」）
 }
 
-module.exports = { configure, checkAll, updateEngine, localVersion, probeEngine, cmpVer, isDevVer, isNewer, getJsonPublic: getJson, downloadPublic: download, sha256File, parseEngineSha, sumsUrlFor, _binName: binName, _allow: ENGINE_ALLOW, _isMac: () => IS_MAC, _archKey: () => ARCH_KEY, _latestGalleryDlMac: latestGalleryDlMac, _latestFfmpegMac: latestFfmpegMac, _latestMacEngine: latestMacEngine, _latestWinReleaseEngine: latestWinReleaseEngine, _latestFfmpegWin: latestFfmpegWin, FFMPEG_WIN_PIN, WIN_WHISPER_FILES, _engineDestRel: engineDestRel, _readEngineVersions: readEngineVersions, _extraEngineEntry: extraEngineEntry, _normFfVer: normFfVer, validateEngineUrl, getTextPublic: getText, _getTextMirrored: getTextMirrored, _getJsonMirrored: getJsonMirrored, _urlCandidates: urlCandidates };
+module.exports = { configure, checkAll, updateEngine, localVersion, probeEngine, cmpVer, isDevVer, isNewer, getJsonPublic: getJson, downloadPublic: download, sha256File, parseEngineSha, sumsUrlFor, _binName: binName, _allow: ENGINE_ALLOW, _isMac: () => IS_MAC, _archKey: () => ARCH_KEY, _latestGalleryDlMac: latestGalleryDlMac, _latestFfmpegMac: latestFfmpegMac, _latestMacEngine: latestMacEngine, _latestWinReleaseEngine: latestWinReleaseEngine, _latestFfmpegWin: latestFfmpegWin, FFMPEG_WIN_PIN, WIN_WHISPER_FILES, _engineDestRel: engineDestRel, _readEngineVersions: readEngineVersions, _extraEngineEntry: extraEngineEntry, _normFfVer: normFfVer, validateEngineUrl, getTextPublic: getText, _getTextDirect: getTextDirect, _getJsonMirrored: getJsonMirrored, _urlCandidates: urlCandidates };
