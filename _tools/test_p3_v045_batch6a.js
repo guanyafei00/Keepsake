@@ -180,7 +180,11 @@ print(json.dumps([m.retry_sleep(0, 115), m.retry_sleep(1, 60), m.retry_sleep(2, 
     await assert.rejects(boot._dlOnce('https://example.com/y', dest2, null,
       { fetchImpl: hangFetch, stallTimeoutMs: 50, minBytes: 1 }), /超时/);
     assert.ok(!fs.existsSync(dest2 + '.part'));
-    assert.ok(!src('app/lib/engines_boot.js').includes('Buffer.concat(chunks)'), '整包入内存已删');
+    // P3 夜审计引擎③后 fetchCandidate 在 4MB 上限内拼接小文本 body 合法；
+    // dlOnce（百 MB 引擎包）段内仍须流式落盘、不得整包入内存
+    const bootSrc = src('app/lib/engines_boot.js');
+    const dlOnceSeg = bootSrc.slice(bootSrc.indexOf('async function dlOnce'), bootSrc.indexOf('// 多源下载'));
+    assert.ok(dlOnceSeg.length > 100 && !dlOnceSeg.includes('Buffer.concat(chunks)'), 'dlOnce 整包入内存已删');
   });
   T('⑭ CI 打包产物验证接线（契约）', () => {
     assert.ok(src('.github/workflows/test.yml').includes('electron-builder --win --dir'));

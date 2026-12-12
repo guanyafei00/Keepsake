@@ -110,12 +110,36 @@ function normalizeMediaUrl(url) {
 
 // DNS 校验：host 解析出的全部地址必须公网；返回地址表供连接钉住（防校验后重绑定）。
 // IP 字面量直接判定不查 DNS。lookupImpl 可注入（单测）。
-async function resolvePublicHost(hostname, lookupImpl) {
+// P3（夜审计·安全⑥）：DNS 无超时——解析器挂死/慢响应时调用方（直链下载、
+// 封面、guardedFetchBuffer 的总 deadline）全被无限拖住，req 超时在连接
+// 发出后才起算救不了。默认 8s 上限（opts.timeoutMs 可调，<=0 不设限仅供
+// 特殊调用方）；超时抛错带 code=DNS_TIMEOUT，迟到结果丢弃不采信。
+const DNS_TIMEOUT_MS = 8000;
+async function resolvePublicHost(hostname, lookupImpl, opts = {}) {
   const h = String(hostname || '').replace(/^\[|\]$/g, '');
   if (isPrivateHost(h)) throw new Error('地址为内网/本地，已拒绝: ' + h);
   if (net.isIP(h)) return [{ address: h, family: net.isIPv6(h) ? 6 : 4 }];
-  const lookup = lookupImpl || ((host, opts) => dns.promises.lookup(host, opts));
-  const addrs = await lookup(h, { all: true, verbatim: true });
+  const lookup = lookupImpl || ((host, opts2) => dns.promises.lookup(host, opts2));
+  const timeoutMs = opts.timeoutMs !== undefined ? Number(opts.timeoutMs) : DNS_TIMEOUT_MS;
+  let addrs;
+  if (timeoutMs > 0) {
+    let timer = null;
+    try {
+      addrs = await Promise.race([
+        Promise.resolve().then(() => lookup(h, { all: true, verbatim: true })),
+        new Promise((_, reject) => {
+          timer = setTimeout(() => {
+            const e = new Error('DNS 解析超时（' + Math.round(timeoutMs / 1000) + 's）: ' + h);
+            e.code = 'DNS_TIMEOUT';
+            reject(e);
+          }, timeoutMs);
+          // 不 unref：超时保证须在空事件循环下也成立（迟到解析结果丢弃）
+        }),
+      ]);
+    } finally { if (timer) clearTimeout(timer); }
+  } else {
+    addrs = await lookup(h, { all: true, verbatim: true });
+  }
   const list = (Array.isArray(addrs) ? addrs : [addrs]).filter(a => a && a.address);
   if (!list.length) throw new Error('DNS 无解析结果: ' + h);
   for (const a of list) {
@@ -182,7 +206,9 @@ async function guardedFetchBuffer(url, opts = {}) {
     }
     let addrs;
     try {
-      addrs = await resolvePublicHost(new URL(normalized).hostname, opts.lookupImpl);
+      // P3 安全⑥：DNS 阶段同样吃总 deadline，不许解析挂死越过总超时
+      addrs = await resolvePublicHost(new URL(normalized).hostname, opts.lookupImpl,
+        { timeoutMs: Math.max(1, Math.min(DNS_TIMEOUT_MS, deadline - Date.now())) });
     } catch (err) { err.code = err.code || 'SSRF'; throw err; }
     const remain = deadline - Date.now();
     if (remain <= 0) { const e = new Error('拉取超时 ' + Math.round(timeoutMs / 1000) + 's'); e.code = 'TIMEOUT'; throw e; }
@@ -297,4 +323,4 @@ async function fetchPublicImageDataUrl(url, opts = {}, redirects = 0) {
   });
 }
 
-module.exports = { isPrivateIPv4, isPrivateIPv6, expandIPv6, isPrivateHost, normalizeMediaUrl, resolvePublicHost, fetchPublicImageDataUrl, guardedMediaGet, pinnedLookup, assertPublicHttpsUrl, guardedFetchBuffer };
+module.exports = { isPrivateIPv4, isPrivateIPv6, expandIPv6, isPrivateHost, normalizeMediaUrl, resolvePublicHost, fetchPublicImageDataUrl, guardedMediaGet, pinnedLookup, assertPublicHttpsUrl, guardedFetchBuffer, DNS_TIMEOUT_MS };

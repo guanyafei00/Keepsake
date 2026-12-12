@@ -137,9 +137,9 @@ const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
     const old = [{ name: 'SESSDATA', value: 'old', expirationDate: 100 }, { name: 'DedeUserID', value: '1' }];
     const snap = login.sessSnapshot(old);
     t('P2 旧 SESSDATA 原样不触发 finish', login.sessChanged(snap, old) === false);
-    t('P2 新 SESSDATA/换号/无旧凭证新登录触发',
+    t('P2 新 SESSDATA/无旧凭证新登录触发；P3 夜审计⑤仅 uid 变不触发（防导出旧凭证）',
       login.sessChanged(snap, [{ name: 'SESSDATA', value: 'new', expirationDate: 200 }, { name: 'DedeUserID', value: '1' }]) === true
-      && login.sessChanged(snap, [{ name: 'SESSDATA', value: 'old', expirationDate: 100 }, { name: 'DedeUserID', value: '2' }]) === true
+      && login.sessChanged(snap, [{ name: 'SESSDATA', value: 'old', expirationDate: 100 }, { name: 'DedeUserID', value: '2' }]) === false
       && login.sessChanged({}, old) === true
       && login.sessChanged(snap, []) === false);
 

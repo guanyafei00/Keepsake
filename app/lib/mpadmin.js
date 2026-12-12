@@ -338,7 +338,7 @@ async function logout() {
   _authGen++; _token = null;
   try {
     const ses = electron().session.fromPartition(PARTITION);
-    await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'cachestorage'] });
+    await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'cachestorage', 'serviceworkers']  /* P3 夜审计安全④：SW 一并清（合法值无下划线） */ });
   } catch (e) {}
   state = { nickname: null, expired: false, riskAt: 0, quota: quota.snapshot() };
   saveState();

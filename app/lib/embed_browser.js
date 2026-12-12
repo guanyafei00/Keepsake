@@ -8,7 +8,7 @@ function electron() { return require('electron'); }   // 惰性：域名锁纯�
 const path = require('path');
 const crypto = require('crypto');
 const { UA: XHS_UA } = require('./xhs');   // 小红书前台窗与隐藏抓取窗用同一正常 Chrome UA（同分区不混两种身份）
-const { denySessionPermissions, guardRemoteWindow } = require('./session_guard');
+const { denySessionPermissions, guardRemoteWindow, isAllowedSubframeUrl } = require('./session_guard');
 const { normalizeMediaUrl } = require('./netguard');
 
 const SITES = {
@@ -223,6 +223,12 @@ function isSaneBarGeometry({ btnRect, hostRect, btnOffsetWidth, btnOffsetHeight,
       if (cs.clipPath && cs.clipPath !== 'none') return false;
       if (cs.contentVisibility && cs.contentVisibility !== 'visible') return false;
       if (cs.transform && cs.transform !== 'none') return false;   // P3：[0]=host 本身 transform 同样拒（!important 覆盖面）
+      // P3（夜审计·安全③）：独立变换属性 translate/rotate/scale 不进
+      // transform 计算值——页面只设 translate 即可把浮条移位到诱饵上，
+      // 旧校验全放行。任一非 none 即拒（与 embed_preload 同口径）。
+      if (cs.translate && cs.translate !== 'none') return false;
+      if (cs.rotate && cs.rotate !== 'none') return false;
+      if (cs.scale && cs.scale !== 'none') return false;
     }
   }
   return true;
@@ -232,11 +238,11 @@ function isSaneBarGeometry({ btnRect, hostRect, btnOffsetWidth, btnOffsetHeight,
 // 子框架：登录/验证码等跨域 iframe 是刚需，不锁域名，但只许 https 与
 // about:blank——file:/data:/javascript:/外部协议（ms-*:、weixin:// 等拉起
 // 本地应用）一律拒，堵子框架逃逸。will-download 由中央闸 session 级全拒。
+// P3（夜审计·安全②）：与 session_guard 同口径——https 内网主机/userinfo
+// 一律拒，不再只查协议（本函数与中央闸 isAllowedSubframeUrl 共用实现）。
 function isAllowedFrameUrl(siteKey, url, isMainFrame) {
   if (isMainFrame) return isAllowedUrl(siteKey, url);
-  const u = String(url || '');
-  if (u === 'about:blank' || u === 'about:srcdoc') return true;
-  try { return new URL(u).protocol === 'https:'; } catch (e) { return false; }
+  return isAllowedSubframeUrl(url);
 }
 
 // P3 媒体截获校验发起方：webRequest 是 session 级监听，同 partition 的隐藏窗/
@@ -250,6 +256,26 @@ function isTrustedCapture(details, winWebContentsId, siteKey) {
   if (frameUrl) return isAllowedUrl(siteKey, frameUrl);
   if (details.referrer) return isAllowedUrl(siteKey, details.referrer);
   return false;
+}
+
+// P3（夜审计·安全⑦）：截获媒体与当前页是否同一内容——旧实现只比 pathname，
+// query 切视频（抖音 modal_id、视频号/小红书 id 参数）时 pathname 不变，
+// 上一条的截获流会被当当前条归档（标题新、媒体旧，归档错条）。
+// 口径：origin+pathname+search 全比，仅剥易变/跟踪参数（xsec_token 轮换、
+// utm_*/share_*、时间戳类）防同内容误判过期；内容 id 类参数一律参与比对。
+const VOLATILE_QUERY_PARAMS = new Set(['xsec_token', 'xsec_source', 'spm', 'from', 'timestamp', '_t', 't', 'share_id', 'share_token']);
+function sameCapturePage(a, b) {
+  try {
+    const norm = u => {
+      const p = new URL(String(u || ''));
+      const q = [...p.searchParams.entries()]
+        .filter(([k]) => !VOLATILE_QUERY_PARAMS.has(k.toLowerCase()) && !/^(utm_|share_)/i.test(k))
+        .sort(([x], [y]) => x < y ? -1 : x > y ? 1 : 0)
+        .map(([k, v]) => k + '=' + v).join('&');
+      return p.origin + p.pathname + (q ? '?' + q : '');
+    };
+    return norm(a) === norm(b);
+  } catch (e) { return false; }
 }
 
 class EmbedBrowserManager {
@@ -428,7 +454,7 @@ class EmbedBrowserManager {
         noteText: meta.noteText || '', noteTime: meta.noteTime || null, noteUrl: win.webContents.getURL(),
       }, siteKey);
     }
-    if (cap && cap.mediaUrl && cap.pageUrl && (() => { try { return new URL(cap.pageUrl).pathname !== new URL(win.webContents.getURL()).pathname; } catch (e) { return false; } })()) {
+    if (cap && cap.mediaUrl && cap.pageUrl && !sameCapturePage(cap.pageUrl, win.webContents.getURL())) {   // P3 安全⑦：query 切条同样作废旧截获
       this._captured[siteKey] = null;
       this._emit({ siteKey, type: 'archive-fail', msg: '截获媒体属于上一页，已作废——在本页播放后重新点归档' });
       return;
@@ -512,11 +538,11 @@ class EmbedBrowserManager {
     try {
       const { BrowserWindow, session } = electron();
     const ses = session.fromPartition(cfg.partition);
-      await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'cachestorage', 'service_workers'] });
+      await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'cachestorage', 'serviceworkers'  /* P3 夜审计安全④：Electron 合法值无下划线，拼错整批清理被拒/SW 不清 */] });
       await ses.clearCache();
       return true;
     } catch (e) { return false; }
   }
 }
 
-module.exports = { EmbedBrowserManager, SITES, isAllowedUrl, isAllowedFrameUrl, isTrustedEmbedSender, isSaneBarGeometry, isTrustedCapture };
+module.exports = { EmbedBrowserManager, SITES, isAllowedUrl, isAllowedFrameUrl, isTrustedEmbedSender, isSaneBarGeometry, isTrustedCapture, sameCapturePage };

@@ -186,14 +186,41 @@ function mirrorCandidates(url) {
 }
 // 单候选拉取：连接/响应头/正文全阶段一个 AbortController 兜底超时（清单小，10s），
 // 挂死候选不再堵死整链，超时即换下一个源。
-async function fetchCandidate(url, fetchImpl, read, timeoutMs = 6000) {
+// P3（夜审计·引擎/CI③）：响应体大小上限——旧实现 r.text()/r.json() 整包
+// 入内存无上限，恶意/被劫持镜像在超时窗内灌 GB 级 body 即可 OOM 主进程
+// （清单/SUMS/API 列表都是小文本，4MB 上限绰绰有余）。流式计数、超限
+// 立即 abort；content-length 预声明超限不等正文。kind='text'|'json'。
+const FETCH_CANDIDATE_MAX_BYTES = 4 * 1024 * 1024;
+async function readCappedBody(r, ctrl, maxBytes) {
+  const declared = parseInt((r.headers && r.headers.get && r.headers.get('content-length')) || '0', 10) || 0;
+  if (declared > maxBytes) { try { ctrl.abort(); } catch (e) {} throw new Error('响应过大（>' + Math.round(maxBytes / 1024 / 1024) + 'MB），已中止'); }
+  if (r.body && typeof r.body[Symbol.asyncIterator] === 'function') {
+    const chunks = [];
+    let size = 0;
+    for await (const c of r.body) {
+      const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+      size += buf.length;
+      if (size > maxBytes) { try { ctrl.abort(); } catch (e) {} throw new Error('响应过大（>' + Math.round(maxBytes / 1024 / 1024) + 'MB），已中止'); }
+      chunks.push(buf);
+    }
+    return Buffer.concat(chunks).toString('utf8');
+  }
+  // 无流式 body（测试注入/旧 fetch 实现）：text() 后按字节数复核
+  const txt = typeof r.text === 'function' ? await r.text()
+    : typeof r.json === 'function' ? JSON.stringify(await r.json()) : '';
+  if (Buffer.byteLength(txt, 'utf8') > maxBytes) throw new Error('响应过大（>' + Math.round(maxBytes / 1024 / 1024) + 'MB），已中止');
+  return txt;
+}
+async function fetchCandidate(url, fetchImpl, kind, timeoutMs = 6000, maxBytes = FETCH_CANDIDATE_MAX_BYTES) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs || 6000);
   try {
     const r = await (fetchImpl || fetch)(url, { ...HDRS, signal: ctrl.signal });
     if (!r.ok) throw new Error('HTTP ' + r.status);
-    return await read(r);
+    const txt = await readCappedBody(r, ctrl, maxBytes);
+    return kind === 'json' ? JSON.parse(txt) : txt;
   } catch (e) {
+    if (e && /响应过大/.test(String(e.message || e))) throw e;
     throw new Error(/abort/i.test(String(e && (e.name + ' ' + e.message))) ? '连接超时' : String((e && e.message) || e));
   } finally { clearTimeout(timer); }
 }
@@ -229,7 +256,7 @@ function raceCandidates(candidates, attempt, staggerMs = 1200) {
 // P1③ 上游 SUMS 只许直连官方：不展开镜像候选，失败即抛（调用方回落
 // pin 清单条目或 fail-closed），镜像给的 SUMS 一律不采信。
 async function fetchTextDirect(url, fetchImpl, opts = {}) {
-  return fetchCandidate(url, fetchImpl, r => r.text(), opts.timeoutMs);
+  return fetchCandidate(url, fetchImpl, 'text', opts.timeoutMs);
 }
 // 拉 JSON 清单并采信判定（P1②）：带 sig 必须验过；未签名必须与随包
 // pin 摘要一致——镜像只作传输，伪造清单+二进制自洽哈希也过不了 pin。
@@ -239,7 +266,7 @@ async function fetchManifestJson(url, fetchImpl, opts = {}) {
   const stagger = opts.timeoutMs ? Math.min(1200, Math.max(5, opts.timeoutMs / 3)) : 1200;
   try {
     return await raceCandidates(mirrorCandidates(url), async cand => {
-      const j = await fetchCandidate(cand, fetchImpl, r => r.json(), opts.timeoutMs);
+      const j = await fetchCandidate(cand, fetchImpl, 'json', opts.timeoutMs);
       const v = manifestPin.verifyManifest(name, j, { pins: opts.pins, requireSig: opts.requireSig });
       if (!v.ok) throw new Error(v.reason);
       return j;
@@ -287,7 +314,7 @@ async function gdlTag(fetchImpl) {
   // P1③ tag 元数据只许直连官方 API（镜像可把 tag 指到旧版/伪造版）
   let list = null, last;
   try {
-    list = await fetchCandidate('https://codeberg.org/api/v1/repos/mikf/gallery-dl/releases?limit=10', fetchImpl, r => r.json());
+    list = await fetchCandidate('https://codeberg.org/api/v1/repos/mikf/gallery-dl/releases?limit=10', fetchImpl, 'json');
   } catch (e) { last = e; }
   if (!Array.isArray(list)) throw new Error('codeberg API 直连拉取失败: ' + String((last && last.message) || last));
   for (const j of list) {
@@ -814,7 +841,10 @@ async function updateManifestEngineInner(engine, base, entry, binDir, onProgress
   const staging = path.join(binDir, '.update-staging-' + base + '-' + process.pid + '-' + Date.now());
   const backupDir = path.join(staging, '.backup');
   fs.mkdirSync(backupDir, { recursive: true });
-  const cleanup = () => { try { fs.rmSync(staging, { recursive: true, force: true }); } catch (e) {} };
+  // P3（夜审计·引擎/CI④）：回滚失败时保留 staging（含 .backup 旧版备份）
+  // 供手动恢复，cleanup 不得把最后一份旧版删掉还谎报已回滚
+  let keepStaging = false;
+  const cleanup = () => { if (keepStaging) return; try { fs.rmSync(staging, { recursive: true, force: true }); } catch (e) {} };
   try {
     // ① staging 全量下载+哈希（dl 内 expectSha 硬闸，镜像投毒同样被拒）
     const totalAll = targets.reduce((n, t) => n + (Number(t.size) || 0), 0);
@@ -841,7 +871,11 @@ async function updateManifestEngineInner(engine, base, entry, binDir, onProgress
       t.hadOld = fs.existsSync(dest);
       if (t.hadOld) fs.copyFileSync(dest, path.join(backupDir, t.asset));
     }
+    // P3 引擎/CI④：回滚结果如实返回——旧实现吞掉单文件恢复失败，调用方
+    // 无条件报「已回滚旧版」/rolledBack:true，且 cleanup 删掉 .backup，
+    // 混版+无备份双失。现逐文件记失败，失败即保留 staging 备份并显形。
     const rollback = () => {
+      const failures = [];
       for (const t of targets) {
         const dest = path.join(binDir, t.destRel);
         try {
@@ -850,8 +884,10 @@ async function updateManifestEngineInner(engine, base, entry, binDir, onProgress
             fs.copyFileSync(path.join(backupDir, t.asset), part);
             fs.renameSync(part, dest);
           } else if (fs.existsSync(dest)) fs.unlinkSync(dest);
-        } catch (e) { /* 回滚单文件失败不掩盖原始错误，.backup 随 staging 清理前已尽力 */ }
+        } catch (e) { failures.push(t.asset); }
       }
+      if (failures.length) keepStaging = true;
+      return { ok: !failures.length, failures };
     };
     // ③ 整套换装（DLL 先、exe 最后：中断时 exe 缺失/探测失败，下启自愈重下）
     const ordered = [...targets].sort((a, b) => (a.asset.endsWith('.exe') || a.asset === 'whisper-cli' || a.asset === 'bili-probe' ? 1 : 0)
@@ -867,17 +903,23 @@ async function updateManifestEngineInner(engine, base, entry, binDir, onProgress
         fs.renameSync(part, dest);
       }
     } catch (e) {
-      rollback();
-      throw new Error('换装失败已回滚旧版：' + String(e.message || e).slice(0, 100));
+      const rb = rollback();
+      throw new Error(rb.ok
+        ? '换装失败已回滚旧版：' + String(e.message || e).slice(0, 100)
+        : '换装失败且回滚未完全成功（' + rb.failures.join('、') + ' 恢复失败，旧版备份保留于 ' + backupDir + '，请手动恢复）：' + String(e.message || e).slice(0, 100));
     }
     // ④ 装后探测（mac 先 xattr/codesign 加固同 boot）；失败回滚旧版
     const mainDest = path.join(binDir, targets.find(t => t.asset.endsWith('.exe') || t.asset === 'whisper-cli' || t.asset === 'bili-probe').destRel);
     if (platform === 'darwin') await macHarden(mainDest);
     const probe = opts.probeImpl || (p => quickProbe(p, PROBE_ARGS[base] || ['--version'], 30000));
-    if (!(await probe(mainDest, base))) {
-      rollback();
+    let probeOk = false;
+    try { probeOk = await probe(mainDest, base); } catch (e) { probeOk = false; }   // P3④ 探测抛错同探测失败回滚，不留新版冒充
+    if (!probeOk) {
+      const rb = rollback();
       cleanup();
-      return { engine, newVersion: null, probeError: '新版安装后探测失败', rolledBack: true,
+      return { engine, newVersion: null,
+        probeError: rb.ok ? '新版安装后探测失败' : '新版安装后探测失败且回滚未完全成功（' + rb.failures.join('、') + ' 恢复失败，旧版备份保留于 ' + backupDir + '，请手动恢复）',
+        rolledBack: rb.ok, rollbackFailures: rb.failures, ...(rb.ok ? {} : { backupDir }),
         hashChecked: true, fromVersion: localVersion, installDir: binDir };
     }
     // ⑤ 成功才落记录/基线（失败保留旧版且不污染身份记录）
@@ -896,6 +938,46 @@ async function updateManifestEngineInner(engine, base, entry, binDir, onProgress
   }
 }
 
+// P3（夜审计·引擎/CI②）：boot 安装备份/回滚——旧实现 dl 直接 rename 覆盖
+// dest、win whisper/bili 整套逐文件原地落盘：中途失败（网络/哈希/探测
+// 不过）留半套混版，现装的旧版（哪怕只是基线不符、尚能跑）被毁且无
+// 回滚。ensureEngines 每引擎安装前先把现装文件集备份到 staging，
+// 成功（装后探测过）才丢弃，失败恢复原样；恢复失败如实报并保留备份
+// 目录供手动恢复，绝不谎报已回滚。rels 为相对 binDir 的文件集。
+function backupEngineFiles(binDir, rels) {
+  const dir = path.join(binDir, '.boot-backup-' + process.pid + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6));
+  const entries = (rels || []).map(rel => ({ rel, hadOld: fs.existsSync(path.join(binDir, rel)) }));
+  if (entries.some(e => e.hadOld)) {
+    fs.mkdirSync(dir, { recursive: true });
+    for (const e of entries) {
+      if (!e.hadOld) continue;
+      const bak = path.join(dir, e.rel);
+      fs.mkdirSync(path.dirname(bak), { recursive: true });
+      fs.copyFileSync(path.join(binDir, e.rel), bak);   // 备份失败抛错：调用方在覆盖前中止，不毁旧版
+    }
+  }
+  return {
+    dir,
+    hadAny: entries.some(e => e.hadOld),
+    restore() {
+      const failures = [];
+      for (const e of entries) {
+        const dest = path.join(binDir, e.rel);
+        try {
+          if (e.hadOld) {
+            fs.mkdirSync(path.dirname(dest), { recursive: true });
+            const part = dest + '.part';
+            fs.copyFileSync(path.join(dir, e.rel), part);
+            fs.renameSync(part, dest);
+          } else if (fs.existsSync(dest)) fs.unlinkSync(dest);
+        } catch (err) { failures.push(e.rel); }
+      }
+      return { ok: !failures.length, failures };
+    },
+    discard() { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {} },
+  };
+}
+
 async function ensureEngines(binDir, onProgress, opts = {}) {
   // onProgress(engine, received, total)：boot 下载进度透传给 UI（2026-12-09 统一进度条）
   // binDir 语义（P1-10）：调用方必须传可写落点 userData/engines（win/mac 一致），
@@ -905,6 +987,9 @@ async function ensureEngines(binDir, onProgress, opts = {}) {
   try { for (const f of fs.readdirSync(binDir)) { const fp = path.join(binDir, f); if (f.endsWith('.part') && Date.now() - fs.statSync(fp).mtimeMs > 3600000) fs.unlinkSync(fp); } } catch (e) {}
   // P2 第五批①：清单更新 staging 崩溃残骸（>1h）同口径清理，新鲜的可能是并发更新在用
   try { for (const f of fs.readdirSync(binDir)) { const fp = path.join(binDir, f); if (f.startsWith('.update-staging-') && Date.now() - fs.statSync(fp).mtimeMs > 3600000) fs.rmSync(fp, { recursive: true, force: true }); } } catch (e) {}
+  // P3 引擎/CI②：boot 备份崩溃残骸同口径清陈旧（>1h）；回滚失败保留的备份
+  // 在 1h 内供手动恢复，过期清掉防引擎目录堆积大文件
+  try { for (const f of fs.readdirSync(binDir)) { const fp = path.join(binDir, f); if (f.startsWith('.boot-backup-') && Date.now() - fs.statSync(fp).mtimeMs > 3600000) fs.rmSync(fp, { recursive: true, force: true }); } } catch (e) {}
   const out = { ok: true, installed: [], healed: [] };
   const isWin = process.platform === 'win32';
   const isMac = process.platform === 'darwin';
@@ -934,7 +1019,14 @@ async function ensureEngines(binDir, onProgress, opts = {}) {
     await withEngineLock(n, async () => {
     if (!(await engineMissing(binDir, n, process.platform, { probeCache }))) return;
     let installedAs = n;
+    // P3 引擎/CI②：安装前备份现装文件集（win whisper 整套、其余单文件），
+    // 失败/探测不过恢复旧版；备份本身失败则在覆盖前中止（不毁旧版）。
+    const bootRels = n === 'whisper'
+      ? (isWin ? WIN_WHISPER_FILES.map(f => path.join('whisper', f)) : [path.join('whisper', 'whisper-cli')])
+      : [exeName(n)];
+    let bootBackup = null;
     try {
+      bootBackup = backupEngineFiles(binDir, bootRels);
       if (n === 'yt-dlp') {
         // P1③ 期望哈希锚定：直连官方 tag+SHA2-256SUMS，或 pin 清单条目；
         // 镜像只供二进制字节（dl 展开），SUMS/tag 绝不走镜像（自洽投毒）。
@@ -1085,9 +1177,21 @@ async function ensureEngines(binDir, onProgress, opts = {}) {
       const okRun = await quickProbe(enginePath(n), probeArgs[n] || ['--version'], 30000);
       if (!okRun) throw new Error('已下载并校验，但安装后探测失败（本机无法执行该二进制）——请截图报错反馈');
       out.installed.push(installedAs);
+      if (bootBackup) bootBackup.discard();   // 装后探测过才丢弃旧版备份
     } catch (e) {
       out.ok = false;
-      out[n] = String(e.message || e).slice(0, 160);
+      let msg = String(e.message || e);
+      // P3 引擎/CI②：失败恢复现装旧版；恢复失败如实显形并保留备份目录
+      if (bootBackup && bootBackup.hadAny) {
+        const rb = bootBackup.restore();
+        if (rb.ok) { bootBackup.discard(); msg += '（已恢复安装前的旧版文件）'; }
+        else msg += '（回滚未完全成功：' + rb.failures.join('、') + ' 恢复失败，旧版备份保留于 ' + bootBackup.dir + '，请手动恢复）';
+      } else if (bootBackup) {
+        const rb = bootBackup.restore();   // 原本缺失：清掉半套新装，不留混版
+        if (rb.ok) bootBackup.discard();
+        else msg += '（半套新装清理失败：' + rb.failures.join('、') + '）';
+      }
+      out[n] = msg.slice(0, 320);
     }
     });
   }
@@ -1200,4 +1304,4 @@ function manifestExpect(m, arch, prefix) {
   if (ent && ent.asset === prefix + arch && ent.sha256 && m.version) return { sha: ent.sha256, ver: m.version, asset: ent.asset };
   return null;
 }
-module.exports = { ensureEngines, updateManifestEngine, recordEngineVersion, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, MIGRATE_MARKER, _migrateFingerprint: migrateFingerprint, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce, _mirrorCandidates: mirrorCandidates, _fetchTextDirect: fetchTextDirect, _resolveYtDlpBoot: resolveYtDlpBoot, _resolveGdlBoot: resolveGdlBoot, _raceCandidates: raceCandidates, _pruneBadCopies: pruneBadCopies, _deadMirrors, _gdlTag: gdlTag, _gdlExpected: gdlExpected, _whisperSetOk: whisperSetOk, _writeWhisperBaseline: writeWhisperBaseline, _whisperDiskFiles: whisperDiskFiles, WHISPER_BASELINE };
+module.exports = { ensureEngines, updateManifestEngine, recordEngineVersion, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, MIGRATE_MARKER, _migrateFingerprint: migrateFingerprint, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce, _mirrorCandidates: mirrorCandidates, _fetchTextDirect: fetchTextDirect, _fetchCandidate: fetchCandidate, FETCH_CANDIDATE_MAX_BYTES, _backupEngineFiles: backupEngineFiles, _resolveYtDlpBoot: resolveYtDlpBoot, _resolveGdlBoot: resolveGdlBoot, _raceCandidates: raceCandidates, _pruneBadCopies: pruneBadCopies, _deadMirrors, _gdlTag: gdlTag, _gdlExpected: gdlExpected, _whisperSetOk: whisperSetOk, _writeWhisperBaseline: writeWhisperBaseline, _whisperDiskFiles: whisperDiskFiles, WHISPER_BASELINE };

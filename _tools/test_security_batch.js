@@ -98,7 +98,7 @@ const mode = p => fs.statSync(p).mode & 0o777;
   await ok('1.2/3.3 签名清单：现有公钥验签接口、过期/降级/requireSig 拒绝', () => {
     const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
     const pub = publicKey.export({ type: 'spki', format: 'pem' });
-    const m = { kind: 'keepsake-engine-manifest', version: '2026.12.10', issuedAt: 1000, expiresAt: 9999999999999,
+    const m = { kind: 'keepsake-engine-manifest', version: '2026.12.10', issuedAt: 1000, expiresAt: 1000 + 365 * 24 * 3600 * 1000,   // P3 夜审计引擎①：有效期 ≤366 天
       entries: { 'ffmpeg-macos-arm64': { version: '6.1.1', url: 'https://github.com/guanyafei00/Keepsake/releases/download/v1/ffmpeg-macos-arm64', sha256: 'c'.repeat(64), asset: 'ffmpeg-macos-arm64' } } };
     m.sig = crypto.sign(null, Buffer.from(sign.engineManifestCanonical(m)), privateKey).toString('base64');
     assert.strictEqual(sign.verifyEngineManifest(m, { publicKey: pub, now: 2000 }).ok, true);

@@ -113,7 +113,7 @@ function configure({ file, manifestFile, outDir, debounceMs }) {
     const m = manifests[k];
     if (isDangerousKey(k)) { delete manifests[k]; continue; }
     if (!m || typeof m !== 'object' || Array.isArray(m)) { delete manifests[k]; continue; }
-    m.files = (Array.isArray(m.files) ? m.files : []).filter(f => f && typeof f === 'object' && typeof f.rp === 'string' && f.rp);
+    m.files = (Array.isArray(m.files) ? m.files : []).filter(f => f && typeof f === 'object' && isSafeRp(f.rp));   // P3 安全①：存量清单穿越 rp 读入即剔
     if (!Number.isFinite(Number(m.capturedAt))) m.capturedAt = 0;
   }
   let fixed = 0;
@@ -270,17 +270,32 @@ function remapOutDir(oldDir, newDir) {
   return { indexRemapped: n };
 }
 
+// P3（夜审计·安全①）：清单 rp 是导入数据（迁移包/存量清单文件），不得
+// 穿越出 OUTDIR——旧 fromRp 对绝对路径原样返回、相对路径直接 join，
+// rp='../../etc/passwd' 或绝对路径让 verifyArchive 对任意路径 stat、
+// sha256 档整文件读入算哈希，成任意路径存在性/大小/哈希 oracle。
+// 口径与 backup.safeRp 同源并收紧：拒绝对/UNC/盘符相对（C:foo）/前导
+// 分隔符/NUL/任一 .. 段；fromRp 再做 resolve containment 双保险，
+// verifyArchive 对 symlink realpath 出界同样拒（见下）。
+function isSafeRp(rp) {
+  if (typeof rp !== 'string' || !rp || rp.length > 1024 || rp.includes('\0')) return false;
+  if (path.isAbsolute(rp) || /^[a-zA-Z]:/.test(rp) || /^[\\/]/.test(rp)) return false;
+  return !rp.split(/[\\/]/).includes('..');
+}
 function toRp(abs) {
-  if (!OUTDIR) return abs;
+  if (!OUTDIR) return null;
   try {
     const rp = path.relative(OUTDIR, abs);
-    if (!rp || rp.startsWith('..') || path.isAbsolute(rp)) return abs;
+    if (!rp || rp.startsWith('..' + path.sep) || rp === '..' || path.isAbsolute(rp)) return null;   // OUTDIR 外文件不入清单（rp 只许相对安全路径）
     return rp;
-  } catch (e) { return abs; }
+  } catch (e) { return null; }
 }
 function fromRp(rp) {
-  if (path.isAbsolute(rp) || !OUTDIR) return rp;
-  return path.join(OUTDIR, rp);
+  if (!OUTDIR || !isSafeRp(rp)) return null;
+  const abs = path.resolve(OUTDIR, ...rp.split(/[\\/]/).filter(s => s && s !== '.'));
+  const base = path.resolve(OUTDIR);
+  if (abs !== base && !abs.startsWith(base + path.sep)) return null;
+  return abs;
 }
 // 目录产出展开为文件清单（递归，上限保护）
 function expandFiles(files) {
@@ -317,9 +332,10 @@ function recordArchive(files, meta) {
   if (meta.subId && !m.subId) m.subId = meta.subId;
   if (m.via === 'task' && meta.via === 'sub') m.via = 'sub';
   if (!Array.isArray(m.files)) m.files = [];   // P3：存量清单 files 坏类型不崩合并
-  const byRp = new Map(m.files.filter(f => f && typeof f.rp === 'string').map(f => [f.rp, f]));
+  const byRp = new Map(m.files.filter(f => f && isSafeRp(f.rp)).map(f => [f.rp, f]));
   for (const abs of expandFiles(files)) {
     const rp = toRp(abs);
+    if (!rp) continue;   // P3 安全①：OUTDIR 外产出不入清单（rp 只许安全相对路径，防清单成任意路径 oracle）
     let size = null, verifiedAt = null;
     try { const st = fs.statSync(abs); if (st.isFile()) { size = st.size; verifiedAt = now; } } catch (e) {}
     const prev = byRp.get(rp);
@@ -362,13 +378,19 @@ function verifyArchive(urlOrId, opts = {}) {
   for (const f of m.files) {
     const abs = fromRp(f.rp);
     try {
-      const st = fs.statSync(abs);
+      if (!abs) throw new Error('unsafe rp');   // P3 安全①：穿越/绝对 rp 不 stat、不读（防任意路径 oracle）
+      // symlink 出界同样拒：rp 本身在 OUTDIR 内但指向外部文件时 realpath
+      // 必须仍在 realpath(OUTDIR) 内（OUTDIR 本身是 symlink 时以其真身为准）
+      const real = fs.realpathSync(abs);
+      const realBase = fs.realpathSync(OUTDIR);
+      if (real !== realBase && !real.startsWith(realBase + path.sep)) throw new Error('rp escapes outDir');
+      const st = fs.statSync(real);
       if (!st.isFile()) throw new Error('not file');
       f.sizeChanged = f.size !== null && f.size !== undefined && st.size !== f.size;
       f.size = st.size;
       f.verifiedAt = now;
       f.missing = false;
-      if (opts.sha256) f.sha256 = crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex');
+      if (opts.sha256) f.sha256 = crypto.createHash('sha256').update(fs.readFileSync(real)).digest('hex');
       actual++;
     } catch (e) {
       f.missing = true;
@@ -393,15 +415,16 @@ function restoreManifests(obj) {
     if (typeof id !== 'string' || !id || isDangerousKey(id) || isDangerousKey(id0)) continue;   // P2② 原型污染入口
     const cur = manifests[id];
     if (!cur) {
-      manifests[id] = { ...inc, url: cleanStoredUrl(inc.url) || inc.url, archiveId: id,
+      manifests[id] = { ...inc, files: inc.files.filter(f => f && isSafeRp(f.rp)).slice(0, MAX_FILES_PER_ARCHIVE),   // P3 安全①：导入 rp 穿越剔除（source 层自守，不靠 backup 先清洗）
+        url: cleanStoredUrl(inc.url) || inc.url, archiveId: id,
         expectedKnown: inc.expectedKnown !== undefined ? !!inc.expectedKnown : (inc.expectedFiles ? true : false),
         expectedFiles: inc.expectedFiles ? inc.expectedFiles : null };
       n++; continue;
     }
     if (!Array.isArray(cur.files)) cur.files = [];   // P3 同上
-    const byRp = new Map(cur.files.filter(f => f && typeof f.rp === 'string').map(f => [f.rp, f]));
+    const byRp = new Map(cur.files.filter(f => f && isSafeRp(f.rp)).map(f => [f.rp, f]));
     for (const f of inc.files) {
-      if (!f || !f.rp) continue;
+      if (!f || !isSafeRp(f.rp)) continue;   // P3 安全①
       const prev = byRp.get(f.rp);
       if (!prev) byRp.set(f.rp, f);
       else if (f.verifiedAt && (!prev.verifiedAt || f.verifiedAt > prev.verifiedAt)) { prev.size = f.size; prev.verifiedAt = f.verifiedAt; }
@@ -419,4 +442,4 @@ function restoreManifests(obj) {
 }
 
 module.exports = { configure, record, get, size, updateSnap, restoreAll, recordArchive, archiveGet, archiveByPath, archiveCount, restoreManifests,
-  save, saveManifests, flush, stats, verifyArchive, remapOutDir, normalizeArchiveUrl, cleanStoredUrl, archiveIdOf, expandFiles, onSaveError, lastSaveError };
+  save, saveManifests, flush, stats, verifyArchive, remapOutDir, normalizeArchiveUrl, cleanStoredUrl, archiveIdOf, expandFiles, onSaveError, lastSaveError, isSafeRp };

@@ -182,7 +182,28 @@ function verifyEngineManifest(j, opts = {}) {
   try {
     if (!j || typeof j !== 'object' || !j.entries || typeof j.entries !== 'object') return { ok: false, reason: '引擎清单格式错误' };
     const now = opts.now || Date.now();
-    if (j.expiresAt && now > Number(j.expiresAt)) return { ok: false, reason: '引擎清单已过期' };
+    // P3（夜审计·引擎/CI①）：签名引擎清单有效期封顶——旧实现只查 expiresAt
+    // 是否已过：无 expiresAt 的签名清单永不过期、超长有效期（误签 100 年）
+    // 照单全收，旧签名清单可被长期重放降级引擎。与应用更新清单同口径：
+    // 带 sig 必须 issuedAt/expiresAt 成对入签、跨度 ≤ MAX_VALIDITY_MS
+    // （366 天，签名工具 --days 上限同此）、未过期、签发不在明显未来。
+    // 未签名清单走 pin 摘要锚（manifest_pin），日期不入 pin 摘要——带日期
+    // 时仍做成对/跨度/过期校验防残缺清单，无日期 legacy pin 清单照旧放行。
+    const hasIssued = j.issuedAt !== undefined && j.issuedAt !== null && j.issuedAt !== '';
+    const hasExpires = j.expiresAt !== undefined && j.expiresAt !== null && j.expiresAt !== '';
+    if (j.sig && !(hasIssued && hasExpires))
+      return { ok: false, reason: '签名引擎清单缺 issuedAt/expiresAt（无有效期可长期重放降级），已拒绝——请用签名工具重签' };
+    if (hasIssued !== hasExpires)
+      return { ok: false, reason: '引擎清单日期字段残缺（issuedAt/expiresAt 须成对），已拒绝' };
+    if (hasIssued && hasExpires) {
+      const issued = Number(j.issuedAt), expires = Number(j.expiresAt);
+      if (!Number.isFinite(issued) || !Number.isFinite(expires) || issued <= 0 || expires <= issued)
+        return { ok: false, reason: '引擎清单 issuedAt/expiresAt 不合法，已拒绝' };
+      if (expires - issued > MAX_VALIDITY_MS)
+        return { ok: false, reason: '引擎清单有效期超过一年上限，已拒绝（防长期重放降级）' };
+      if (now > expires) return { ok: false, reason: '引擎清单已过期' };
+      if (issued > now + 24 * 3600 * 1000) return { ok: false, reason: '引擎清单签发时间明显在未来，已拒绝' };
+    }
     if (!j.sig) {
       if (opts.requireSig) return { ok: false, reason: '引擎清单未签名（requireSig）' };
       return { ok: true, signed: false, reason: '未签名旧清单（仅靠 allowlist+sha256，生成侧应尽快签名）' };
