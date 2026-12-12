@@ -1212,6 +1212,10 @@ app.whenReady().then(() => {
     if (!remote) return { ok: false, reason: '更新源格式错误（需要 {"version":"x.y.z","url":"安装包下载地址"}）' };
     // 发布闸门③：更新清单必须带 Ed25519 签名，验证失败一律拒绝（防更新通道劫持 = 持久化 RCE）
     if (!updateSign.verify(j)) return { ok: false, reason: '更新清单签名校验失败（非官方发布或被篡改），已拒绝' };
+    // P1③：mac 清单架构闸——双架构清单取本机条目，单架构清单 arch 与
+    // process.arch 不一致（或无法判定）拒绝并显形，防错架构 bundle 替换变砖
+    const sel = updateSign.selectUpdateBuild(j, process.platform === 'darwin' ? process.arch : null);
+    if (!sel.ok) { _verifiedUpdate = null; return { ok: false, reason: sel.reason }; }
     // 验签通过的清单留存在主进程，安装路径只信这份，不信渲染层回传参数
     const hasUpdate = cmpVer(remote, app.getVersion()) > 0;
     if (hasUpdate) {
@@ -1220,8 +1224,8 @@ app.whenReady().then(() => {
       if (!ar.ok) { _verifiedUpdate = null; return { ok: false, reason: ar.reason }; }
       try { atomicWrite(path.join(app.getPath('userData'),'update-highest.json'), JSON.stringify({ version: ar.highestSeen })); } catch(e) { log.warn('update', 'highestSeen 落盘失败: ' + e.message); }
     }
-    _verifiedUpdate = hasUpdate ? { version: remote, url: j.url || '', sha256: j.sha256 || '' } : null;
-    return { ok: true, hasUpdate, version: remote, current: app.getVersion(), url: j.url || '', notes: j.notes || '', page: j.page || '', sha256: j.sha256 || '' };
+    _verifiedUpdate = hasUpdate ? { version: remote, url: sel.url || '', sha256: sel.sha256 || '', arch: sel.arch || null } : null;
+    return { ok: true, hasUpdate, version: remote, current: app.getVersion(), url: sel.url || '', notes: j.notes || '', page: j.page || '', sha256: sel.sha256 || '', arch: sel.arch || null };
   }
   function toastMsg(msg) {
     if (win && !win.isDestroyed()) win.webContents.send('toast:event', { msg });
@@ -2533,7 +2537,7 @@ app.whenReady().then(() => {
           subs.refreshName(real.id);   // 占位名补救（bilibili/gdl/x 都覆盖；已修好的直接跳过）
           // 新订阅自动全量（用户需求：订阅=要全部）：首检建好基线就自动回溯；
           // 队列忙/失败不清标记，下轮检查（10 分钟）自动重试，成功才落盘清除
-          if (real.autoBackfill && r.ok && subStillActive(real.id)) {   // P2：检查期间暂停/删除不再触发自动回溯
+          if (subs.shouldRunAutoBackfill(real, r) && subStillActive(real.id)) {   // P1：partial 轮不跑回溯（防每轮重跑）；P2：检查期间暂停/删除不再触发
             runBackfill(real).then(r2 => {
               if (r2 && r2.ok && !r2.partial) { real.autoBackfill = false; subs.save(); }   // P1：清单残缺（公众号 articles 不可用只剩 cover）不算回溯完成，下轮重试补齐
             }).catch(() => {});

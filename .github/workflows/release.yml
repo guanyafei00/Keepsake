@@ -91,6 +91,23 @@ jobs:
       - name: Install dependencies
         working-directory: app
         run: npm ci
+      # P1② 引擎清单 pin：打包前从上一个已发布 Release 直连下载引擎清单
+      # + Pages stable/dev 清单，算摘要写入 app/lib/engine_manifest_pins.json
+      # 随包分发；客户端清单/二进制走 pin 的 releaseTag、镜像只作传输，
+      # 清单与 pin 不一致即拒绝（防镜像投毒）。pin 生成失败即构建红。
+      - name: Generate engine manifest pins
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          PREV=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+          if [ "$PREV" = "$GITHUB_REF_NAME" ]; then echo "FAIL: 上一个已发布 Release 与当前 tag 相同（$PREV），pin 无锚点"; exit 1; fi
+          mkdir -p .manifest-pins
+          gh release download "$PREV" --repo "$GITHUB_REPOSITORY" --dir .manifest-pins --pattern '*-mac.json' --pattern '*-win.json'
+          curl -fsSL https://guanyafei00.github.io/fetchie-rules/engine-stable.json -o .manifest-pins/engine-stable.json
+          curl -fsSL https://guanyafei00.github.io/fetchie-rules/engine-dev.json -o .manifest-pins/engine-dev.json
+          node _tools/gen_manifest_pins.js --tag "$PREV" --dir .manifest-pins
       - name: Build installer
         working-directory: app
         run: npx electron-builder --win nsis
@@ -154,6 +171,23 @@ jobs:
       # 分架构 dmg（x64=Intel / arm64=Apple Silicon 各一包，单包约 universal 的一半；
       # 不再出 universal）；identity null + CSC_IDENTITY_AUTO_DISCOVERY=false
       # = ad-hoc 签名不公证（拍板不买 Apple Developer，用户首开右键→打开）
+      # P1② 引擎清单 pin：打包前从上一个已发布 Release 直连下载引擎清单
+      # + Pages stable/dev 清单，算摘要写入 app/lib/engine_manifest_pins.json
+      # 随包分发；客户端清单/二进制走 pin 的 releaseTag、镜像只作传输，
+      # 清单与 pin 不一致即拒绝（防镜像投毒）。pin 生成失败即构建红。
+      - name: Generate engine manifest pins
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          PREV=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+          if [ "$PREV" = "$GITHUB_REF_NAME" ]; then echo "FAIL: 上一个已发布 Release 与当前 tag 相同（$PREV），pin 无锚点"; exit 1; fi
+          mkdir -p .manifest-pins
+          gh release download "$PREV" --repo "$GITHUB_REPOSITORY" --dir .manifest-pins --pattern '*-mac.json' --pattern '*-win.json'
+          curl -fsSL https://guanyafei00.github.io/fetchie-rules/engine-stable.json -o .manifest-pins/engine-stable.json
+          curl -fsSL https://guanyafei00.github.io/fetchie-rules/engine-dev.json -o .manifest-pins/engine-dev.json
+          node _tools/gen_manifest_pins.js --tag "$PREV" --dir .manifest-pins
       - name: Build dmg
         working-directory: app
         run: npx electron-builder --mac

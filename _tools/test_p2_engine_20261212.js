@@ -19,6 +19,9 @@ async function ok(name, fn) {
 const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
 const sha = buf => crypto.createHash('sha256').update(buf).digest('hex');
 const H = 'a'.repeat(64);
+// P1② pin 注入：mock 清单按新信任模型带 pin 摘要（生产走随包 pin 文件）
+const mp = require(path.join(APP, 'lib/manifest_pin'));
+const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.manifestDigest(name, j) } });
 
 (async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-p2engine-'));
@@ -40,21 +43,23 @@ const H = 'a'.repeat(64);
     await ok('① fetchManifestJson：直连 403 → 镜像清单成功；直连挂死超时换镜像', async () => {
       const url = 'https://github.com/guanyafei00/Keepsake/releases/latest/download/whisper-win.json';
       const seen = [];
+      const mockManifest = { version: '1.2.3', asset: 'whisper-cli.exe', sha256: H, files: [{ asset: 'whisper-cli.exe', sha256: H, size: 1 }] };
       const fetchImpl = async u => {
         seen.push(u);
         if (u === url) return { ok: false, status: 403 };
-        return { ok: true, json: async () => ({ version: '1.2.3', files: [] }) };
+        return { ok: true, json: async () => mockManifest };
       };
-      const j = await boot.fetchManifestJson(url, fetchImpl);
+      const j = await boot.fetchManifestJson(url, fetchImpl, { pins: pinsFor('whisper-win.json', mockManifest) });
       assert.strictEqual(j.version, '1.2.3');
       assert.strictEqual(seen[0], url, '先直连');
       assert.ok(seen.length >= 2, '直连失败后试镜像');
       // 直连挂死：靠 AbortController 超时切镜像，不堵死整链
+      const hangManifest = { version: '9.9.9', asset: 'whisper-cli.exe', sha256: H, files: [{ asset: 'whisper-cli.exe', sha256: H, size: 1 }] };
       const hangFetch = (u, opts) => u === url
         ? new Promise((_, rej) => opts.signal.addEventListener('abort', () => rej(new Error('AbortError'))))
-        : Promise.resolve({ ok: true, json: async () => ({ version: '9.9.9' }) });
+        : Promise.resolve({ ok: true, json: async () => hangManifest });
       const t0 = Date.now();
-      const j2 = await boot.fetchManifestJson(url, hangFetch, { timeoutMs: 30 });
+      const j2 = await boot.fetchManifestJson(url, hangFetch, { timeoutMs: 30, pins: pinsFor('whisper-win.json', hangManifest) });
       assert.strictEqual(j2.version, '9.9.9');
       assert.ok(Date.now() - t0 < 2000, '挂死候选须超时切源');
       // 全源失败如实抛错（fail-closed 不变）
@@ -66,7 +71,7 @@ const H = 'a'.repeat(64);
       const fetchImpl = async u => String(u).includes('jsdelivr')
         ? { ok: true, json: async () => ({ entries: { 'gallery-dl-macos-arm64': entry } }) }
         : { ok: false, status: 503 };
-      const c = await boot.fetchStableEntry('gallery-dl-macos-arm64', fetchImpl);
+      const c = await boot.fetchStableEntry('gallery-dl-macos-arm64', fetchImpl, { pins: pinsFor('engine-stable.json', { entries: { 'gallery-dl-macos-arm64': entry } }) });
       assert.strictEqual(c.sha256, H);
       assert.strictEqual(c.asset, 'gallery-dl-macos-arm64');
     });
@@ -181,7 +186,7 @@ const H = 'a'.repeat(64);
           body: (async function* () { yield buf; })() };
       };
       const dir = path.join(tmp, 'whisper-dl'); fs.mkdirSync(dir);
-      await boot._installWinReleaseEngine('whisper', dir, null, { fetchImpl });
+      await boot._installWinReleaseEngine('whisper', dir, null, { fetchImpl, pins: pinsFor('whisper-win.json', manifest) });
       const base = JSON.parse(fs.readFileSync(path.join(dir, 'whisper', boot.WHISPER_BASELINE), 'utf8'));
       assert.strictEqual(base.version, '1.2.3');
       assert.strictEqual(base.files.length, 13);

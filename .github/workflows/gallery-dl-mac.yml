@@ -32,8 +32,9 @@ on:
       release_tag:
         required: false
         type: string
-  schedule:
-    - cron: '0 3 1 * *'   # 每月 1 日 03:00 UTC
+  # P1②：月度定时重建已停用——它覆盖已发布 Release 的清单+二进制资产，
+  # 会让已出货客户端随包 pin 摘要失效（引擎装不上）。mac 引擎只随新
+  # Release 由 release.yml workflow_call 构建，引擎更新骑 app 版本。
 
 # 4.4 版本锁定：升级任一项须改这里并在 PR 说明，禁止浮动取最新
 env:

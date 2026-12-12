@@ -8,6 +8,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const ROOT = path.join(__dirname, '..');
+const mp = require('../app/lib/manifest_pin');   // P1② mock 清单 pin 注入
+const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.manifestDigest(name, j) } });
+const GDL_MAC = { version: 'v1.32.22', x64: { asset: 'gallery-dl-macos-x64', sha256: 'a'.repeat(64) }, arm64: { asset: 'gallery-dl-macos-arm64', sha256: 'b'.repeat(64) } };
+const GDL_LEGACY = { version: 'v1.32.22', sha256: 'c'.repeat(64) };
+const FF_MAC = { version: '6.1.1', x64: { asset: 'ffmpeg-macos-x64', sha256: 'f'.repeat(64) }, arm64: { asset: 'ffmpeg-macos-arm64', sha256: '0'.repeat(64) } };
 let pass = 0, fail = 0;
 async function ok(name, fn) {
   try { await fn(); console.log('  PASS', name); pass++; }
@@ -45,18 +50,18 @@ function loadAu(platform, arch) {
   });
   await ok('latestGalleryDlMac：双架构 manifest 按 x64 取条目', async () => {
     const r = await au._latestGalleryDlMac({
-      getJson: async () => ({ version: 'v1.32.22', x64: { asset: 'gallery-dl-macos-x64', sha256: 'a'.repeat(64) }, arm64: { asset: 'gallery-dl-macos-arm64', sha256: 'b'.repeat(64) } }),
-      stable: async () => ({}),
+      getJson: async () => GDL_MAC,
+      stable: async () => ({}), pins: pinsFor('gallery-dl-mac.json', GDL_MAC),
     });
-    assert.strictEqual(r.url, 'https://github.com/guanyafei00/Keepsake/releases/latest/download/gallery-dl-macos-x64');
+    assert.strictEqual(r.url, 'https://github.com/guanyafei00/Keepsake/releases/download/v0.4.5/gallery-dl-macos-x64');   // P1② pinTag 版本化基址
     assert.strictEqual(r.sha256, 'a'.repeat(64));
   });
   await ok('latestGalleryDlMac：旧单资产格式兼容（x64）', async () => {
     const r = await au._latestGalleryDlMac({
-      getJson: async () => ({ version: 'v1.32.22', sha256: 'c'.repeat(64) }),
-      stable: async () => ({}),
+      getJson: async () => GDL_LEGACY,
+      stable: async () => ({}), pins: pinsFor('gallery-dl-mac.json', GDL_LEGACY),
     });
-    assert.strictEqual(r.url, 'https://github.com/guanyafei00/Keepsake/releases/latest/download/gallery-dl-macos');
+    assert.strictEqual(r.url, 'https://github.com/guanyafei00/Keepsake/releases/download/v0.4.5/gallery-dl-macos');
   });
   await ok('latestGalleryDlMac：manifest 404 → engine-stable 固定 tag 兜底；两路全断抛错', async () => {
     const r = await au._latestGalleryDlMac({
@@ -78,8 +83,8 @@ function loadAu(platform, arch) {
   });
   await ok('latestFfmpegMac：manifest / stable 兜底 / 两路全断', async () => {
     const r = await au._latestFfmpegMac({
-      getJson: async () => ({ version: '6.1.1', x64: { asset: 'ffmpeg-macos-x64', sha256: 'f'.repeat(64) }, arm64: { asset: 'ffmpeg-macos-arm64', sha256: '0'.repeat(64) } }),
-      stable: async () => ({}),
+      getJson: async () => FF_MAC,
+      stable: async () => ({}), pins: pinsFor('ffmpeg-mac.json', FF_MAC),
     });
     assert.strictEqual(r.sha256, 'f'.repeat(64));
     const r2 = await au._latestFfmpegMac({
@@ -103,17 +108,17 @@ function loadAu(platform, arch) {
   const auArm = loadAu('darwin', 'arm64');
   await ok('arm64：manifest 按 arm64 取条目；legacy 单资产不落', async () => {
     const r = await auArm._latestGalleryDlMac({
-      getJson: async () => ({ version: 'v1.32.22', x64: { asset: 'gallery-dl-macos-x64', sha256: 'a'.repeat(64) }, arm64: { asset: 'gallery-dl-macos-arm64', sha256: 'b'.repeat(64) } }),
-      stable: async () => ({}),
+      getJson: async () => GDL_MAC,
+      stable: async () => ({}), pins: pinsFor('gallery-dl-mac.json', GDL_MAC),
     });
     assert.strictEqual(r.sha256, 'b'.repeat(64));
     await assert.rejects(() => auArm._latestGalleryDlMac({
-      getJson: async () => ({ version: 'v1.32.22', sha256: 'c'.repeat(64) }),
+      getJson: async () => GDL_LEGACY, pins: pinsFor('gallery-dl-mac.json', GDL_LEGACY),
       stable: async () => ({ 'gallery-dl-macos': { version: 'v1.32.22', url: 'https://github.com/guanyafei00/Keepsake/releases/download/v0.3.12/gallery-dl-macos', sha256: 'd'.repeat(64) } }),
     }));
     const f = await auArm._latestFfmpegMac({
-      getJson: async () => ({ version: '6.1.1', x64: { asset: 'ffmpeg-macos-x64', sha256: 'f'.repeat(64) }, arm64: { asset: 'ffmpeg-macos-arm64', sha256: '0'.repeat(64) } }),
-      stable: async () => ({}),
+      getJson: async () => FF_MAC,
+      stable: async () => ({}), pins: pinsFor('ffmpeg-mac.json', FF_MAC),
     });
     assert.strictEqual(f.sha256, '0'.repeat(64));
   });

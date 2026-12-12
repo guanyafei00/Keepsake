@@ -292,6 +292,8 @@ function restoreIncrement(id, patch) {
   // 只有旧包无 baselined 字段时才用 checked>0 兜底推断。
   if (patch.baselined === true || (patch.baselined === undefined && (Number(patch.checked) || 0) > 0)) s.baselined = true;
   else if (!s.baselined && (patch.baselinePending === true || (patch.baselined === false && (Number(patch.checked) || 0) > 0))) s.baselinePending = true;
+  if (!s.baselined && typeof patch.baselineAnchorId === 'string' && patch.baselineAnchorId) s.baselineAnchorId = patch.baselineAnchorId.slice(0, 200);
+  if (!s.baselined && patch.baselineGapPending === true) s.baselineGapPending = true;
   if (patch.lastCheck !== undefined) s.lastCheck = Math.max(s.lastCheck || 0, Number(patch.lastCheck) || 0);
   if (patch.sourceDeleted !== undefined) s.goneCountFloor = Math.max(s.goneCountFloor || 0, Number(patch.sourceDeleted) || 0);
   // P3 迁移状态恢复（backup.extractIncrement 已钳制）：并集/取大/或语义，
@@ -1156,29 +1158,16 @@ async function checkSub(sub, onNew) {
   // 再建基线；待基线状态用 baselinePending 显式标记，与「存量对象 known 非空
   // 且 checked>0 但 baselined 漏标」（应走增量）区分开。
   let observePendingIds = [];   // P3 观察档计数只计真正待批准入队的条目（见下方 recordObserveFresh）
-  if (!sub.baselined && (sub.checked === 0 || !(sub.known || []).length || sub.baselinePending)) {
-    if (partialList) sub.baselinePending = true;
-    else { sub.baselined = true; delete sub.baselinePending; }   // 空清单（完整）基线也算建完：之后新内容一律走增量
-    // 基线：只记录不下载；YouTube 用频道名，B 站由 card API 异步补，x/gdl 由元数据猜名
-    sub.known = [...new Set([...(sub.known || []), ...items.map(it => it.id)])];
-    sub.lastNew = 0; sub.lastSkippedLatest = 0;
-    if (sub.kind === 'rss' && items.feedTitle) { const _n = sanitizeSubName(items.feedTitle); if (_n) { sub.name = _n; sub._auto = false; } }   // RSS：feed 频道标题认领订阅名（剥分隔符防穿越）
-    else if (sub.kind === 'bili-collection' && items.playlistTitle) { const _n = sanitizeSubName(String(items.playlistTitle).replace(/^合集·/, '')); if (_n) { sub.name = _n; sub._auto = false; } }
-    else if (items.channel) { const _n = sanitizeSubName(items.channel); if (_n) { sub.name = _n; sub._auto = false; } }
-    else if (sub.kind === 'gdl' || sub.kind === 'x') guessName(sub.id);   // 加订阅时没名字的（如当时缺 cookie），检查通了再补一次
-  } else {
-    let recorded = 0, skippedLatest = 0;
-    // ★★#7 只下最新 N 条：先截取本轮要入队的窗口，窗口外的 fresh 直接记 known（跳过语义见 latestCut 注释）
-    const cut = latestCut(fresh, sub.latestN, sub.kind === 'bili-collection');
-    skippedLatest = cut.skipped;
+  // 增量入队共用（正常增量 / partial 待基线推进 / 接口恢复补中间篇三路同一语义）：
+  // latestN 截取、onNew 返回值记账（false 不记 known 下轮重查、'skip' 记 known、
+  // 已入队等 markKnown 回写）与观察档计数口径不许三处漂移。
+  const enqueueFresh = async (list) => {
+    let recorded = 0;
+    const cut = latestCut(list, sub.latestN, sub.kind === 'bili-collection');
     const cutIds = new Set(cut.enqueue.map(i => i.id));
     observePendingIds = cut.enqueue.filter(i => i.type !== 'text').map(i => i.id);   // latestN 窗口外已记 known 跳过、纯文字不入队，都不算待批准
-    for (const it of fresh) {
+    for (const it of list) {
       if (!cutIds.has(it.id)) { known.add(it.id); continue; }
-      // onNew 返回 false = 调用方判定本条未真正入队（如队列去重命中，而既有任务可能失败/被取消）。
-      // 此时不记 known——下轮仍算 fresh 重查，防止增量被永久吞掉
-      // onNew 返回值语义：false=未入队不记 known；'skip'=明确跳过（纯文字/关键词）记 known；
-      // true/undefined=已入队——不立即记 known，下载成功后由 markKnown 回写，失败下轮重试
       let nr;
       if (onNew) {
         nr = onNew(sub, it);
@@ -1188,9 +1177,73 @@ async function checkSub(sub, onNew) {
       if (nr === 'skip' || !onNew) known.add(it.id);
       recorded++;
     }
+    return { recorded, skippedLatest: cut.skipped };
+  };
+  if (!sub.baselined && (sub.checked === 0 || !(sub.known || []).length || sub.baselinePending)) {
+    // P1（v0.4.5 审查①）：partial 首检旧实现每轮只并 known 不入队——articles 接口
+    // 长期不可用（风控常态）时基线永不建成、之后每篇新文都被基线分支吞掉；
+    // 接口恢复那轮整窗又全记 known，中间篇永不补。现建「可推进的待基线」：
+    // 首轮 partial 以最新一条为锚点（baselineAnchorId，订阅时刻的最新篇，只记
+    // known 不下载，同正常基线语义）+ baselineGapPending 显形中间篇待补；
+    // 后续 partial 轮的新条目是锚点之后的增量，照常入队不再吞；完整清单到达
+    // 时以锚点在清单中的位置为界：锚点之前（更新，含中间篇）未 known 的补
+    // 入队，锚点及之后（订阅前历史）只记 known 建基线。锚点已滑出窗口/被删
+    // 时整窗都晚于锚点，全部未知条目补入队（窗口有界，宁可多下不漏中间篇）。
+    // 仅 weread 走锚点推进：其 partial 清单是 cover 最新 1 条（最新在前语义
+    // 确定）；其余 kind 的残缺清单条目新旧不可判，维持旧「只并 known 待完整
+    // 清单建基线」保守语义。
+    const anchorAdvance = sub.kind === 'weread';
+    if (partialList) {
+      sub.baselinePending = true;
+      // 存量自愈：旧版已卡在待基线的订阅 known 里已有历轮 cover（插入序），
+      // 最早一条即订阅时刻锚点，补上锚点后本轮起恢复增量推进/恢复补篇
+      if (anchorAdvance && !sub.baselineAnchorId && sub.checked > 0 && (sub.known || []).length) {
+        sub.baselineAnchorId = sub.known[0];
+        sub.baselineGapPending = true;
+      }
+      if (anchorAdvance && !sub.baselineAnchorId) {
+        if (items.length) sub.baselineAnchorId = items[0].id;
+        sub.baselineGapPending = true;   // 中间篇待补显形（UI 标签 + warning），接口恢复补齐后清除
+        sub.baselinePendingSince = sub.baselinePendingSince || Date.now();
+        sub.known = [...new Set([...(sub.known || []), ...items.map(it => it.id)])];
+        sub.lastNew = 0; sub.lastSkippedLatest = 0;
+      } else if (anchorAdvance) {
+        const r = await enqueueFresh(fresh);   // 锚点之后的新篇：增量入队，不再被基线分支吞
+        sub.known = [...known];
+        sub.lastNew = r.recorded; sub.lastSkippedLatest = r.skippedLatest;
+      } else {
+        sub.known = [...new Set([...(sub.known || []), ...items.map(it => it.id)])];
+        sub.lastNew = 0; sub.lastSkippedLatest = 0;
+      }
+    } else if (anchorAdvance && sub.baselinePending && (sub.baselineAnchorId || (sub.known || []).length)) {
+      if (!sub.baselineAnchorId) sub.baselineAnchorId = sub.known[0];   // 存量自愈（同 partial 路径）
+      // 接口恢复：锚点分界补中间篇 + 建基线，一次完成
+      const idx = items.findIndex(it => it.id === sub.baselineAnchorId);
+      const boundary = idx >= 0 ? idx : items.length;
+      const toEnqueue = items.slice(0, boundary).filter(it => !known.has(it.id));
+      for (const it of items.slice(boundary)) known.add(it.id);   // 锚点及订阅前历史：基线只记不下
+      const r = await enqueueFresh(toEnqueue);
+      sub.known = [...known];
+      sub.lastNew = r.recorded; sub.lastSkippedLatest = r.skippedLatest;
+      sub.baselined = true;
+      delete sub.baselinePending; delete sub.baselineAnchorId;
+      delete sub.baselineGapPending; delete sub.baselinePendingSince;
+    } else {
+      sub.baselined = true; delete sub.baselinePending;   // 空清单（完整）基线也算建完：之后新内容一律走增量
+      delete sub.baselineAnchorId; delete sub.baselineGapPending; delete sub.baselinePendingSince;
+      // 基线：只记录不下载；YouTube 用频道名，B 站由 card API 异步补，x/gdl 由元数据猜名
+      sub.known = [...new Set([...(sub.known || []), ...items.map(it => it.id)])];
+      sub.lastNew = 0; sub.lastSkippedLatest = 0;
+    }
+    if (sub.kind === 'rss' && items.feedTitle) { const _n = sanitizeSubName(items.feedTitle); if (_n) { sub.name = _n; sub._auto = false; } }   // RSS：feed 频道标题认领订阅名（剥分隔符防穿越）
+    else if (sub.kind === 'bili-collection' && items.playlistTitle) { const _n = sanitizeSubName(String(items.playlistTitle).replace(/^合集·/, '')); if (_n) { sub.name = _n; sub._auto = false; } }
+    else if (items.channel) { const _n = sanitizeSubName(items.channel); if (_n) { sub.name = _n; sub._auto = false; } }
+    else if (sub.kind === 'gdl' || sub.kind === 'x') guessName(sub.id);   // 加订阅时没名字的（如当时缺 cookie），检查通了再补一次
+  } else {
+    const r = await enqueueFresh(fresh);
     sub.known = [...known];   // 3.5 known 持久集合不截断（500 截断会让老条目复活成 fresh 重复入队）
-    sub.lastNew = recorded;
-    sub.lastSkippedLatest = skippedLatest;   // UI 展示「本轮因只下最新 N 条跳过 K 条」；0/undefined=未启用或无跳过
+    sub.lastNew = r.recorded;
+    sub.lastSkippedLatest = r.skippedLatest;   // UI 展示「本轮因只下最新 N 条跳过 K 条」；0/undefined=未启用或无跳过
   }
   // P3：旧实现按全部 fresh 计数——基线轮整窗历史、latestN 跳过项、纯文字都算进
   // 「待批准新内容」，批准后也不会入队，计数虚高且永不兑现。只计 observePendingIds。
@@ -1206,13 +1259,21 @@ async function checkSub(sub, onNew) {
   // P1：残缺清单显形——warning 透传 UI toast（公众号 cover-only 时明示中间篇待补，不静默当完整）
   const partialWarn = partialList ? (items.partialReason || '本轮清单不完整（部分返回），未观察到的内容将在下轮补查') : null;
   const warning = [cbWarn, partialWarn].filter(Boolean).join('；') || undefined;
-  return { ok: true, fresh: fresh.length, total: items.length, gone: gone.length, skippedLatest: sub.lastSkippedLatest || 0, warning, partial: partialList || undefined, baselined: !!sub.baselined, items: items.map(i => ({ id: i.id, type: i.type })) };
+  return { ok: true, fresh: fresh.length, total: items.length, gone: gone.length, skippedLatest: sub.lastSkippedLatest || 0, warning, partial: partialList || undefined, baselined: !!sub.baselined, baselineGapPending: !!sub.baselineGapPending || undefined, items: items.map(i => ({ id: i.id, type: i.type })) };
 }
 
 // 回溯下载（用户需求「订阅后立即下载」）：拉全部动态并逐条回调，不管 known——
 // 由调用方按队列已有 URL 查重。youtube 回溯多拉一些（50 条）。
 // #42：maxBackfill>0 时从最新往回数只取 N 条（复用 latestCut 截取语义；合集是时间正序、
 // 最新在尾，同参数兼容）；X/gdl 型回溯是单个整页任务（gallery-dl 全量拉取），不适用逐条截取
+// P1（v0.4.5 审查①）：autoBackfill 只在本轮检查拿到完整清单时跑。旧实现
+// partial 轮也跑回溯、partial 结果又不清标记 → articles 不可用期间每轮
+// 检查都重跑一遍回溯（重复拉清单+重复入队 cover）。完整轮跑一次，成功
+// 清标记；回溯自身 partial（翻页中途失败）不清标记，下个完整轮再补。
+function shouldRunAutoBackfill(sub, checkResult) {
+  return !!(sub && sub.autoBackfill && checkResult && checkResult.ok && !checkResult.partial);
+}
+
 async function backfill(id, onItem) {
   const sub = get(id);
   if (!sub) throw new Error('订阅不存在');
@@ -1277,4 +1338,4 @@ function itemUrl(sub, it) {
   return null;
 }
 
-module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl };
+module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl };

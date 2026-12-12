@@ -150,6 +150,9 @@ function extractIncrement(sub) {
   if (checked !== undefined) inc.checked = checked;
   if (typeof sub.baselined === 'boolean') inc.baselined = sub.baselined;   // P1-6 基线标记随迁移包走
   if (sub.baselinePending === true) inc.baselinePending = true;   // 复审第二批 P2：残缺清单待基线状态随包走
+  // P1：待基线锚点/中间篇待补随包走——换机后仍能按锚点补中间篇，不退回整窗吞
+  if (typeof sub.baselineAnchorId === 'string' && sub.baselineAnchorId) inc.baselineAnchorId = sub.baselineAnchorId.slice(0, 200);
+  if (sub.baselineGapPending === true) inc.baselineGapPending = true;
   const lastCheck = cleanInt(sub.lastCheck, 0, Date.now() + 86400000);
   if (lastCheck !== undefined) inc.lastCheck = lastCheck;
   // P3 迁移丢状态：关键词过滤/待回溯标记/自动暂停/观察档全状态/删帖计数下限
