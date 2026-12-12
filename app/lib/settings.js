@@ -3,6 +3,7 @@
 // 内存态明文（使用处零改动），落盘态 secure.encryptSecret 密文（enc:v1:，同 aiKey 模式）；
 // 旧明文启动时一次性迁移加密并 scrub .bak 明文残留。aiKey 沿用旧语义（内存即密文）。
 const fs = require('fs');
+const crypto = require('crypto');
 const path = require('path');
 const { atomicWrite, readJson, stripBom, degradedFiles } = require('./jsonfile');
 const secure = require('./secure');
@@ -45,33 +46,84 @@ function diskCopy() {
     out.notifyRemote.token = encryptField('notifyRemote.token', out.notifyRemote.token);
     out.notifyRemote.webhookUrl = encryptField('notifyRemote.webhookUrl', out.notifyRemote.webhookUrl);
   }
+  scrubSecretsInPlace(out, { stripIfUnavailable: false });   // P2 bridge 密钥只以密文/哈希落盘；加密不可用时与 proxy 同口径诚实明文降级，绝不剥空主文件密钥
   return out;
 }
 function saveDisk() { atomicWrite(FILE, JSON.stringify(diskCopy(), null, 2)); }
-// .bak 明文残留 scrub：bak 里密钥字段是明文 → 就地加密改写（加密不可用则剥除），不删整份备份
-function scrubBak() {
-  const bak = FILE + '.bak';
-  let bj;
-  try { bj = JSON.parse(stripBom(fs.readFileSync(bak, 'utf-8'))); } catch (e) { return; }   // 复审 P2：BOM 使 scrub 失效——解析前剥 BOM（同 jsonfile 口径）
-  if (!bj || typeof bj !== 'object') return;
+// P2 明文 scrub 全覆盖：全部密钥字段（proxy/aiKey/notifyRemote/bridge
+// 设备密钥 bridgeDeviceKey+bridgeDevices[].keyEnc/配对码 bridgePairToken
+// 明文 value）× 全部残留文件（.bak/.bak.tmp/.tmp/.tmp2/.scrub-tmp 与
+// 隔离的 .bad-<ts>）。旧实现只 scrub .bak 的四个字段，bridge 明文与
+// .bad/.bak.tmp 残留长期躺在 userData。字段就地加密改写（配对码转
+// 哈希，与 bridge.migrateLegacy 同口径）；加密不可用则剥除，不留明文。
+function scrubSecretsInPlace(obj, { stripIfUnavailable = true } = {}) {
   let dirty = false;
-  const scrub = (obj, key) => {
-    const v = obj && obj[key];
+  const scrub = (o, key) => {
+    const v = o && o[key];
     if (v && typeof v === 'string' && !secure.isEncrypted(v)) {
       const enc = secure.encryptSecret(v);
-      obj[key] = enc === v ? '' : enc;   // 加密不可用：剥除明文，不留残留
+      if (enc === v && !stripIfUnavailable) return;   // 主文件：加密不可用保留明文降级，不砖密钥
+      o[key] = enc === v ? '' : enc;   // 残留文件：加密不可用剥除明文，不留残留
       dirty = true;
     }
   };
-  scrub(bj, 'proxy'); scrub(bj, 'aiKey');
-  if (bj.notifyRemote && typeof bj.notifyRemote === 'object') { scrub(bj.notifyRemote, 'token'); scrub(bj.notifyRemote, 'webhookUrl'); }
-  if (dirty) {
-    try {
-      const tmp = bak + '.scrub-tmp';
-      fs.writeFileSync(tmp, JSON.stringify(bj, null, 2));
-      fs.renameSync(tmp, bak);
-    } catch (e) { try { fs.unlinkSync(bak + '.scrub-tmp'); } catch (e2) {} }
+  if (!obj || typeof obj !== 'object') return false;
+  scrub(obj, 'proxy'); scrub(obj, 'aiKey'); scrub(obj, 'bridgeDeviceKey');
+  if (obj.notifyRemote && typeof obj.notifyRemote === 'object') { scrub(obj.notifyRemote, 'token'); scrub(obj.notifyRemote, 'webhookUrl'); }
+  if (Array.isArray(obj.bridgeDevices)) for (const d of obj.bridgeDevices) if (d && typeof d === 'object') scrub(d, 'keyEnc');
+  const tok = obj.bridgePairToken;
+  if (tok && typeof tok === 'object' && tok.value) {
+    obj.bridgePairToken = { hash: crypto.createHash('sha256').update(String(tok.value)).digest('hex'), at: tok.at || Date.now() };
+    dirty = true;
   }
+  return dirty;
+}
+function hasPlainSecret(obj) {
+  if (!obj || typeof obj !== 'object') return false;
+  const plain = v => !!(v && typeof v === 'string' && !secure.isEncrypted(v));
+  if (plain(obj.proxy) || plain(obj.aiKey) || plain(obj.bridgeDeviceKey)) return true;
+  const nr = obj.notifyRemote || {};
+  if (plain(nr.token) || plain(nr.webhookUrl)) return true;
+  if (Array.isArray(obj.bridgeDevices) && obj.bridgeDevices.some(d => d && plain(d.keyEnc))) return true;
+  if (obj.bridgePairToken && obj.bridgePairToken.value) return true;
+  return false;
+}
+// 单个残留文件 scrub：可解析→字段加密改写；瞬时 tmp 残留不可解析→删除
+// （半截文件可能含明文片段且无恢复价值）；.bad 隔离文件不可解析→保留
+// 待人工恢复并计入 unparsed 显形，不静默删用户数据。
+function scrubResidualFile(file, { deleteUnparsed }) {
+  let raw;
+  try { raw = fs.readFileSync(file, 'utf-8'); } catch (e) { return 'absent'; }
+  let bj;
+  try { bj = JSON.parse(stripBom(raw)); } catch (e) {
+    if (deleteUnparsed) { try { fs.unlinkSync(file); return 'removed'; } catch (e2) {} }
+    return 'unparsed';
+  }
+  if (!bj || typeof bj !== 'object') return 'clean';
+  if (!scrubSecretsInPlace(bj)) return 'clean';
+  try {
+    const tmp = file + '.scrub-tmp';
+    fs.writeFileSync(tmp, JSON.stringify(bj, null, 2), { mode: 0o600 });
+    fs.renameSync(tmp, file);
+    return 'scrubbed';
+  } catch (e) { try { fs.unlinkSync(file + '.scrub-tmp'); } catch (e2) {} return 'failed'; }
+}
+function scrubBak() {
+  const report = { scrubbed: [], removed: [], unparsed: [], failed: [] };
+  const note = (file, r) => { if (report[r]) report[r].push(path.basename(file)); };
+  for (const suffix of ['.bak', '.bak.tmp', '.tmp', '.tmp2', '.scrub-tmp']) {
+    const f = FILE + suffix;
+    note(f, scrubResidualFile(f, { deleteUnparsed: suffix !== '.bak' }));
+  }
+  try {
+    const dir = path.dirname(FILE), base = path.basename(FILE);
+    for (const ent of fs.readdirSync(dir)) {
+      if (ent.startsWith(base + '.bad-')) note(path.join(dir, ent), scrubResidualFile(path.join(dir, ent), { deleteUnparsed: false }));
+    }
+  } catch (e) {}
+  if (report.unparsed.length || report.failed.length)
+    console.warn('[settings] 残留文件 scrub 未完成（可能含明文密钥，请人工检查）:', [...report.unparsed, ...report.failed].join(', '));
+  return report;
 }
 
 function configure({ file, defaultOutDir }) {
@@ -79,8 +131,7 @@ function configure({ file, defaultOutDir }) {
   _secretErrors = []; _preservedCipher = {};
   data = readJson(FILE, {}, v => v && typeof v === 'object' && !Array.isArray(v));
   // 密钥字段解密入内存（须在下方归一化校验之前，如 webhook https 检查看明文）
-  const _hadPlainSecret = [data.proxy, data.notifyRemote && data.notifyRemote.token, data.notifyRemote && data.notifyRemote.webhookUrl]
-    .some(v => v && typeof v === 'string' && !secure.isEncrypted(v));
+  const _hadPlainSecret = hasPlainSecret(data);   // P2 含 bridge/aiKey 明文，一并迁移加密回写
   data.proxy = decryptField('proxy', data.proxy);
   if (data.notifyRemote && typeof data.notifyRemote === 'object') {
     data.notifyRemote.token = decryptField('notifyRemote.token', data.notifyRemote.token);
@@ -259,4 +310,4 @@ function publicGet() {
   out.bridgePaired = !!(Array.isArray(data.bridgeDevices) && data.bridgeDevices.length) || !!data.bridgeDeviceKey;
   return out;
 }
-module.exports = { configure, get, set, validateDir, publicGet, isHttpsOrLocalhost, PUBLIC_KEYS, secretErrors };
+module.exports = { configure, get, set, validateDir, publicGet, isHttpsOrLocalhost, PUBLIC_KEYS, secretErrors, scrubBak, scrubSecretsInPlace, hasPlainSecret };

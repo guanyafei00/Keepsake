@@ -341,7 +341,7 @@ function collect(paths) {
 //   extra = 包内订阅的 group/intervalMin/userPaused/autoTranscribe（调用方自行恢复）；
 //   increment = 增量状态（known/lastSeen/goneSeen/goneEvents/账本/计数，backup 已钳制类型，A3 新参，旧调用方忽略）；
 // 返回摘要（含 out.sourceIndex 供调用方经 source.restoreAll 落盘）。全程逐条防御：单个坏元素只记 errors，绝不中断整体
-async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls, subsMerge } = {}) {
+async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls, subsMerge, currentSettings } = {}) {
   if (!bundle || !['Keepsake', 'DGO'].includes(bundle.app) || ![1, 2, 3].includes(Number(bundle.bundleVersion))) return { ok: false, reason: '不是有效的 Keepsake 迁移包（兼容旧版 DGO 包）' };
   const out = { settingsApplied: 0, subsAdded: 0, subsSkipped: 0, subsMerged: 0, errors: [] };
   // 1) 设置覆盖合并（只动白名单键；aiKey 双闸剔除——旧包/篡改包带进来的密文或明文一律不落盘）
@@ -403,14 +403,41 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
   }
   if (patch.mcpTools !== undefined) {
     if (!patch.mcpTools || typeof patch.mcpTools !== 'object' || Array.isArray(patch.mcpTools)) delete patch.mcpTools;
-    else { const mt = {}; for (const k of Object.keys(patch.mcpTools).slice(0, 50)) if (/^[a-z0-9_]{1,40}$/i.test(k)) mt[k] = !!patch.mcpTools[k]; patch.mcpTools = mt; }
+    else {
+      // P2 部分 mcpTools 静默重启用已禁用写工具：mcpTools 语义是「缺省=
+      // 启用、false=禁用」，旧实现整表覆盖——包里只带部分工具（或空表）
+      // 就把本机 trigger_check:false 冲掉，写工具被静默重启用。改为
+      // 保守合并：本机已禁用者保持禁用（导入只能关、不能开），包未提及
+      // 的工具保留本机状态；被拦下的重启用逐项显形，用户要开去设置页
+      // 手动开（显式动作）。新机无本机状态时包内开关原样恢复。
+      const cur = (currentSettings && currentSettings.mcpTools && typeof currentSettings.mcpTools === 'object' && !Array.isArray(currentSettings.mcpTools))
+        ? currentSettings.mcpTools : {};
+      const mt = {};
+      for (const k of Object.keys(cur).slice(0, 50)) if (/^[a-z0-9_]{1,40}$/i.test(k)) mt[k] = cur[k] !== false;
+      for (const k of Object.keys(patch.mcpTools).slice(0, 50)) {
+        if (!/^[a-z0-9_]{1,40}$/i.test(k)) continue;
+        if (patch.mcpTools[k] && cur[k] === false) {
+          mt[k] = false;
+          out.errors.push('mcpTools.' + k + ': 本机已禁用，导入未静默重启用（保持禁用，如需开启请到设置页手动打开）');
+        } else mt[k] = !!patch.mcpTools[k];
+      }
+      if (Object.keys(mt).length) patch.mcpTools = mt; else delete patch.mcpTools;
+    }
   }
   if (patch.notifyRemote !== undefined) { const nr = cleanNotifyRemote(patch.notifyRemote); if (nr) patch.notifyRemote = nr; else delete patch.notifyRemote; }
   if (patch.proxy !== undefined && typeof patch.proxy !== 'string') delete patch.proxy;
   else if (patch.proxy && String(patch.proxy).startsWith('enc:v1:')) { delete patch.proxy; out.errors.push('proxy: 密文不随迁移包迁移，已忽略——请在新机器重填代理'); }
   else if (patch.proxy) patch.proxy = stripProxyCreds(patch.proxy);
   if (Object.keys(patch).length) {
-    const sr = await settingsSetter(patch);   // 复审第二批 P2：导入热生效含 bridge 启停等异步 apply，等其完成再报结果
+    let sr;
+    try { sr = await settingsSetter(patch); }   // 复审第二批 P2：导入热生效含 bridge 启停等异步 apply，等其完成再报结果
+    catch (e) {
+      // P2 setter 抛错曾整包半导入且无结构化结果：异常穿透 apply，
+      // 调用方只拿到笼统失败，订阅/索引状态不明、重试语义不清。现
+      // 在订阅导入前中止并显形可重试（导入本身幂等：订阅按 URL 去重、
+      // 设置覆盖合并，重跑同一包安全）；设置可能已部分生效如实说明。
+      return { ok: false, retryable: true, reason: '设置导入失败，导入已中止（订阅与索引未动，设置可能已部分生效；修复后可重新导入同一迁移包）: ' + String((e && e.message) || e).slice(0, 160), ...out, settingsApplied: 0 };
+    }
     // P2：settings 保存失败中止导入——旧实现忽略失败继续重映射索引，索引与设置分叉
     if (sr && (sr._saveOk === false || sr.ok === false)) {
       return { ok: false, reason: '设置保存失败，导入已中止（订阅与索引未动）: ' + (sr._saveError || sr.reason || '未知'), ...out, settingsApplied: 0 };
@@ -507,6 +534,11 @@ const SENSITIVE_IMPORT_KEYS = [
   ['mcpOn', 'MCP 服务'], ['autoStart', '开机自启'], ['clipboardWatch', '剪贴板监听'],
   ['cookieBrowser', 'Cookie 浏览器'],
 ];
+const fmtMcpTools = v => {
+  if (!v || typeof v !== 'object' || Array.isArray(v)) return '(未设置)';
+  const off = Object.keys(v).filter(k => v[k] === false);
+  return off.length ? '禁用: ' + off.slice(0, 10).join(', ') : '全部启用（含写工具 trigger_check）';
+};
 function fmtSensitiveValue(k, v) {
   if (v === undefined || v === null || v === '') return '(未设置)';
   if (k === 'proxy') return String(v).startsWith('enc:v1:') ? '(已设置，加密存储)' : stripProxyCreds(String(v));
@@ -519,6 +551,14 @@ function sensitiveImportPreview(bundleSettings, currentSettings) {
   for (const [k, label] of SENSITIVE_IMPORT_KEYS) {
     if (bs[k] === undefined || bs[k] === null || bs[k] === '') continue;   // 包内未带=不覆盖，不披露
     lines.push({ key: k, label, from: fmtSensitiveValue(k, cur[k]), to: fmtSensitiveValue(k, bs[k]) });
+  }
+  // P2 mcpTools 披露：包内开关与本机禁用状态一并明示（导入保守合并，
+  // 本机已禁用者保持禁用——确认框先讲清，不静默重启用写工具）
+  if (bs.mcpTools && typeof bs.mcpTools === 'object' && !Array.isArray(bs.mcpTools)) {
+    const curTools = (cur.mcpTools && typeof cur.mcpTools === 'object') ? cur.mcpTools : {};
+    const keptOff = Object.keys(bs.mcpTools).filter(k => bs.mcpTools[k] && curTools[k] === false);
+    lines.push({ key: 'mcpTools', label: 'MCP 工具开关', from: fmtMcpTools(cur.mcpTools),
+      to: fmtMcpTools(bs.mcpTools) + (keptOff.length ? '（本机已禁用的 ' + keptOff.join(', ') + ' 保持禁用，不随导入重启用）' : '') });
   }
   return lines;
 }
