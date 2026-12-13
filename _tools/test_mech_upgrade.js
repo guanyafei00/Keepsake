@@ -65,7 +65,7 @@ const mkState = (ids, currentNoteId) => ({
   note: { currentNoteId: currentNoteId || null, noteDetailMap: Object.fromEntries(ids.map(id => [id, { note: { noteId: id, title: 'T-' + id, imageList: [{ url: 'u_' + id }] } }])) },
 });
 eq('wantId 命中：选 URL 里的那条', dp.parseXhsState(mkState(['a', 'b'], 'a'), 'b').title, 'T-b');
-eq('wantId 缺席 + currentNoteId 命中', dp.parseXhsState(mkState(['a', 'b'], 'b'), 'zzz').title, 'T-b');
+eq('wantId 缺席：精确校验拒绝回退 current（防下错帖）', dp.parseXhsState(mkState(['a', 'b'], 'b'), 'zzz'), null);
 eq('多条全锁不中：拒绝猜测', dp.parseXhsState(mkState(['a', 'b'], null), 'zzz'), null);
 eq('唯一条目：无歧义直选', dp.parseXhsState(mkState(['only1'], null), null).title, 'T-only1');
 eq('map 空 → null', dp.parseXhsState({ note: { currentNoteId: null, noteDetailMap: {} } }, null), null);
