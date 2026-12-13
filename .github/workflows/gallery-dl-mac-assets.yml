@@ -1,0 +1,189 @@
+# mac 引擎资产手动挂载（dispatch only）：构建走只读 gallery-dl-mac.yml，
+# 本 wrapper 的 upload job 是唯一 contents:write 处。拆分原因（v0.4.6
+# startup failure）：GitHub 触发时静态校验整个 reusable 调用图，被调用
+# workflow 任一 job 请求的权限不得超过调用方上限，带 if 跳过也不例外；
+# release.yml 以 contents:read 调用构建，故写权限不能留在被调用文件里。
+# 用途：新 Release 发布后补挂/重挂 mac 引擎资产（正常发版由 release.yml
+# publish 汇总 artifact 建 draft，不需要跑本 workflow）。
+name: gallery-dl mac release assets
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: '挂资产的 Release tag（空=最新已发布 Release）'
+        required: false
+        type: string
+      overwrite_published:
+        description: '显式确认覆盖已发布 Release 的同名资产（会打失效已出货客户端 pin，慎用）'
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    uses: ./.github/workflows/gallery-dl-mac.yml
+    with:
+      release_tag: ${{ inputs.release_tag }}
+    permissions:
+      contents: read
+
+  upload:
+    needs: build
+    # 与构建 job 的 gallery-dl-mac-assets-* 组分开命名：同名跨 job 会串行
+    # 等待且无必要；本组只串行化挂资产动作本身，防两次 dispatch 同时交换。
+    concurrency:
+      group: gallery-dl-mac-assets-upload-${{ inputs.release_tag || 'latest' }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - name: Download mac engine artifacts
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: dist-mac-engines
+          path: dist
+      - name: Upload to latest Keepsake release (replace assets, manifests last)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OVERWRITE_PUBLISHED: ${{ inputs.overwrite_published }}
+        run: |
+          set -euo pipefail
+          TAG="${{ inputs.release_tag }}"
+          if [ -z "$TAG" ]; then TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName); fi
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          # P2 安全组⑥：默认不覆盖已发布 Release 的同名资产——手动 dispatch
+          # 一键重建会换掉清单+二进制摘要，已出货客户端随包 pin 全部失效
+          # （引擎装不上）。已发布且同名资产已存在时，须 dispatch 时显式勾
+          # overwrite_published 才放行；draft 或资产缺失（补挂）不受限。
+          IS_DRAFT=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .draft)
+          if [ "$IS_DRAFT" != "true" ] && [ "$OVERWRITE_PUBLISHED" != "true" ]; then
+            EXISTING=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+            for F in gallery-dl-macos-x64 gallery-dl-macos-arm64 ffmpeg-macos-x64 ffmpeg-macos-arm64 bili-probe-macos-x64 bili-probe-macos-arm64 whisper-macos-x64 whisper-macos-arm64 gallery-dl-mac.json ffmpeg-mac.json bili-probe-mac.json whisper-mac.json binary-manifest.json; do
+              if printf '%s\n' "$EXISTING" | grep -qx "$F"; then
+                echo "FAIL: $TAG 已发布且资产 $F 已存在，默认拒绝覆盖（会打失效已出货客户端 pin）。确需覆盖请重新 dispatch 并勾选 overwrite_published，或随新 Release 发布。"
+                exit 1
+              fi
+            done
+          fi
+          # 原子化替换（CI P2 + 复审第三批 P3）：gh release upload --clobber
+          # 本质是先删旧资产再上传新资产，上传全程（大二进制数十秒）该资产
+          # 缺席、旧 manifest 指向不存在的二进制——非真原子。现改暂存+改名
+          # 交换：先以 <name>.new-<run_id> 暂存名上传全部新资产（旧资产
+          # 全程可用），再逐个经 API 改名交换（旧→.old-<run_id>、新→正式名、
+          # 删旧），正式名缺席窗口缩到两次改名之间（毫秒级元数据操作）；
+          # manifest 最后交换，任一时刻 manifest 与二进制 sha 对齐或
+          # 客户端 fail-closed 拒装。交换中途失败 .old 资产保留可人工改回。
+          REL_ID=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name==\"$TAG\") | .id" | head -1)
+          case "$REL_ID" in ''|*[!0-9]*) echo "FAIL: 找不到 release $TAG"; exit 1 ;; esac
+          asset_id() {
+            gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$REL_ID/assets?per_page=100" --jq ".[] | select(.name==\"$1\") | .id" | head -1
+          }
+          # P3 swap 无回滚：旧实现逐个改名且立即删旧资产，中途失败时正式名
+          # 缺席/新旧混版且旧资产已删无从恢复。现：.old 保留到整组交换成功才
+          # 删除；任一步失败整组回滚（新资产改回暂存名、旧资产改回正式名）。
+          swap_assets() {
+            mkdir -p stage
+            for F in "$@"; do cp "dist/$F" "stage/$F.new-$GITHUB_RUN_ID"; done
+            gh release upload "$TAG" stage/*.new-"$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --clobber
+            DONE_F=(); DONE_OLD=(); DONE_NEW=()
+            rollback_swap() {
+              echo "FAIL: 资产交换中途失败，整组回滚到旧资产"
+              local i
+              for (( i=${#DONE_F[@]}-1; i>=0; i-- )); do
+                gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/${DONE_NEW[$i]}" -f name="${DONE_F[$i]}.new-$GITHUB_RUN_ID" >/dev/null || echo "回滚改名失败: ${DONE_F[$i]} 新资产"
+                if [ -n "${DONE_OLD[$i]}" ]; then
+                  gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/${DONE_OLD[$i]}" -f name="${DONE_F[$i]}" >/dev/null || echo "回滚改名失败: ${DONE_F[$i]} 旧资产（保留 .old-$GITHUB_RUN_ID 可人工改回）"
+                fi
+              done
+            }
+            for F in "$@"; do
+              NEW_ID=$(asset_id "$F.new-$GITHUB_RUN_ID")
+              case "$NEW_ID" in ''|*[!0-9]*) echo "FAIL: 暂存资产 $F.new-$GITHUB_RUN_ID 上传后找不到"; rollback_swap; exit 1 ;; esac
+              OLD_ID=$(asset_id "$F")
+              case "$OLD_ID" in ''|*[!0-9]*) OLD_ID="" ;; esac
+              if [ -n "$OLD_ID" ]; then
+                if ! gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$OLD_ID" -f name="$F.old-$GITHUB_RUN_ID" >/dev/null; then
+                  echo "FAIL: 旧资产 $F 改名失败"; rollback_swap; exit 1
+                fi
+              fi
+              if ! gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$NEW_ID" -f name="$F" >/dev/null; then
+                echo "FAIL: 新资产 $F 改名失败"
+                if [ -n "$OLD_ID" ]; then gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/assets/$OLD_ID" -f name="$F" >/dev/null || echo "旧资产 $F 改回失败（保留 .old-$GITHUB_RUN_ID 可人工改回）"; fi
+                rollback_swap; exit 1
+              fi
+              DONE_F+=("$F"); DONE_OLD+=("$OLD_ID"); DONE_NEW+=("$NEW_ID")
+              echo "swapped $F"
+            done
+            # 整组成功才删旧资产（回滚窗口内旧资产必须还在）
+            for i in "${!DONE_F[@]}"; do
+              if [ -n "${DONE_OLD[$i]}" ]; then
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/${DONE_OLD[$i]}" || echo "旧资产 ${DONE_F[$i]}.old-$GITHUB_RUN_ID 删除失败（不阻断，残留无害）"
+              fi
+            done
+            rm -rf stage
+          }
+          swap_assets gallery-dl-macos-x64 gallery-dl-macos-arm64 \
+            ffmpeg-macos-x64 ffmpeg-macos-arm64 \
+            bili-probe-macos-x64 bili-probe-macos-arm64 \
+            whisper-macos-x64 whisper-macos-arm64
+          swap_assets gallery-dl-mac.json ffmpeg-mac.json \
+            bili-probe-mac.json whisper-mac.json binary-manifest.json
+          echo "uploaded to release $TAG"
+
+      - name: Verify uploaded assets (download back + sha256 compare)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # 上传后校验（CI P2）：把资产从 Release 下载回来逐个比 sha256，并校验
+          # manifest 内 sha256 与回下载二进制一致——上传截断/串版当场红，不留给用户端 fail-closed
+          mkdir -p verify
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir verify \
+            --pattern 'gallery-dl-macos-*' --pattern 'ffmpeg-macos-*' \
+            --pattern 'bili-probe-macos-*' --pattern 'whisper-macos-*' \
+            --pattern '*-mac.json' --pattern 'binary-manifest.json' --clobber
+          FAIL=0
+          for F in gallery-dl-macos-x64 gallery-dl-macos-arm64 ffmpeg-macos-x64 ffmpeg-macos-arm64 bili-probe-macos-x64 bili-probe-macos-arm64 whisper-macos-x64 whisper-macos-arm64 gallery-dl-mac.json ffmpeg-mac.json bili-probe-mac.json whisper-mac.json binary-manifest.json; do
+            A=$(shasum -a 256 "dist/$F" | awk '{print $1}')
+            B=$(shasum -a 256 "verify/$F" | awk '{print $1}')
+            if [ "$A" != "$B" ]; then echo "FAIL: $F 上传后校验不一致 dist=$A release=$B"; FAIL=1; else echo "OK: $F $A"; fi
+          done
+          python3 - <<'PYEOF'
+          import hashlib, json, sys
+          pairs = [('gallery-dl-mac.json', 'gallery-dl'), ('ffmpeg-mac.json', 'ffmpeg'),
+                   ('bili-probe-mac.json', 'bili-probe'), ('whisper-mac.json', 'whisper')]
+          bad = []
+          for mf, _ in pairs:
+              m = json.load(open('verify/' + mf))
+              for arch in ('x64', 'arm64'):
+                  ent = m[arch]
+                  h = hashlib.sha256(open('verify/' + ent['asset'], 'rb').read()).hexdigest()
+                  if h != ent['sha256']:
+                      bad.append(f"{mf} {arch} manifest sha256 与资产不一致")
+          if bad:
+              print('FAIL:', '; '.join(bad)); sys.exit(1)
+          print('manifest sha256 cross-check OK')
+          PYEOF
+          [ "$FAIL" = "0" ] || exit 1
+
+      - name: Remove legacy single-arch assets (after verify)
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          # 旧单资产名（双架构化前）只在新资产上传+校验全过后才删，删失败不阻断（残留无害）
+          REL_ID=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name==\"$TAG\") | .id" 2>/dev/null | head -1 || true)
+          case "$REL_ID" in ''|*[!0-9]*) REL_ID="" ;; esac
+          if [ -n "$REL_ID" ]; then
+            for A in gallery-dl-macos ffmpeg-macos; do
+              ID=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases/$REL_ID/assets?per_page=100" --jq ".[] | select(.name==\"$A\") | .id" 2>/dev/null | head -1 || true)
+              case "$ID" in ''|*[!0-9]*) ID="" ;; esac
+              if [ -n "$ID" ]; then gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$ID" || echo "legacy asset $A 删除失败（不阻断）"; fi
+            done
+          fi
+

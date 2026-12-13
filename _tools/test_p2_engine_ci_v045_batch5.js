@@ -292,10 +292,10 @@ const big = tag => Buffer.alloc(300 * 1024, tag);   // 过 dlOnce minBytes
     const gal = src('.github/workflows/gallery-dl-mac.yml');
     assert.ok(/needs:\s*\[build-win, build-mac, mac-engines\]/.test(rel), 'publish 须 needs mac-engines');
     assert.ok(!/mac-engines:[\s\S]{0,300}needs:\s*publish/.test(rel), 'mac-engines 不得后挂资产');
-    assert.ok(rel.includes('artifact_only: true'), 'mac-engines 须 artifact 模式');
+    assert.ok(!rel.includes('artifact_only'), 'mac-engines 不再传 artifact_only（构建恒 artifact）');
     assert.ok(rel.includes('check_release_assets.js dist-all'), '建 draft 前须资产断言');
-    assert.ok((gal.match(/if: \$\{\{ !inputs\.artifact_only \}\}/g) || []).length >= 3,
-      '挂 Release/回下载校验/删 legacy 三步须在 artifact 模式跳过');
+    assert.ok(!/contents:\s*write/.test(gal), '构建 workflow 全程只读（v0.4.6 startup failure 防回归）');
+    assert.ok(!gal.includes('gh release upload'), '挂 Release 步骤不得留在被调用的构建 workflow');
     assert.ok(gal.includes('dist-mac-engines'), 'artifact 模式须上传 dist-mac-engines');
   });
 

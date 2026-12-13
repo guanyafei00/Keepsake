@@ -260,7 +260,6 @@ jobs:
     uses: ./.github/workflows/gallery-dl-mac.yml
     with:
       release_tag: ${{ github.ref_name }}
-      artifact_only: true
     permissions:
       contents: read
 
