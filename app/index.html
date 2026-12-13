@@ -6117,7 +6117,7 @@ function renderSubsGallery() {
       : '<div class="orow"><span class="tt meta">暂无无归属文件组</span></div>') + '</section>';
   const tryCard = '<section class="card dash-card"><div class="chead"><h2 class="sec">试订一下</h2><span class="meta">点卡片直接订阅，之后可随时取消</span></div><div class="try-grid">' +
     [['少数派','RSS · 文章','科技与生活方式','https://sspai.com/feed'],['阮一峰周刊','RSS · 文章','科技爱好者周刊','https://www.ruanyifeng.com/blog/atom.xml'],['影视飓风','B 站 · 视频','影像创作与评测','https://space.bilibili.com/94697492']]
-      .map(t => `<button type="button" class="try-card2" onclick="addSubFromUrl('${t[3]}',0)"><b>${t[0]}</b><span>${t[1]}</span><span>${t[2]}</span></button>`).join('') + '</div></section>';
+      .map(t => `<button type="button" class="try-card2" onclick="addSubFromUrl('${escAttr(t[3])}',0)"><b>${t[0]}</b><span>${t[1]}</span><span>${t[2]}</span></button>`).join('') + '</div></section>';
   el.innerHTML = '<div class="card sub-list-card">' + rows + '</div><div class="dash-grid2 sub-bottom">' + othersCard + tryCard + '</div>';
 }
 function rvSubFilterGo(v) { subStatusFilter = v; renderSubsGallery(); }
