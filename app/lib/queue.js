@@ -1185,6 +1185,7 @@ class DownloadQueue {
         kind: p.kind === 'images' ? 'images' : 'video',
         url: p.directUrl || (Array.isArray(p.directUrls) ? p.directUrls[0] : null),
         urls: Array.isArray(p.directUrls) ? p.directUrls : null,
+        imageItems: Array.isArray(p.imageItems) ? p.imageItems : null,
         title: p.title || it.title || null,
         uploader: p.uploader || null,
         vid: p.vid || null,
@@ -1364,7 +1365,7 @@ class DownloadQueue {
     }, r.headers || {});
 
     if (r.kind === 'images' && Array.isArray(r.urls) && r.urls.length) {
-      return this._downloadDirectImages(r.urls, dest, headers, it, done, seq, fail, clearDiskTimer);
+      return this._downloadDirectImages(r.imageItems && r.imageItems.length ? r.imageItems : r.urls, dest, headers, it, done, seq, fail, clearDiskTimer);
     }
     if (!r.url) return fail('未取得媒体直链（载荷为空或探测未截获到流）');
     this._downloadDirectStream(r.url, dest, headers, it, seq, {
@@ -1480,34 +1481,67 @@ class DownloadQueue {
 
   // 图文图组串行下载：逐张写入 {destDir}/{01}.jpg…，全失败才算任务失败；
   // 部分成功即可入档（fileCount 如实记录）。完成由 AUTO_CBZ 联动 _maybeCbz 打包漫画册
-  _downloadDirectImages(urls, destDir, headers, it, done, seq, fail, clearDiskTimer) {
+  _downloadDirectImages(entries, destDir, headers, it, done, seq, fail, clearDiskTimer) {
     try { fs.mkdirSync(destDir, { recursive: true }); } catch (e) { return fail('创建图组目录失败: ' + e.message); }
-    const total = urls.length;
+    const items = (Array.isArray(entries) ? entries : []).map(x => typeof x === 'string' ? { url: x } : x).filter(x => x && x.url);
+    const total = items.length;
     let okN = 0, badN = 0;
+    const extOf = (u) => ((String(u).match(/\.(jpe?g|png|webp|gif|bmp|avif|heic|heif)(\?|!|$)/i) || [])[1] || 'jpg').toLowerCase();
+    const sniffRename = (fp) => {
+      try {
+        const fd = fs.openSync(fp, 'r'); const b = Buffer.alloc(16); const n = fs.readSync(fd, b, 0, 16, 0); fs.closeSync(fd);
+        let ext = null;
+        if (n >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) ext = 'jpg';
+        else if (n >= 8 && b.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10]))) ext = 'png';
+        else if (n >= 12 && b.toString('ascii',0,4) === 'RIFF' && b.toString('ascii',8,12) === 'WEBP') ext = 'webp';
+        else if (n >= 12 && b.toString('ascii',4,8) === 'ftyp') {
+          const brand = b.toString('ascii',8,12);
+          if (/heic|heix|hevc|mif1|msf1/i.test(brand)) ext = 'heic';
+          else if (/avif|avis/i.test(brand)) ext = 'avif';
+        } else if (n >= 6 && /^GIF8[79]a/.test(b.toString('ascii',0,6))) ext = 'gif';
+        if (!ext || fp.toLowerCase().endsWith('.' + ext)) return fp;
+        const next = fp.replace(/\.[^.]+$/, '.' + ext);
+        if (fs.existsSync(next)) return fp;
+        fs.renameSync(fp, next);
+        return next;
+      } catch (e) { return fp; }
+    };
     const next = (i) => {
-      if (seq !== it._runSeq || it.status !== 'downloading' || it._removed) return;   // P1-7：取消/忽略/删除/挂起后停续下
+      if (seq !== it._runSeq || it.status !== 'downloading' || it._removed) return;
       if (i >= total) {
         clearDiskTimer();
         it._directReq = null;
         if (!okN) return fail('全部图片下载失败（' + badN + '/' + total + '，防盗链或直链过期——重试会重新提取）');
         if (!it._files.includes(destDir)) it._files.push(destDir);
         strategy.reportSuccess(it.url);
-        // A2（审计 P0-2）：部分成功不得伪装成完整成功——okN<total 独立 partial 终态（UI 显形 成功/失败数，重试=补齐）
-        done(okN < total ? 'partial' : 'done', { progress: 100, filePath: destDir, fileCount: okN, failCount: badN, totalFiles: total });
+        done(badN ? 'partial' : 'done', { progress: 100, filePath: destDir, fileCount: okN, failCount: badN, totalFiles: total });
         return;
       }
-      const u = urls[i];
-      const ext = (String(u).match(/\.(jpe?g|png|webp|gif|bmp|avif)(\?|$)/i) || [])[1] || 'jpg';
-      const fp = path.join(destDir, String(i + 1).padStart(2, '0') + '.' + ext.toLowerCase());
-      this._downloadDirectStream(u, fp, headers, it, seq, {
-        onOk: () => {
-          if (!it._files.includes(fp)) it._files.push(fp);
-          okN++; it.fileCount = okN;
-          it.progress = Math.min(99, Math.floor(okN / total * 100));
-          this.pushThrottled();
-          next(i + 1);
+      const item = items[i];
+      const base = String(i + 1).padStart(2, '0');
+      let fp = path.join(destDir, base + '.' + extOf(item.fallbackUrl || item.url));
+      const afterImage = () => {
+        if (item.sniffExt) fp = sniffRename(it._directFinalPath || fp);
+        if (!it._files.includes(fp)) it._files.push(fp);
+        okN++; it.fileCount = okN;
+        it.progress = Math.min(99, Math.floor(okN / total * 100));
+        this.pushThrottled();
+        if (!item.liveUrl) return next(i + 1);
+        const livePath = path.join(destDir, base + '.mp4');
+        this._downloadDirectStream(item.liveUrl, livePath, headers, it, seq, {
+          onOk: () => { const lp = it._directFinalPath || livePath; if (!it._files.includes(lp)) it._files.push(lp); next(i + 1); },
+          onErr: () => { badN++; next(i + 1); },
+        });
+      };
+      this._downloadDirectStream(item.url, fp, headers, it, seq, {
+        onOk: afterImage,
+        onErr: () => {
+          if (!item.fallbackUrl) { badN++; return next(i + 1); }
+          this._downloadDirectStream(item.fallbackUrl, fp, headers, it, seq, {
+            onOk: afterImage,
+            onErr: () => { badN++; next(i + 1); },
+          });
         },
-        onErr: () => { badN++; next(i + 1); },   // 单张失败不致命，继续下一张
       });
     };
     next(0);

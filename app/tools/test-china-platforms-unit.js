@@ -85,24 +85,32 @@ t('小红书 __INITIAL_STATE__ 解析：视频笔记选最高码率 mp4', () => 
   assert.strictEqual(r.uploader, '作者甲');
   assert.strictEqual(r.vid, '65f0abc');
 });
-t('小红书解析：图文笔记 urlDefault 无水印优先 + livePhoto 取静态高清', () => {
+t('小红书手动链接：原图转换 + 实况视频保留 + 精确 note ID', () => {
   const state = { note: { currentNoteId: 'n2', noteDetailMap: { n2: { note: {
     noteId: 'n2', title: '图文笔记', user: { nickname: '作者乙' },
     imageList: [
-      { urlDefault: 'https://sns-img-hw.xhscdn.com/a_hd.jpg' },
-      { livePhoto: true, urlDefault: 'https://x/live.jpg', infoList: [
-        { imageScene: 'WB_PRV', url: 'https://x/prv.jpg' },
-        { imageScene: 'WB_DFT', url: 'https://x/dft.jpg' },
-      ] },
-      { infoList: [{ imageScene: 'WB_DFT', url: 'https://x/dup.jpg' }] },
-      { infoList: [{ imageScene: 'WB_DFT', url: 'https://x/dup.jpg' }] },   // 重复图去重
+      { urlDefault: 'http://sns-webpic-qc.xhscdn.com/2026/sig/1040g2a!nd_dft_wlteh_webp_3' },
+      { livePhoto: true, infoList: [
+        { imageScene: 'WB_PRV', url: 'https://sns-webpic-qc.xhscdn.com/2026/sig/prv1!nd_prv' },
+        { imageScene: 'WB_DFT', url: 'https://sns-webpic-qc.xhscdn.com/2026/sig/1040g2b!nd_dft' },
+      ], stream: { h265: [{ masterUrl: 'https://sns-video-bd.xhscdn.com/live265.mp4' }], h264: [{ masterUrl: 'https://sns-video-bd.xhscdn.com/live264.mp4' }] } },
+      { infoList: [{ imageScene: 'WB_DFT', url: 'https://sns-webpic-qc.xhscdn.com/2026/sig/1040g2a!nd_dft' }] },
     ],
   } } } } };
-  const r = dp.parseXhsState(state);
+  const r = dp.parseXhsState(state, 'n2');
   assert.ok(r);
   assert.strictEqual(r.kind, 'images');
-  assert.deepStrictEqual(r.urls, ['https://sns-img-hw.xhscdn.com/a_hd.jpg', 'https://x/dft.jpg', 'https://x/dup.jpg']);
+  assert.deepStrictEqual(r.urls, ['https://sns-img-qc.xhscdn.com/1040g2a', 'https://sns-img-qc.xhscdn.com/1040g2b']);
+  assert.strictEqual(r.imageItems[0].fallbackUrl, 'http://sns-webpic-qc.xhscdn.com/2026/sig/1040g2a!nd_dft_wlteh_webp_3');
+  assert.strictEqual(r.imageItems[1].liveUrl, 'https://sns-video-bd.xhscdn.com/live264.mp4');
   assert.strictEqual(r.uploader, '作者乙');
+  // URL 给出 ID 时绝不回退 current/唯一条目；map key 与 noteId 不一致也拒绝
+  assert.strictEqual(dp.parseXhsState(state, 'other'), null);
+  const mismatch = JSON.parse(JSON.stringify(state)); mismatch.note.noteDetailMap.n2.note.noteId = 'nX';
+  assert.strictEqual(dp.parseXhsState(mismatch, 'n2'), null);
+  const ok = dp.okResult('xiaohongshu', 'images', { imageItems: r.imageItems, vid: r.vid, ua: 'ua', referer: 'https://www.xiaohongshu.com/' });
+  assert.strictEqual(ok.ok, true);
+  assert.strictEqual(ok.imageItems[1].liveUrl, 'https://sns-video-bd.xhscdn.com/live264.mp4');
 });
 t('小红书解析：坏数据/空数据返回 null 不抛错', () => {
   assert.strictEqual(dp.parseXhsState(null), null);
