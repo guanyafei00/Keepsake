@@ -127,7 +127,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'keepsake-p3b6-'));
     assert.ok(/缺少依赖 DLL/.test(r2.reason), '缺 DLL 明示: ' + r2.reason);
   });
   T('CI swap 回滚 + release E2E 门禁（源码契约）', () => {
-    const mac = src('.github/workflows/gallery-dl-mac.yml');
+    const mac = src('.github/workflows/gallery-dl-mac-assets.yml');
     assert.ok(mac.includes('rollback_swap()'), 'swap 整组回滚');
     assert.ok(mac.includes('整组成功才删旧资产'), '旧资产延迟删除');
     const rel = src('.github/workflows/release.yml');
