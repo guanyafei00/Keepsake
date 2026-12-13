@@ -235,8 +235,9 @@ const big = (dir, name, fill = 'x') => {
       }
       assert.ok(/^ {4}concurrency:\n {6}group: gallery-dl-mac-assets/m.test(gal), 'mac 资产 job 级并发锁');
       assert.ok(!/^concurrency:/m.test(gal), '顶层 concurrency 已删（与 job 级同组自等待死锁）');
-      assert.ok(gal.indexOf('gh release upload') < gal.indexOf('-X DELETE'), '禁预删除（先上传后删 legacy）');
-      assert.ok(/gh release download/.test(gal) && /manifest sha256 cross-check/.test(gal), '上传后回下载校验');
+      const assets = read('.github/workflows/gallery-dl-mac-assets.yml');
+      assert.ok(assets.indexOf('gh release upload') < assets.indexOf('-X DELETE'), '禁预删除（先上传后删 legacy）');
+      assert.ok(/gh release download/.test(assets) && /manifest sha256 cross-check/.test(assets), '上传后回下载校验');
       assert.ok(/GALLERY_DL_COMMIT: '[0-9a-f]{40}'/.test(gal) && /WHISPER_COMMIT: '[0-9a-f]{40}'/.test(gal), '上游 commit pin');
       assert.ok(/--require-hashes/.test(gal), 'pip 哈希锁定');
       assert.ok(!/Get-ChildItem dist -Recurse/.test(rel), 'SHA256SUMS 不递归');
@@ -253,7 +254,7 @@ const big = (dir, name, fill = 'x') => {
       fs.mkdirSync(path.join(root, '.github/workflows'), { recursive: true });
       fs.mkdirSync(path.join(root, '.github/requirements'), { recursive: true });
       fs.copyFileSync(path.join(ROOT, '_tools/check_workflows.js'), path.join(root, '_tools/check_workflows.js'));
-      for (const f of ['gallery-dl-mac.yml', 'release.yml', 'test.yml'])
+      for (const f of ['gallery-dl-mac.yml', 'gallery-dl-mac-assets.yml', 'release.yml', 'test.yml'])
         fs.copyFileSync(path.join(ROOT, '.github/workflows', f), path.join(root, '.github/workflows', f));
       fs.copyFileSync(path.join(ROOT, '.github/requirements/pyinstaller-macos.txt'), path.join(root, '.github/requirements/pyinstaller-macos.txt'));
       const good = spawnSync(process.execPath, [path.join(root, '_tools/check_workflows.js')], { encoding: 'utf8' });

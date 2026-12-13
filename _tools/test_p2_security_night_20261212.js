@@ -148,7 +148,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-p2sec-night-'));
 
     // ---------- ⑥ dispatch 覆盖守卫 ----------
     await ok('⑥ gallery-dl-mac 默认不覆盖已发布资产，须 overwrite_published 显式确认', () => {
-      const gal = read('.github/workflows/gallery-dl-mac.yml');
+      const gal = read('.github/workflows/gallery-dl-mac-assets.yml');
       assert.ok(/overwrite_published:[\s\S]{0,200}default: false/.test(gal), '输入默认 false');
       assert.ok(gal.includes('OVERWRITE_PUBLISHED: ${{ inputs.overwrite_published }}'));
       assert.ok(gal.includes('默认拒绝覆盖'), '守卫拒绝文案在场');
@@ -228,7 +228,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-p2sec-night-'));
       assert.strictEqual(rGen.status, 1, '删 gen 步骤必须红');
       assert.ok((rGen.stderr + rGen.stdout).includes('gen_manifest_pins'), rGen.stderr);
       fs.writeFileSync(relPath, relOrig);
-      const galPath = path.join(copyRoot, '.github/workflows/gallery-dl-mac.yml');
+      const galPath = path.join(copyRoot, '.github/workflows/gallery-dl-mac-assets.yml');
       fs.writeFileSync(galPath, fs.readFileSync(galPath, 'utf8').replace(/overwrite_published/g, 'overwrite_removed'));
       const rGal = runCopy();
       assert.strictEqual(rGal.status, 1, '删覆盖守卫必须红');
