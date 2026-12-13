@@ -120,6 +120,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   appApplyUpdate: (url, sha256) => ipcRenderer.invoke('app:applyUpdate', { url, sha256 }),
   setUpdateUrl: (url) => ipcRenderer.invoke('settings:setUpdateUrl', { url }),
   setEngineAuto: (on) => ipcRenderer.invoke('settings:setEngineAuto', { on }),
+  setDownloadSource: (mode) => ipcRenderer.invoke('settings:setDownloadSource', { mode }),
   setAutoStart: (on) => ipcRenderer.invoke('settings:setAutoStart', { on }),
   setNotify: (o) => ipcRenderer.invoke('settings:setNotify', o),
   setClipboardWatch: (on) => ipcRenderer.invoke('settings:setClipboard', { on }),

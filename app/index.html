@@ -2507,21 +2507,33 @@
         <input id="updateUrlInput" type="text" placeholder="https://example.com/keepsake/update.json" style="flex:1">
         <button class="btn-mini" onclick="saveUpdateUrl()">保存</button>
       </div>
+      <div class="row">
+        <label>下载源</label>
+        <select class="dlSourceSel" aria-label="下载源" onchange="saveDownloadSource(this.value)" style="max-width:230px"><option value="auto">自动（直连优先，镜像兜底）</option><option value="mirror">国内镜像优先</option><option value="direct">只直连官方</option></select>
+        <span class="note">与引擎下载共用同一选择；国内镜像优先适合直连 GitHub 不稳的网络。</span>
+      </div>
       <div class="row" style="margin-bottom:0">
         <label></label>
         <button class="btn-mini" style="color:var(--acc2)" onclick="checkAppUpdate()">检查更新</button>
         <span id="appUpdateResult" style="font-size:12px;line-height:1.6;color:var(--txt2)"></span>
       </div>
+      <div id="appUpdateProg" style="display:none;margin-top:10px"><div style="height:6px;border-radius:var(--r-xs);background:var(--panel2);overflow:hidden"><i id="appUpdateProgBar" style="display:block;height:100%;width:0;background:var(--acc2);transition:width .2s"></i></div><div class="d" id="appUpdateProgTxt" style="margin-top:3px">正在下载更新…</div></div>
     </div>
 
     <div class="card">
       <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-wrench"></use></svg> 下载引擎 <span class="cnt" style="font-size:12px">yt-dlp · gallery-dl</span></h3>
       <div class="desc">上游社区每天都在更新站点适配规则，引擎保持最新 = 下载成功率最高。默认<b>每天自动更新</b>（仅在下载队列空闲时进行）。手动更新随时可点：<b>下载不占用任务队列名额</b>，只有下发替换时若引擎正被下载任务调用，会等当前任务跑完再换（几秒到几分钟）。</div>
       <div id="engineList"><div class="empty">检查中…</div></div>
+      <div class="row">
+        <label>下载源</label>
+        <select class="dlSourceSel" aria-label="下载源" onchange="saveDownloadSource(this.value)" style="max-width:230px"><option value="auto">自动（直连优先，镜像兜底）</option><option value="mirror">国内镜像优先</option><option value="direct">只直连官方</option></select>
+        <span class="note">引擎下载与软件更新共用；镜像只供二进制，哈希校验不变。首启缺失引擎自动下载，进度显示在各引擎行与左下角，不单独占卡。</span>
+      </div>
       <div class="row" style="margin-bottom:0">
         <label>自动更新</label>
         <input type="checkbox" id="engineAutoChk" onchange="saveEngineAuto(this.checked)">
         <button class="btn-mini" style="color:var(--acc2)" onclick="checkEngines()">立即检查</button>
+        <select id="localEngineSel" aria-label="本地安装的引擎" style="max-width:170px"><option value="yt-dlp">yt-dlp</option><option value="gallery-dl">gallery-dl</option><option value="ffmpeg">ffmpeg</option><option value="bili-probe">bili-probe</option><option value="whisper">whisper</option></select>
         <button class="btn-mini" onclick="pickLocalEngine()">从本地文件安装</button>
       </div>
     </div>
@@ -2537,6 +2549,15 @@
         <button class="btn-mini" onclick="wereadClearExpiredFlow()">⟳ 重试检查</button>
       </div>
       <div class="note" style="margin:10px 0 0">自动追更只能拿到该号<b>最新一篇</b>；历史文章批量补存入口已随订阅管理页下架（历史列表接口被服务端风控封死，暂无合规通道）。</div>
+    </div>
+
+    <div class="card">
+      <h3>关于 Keepsake <span class="rec">本地媒体归档</span></h3>
+      <div class="row" style="margin-bottom:0">
+        <span style="flex:1;font-size:13px">Keepsake <span id="aboutVer" class="meta"></span><span class="meta"> · 媒体与凭据只存本机，无遥测</span></span>
+        <button class="btn-mini" onclick="window.keepsake.openExternal('https://github.com/guanyafei00/Keepsake/releases')">更新日志</button>
+        <button class="btn-mini" onclick="window.keepsake.openExternal('https://github.com/guanyafei00/Keepsake')">开源仓库</button>
+      </div>
     </div>
 
     <!-- 限流策略卡（六视图改版 2026-12-06：page-strategy 并入设置单页，内容原样迁入） -->
@@ -4226,7 +4247,10 @@ async function loadSettings() {
   $('clipChk').checked = !!s.clipboardWatch;
   loadAiConfig();
   $('engineAutoChk').checked = s.engineAutoUpdate !== false;
-  $('appVer').textContent = '当前 ' + await window.keepsake.appVersion();
+  document.querySelectorAll('.dlSourceSel').forEach(sel => { sel.value = ['auto','direct','mirror'].includes(s.downloadSource) ? s.downloadSource : 'auto'; });
+  const _av = await window.keepsake.appVersion();
+  $('appVer').textContent = '当前 ' + _av;
+  const _abv = $('aboutVer'); if (_abv) _abv.textContent = _av;
   refreshCookieUI();
 }
 // #70① 数据安全包
@@ -4373,7 +4397,7 @@ async function loadEngines() {
       chans.forEach(x => { window._engineCh[u.engine][x.key] = x; });
       let state;
       if (!chans.length) {
-        state = '<span class="dl-state ok">最新</span>';
+        state = `<span class="dl-state ok">最新</span> <button type="button" class="btn-mini" style="color:var(--acc2)" data-eng="${escHtmlAttr(u.engine)}" onclick="redownloadEngine(this)" title="重新下载稳定版并替换（文件损坏/想刷新构建时用，哈希校验不变）">下载</button>`;
       } else {
         // P2 第四批⑦：引擎名/通道键/版本均可来自远程清单，入 innerHTML
         // 前按上下文转义（属性 escHtmlAttr / JS 字符串 escAttr / 文本 esc）
@@ -4433,12 +4457,23 @@ async function applyEngineUpdateSel(engine) {
   return applyEngineUpdate(engine, sel.value, allowDowngrade);
 }
 async function checkEngines() { toast('检查引擎版本中…'); loadEngines(); }
+async function redownloadEngine(btn) {
+  const engine = btn && btn.dataset.eng; if (!engine) return;
+  if (!confirm('重新下载 ' + engine.replace('.exe', '') + ' 稳定版并替换当前文件？\n下载进度显示在该引擎行内；校验失败会保留旧版。')) return;
+  return applyEngineUpdate(engine, 'stable', false);
+}
+async function saveDownloadSource(mode) {
+  const r = await saveCall(window.keepsake.setDownloadSource(mode));
+  if (!r || r.ok === false) { toast((r && r.reason) || '下载源保存失败'); return; }
+  document.querySelectorAll('.dlSourceSel').forEach(sel => { sel.value = r.downloadSource; });
+  toast('下载源已设为：' + ({ auto: '自动（直连优先，镜像兜底）', mirror: '国内镜像优先', direct: '只直连官方' }[r.downloadSource] || r.downloadSource));
+}
 async function pickLocalEngine() {
-  const def = navigator.userAgent.includes('Mac') ? 'gallery-dl' : 'gallery-dl.exe';
-  const n = prompt('输入要安装的引擎文件名（如 ' + def + '；ffmpeg 可选官方 zip 包）：', def);
-  if (!n) return;
-  toast('选择文件后自动安装…');
-  const r = await window.keepsake.pickLocalEngine(n.trim());
+  const sel = $('localEngineSel');
+  const base = sel ? sel.value : 'gallery-dl';
+  const n = navigator.userAgent.includes('Mac') ? base : base + '.exe';
+  toast('选择 ' + n + ' 文件后自动安装…');
+  const r = await window.keepsake.pickLocalEngine(n);
   if (!r.ok) return toast('安装失败：' + (r.reason || ''));
   toast('引擎已安装 ✓ ' + (r.dest || ''));
   loadEngines();
@@ -4507,13 +4542,18 @@ window.keepsake.onEngineProgress(d => {
 });
 // 应用更新下载进度：设置页更新卡内联条 + 全局 chip（不在设置页也看得见）
 window.keepsake.onAppUpdateProgress(d => {
+  // 进度三处同显：全局 chip + 更新模态(appUpProg) + 设置·软件更新卡(appUpdateProg)
+  const mb = b => (b / 1048576).toFixed(1);
+  const label = d.pct != null ? `下载中 ${mb(d.received)} / ${mb(d.total)} MB（${d.pct}%）` : `下载中 ${mb(d.received)} MB…`;
+  for (const [w, b, t] of [['appUpProg','appUpProgBar','appUpProgTxt'], ['appUpdateProg','appUpdateProgBar','appUpdateProgTxt']]) {
+    const wrap = $(w), bar = $(b), txt = $(t); if (!wrap) continue;
+    if (d.done) { if (w === 'appUpdateProg') wrap.style.display = 'none'; continue; }
+    if (w === 'appUpdateProg') wrap.style.display = 'block';
+    if (bar && d.pct != null) bar.style.width = Math.max(2, d.pct) + '%';
+    if (txt) txt.textContent = label;
+  }
   if (d.done) { dlChipClear('新版安装包'); return; }
   dlChipSet('新版安装包', d.pct);
-  const wrap = $('appUpProg'), bar = $('appUpProgBar'), txt = $('appUpProgTxt');
-  if (!wrap) return;
-  const mb = b => (b / 1048576).toFixed(1);
-  if (d.pct != null) { if (bar) bar.style.width = Math.max(2, d.pct) + '%'; if (txt) txt.textContent = `下载中 ${mb(d.received)} / ${mb(d.total)} MB（${d.pct}%）`; }
-  else if (txt) txt.textContent = `下载中 ${mb(d.received)} MB…`;
 });
 async function saveEngineAuto(on) {
   const r = await saveCall(window.keepsake.setEngineAuto(on));
@@ -7063,6 +7103,7 @@ const SET_GROUPS = [   // 设置页（六视图改版 2026-12-06：单页制，�
   ]},
   { name: '维护', hint: '备份与迁移', items: [
     ['set-data', 'db', '数据安全', '备份迁移'],
+    ['set-about', 'doc', '关于 Keepsake', '版本 / 更新日志'],
   ]},
 ];
 // ADV_GROUPS 已并入 SET_GROUPS（六视图改版 2026-12-06 拍板：策略/高级不再独立成页）；保留空数组避免外部引用炸
@@ -7112,7 +7153,7 @@ const RV_SET_GROUPS = [
   {name:'站点通行证',hint:'登录态、Cookie 与公众号 · 设置即时保存，保存失败自动回滚并提示',items:['set-bili','set-native','set-cookies','set-weread','set-proxy']},
   {name:'下载与引擎',hint:'引擎、保存位置与并发 · 设置即时保存，保存失败自动回滚并提示',items:['set-engines','set-downloads','set-conc']},
   {name:'转写与 AI',hint:'Whisper、字幕自动化、AI 与 MCP · 设置即时保存，保存失败自动回滚并提示',items:['set-asr','set-automation','set-ai','set-mcp','set-bridge']},
-  {name:'存储与同步',hint:'外观、容量、删帖账本、通知与更新 · 设置即时保存，保存失败自动回滚并提示',items:['set-appearance','set-data','set-subs','set-notify','set-update','set-strategy']},
+  {name:'存储与同步',hint:'外观、容量、删帖账本、通知与更新 · 设置即时保存，保存失败自动回滚并提示',items:['set-appearance','set-data','set-subs','set-notify','set-update','set-about','set-strategy']},
 ];
 function _setPanel(group, primary) {
   // 2026-12-06 主人截图反馈「扩展卡只剩标题+大片空白」：根因是 ext 卡用 <details> 默认收起，

@@ -21,7 +21,8 @@ const { execFile, spawn } = require('child_process');
 const autoupdate = require('./autoupdate');   // 1.2 boot/update 共用 ENGINE_ALLOW
 const { withEngineLock } = require('./engine_lock');   // P2 per-engine 互斥（与更新/手动导入共用）
 const { runSpawn } = require('./spawn_timeout');   // 夜审计⑧ spawn 超时+排空管道
-const manifestPin = require('./manifest_pin');   // P1② 清单 pin 锚（签名优先、未签名必须与随包 pin 一致）
+const manifestPin = require('./manifest_pin');
+const downloadSource = require('./download_source');   // 下载源选择（auto/direct/mirror，用户规格12）   // P1② 清单 pin 锚（签名优先、未签名必须与随包 pin 一致）
 
 const HDRS = { headers: { 'User-Agent': 'Keepsake/0.1 (github release bootstrap)' } };
 
@@ -147,8 +148,7 @@ async function dl(urlOrList, dest, onProgress, opts = {}) {
   // P1③ 镜像只供二进制：github/codeberg 二进制都展开镜像候选，期望哈希
   // 必须来自锚定来源（直连 SUMS / pin 清单），镜像改二进制即哈希不符被拒。
   let list = Array.isArray(urlOrList) ? [...urlOrList]
-    : /^https:\/\/(github\.com|codeberg\.org)\//.test(urlOrList) ? MIRRORS.map(m => m + urlOrList)
-    : [urlOrList];
+    : downloadSource.candidates(urlOrList, MIRRORS);
   // P3 死源拖慢首启：本轮已失败的镜像前缀在后续引擎下载里排到队尾，
   // 不再每个引擎都先撞一遍死源（不删除候选，10 分钟后自动恢复顺序）。
   const now = Date.now();
@@ -181,8 +181,7 @@ function mirrorCandidates(url) {
   const u = String(url || '');
   const pages = /^https:\/\/guanyafei00\.github\.io\/fetchie-rules\/(.+)$/.exec(u);
   if (pages) return [u, 'https://cdn.jsdelivr.net/gh/guanyafei00/fetchie-rules@main/' + pages[1]];
-  if (/^https:\/\/(github\.com|codeberg\.org)\//.test(u)) return MIRRORS.map(m => m + u);
-  return [u];
+  return downloadSource.candidates(u, MIRRORS);
 }
 // 单候选拉取：连接/响应头/正文全阶段一个 AbortController 兜底超时（清单小，10s），
 // 挂死候选不再堵死整链，超时即换下一个源。

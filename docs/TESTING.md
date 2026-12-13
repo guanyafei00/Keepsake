@@ -72,6 +72,7 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/test_zhihu_bili.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `app/test/secure.test.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `app/test/strategy.test.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `app/test/download_source.test.js` | unit | 否 | 否 | 无 | 全平台 | 秒级 | 是 |
 | `app/tools/e2e/feature-test.js` | integration | 否 | 否 | 隔离 userData | Win/mac | 分钟级 | 否 |
 | `app/tools/e2e/smoke.js` | integration | 否 | 否 | 隔离 userData | Win/mac | 分钟级 | 否 |
 | `app/tools/e2e/weread-channels-test.js` | live | 是 | 是 | e2e profile | Win/mac | 分钟级 | 否 |

@@ -556,6 +556,7 @@ app.whenReady().then(() => {
   });
   asr.restoreActive(settings.get().asrModel);   // 恢复上次选的默认模型
   if (settings.get().asrMirror) asr.setMirror(settings.get().asrMirror);   // 恢复持久化的模型下载源
+  require('./lib/download_source').setMode(settings.get().downloadSource);   // 恢复引擎/更新下载源选择
 
   // 转写串行队列：同一时间只跑一个 whisper，避免 CPU 打爆；状态经 asr:queue 事件暴露，可暂停/取消待转项
   const _asrDownloading = new Set();
@@ -1028,6 +1029,17 @@ app.whenReady().then(() => {
       toastMsg(ev.msg);
       if (win && !win.isDestroyed()) win.webContents.send((ev.siteKey === 'xhs' ? 'xhs:event' : 'channels:event'), ev);
     },
+    // 受控窗「归档当前作者」：当前 URL 是作者主页才订阅；不是主页如实提示，不编造
+    onAuthor: ({ url }) => {
+      const r = subs.add(String(url || ''), null, 0);
+      if (r && r.ok) {
+        toastMsg('已订阅当前作者，正在记录内容清单并追更');
+        if (win && !win.isDestroyed()) win.webContents.send('subs:changed', subs.list());
+        checkAllSubs(r.sub.id).catch(() => {});
+      } else {
+        toastMsg('未能订阅当前作者：' + ((r && r.reason) || '请先打开作者主页再点「归档当前作者」'));
+      }
+    },
   });
 
   // ★★#4 崩溃恢复（机制借鉴 Parabolic RecoverableDownload，clean-room）：tasks.json 每次 push 都
@@ -1476,6 +1488,14 @@ app.whenReady().then(() => {
     return settingsSaveResult(settings.set({ updateUrl: u }));
   });
   ipcMain.handle('settings:setEngineAuto', (e, { on }) => settingsSaveResult(settings.set({ engineAutoUpdate: !!on })));
+  // 下载源选择（引擎下载+软件更新共用）：auto 直连优先镜像兜底 / direct 只直连 / mirror 国内镜像优先
+  ipcMain.handle('settings:setDownloadSource', (e, { mode }) => {
+    const ds = require('./lib/download_source');
+    const m = ds.normalize(mode);
+    const r = settingsSaveResult(settings.set({ downloadSource: m }));
+    if (r && r.ok !== false) ds.setMode(m);
+    return { ...r, downloadSource: m };
+  });
   // 开机自启动（用户反馈）：settings.autoStart → 系统 login item。
   // dev 下 process.execPath 是 electron.exe，注册了也没意义 → 只记设置不注册（诚实返回）
   function applyAutoStart() {
