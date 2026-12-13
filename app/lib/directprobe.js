@@ -8,7 +8,7 @@
 //   失败：{ ok:false, error }
 // headers 携带下载请求必需的 UA/Referer（与探测窗口同环境，CDN 防盗链对齐）。
 const path = require('path');
-const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
+const { guardRemoteWindow, hostAllowlist } = require('./session_guard');   // P1-1 权限全拒 + 第二批导航/下载中央闸
 const { normalizeMediaUrl } = require('./netguard');   // 复审 P1：截获/页面直链过 SSRF 闸
 
 const MEDIA_URL_RE = /\.(mp4|m3u8|flv)(\?|$)|douyinvod\.com|bytecdn\.cn|zjcdn\.com\/aweme|kwaicdn\.com|gifshow\.com|yximgs\.com|appdirtybyte|finder\.video\.qq\.com|sns-video/i;
@@ -32,6 +32,20 @@ function siteOf(pageUrl) {
   if (/kuaishou\.com|chenzhongtech/i.test(u)) return 'kuaishou';
   if (/xiaohongshu\.com|xhslink\.com/i.test(u)) return 'xiaohongshu';
   return 'direct';
+}
+
+// 第二批：探测窗主框架导航锁（loadURL 不触发 will-navigate，初始 URL 亦按此校验）
+const NAV_HOSTS = {
+  xiaohongshu: ['xiaohongshu.com', 'xhslink.com', 'xhscdn.com'],
+  douyin: ['douyin.com', 'iesdouyin.com', 'snssdk.com'],
+  kuaishou: ['kuaishou.com', 'gifshow.com', 'chenzhongtech.com'],
+};
+function isAllowedProbeUrl(site, url) {
+  const hosts = NAV_HOSTS[site];
+  if (hosts) return hostAllowlist(hosts)(url);
+  // 未知站点：只许 https 公网（字面量内网/userinfo/http 降级拒）
+  try { return new URL(String(url || '')).protocol === 'https:' && !!normalizeMediaUrl(url); }
+  catch (e) { return false; }
 }
 
 // 页面 URL 里能抓到的内容 ID（媒体库溯源/文件名排重用）
@@ -147,7 +161,7 @@ function _probeXiaohongshu(pageUrl, { BrowserWindow, timeoutMs = 25000 }) {
         show: false, width: 420, height: 760,
         webPreferences: { partition: 'persist:xhs', javascript: true, sandbox: true },
       });
-      denySessionPermissions(win.webContents.session);
+      guardRemoteWindow(win, url => isAllowedProbeUrl('xiaohongshu', url));
       // UA 用 xhs.js 的同款（同分区同身份）；xhs.js 依赖 electron，懒加载防单测环境炸
       try { const { UA } = require('./xhs'); if (UA) win.webContents.session.setUserAgent(UA); else win.webContents.session.setUserAgent(UA_XHS); } catch (e) { win.webContents.session.setUserAgent(UA_XHS); }
       const readState = async () => {
@@ -237,7 +251,7 @@ function _probeGeneric(pageUrl, { BrowserWindow, timeoutMs = 25000, site = 'dire
         show: false, width: 420, height: 760,   // 手机竖屏比例：抖音/快手分享页都按 UA 出移动版
         webPreferences: { partition: 'directprobe-' + Date.now(), javascript: true, sandbox: true },
       });
-      denySessionPermissions(win.webContents.session);
+      guardRemoteWindow(win, url => isAllowedProbeUrl(site, url));
       win.webContents.session.setUserAgent(UA_MOBILE);
       // 截获媒体请求：只认媒体 CDN/扩展名，排除图片静态资源
       win.webContents.session.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, cb) => {
@@ -276,6 +290,7 @@ async function probe(pageUrl, { timeoutMs = 25000, site = 'direct', electron = n
   const BrowserWindow = electronMod && electronMod.BrowserWindow;
   if (!BrowserWindow) return { ok: false, error: '探测模块仅在主进程可用（Electron 运行时）' };
   const s = site !== 'direct' ? site : siteOf(pageUrl);
+  if (!isAllowedProbeUrl(s, pageUrl)) return { ok: false, error: '探测链接未通过安全校验（非 https 公网/站点域名），已拒绝' };
   if (s === 'xiaohongshu') return _probeXiaohongshu(pageUrl, { BrowserWindow, timeoutMs });
   return _probeGeneric(pageUrl, { BrowserWindow, timeoutMs, site: s });
 }
@@ -291,4 +306,4 @@ function directOutPath({ outDir, site, uploader, title, vid, kind = 'video' }) {
   return path.join(String(outDir), sanitizeName(site, 'other'), up, tt + suffix + (kind === 'images' ? '' : '.mp4'));
 }
 
-module.exports = { probe, sanitizeName, siteOf, vidOf, parseXhsState, pickXhsImage, directOutPath, okResult, MEDIA_URL_RE, IMG_RE, UA_MOBILE, UA_XHS };
+module.exports = { probe, sanitizeName, siteOf, vidOf, parseXhsState, pickXhsImage, directOutPath, okResult, MEDIA_URL_RE, IMG_RE, UA_MOBILE, UA_XHS , isAllowedProbeUrl };

@@ -1,9 +1,12 @@
-# Keepsake 发布流水线（2.2/2.4/4.4）：tag → test 前置门禁 → Win/mac 构建（只产 artifact）
-# → 单一 publish job 汇总建 draft release → mac 引擎资产自动挂到同一 tag。
+# Keepsake 发布流水线（2.2/2.4/4.4）：tag → test 前置门禁 → Win/mac 构建 +
+# mac 引擎构建（全部只产 artifact）→ 单一 publish job needs 全部资产 job、
+# 资产全集断言后一次性建 draft release（P2 第五批④：不再先建 draft 后挂
+# mac 资产，人工提前发布也不会资产不全）。
 # 发布前人工步骤：
 #   1. 写 docs/release-notes/vX.Y.Z.md（预检校验存在且含版本号，缺失即红）
 #   2. tag 必须等于 v${app/package.json version}
-#   3. draft 发布后签更新清单：node tools/sign_update.js x.y.z <资产URL> <sha256> > update.json
+#   3. draft 发布后签更新清单（带 issuedAt/expiresAt，180 天有效期，过期前重签）：
+#      node tools/sign_update.js x.y.z <资产URL> <sha256> > update.json
 #      并用 node _tools/check_release.js --tag vX.Y.Z --notes <notes> --update-manifest update.json 复检
 name: Release
 
@@ -91,6 +94,23 @@ jobs:
       - name: Install dependencies
         working-directory: app
         run: npm ci
+      # P1② 引擎清单 pin：打包前从上一个已发布 Release 直连下载引擎清单
+      # + Pages stable/dev 清单，算摘要写入 app/lib/engine_manifest_pins.json
+      # 随包分发；客户端清单/二进制走 pin 的 releaseTag、镜像只作传输，
+      # 清单与 pin 不一致即拒绝（防镜像投毒）。pin 生成失败即构建红。
+      - name: Generate engine manifest pins
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          PREV=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+          if [ "$PREV" = "$GITHUB_REF_NAME" ]; then echo "FAIL: 上一个已发布 Release 与当前 tag 相同（$PREV），pin 无锚点"; exit 1; fi
+          mkdir -p .manifest-pins
+          gh release download "$PREV" --repo "$GITHUB_REPOSITORY" --dir .manifest-pins --pattern '*-mac.json' --pattern '*-win.json'
+          curl -fsSL https://guanyafei00.github.io/fetchie-rules/engine-stable.json -o .manifest-pins/engine-stable.json
+          curl -fsSL https://guanyafei00.github.io/fetchie-rules/engine-dev.json -o .manifest-pins/engine-dev.json
+          node _tools/gen_manifest_pins.js --tag "$PREV" --dir .manifest-pins
       - name: Build installer
         working-directory: app
         run: npx electron-builder --win nsis
@@ -107,6 +127,20 @@ jobs:
           $asar = Get-ChildItem app/dist -Recurse -Filter app.asar | Select-Object -First 1
           if (-not $asar) { Write-Error 'app.asar not found'; exit 1 }
           node _tools/check_asar.js $asar.FullName
+      # P3：打包产物冒烟——驱动 win-unpacked/Keepsake.exe 跑同一 E2E，
+      # 安装包内 asar/资源/启动链在发布前实测，不只查文件清单
+      - name: Install e2e harness (packaged smoke)
+        working-directory: app/tools/e2e
+        run: npm ci --ignore-scripts
+        env:
+          PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      - name: Packaged E2E smoke (win-unpacked)
+        working-directory: app
+        shell: pwsh
+        run: |
+          if (-not (Test-Path 'dist/win-unpacked/Keepsake.exe')) { Write-Error 'win-unpacked Keepsake.exe not found'; exit 1 }
+          $env:KEEPSAKE_E2E_EXE = (Resolve-Path 'dist/win-unpacked/Keepsake.exe').Path
+          npm run test:e2e
       - name: Generate SHA256SUMS
         working-directory: app
         shell: pwsh
@@ -154,6 +188,23 @@ jobs:
       # 分架构 dmg（x64=Intel / arm64=Apple Silicon 各一包，单包约 universal 的一半；
       # 不再出 universal）；identity null + CSC_IDENTITY_AUTO_DISCOVERY=false
       # = ad-hoc 签名不公证（拍板不买 Apple Developer，用户首开右键→打开）
+      # P1② 引擎清单 pin：打包前从上一个已发布 Release 直连下载引擎清单
+      # + Pages stable/dev 清单，算摘要写入 app/lib/engine_manifest_pins.json
+      # 随包分发；客户端清单/二进制走 pin 的 releaseTag、镜像只作传输，
+      # 清单与 pin 不一致即拒绝（防镜像投毒）。pin 生成失败即构建红。
+      - name: Generate engine manifest pins
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          PREV=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+          if [ "$PREV" = "$GITHUB_REF_NAME" ]; then echo "FAIL: 上一个已发布 Release 与当前 tag 相同（$PREV），pin 无锚点"; exit 1; fi
+          mkdir -p .manifest-pins
+          gh release download "$PREV" --repo "$GITHUB_REPOSITORY" --dir .manifest-pins --pattern '*-mac.json' --pattern '*-win.json'
+          curl -fsSL https://guanyafei00.github.io/fetchie-rules/engine-stable.json -o .manifest-pins/engine-stable.json
+          curl -fsSL https://guanyafei00.github.io/fetchie-rules/engine-dev.json -o .manifest-pins/engine-dev.json
+          node _tools/gen_manifest_pins.js --tag "$PREV" --dir .manifest-pins
       - name: Build dmg
         working-directory: app
         run: npx electron-builder --mac
@@ -164,6 +215,24 @@ jobs:
           ASAR=$(find app/dist -name app.asar | head -1)
           test -n "$ASAR" || { echo 'app.asar not found'; exit 1; }
           node _tools/check_asar.js "$ASAR"
+      # P3：双 dmg 逐个挂载验证——内含 .app、asar 内容齐全、可执行文件
+      # 架构与 dmg 后缀一致（x64 包混进 arm64 二进制在此红，不等用户装）
+      - name: Verify dmg contents (both arch)
+        run: |
+          set -euo pipefail
+          for arch in x64 arm64; do
+            DMG=$(ls app/dist/*-$arch.dmg | head -1)
+            MNT=$(mktemp -d)
+            hdiutil attach "$DMG" -nobrowse -readonly -mountpoint "$MNT" >/dev/null
+            APP=$(find "$MNT" -maxdepth 1 -name '*.app' | head -1)
+            test -n "$APP" || { echo "FAIL: $DMG 内无 .app"; hdiutil detach "$MNT" -force; exit 1; }
+            node _tools/check_asar.js "$APP/Contents/Resources/app.asar"
+            BIN="$APP/Contents/MacOS/Keepsake"
+            test -x "$BIN" || { echo "FAIL: $DMG 内 Keepsake 可执行文件缺失"; hdiutil detach "$MNT" -force; exit 1; }
+            file "$BIN" | grep -q "$arch" || { echo "FAIL: $DMG 可执行架构不符: $(file "$BIN")"; hdiutil detach "$MNT" -force; exit 1; }
+            hdiutil detach "$MNT" -force >/dev/null
+            echo "DMG PASS: $DMG ($arch)"
+          done
       - name: Generate SHA256SUMS (mac)
         working-directory: app
         run: |
@@ -184,13 +253,24 @@ jobs:
             app/dist/*.dmg
             app/dist/SHA256SUMS-mac.txt
 
+  mac-engines:
+    # 4.4 + P2 第五批④：mac 引擎资产纳入发布流水线，但只产 artifact；
+    # publish needs 它并汇总全部资产后才建 draft（消除提前发布窗口）
+    needs: [test, e2e-smoke]
+    uses: ./.github/workflows/gallery-dl-mac.yml
+    with:
+      release_tag: ${{ github.ref_name }}
+      artifact_only: true
+    permissions:
+      contents: read
+
   publish:
     # 单一 publish job：汇总双平台 artifact 建 draft，消除并行 attach 竞态
     permissions:
       contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    needs: [build-win, build-mac]
+    needs: [build-win, build-mac, mac-engines]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -209,6 +289,12 @@ jobs:
           STATE=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name==\"$GITHUB_REF_NAME\") | .draft" | head -1)
           if [ "$STATE" = "false" ]; then echo "FAIL: $GITHUB_REF_NAME 已正式发布，拒绝重跑 publish 把它打回 draft"; exit 1; fi
           echo "publish guard OK: $GITHUB_REF_NAME state=${STATE:-not-found(draft 将新建)}" 
+      - name: Assert release assets complete
+        # P2 第五批④：建 draft 前资产全集断言（安装包/双 dmg/mac 引擎
+        # 8 件/清单 7 份/win 引擎全集/双 SHA256SUMS），缺一不建 draft
+        run: |
+          ls -la dist-all/
+          node _tools/check_release_assets.js dist-all
       - name: Attach to draft release
         uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         with:
@@ -220,14 +306,15 @@ jobs:
             dist-all/*.dll
             dist-all/*-win.json
             dist-all/*.dmg
+            dist-all/gallery-dl-macos-x64
+            dist-all/gallery-dl-macos-arm64
+            dist-all/ffmpeg-macos-x64
+            dist-all/ffmpeg-macos-arm64
+            dist-all/bili-probe-macos-x64
+            dist-all/bili-probe-macos-arm64
+            dist-all/whisper-macos-x64
+            dist-all/whisper-macos-arm64
+            dist-all/*-mac.json
+            dist-all/binary-manifest.json
             dist-all/SHA256SUMS.txt
             dist-all/SHA256SUMS-mac.txt
-
-  mac-engines:
-    # 4.4：mac 引擎资产纳入发布流水线，自动挂到同一 tag（不再靠人工记得重跑）
-    needs: publish
-    uses: ./.github/workflows/gallery-dl-mac.yml
-    with:
-      release_tag: ${{ github.ref_name }}
-    permissions:
-      contents: write

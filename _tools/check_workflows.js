@@ -66,8 +66,45 @@ for (const job of ['build-win', 'build-mac']) {
 const publishers = (rel.match(/action-gh-release/g) || []).length;
 if (publishers !== 1) fails.push(`release.yml: action-gh-release 出现 ${publishers} 次，应只有单一 publish job`);
 if (!/^ {2}publish:/m.test(rel)) fails.push('release.yml: 缺单一 publish job');
+// P2 第五批④：publish 必须 needs 全部资产 job（含 mac-engines artifact），
+// mac-engines 不得 needs publish 后挂资产；建 draft 前须资产全集断言
+const pubSeg = (rel.split(/^ {2}publish:/m)[1] || '').split(/^ {2}\w[\w-]*:/m)[0];
+if (!/needs:\s*\[[^\]]*build-win[^\]]*build-mac[^\]]*mac-engines[^\]]*\]/.test(pubSeg))
+  fails.push('release.yml: publish 未 needs [build-win, build-mac, mac-engines]（提前发布资产不全窗口）');
+const macSeg = (rel.split(/^ {2}mac-engines:/m)[1] || '').split(/^ {2}\w[\w-]*:/m)[0];
+if (/needs:\s*\[?publish\]?/.test(macSeg))
+  fails.push('release.yml: mac-engines needs publish（先建 draft 后挂资产，提前发布资产不全）');
+if (!/artifact_only:\s*true/.test(macSeg))
+  fails.push('release.yml: mac-engines 未以 artifact_only 调用（应只产 artifact 由 publish 汇总）');
+if (!/check_release_assets\.js/.test(pubSeg))
+  fails.push('release.yml: publish 建 draft 前未跑资产全集断言 check_release_assets.js');
 if (!/check_release\.js/.test(rel)) fails.push('release.yml: 未跑发布预检脚本 check_release.js');
+// P2 安全组⑧ pin 链回归断言：双 build job 打包前必须跑 gen_manifest_pins
+// （删 gen 步骤 CI 曾全绿、随包 pin 是仓库占位 null/旧摘要，出货即砖）。
+// 逐 job 断言：gen 出现、且在 electron-builder 打包命令之前、且 PREV
+// 与当前 tag 相同守卫在场。
+for (const job of ['build-win', 'build-mac']) {
+  const seg = (rel.split(new RegExp('^ {2}' + job + ':', 'm'))[1] || '').split(/^ {2}\w[\w-]*:/m)[0];
+  const genIdx = seg.indexOf('gen_manifest_pins.js');
+  if (genIdx === -1) { fails.push(`release.yml: ${job} 缺 gen_manifest_pins 步骤（pin 链断裂，出货即砖）`); continue; }
+  const buildIdx = seg.search(/electron-builder --(win|mac)/);
+  if (buildIdx !== -1 && genIdx > buildIdx)
+    fails.push(`release.yml: ${job} gen_manifest_pins 在打包之后（pin 未进安装包）`);
+  if (!/PREV.*GITHUB_REF_NAME|GITHUB_REF_NAME.*PREV/.test(seg))
+    fails.push(`release.yml: ${job} 缺 PREV 与当前 tag 相同守卫（pin 无锚点）`);
+  for (const pat of ['*-mac.json', '*-win.json', 'engine-stable.json', 'engine-dev.json'])
+    if (!seg.includes(pat)) fails.push(`release.yml: ${job} pin 生成缺清单下载 ${pat}`);
+}
+if ((rel.match(/gen_manifest_pins\.js/g) || []).length < 2)
+  fails.push('release.yml: gen_manifest_pins 应在双 build job 各跑一次');
 if (!/check_asar\.js/.test(rel)) fails.push('release.yml: 未跑 ASAR 内容断言 check_asar.js');
+// P3 打包产物验证：test.yml 须构建 win-unpacked+打包冒烟；release 须
+// win-unpacked 冒烟 + 双 dmg 挂载校验，防退回只验源码/只查清单
+const testYml = stripComments(fs.readFileSync(path.join(wfDir, 'test.yml'), 'utf8'));
+if (!/electron-builder --win --dir/.test(testYml) || !/KEEPSAKE_E2E_EXE/.test(testYml))
+  fails.push('test.yml: 缺打包产物验证（win-unpacked 构建 + KEEPSAKE_E2E_EXE 打包冒烟）');
+if (!/Packaged E2E smoke \(win-unpacked\)/.test(rel) || !/Verify dmg contents/.test(rel))
+  fails.push('release.yml: 缺打包产物验证（win-unpacked 冒烟 / 双 dmg 挂载校验）');
 // SHA256SUMS 只扫顶层安装包（CI P2：递归收进 win-unpacked 未发布 exe，校验文件永远验不过）
 if (/Get-ChildItem[^\n]*-Recurse[^\n]*SHA256SUMS|Get-ChildItem dist -Recurse/.test(rel))
   fails.push('release.yml: SHA256SUMS 递归扫描 dist，应只扫顶层安装包');
@@ -92,6 +129,11 @@ if (!/binary-manifest|BINARIES\.md|manifest.*license|许可证/.test(gal))
 if (/^concurrency:/m.test(gal)) fails.push('gallery-dl-mac.yml: 顶层 concurrency 应删除（与 job 级同组死锁，只留 job 级）');
 if (!/^ {4}concurrency:\s*\n {6}group: gallery-dl-mac-assets-/m.test(gal))
   fails.push('gallery-dl-mac.yml: 缺 job 级 concurrency 并发锁（定时/手动/发布三路可同时替换资产）');
+// P2 安全组⑥：手动 dispatch 默认不得覆盖已发布资产（打失效 pin），
+// 须 overwrite_published 显式确认；守卫删了 CI 必须红
+if (!/overwrite_published:/.test(gal) || !/OVERWRITE_PUBLISHED/.test(gal)
+  || !/默认拒绝覆盖/.test(gal))
+  fails.push('gallery-dl-mac.yml: 缺 overwrite_published 显式确认守卫（手动 dispatch 可覆盖已发布资产打失效 pin）');
 const uploadIdx = gal.indexOf('gh release upload');
 const deleteIdx = gal.indexOf('-X DELETE');
 if (deleteIdx !== -1 && uploadIdx !== -1 && deleteIdx < uploadIdx)

@@ -38,8 +38,16 @@ async function readArticleEntry(dir, rel) {
     let meta;
     try { meta = JSON.parse(await fsp.readFile(path.join(dir, 'meta.json'), 'utf-8')); }
     catch (e) {
+      // P3 夜审计持久化⑦：meta.json 根本不存在 ≠ 文章损坏——用户自存的
+      // 网页目录/图组里有 index.html 很常见，旧实现一律 broken，扫描
+      // 永久 incomplete、textindex 永不全量对账。只有 meta 在但解析
+      // 失败（或 .bak 在但也坏）才是损坏文章；双双 ENOENT = 非文章。
+      const metaMissing = e && e.code === 'ENOENT';
       try { meta = JSON.parse(await fsp.readFile(path.join(dir, 'meta.json.bak'), 'utf-8')); }
-      catch (e2) { return { broken: true }; }   // index.html 在但 meta 双坏：损坏的文章存档
+      catch (e2) {
+        if (metaMissing && e2 && e2.code === 'ENOENT') return null;
+        return { broken: true };   // meta 在但双坏：损坏的文章存档
+      }
     }
     if (!meta || meta.kind !== 'keepsake-article') return null;
     let size = 0;

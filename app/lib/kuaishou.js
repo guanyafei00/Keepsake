@@ -6,12 +6,13 @@
 // 失败语义：被跳登录页抛 e.ksExpired（main 短路不计 failStreak，同 xhsExpired 模式）。
 'use strict';
 const { BrowserWindow } = require('electron');
-const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
+const { guardRemoteWindow, hostAllowlist } = require('./session_guard');   // P1-1 权限全拒 + 第二批导航/下载中央闸
 const { loadWithTimeout } = require('./load_timeout');   // P2 loadURL 总超时（timeout 选项被 Electron 忽略）
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const PARTITION = 'persist:kuaishou';
 const REFERER = 'https://www.kuaishou.com/';
+const isAllowedUrl = hostAllowlist(['kuaishou.com', 'gifshow.com']);   // 第二批：隐藏窗主框架域名锁（与受控窗同表）
 
 function delay(ms) { return new Promise(r => setTimeout(r, ms)); }
 
@@ -21,9 +22,8 @@ function _hiddenWindow() {
     show: false, width: 480, height: 900,
     webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
-  denySessionPermissions(win.webContents.session);
+  guardRemoteWindow(win, isAllowedUrl);
   win.webContents.setUserAgent(UA);
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('dom-ready', () => { win.webContents.executeJavaScript(HOOK_JS, true).catch(() => {}); });
   return win;
 }
@@ -76,12 +76,13 @@ const HOOK_JS = `(function(){
 // （标准化对象 key 形如 "photo:{userId}-{photoId}" 或 "photo:{photoId}"），hook 永远抓不到第一页。
 // 防御式扫描：字段名 snake/camel 都兼容；photoId 兜底从对象 id 字段取。
 const SSR_PHOTOS_JS = `(function(){
-  var out = [];
+  var out = []; var profileFound = false;
   try {
     var st = window.__APOLLO_STATE__ || {};
     for (var k in st) {
       var o = st[k];
       if (!o || typeof o !== 'object') continue;
+      if (/visionProfile|User:|user:/i.test(k) && (o.name || o.userName || o.id || o.userId)) profileFound = true;
       if (k.indexOf('photo:') < 0 && k.indexOf('Photo:') < 0) continue;
       var id = o.id || o.photoId || '';
       var m = String(k).match(/photo[:_-](.+)$/i);
@@ -95,7 +96,7 @@ const SSR_PHOTOS_JS = `(function(){
       });
     }
   } catch (e) {}
-  return JSON.stringify({ apolloFound: Object.keys(window.__APOLLO_STATE__ || {}).length, photos: out });
+  return JSON.stringify({ apolloFound: Object.keys(window.__APOLLO_STATE__ || {}).length, profileFound: profileFound, photos: out });
 })()`;
 
 // hook feeds → items 的页面外归一
@@ -124,7 +125,7 @@ async function fetchProfile(uid, opts = {}) {
   const win = _hiddenWindow();
   try {
     const wc = win.webContents;
-    await loadWithTimeout(wc, 'https://www.kuaishou.com/profile/' + uid, 30000);
+    await loadWithTimeout(wc, 'https://www.kuaishou.com/profile/' + encodeURIComponent(uid), 30000);
     await delay(2500);
     _assertLoggedIn(wc);
     await wc.executeJavaScript(HOOK_JS, true).catch(() => {});
@@ -154,8 +155,8 @@ async function fetchProfile(uid, opts = {}) {
     try { nickname = (JSON.parse(nickRaw) || {}).n || null; } catch (e) {}
     // SSR 首屏（最新一页）在前，hook 翻页在后——整体保持最新在前（subs lastSeen 窗口语义）
     const ssrRaw = await wc.executeJavaScript(SSR_PHOTOS_JS, true).catch(() => '{}');
-    let ssr = [], apolloFound = 0;
-    try { const o = JSON.parse(ssrRaw) || {}; ssr = o.photos || []; apolloFound = o.apolloFound || 0; } catch (e) {}
+    let ssr = [], apolloFound = 0, profileFound = false;
+    try { const o = JSON.parse(ssrRaw) || {}; ssr = o.photos || []; apolloFound = o.apolloFound || 0; profileFound = !!o.profileFound; } catch (e) {}
     const seen = new Set();
     const items = [];
     const pushItem = (n) => {
@@ -173,15 +174,25 @@ async function fetchProfile(uid, opts = {}) {
     for (const n of ssr) pushItem(n);
     for (const it of feedsToItems(pages)) pushItem(it);
     if (!items.length) {
+      // P3：真 0 作品与结构变化/风控空清单要分开——GraphQL 已明确返回
+      // visionProfilePhotoList（feeds 为空数组）或 SSR 有主页身份/昵称，
+      // 才认定作者确实 0 作品，返回空清单建基线；无证据仍抛 parseEmpty，
+      // main 短路不计 failStreak、不自动暂停（见 main 检查 catch）。
+      const feedConfirmed = pages.some(d => d && Array.isArray(d.feeds));
+      if (feedConfirmed || profileFound || nickname) return { items, mpName: nickname || null, emptyConfirmed: true };
       const e = new Error('主页作品清单为空（可能需要登录、页面结构变化或被风控）——可在受控浏览器中打开快手登录后重试');
       e.ksParseEmpty = true;
       console.warn('[kuaishou] fetchProfile 0 items，__APOLLO_STATE__ keys=' + apolloFound);
       throw e;
     }
-    return { items, mpName: nickname || null };
+    // P2（夜审计漏下③）：同 xhs——SSR 首屏缺失只剩 hook 翻页 = 清单缺头部，
+    // 标 partial 冻结删帖证据；hook 缺失只剩 SSR 不标（窗口收缩 subs 侧冻结）。
+    const partial = !ssr.length;
+    return { items, mpName: nickname || null, partial: partial || undefined,
+      partialReason: partial ? '快手主页首屏未解析到，本轮清单缺最新一页，不判删帖' : undefined };
   } finally {
     try { win.destroy(); } catch (e) {}
   }
 }
 
-module.exports = { fetchProfile, UA, REFERER };
+module.exports = { fetchProfile, feedsToItems, UA, REFERER, isAllowedUrl };

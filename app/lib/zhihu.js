@@ -7,12 +7,13 @@
 // 失败语义：被跳登录/风控页抛 e.zhihuExpired（main 短路不计 failStreak，同 ksExpired 模式）。
 'use strict';
 const { BrowserWindow } = require('electron');
-const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
+const { guardRemoteWindow, hostAllowlist } = require('./session_guard');   // P1-1 权限全拒 + 第二批导航/下载中央闸
 const { loadWithTimeout } = require('./load_timeout');   // P2 loadURL 总超时（timeout 选项被 Electron 忽略）
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const PARTITION = 'persist:zhihu';
 const REFERER = 'https://www.zhihu.com/';
+const isAllowedUrl = hostAllowlist(['zhihu.com', 'zhimg.com']);   // 第二批：隐藏窗主框架域名锁（与受控窗同表）
 
 function delay(ms) { return new Promise(r => setTimeout(r, ms)); }
 
@@ -22,9 +23,8 @@ function _hiddenWindow() {
     show: false, width: 780, height: 900,   // 桌面版布局宽度：窄窗知乎会切移动版壳
     webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
-  denySessionPermissions(win.webContents.session);
+  guardRemoteWindow(win, isAllowedUrl);
   win.webContents.setUserAgent(UA);
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   return win;
 }
 
@@ -50,7 +50,10 @@ const COLLECT_JS = `(function(){
       out.push({ href: as[i].href || h, text: (as[i].textContent || '').trim().slice(0, 120) });
     }
   } catch (e) {}
-  return JSON.stringify({ n: document.querySelectorAll('a[href]').length, links: out });
+  var bodyText = (document.body && document.body.innerText) || '';
+  return JSON.stringify({ n: document.querySelectorAll('a[href]').length, links: out,
+    profileFound: !!document.querySelector('.ProfileHeader, .ProfileHeader-name, [class*="ProfileHeader"]'),
+    emptyText: /暂无文章|还没有发布|暂无内容|还没有回答/.test(bodyText) });
 })()`;
 
 // 作者昵称（页头 DOM）：首次检查回填订阅名
@@ -101,12 +104,12 @@ async function fetchProfile(token, opts = {}) {
     await loadWithTimeout(wc, 'https://www.zhihu.com/people/' + encodeURIComponent(token) + '/posts', 30000);
     await delay(2500);
     _assertNotBlocked(wc);
-    let links = [];
+    let links = [], profileFound = false, emptyText = false;
     for (let i = 0; i < 3; i++) {
       await wc.executeJavaScript('window.scrollBy(0, 1500)', true).catch(() => {});
       await delay(1800);
       const raw = await wc.executeJavaScript(COLLECT_JS, true).catch(() => '{"links":[]}');
-      try { links = (JSON.parse(raw) || {}).links || []; } catch (e) {}
+      try { const o = JSON.parse(raw) || {}; links = o.links || []; profileFound = !!o.profileFound; emptyText = !!o.emptyText; } catch (e) {}
       if (parseZhihuAnchors(links).length >= 5 && i >= 1) break;
     }
     const nickRaw = await wc.executeJavaScript(NICK_JS, true).catch(() => '{"n":null}');
@@ -114,14 +117,23 @@ async function fetchProfile(token, opts = {}) {
     try { nickname = (JSON.parse(nickRaw) || {}).n || null; } catch (e) {}
     const items = parseZhihuAnchors(links);
     if (!items.length) {
+      // P3：主页身份已渲染（ProfileHeader/昵称）且页面明示暂无内容，
+      // 才认定真 0 作品返回空清单；无证据抛 parseEmpty，main 不计
+      // failStreak、不自动暂停，避免新作者被误暂停、结构变化被误建基线。
+      if ((profileFound || nickname) && emptyText) return { items, mpName: nickname || null, emptyConfirmed: true };
       const e = new Error('知乎文章清单为空（可能需登录、页面结构变化或被风控）——可在受控浏览器中打开知乎登录后重试');
       e.zhihuParseEmpty = true;
       throw e;
     }
-    return { items, mpName: nickname || null };
+    // P2（夜审计漏下③）：主页身份区（ProfileHeader）未渲染却抓到链接 =
+    // 页面未完整渲染的截断清单，标 partial 冻结删帖证据（窗口深度浮动
+    // 另由 subs windowVariable 收缩冻结尾部证据）。
+    const partial = !profileFound;
+    return { items, mpName: nickname || null, partial: partial || undefined,
+      partialReason: partial ? '知乎主页未完整渲染，本轮清单可能截断，不判删帖' : undefined };
   } finally {
     try { win.destroy(); } catch (e) {}
   }
 }
 
-module.exports = { fetchProfile, parseZhihuAnchors, UA, REFERER };
+module.exports = { fetchProfile, parseZhihuAnchors, UA, REFERER, isAllowedUrl };

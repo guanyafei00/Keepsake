@@ -16,13 +16,14 @@
 const https = require('https');
 const path = require('path');
 const { atomicWrite, readJson } = require('./jsonfile');
-const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
+const { guardRemoteWindow, hostAllowlist } = require('./session_guard');   // P1-1 权限全拒 + 第二批导航/下载中央闸
 
 function electron() { return require('electron'); }   // 惰性：纯函数可 Node 单测
 
 // ---- 契约常量区（⚠ 非官方接口，以实测为准；改版只动这里）----
 const PARTITION = 'persist:mp-admin';
 const HOME = 'https://mp.weixin.qq.com/';
+const isAllowedMpUrl = hostAllowlist(['mp.weixin.qq.com', 'weixin.qq.com']);   // 第二批：隐藏/登录窗主框架域名锁
 const ENDPOINTS = {
   // 搜公众号：action=search_biz，query=昵称/微信号；返回 list[{fakeid,nickname,alias,...}]
   searchBiz: (query, token, begin = 0, count = 5) =>
@@ -144,20 +145,31 @@ function knownIdFor(mpId, item) {
   if (item && item.aid) return 'mp:' + item.aid;
   return null;
 }
-// 回溯计划（纯函数）：按 known 集合与队列已有 URL 判定每条去留。
-// 返回 { enqueue:[{item,knownId}], skippedKnown, skippedQueued, deletedKnown:[knownId] }
-function planBackfillItems(items, { mpId, knownIds, queuedUrls } = {}) {
-  const known = new Set(knownIds || []);
+// 回溯计划（纯函数）：按 doneIds（已处置账）与队列已有 URL 判定每条去留。
+// P1（2026-12-12 夜审计②）：旧口径按 known 跳过——known 混「基线见过」
+// 与「已下载」，基线期见过未下载的文章（至少最新一篇）被静默跳过且
+// 回溯报完成、永不补；deletedKnown 同口径把本地没存的记成已存、删帖
+// 账本失真。与 subs.backfill 同口径：只跳 doneIds（下载产出记账/用户
+// 忽略经 markKnown 落账），knownIds 参数不再采信（传了也忽略，防旧
+// 调用方把 known 当已处置）。存量订阅无 doneIds 时首轮回溯全量入队
+// 一轮、落账后自愈（与 subs.backfill 存量语义一致）。
+// 返回 { enqueue:[{item,knownId}], skippedDone, skippedQueued,
+//        deletedDone:[knownId] }（skippedKnown/deletedKnown 为同值别名，
+//        兼容旧消费方，语义已是 doneIds 口径）
+function planBackfillItems(items, { mpId, doneIds, queuedUrls } = {}) {
+  const done = new Set(doneIds || []);
   const queued = new Set(queuedUrls || []);
-  const out = { enqueue: [], skippedKnown: 0, skippedQueued: 0, deletedKnown: [] };
+  const out = { enqueue: [], skippedDone: 0, skippedQueued: 0, deletedDone: [] };
   for (const item of items || []) {
     const kid = knownIdFor(mpId, item);
-    if (item.deleted) { if (kid && known.has(kid)) out.deletedKnown.push(kid); continue; }
+    if (item.deleted) { if (kid && done.has(kid)) out.deletedDone.push(kid); continue; }
     if (!item.link) continue;
-    if (kid && known.has(kid)) { out.skippedKnown++; continue; }
+    if (kid && done.has(kid)) { out.skippedDone++; continue; }
     if (queued.has(item.link)) { out.skippedQueued++; continue; }
     out.enqueue.push({ item, knownId: kid });
   }
+  out.skippedKnown = out.skippedDone;
+  out.deletedKnown = out.deletedDone;
   return out;
 }
 
@@ -232,6 +244,9 @@ function createDailyQuota(cap = DAILY_API_CAP, now = () => Date.now(), initial =
 
 // ---- 状态与登录态（Electron 侧）----
 let STATE_FILE = null;
+let _lastSaveError = null, _onSaveError = null;   // P3 旁路保存失败显形（旧静默吞）
+function onSaveError(cb) { _onSaveError = typeof cb === 'function' ? cb : null; }
+function lastSaveError() { return _lastSaveError; }
 let state = { nickname: null, expired: false, riskAt: 0 };
 let quota = createDailyQuota();
 let _token = null;
@@ -247,7 +262,13 @@ function configure({ userData }) {
 function saveState() {
   if (!STATE_FILE) return;
   state.quota = quota.snapshot();
-  try { atomicWrite(STATE_FILE, JSON.stringify(state, null, 2)); } catch (e) { /* 状态文件写失败不致命 */ }
+  try { atomicWrite(STATE_FILE, JSON.stringify(state, null, 2)); _lastSaveError = null; return { ok: true }; }
+  catch (e) {
+    _lastSaveError = e;
+    console.warn('[state] 保存失败:', e.message);
+    if (_onSaveError) { try { _onSaveError(e); } catch (e2) {} }
+    return { ok: false, reason: e.message };
+  }
 }
 
 async function sessionCookies() {
@@ -284,7 +305,7 @@ function probeToken(timeoutMs = 15000) {
         webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true },
       });
     } catch (e) { return finish(null); }
-    denySessionPermissions(win.webContents.session);
+    guardRemoteWindow(win, isAllowedMpUrl);
     const check = () => {
       try {
         const t = extractToken(win.webContents.getURL());
@@ -294,7 +315,6 @@ function probeToken(timeoutMs = 15000) {
     win.webContents.on('did-navigate', check);
     win.webContents.on('did-navigate-in-page', check);
     win.webContents.on('did-finish-load', check);
-    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.loadURL(HOME).catch(() => finish(null));
     setTimeout(() => finish(_token), timeoutMs);
   }).finally(() => { _probePromise = null; });
@@ -318,7 +338,7 @@ async function logout() {
   _authGen++; _token = null;
   try {
     const ses = electron().session.fromPartition(PARTITION);
-    await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'cachestorage'] });
+    await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'cachestorage', 'serviceworkers']  /* P3 夜审计安全④：SW 一并清（合法值无下划线） */ });
   } catch (e) {}
   state = { nickname: null, expired: false, riskAt: 0, quota: quota.snapshot() };
   saveState();
@@ -425,10 +445,8 @@ function openLoginWindow() {
       return finish({ ok: false, reason: '登录窗口创建失败: ' + String(e && e.message || e).slice(0, 80) });
     }
     _loginWin = win;
-    denySessionPermissions(win.webContents.session);
-    // 导航限制：只许微信公众平台域名（尾锚防同前缀伪造域）；window.open 显式 deny
-    win.webContents.on('will-navigate', (e, url) => { if (!/^https:\/\/([a-z0-9-]+\.)*(mp\.weixin\.qq\.com|weixin\.qq\.com)($|[/?#])/i.test(url)) e.preventDefault(); });
-    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    // 导航限制（第二批中央闸）：只许微信公众平台域名+子框架 https-only+下载全拒+弹窗 deny
+    guardRemoteWindow(win, isAllowedMpUrl);
     win.on('closed', () => { _loginWin = null; finish({ ok: false, reason: '登录窗口已关闭' }); });
     win.loadURL(HOME).catch(() => {});
     win.show();
@@ -449,11 +467,11 @@ function openLoginWindow() {
   });
 }
 
-module.exports = {
+module.exports = { onSaveError, lastSaveError,
   configure, mpState, logout, openLoginWindow, closeLoginWindow, probeToken, searchBiz, fetchHistoryPage,
   // 纯函数（离线单测）
   classifyBaseResp, parseSearchBiz, pickCandidate, parsePublishPage, normalizeArticle,
   linkToken, knownIdFor, planBackfillItems, capWindow, itemAnchorKey, anchorOffset, createThrottleGate, createDailyQuota, extractToken, dayKey,
   // 常量
-  PARTITION, ENDPOINTS, PAGE_COUNT, MIN_GAP_MS, DAILY_API_CAP, SEARCH_CLOSED_REASON, EXPIRED_REASON, RISK_REASON,
+  PARTITION, ENDPOINTS, PAGE_COUNT, isAllowedMpUrl, MIN_GAP_MS, DAILY_API_CAP, SEARCH_CLOSED_REASON, EXPIRED_REASON, RISK_REASON,
 };

@@ -6,8 +6,9 @@ const path = require('path');
 const fs = require('fs');
 const https = require('https');
 const crypto = require('crypto');
-const updateSign = require('./update_sign');
+const manifestPin = require('./manifest_pin');   // P1② 清单 pin 锚（签名优先、未签名必须与随包 pin 一致）
 const { withEngineLock } = require('./engine_lock');   // P2 per-engine 互斥（与首启下载/手动导入共用）
+const { runSpawn } = require('./spawn_timeout');   // 夜审计⑧ spawn 超时+排空管道
 
 let BIN = null;          // 可写引擎目录（userData/engines）：更新落这里（装到 Program Files 时 resources/bin 只读）
 let FALLBACK_BIN = null; // 随包目录（resources/bin）：本地版本探测的回退位
@@ -23,6 +24,24 @@ const IS_MAC = process.platform === 'darwin';
 // CPU 架构键（2026-12-09 双架构化：CI 出 x64/arm64 两个 mac 资产，按 process.arch 取用）
 // process.arch: 'arm64' | 'x64'（Intel Mac 与黑苹果都是 x64）
 const ARCH_KEY = process.arch === 'arm64' ? 'arm64' : 'x64';
+// win ffmpeg pin（原 engines_boot.FFMPEG_WIN_PIN，P2 第五批①移至此处供
+// 更新通道与首启共用同一锚，避免循环 require）：gyan.dev 9.1 essentials
+// 固定版本包。哈希三源核对（2026-12-10）：gyan.dev 官方 .zip.sha256、
+// GyanD/codexffmpeg 9.1 Release 资产 digest、本地实下载 zip 与内含
+// ffmpeg.exe 分别算哈希，三者一致。升级 pin 时三源重核并同步改四字段。
+// engine-stable.json 出现更新的 ffmpeg.exe 条目（pin/签名锚定）时以清单为准。
+const FFMPEG_WIN_PIN = {
+  version: '9.1',
+  url: 'https://www.gyan.dev/ffmpeg/builds/packages/ffmpeg-9.1-essentials_build.zip',
+  sha256: 'b9bbbb3acece000cbeec994f856649354e52c773807841e78908374b24d658fd',
+  exeSha256: 'ed8f66cb877087a96f5bbb40a2944f0e764f2ad8870d5cb647360d912e62bc07',
+};
+// win whisper 动态链接全集（与 engines_boot.WIN_WHISPER_FILES 同一枚举，
+// 阻断测试断言两处一致防漂移）：更新须整套同版替换，单换 exe 必混版。
+const WIN_WHISPER_FILES = ['whisper-cli.exe', 'whisper.dll', 'ggml.dll', 'ggml-base.dll',
+  'ggml-cpu-x64.dll', 'ggml-cpu-sse42.dll', 'ggml-cpu-haswell.dll', 'ggml-cpu-alderlake.dll',
+  'ggml-cpu-cannonlake.dll', 'ggml-cpu-cascadelake.dll', 'ggml-cpu-icelake.dll',
+  'ggml-cpu-sandybridge.dll', 'ggml-cpu-skylakex.dll'];
 // 逻辑名 → 本机二进制文件名：入参两种历史形态都收（'yt-dlp' / 'yt-dlp.exe'）
 function binName(engine) {
   const k = String(engine || '').replace(/\.exe$/, '');
@@ -30,8 +49,10 @@ function binName(engine) {
 }
 
 // 国内镜像回退（用户反馈：直连 GitHub/Codeberg 失败时自动换镜像重试）
-// ghfast.top / gh-proxy.com 是通用 URL 前缀代理：原样转发官方文件，不改动内容；
-// yt-dlp 下载后仍有官方 SHA2-256SUMS 校验兜底，gallery-dl 走 engine-stable.json 里的哈希（有就验）
+// P1（2026-12-12 夜审计③）：镜像只供二进制/自家 pin 清单。ghproxy 类
+// 代理 TLS 在代理处终止，可同时改写上游 SUMS 与二进制使哈希自洽——
+// 上游 SUMS 只许直连官方，期望哈希或来自直连 SUMS、或来自 pin 清单
+// expectSha；镜像二进制过不了锚定哈希即被拒。
 // 仅保留 gh-proxy.com：ghfast.top 实测 SSL 握手失败(exit 35)已失效
 // 2026-12-07 增补 ghfast.top 双镜像：单镜像早高峰抖动时 2 轮重试全撞同一故障点
 const GH_MIRRORS = ['https://gh-proxy.com/', 'https://ghfast.top/'];
@@ -137,17 +158,13 @@ function getText(url, redirects = 0, opts = {}) {
     if (req.setTimeout) req.setTimeout(timeoutMs, () => req.destroy && req.destroy(new Error('timeout')));
   });
 }
-// 带镜像重试的文本拉取（yt-dlp SHA2-256SUMS 在 github.com，直连不通时走镜像）
-// 2026-12-07 加固：用户早高峰整机网络抖动（连 B 站都超时）时单轮直连+镜像全灭 → SUMS 拉取失败被
-// fail-closed 拒装。每个候选连试两轮（间隔 1s），第一轮撞上瞬时断网时第二轮兜底。
-async function getTextMirrored(url) {
+// P1③ 上游 SUMS 直连拉取（两轮重试抗瞬时抖动，绝不走镜像）：直连
+// 不通时调用方只能靠 pin 清单 expectSha 锚定，否则 fail-closed 拒装。
+async function getTextDirect(url) {
   let lastErr = null;
-  const cands = urlCandidates(url);
   for (let round = 0; round < 2; round++) {
     if (round > 0) await new Promise(r => setTimeout(r, 1000));
-    for (const u of cands) {
-      try { return await getText(u); } catch (e) { lastErr = e; }
-    }
+    try { return await getText(url); } catch (e) { lastErr = e; }
   }
   throw lastErr;
 }
@@ -257,6 +274,7 @@ const ENGINE_ALLOW = {
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/gallery-dl-dev\.exe$/,  // 自建开发版（2026-11-19 起改为固定 tag 直链，正则必须带 tag 段——11-19 后 dev 通道一直被误拒）
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/gallery-dl-dev\.exe$/,  // latest 跳转
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/gallery-dl\.exe$/,      // 自家 Release 副本（boot 降级链）
+    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/gallery-dl\.exe$/,     // 同上版本化 tag（pin releaseBase，P1③ 补：此前 SELF_GDL_URL 过不了 allowlist）
     /^https:\/\/github\.com\/mikf\/gallery-dl\/releases\/download\//                                    // GitHub official
   ],
   // mac ffmpeg（2026-12-09 设置页补卡）：上游无官方 mac 发行源（evermeet.cx 已 410 下线），
@@ -347,10 +365,13 @@ async function latestGalleryDl() {
 async function latestGalleryDlMac(deps = {}) {
   const gj = deps.getJson || getJsonMirrored;
   const stable = deps.stable || getStableMeta;
-  const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
+  const base = manifestPin.releaseBase({ pins: deps.pins });   // P1② 版本化 pinTag，不走 latest
   let firstErr = null;
   try {
+    if (!base) throw new Error('引擎清单 pin 缺 releaseTag，拒绝采信清单');
     const m = await gj(base + '/gallery-dl-mac.json');
+    const pv = manifestPin.verifyManifest('gallery-dl-mac.json', m, { pins: deps.pins });
+    if (!pv.ok) throw new Error(pv.reason);
     const ent = m && m[ARCH_KEY];
     if (m && m.version && ent && ent.asset === 'gallery-dl-macos-' + ARCH_KEY && ent.sha256) {
       return { version: m.version, url: base + '/' + ent.asset, sha256: ent.sha256,
@@ -399,10 +420,13 @@ function normFfVer(firstLine) {
 async function latestFfmpegMac(deps = {}) {
   const gj = deps.getJson || getJsonMirrored;
   const stable = deps.stable || getStableMeta;
-  const base = 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
+  const base = manifestPin.releaseBase({ pins: deps.pins });   // P1② 版本化 pinTag，不走 latest
   let firstErr = null;
   try {
+    if (!base) throw new Error('引擎清单 pin 缺 releaseTag，拒绝采信清单');
     const m = await gj(base + '/ffmpeg-mac.json');
+    const pv = manifestPin.verifyManifest('ffmpeg-mac.json', m, { pins: deps.pins });
+    if (!pv.ok) throw new Error(pv.reason);
     const ent = m && m[ARCH_KEY];
     if (m && m.version && ent && ent.asset === 'ffmpeg-macos-' + ARCH_KEY && ent.sha256) {
       return { version: m.version, url: base + '/' + ent.asset, sha256: ent.sha256,
@@ -421,6 +445,105 @@ async function latestFfmpegMac(deps = {}) {
     }
   } catch (e) {}
   throw firstErr || new Error('ffmpeg mac 无可用更新源');
+}
+
+// ===== P2 第五批①：bili-probe / whisper / Win ffmpeg 更新通道 =====
+// 此前 checkAll 只给 yt-dlp/gallery-dl（+mac ffmpeg）条目，其余引擎首启
+// 装上即冻结，只能等 app 升级或手动导入。现全部清单驱动：
+//   mac bili-probe/whisper：Keepsake Release *-mac.json（per-arch）
+//   win bili-probe/whisper：Keepsake Release *-win.json（files 全集）
+//   win ffmpeg：engine-stable.json 的 ffmpeg.exe 条目，缺条目回落随包 pin
+// 采信口径与第一批 pin 模型一致：清单先过 manifestPin.verifyManifest
+// （有效签名优先、未签名必须与随包 pin 摘要一致、镜像只作传输），
+// 二进制再过 allowlist + sha256 硬闸（安装侧 engines_boot 执行），
+// 失败保留旧版（staging 全校验后才换装，见 updateManifestEngine）。
+async function latestMacEngine(name, deps = {}) {
+  // name: 'bili-probe' | 'whisper'（gallery-dl/ffmpeg 有各自历史降级链，不走此通用路）
+  const gj = deps.getJson || getJsonMirrored;
+  const stable = deps.stable || getStableMeta;
+  const base = manifestPin.releaseBase({ pins: deps.pins });
+  let firstErr = null;
+  try {
+    if (!base) throw new Error('引擎清单 pin 缺 releaseTag，拒绝采信清单');
+    const m = await gj(base + '/' + name + '-mac.json');
+    const pv = manifestPin.verifyManifest(name + '-mac.json', m, { pins: deps.pins });
+    if (!pv.ok) throw new Error(pv.reason);
+    const ent = m && m[ARCH_KEY];
+    if (m && m.version && ent && ent.asset === name + '-macos-' + ARCH_KEY
+        && /^[0-9a-f]{64}$/i.test(String(ent.sha256 || ''))) {
+      return { version: m.version, url: base + '/' + ent.asset, sha256: String(ent.sha256).toLowerCase(),
+        page: 'https://github.com/guanyafei00/Keepsake/releases/latest',
+        notes: 'Keepsake CI 自建 ' + ARCH_KEY + '（清单 ' + name + '-mac.json，pin/签名锚定）' };
+    }
+    firstErr = new Error(name + '-mac.json 清单不完整');
+  } catch (e) { firstErr = e; }
+  try {
+    const st = await stable();
+    const c = st && st[name + '-macos-' + ARCH_KEY];
+    if (c && c.version && c.url && c.sha256 && validateEngineUrl(name, c.url, 'stable')) {
+      return { version: c.version, url: c.url, sha256: String(c.sha256).toLowerCase(),
+        page: c.page || 'https://github.com/guanyafei00/Keepsake/releases',
+        notes: c.notes || 'Keepsake CI 自建（固定 tag 直链兜底）' };
+    }
+  } catch (e) {}
+  throw firstErr || new Error(name + ' mac 无可用更新源');
+}
+// win 自家 Release 清单（bili-probe/whisper）：files 枚举写死、sha256
+// 格式硬闸、每文件 URL 过 allowlist；whisper 须恰为 DLL 全集。
+async function latestWinReleaseEngine(name, deps = {}) {
+  const gj = deps.getJson || getJsonMirrored;
+  const base = manifestPin.releaseBase({ pins: deps.pins });
+  if (!base) throw new Error('引擎清单 pin 缺 releaseTag，拒绝采信清单');
+  const m = await gj(base + '/' + name + '-win.json');
+  const pv = manifestPin.verifyManifest(name + '-win.json', m, { pins: deps.pins });
+  if (!pv.ok) throw new Error(pv.reason);
+  const want = name === 'whisper' ? WIN_WHISPER_FILES : ['bili-probe.exe'];
+  const allowKey = name === 'whisper' ? 'whisper-cli.exe' : 'bili-probe.exe';
+  if (!m || !m.version) throw new Error(name + '-win.json 清单不完整（缺 version）');
+  const rawFiles = Array.isArray(m.files) && m.files.length ? m.files
+    : (m.asset && m.sha256 ? [{ asset: m.asset, sha256: m.sha256, size: m.size }] : null);
+  if (!rawFiles) throw new Error(name + '-win.json 清单不完整（缺 files）');
+  const seen = new Set();
+  const files = rawFiles.map(f => {
+    if (!f || !want.includes(f.asset) || seen.has(f.asset) || !/^[0-9a-f]{64}$/i.test(String(f.sha256 || '')))
+      throw new Error(name + '-win.json 条目不在固定枚举或 sha256 不合法，拒绝: ' + (f && f.asset));
+    seen.add(f.asset);
+    const url = base + '/' + f.asset;
+    if (!validateEngineUrl(allowKey, url, 'stable')) throw new Error(name + ' 来源不在 allowlist，拒绝: ' + f.asset);
+    return { asset: f.asset, url, sha256: String(f.sha256).toLowerCase(), size: Number(f.size) || 0 };
+  });
+  if (seen.size !== want.length) throw new Error(name + '-win.json 文件全集不齐（' + seen.size + '/' + want.length + '），拒绝');
+  const main = files.find(f => f.asset === want[0]);
+  return {
+    // engineVersion=引擎自报版本（bili-probe 日期版）；缺失时 version 是
+    // app 发布列车版本（whisper 上游版本未登记，靠列车版本+哈希同一性）
+    version: m.engineVersion || m.version, releaseVersion: m.version,
+    hasEngineVersion: !!m.engineVersion,
+    url: main.url, sha256: main.sha256, files,
+    page: 'https://github.com/guanyafei00/Keepsake/releases/latest',
+    notes: name === 'whisper' ? 'Keepsake Release whisper 全集（exe+DLL 整套同版替换）' : 'Keepsake Release bili-probe（清单 pin/签名锚定）',
+  };
+}
+// win ffmpeg：stable 清单条目优先（更新 pin 不必等 app 发版，清单本身
+// pin/签名锚定、exeSha256 入 pin 摘要），无条目/条目不合规回落随包 pin。
+async function latestFfmpegWin(deps = {}) {
+  const stable = deps.stable || getStableMeta;
+  try {
+    const st = await stable();
+    const c = st && st['ffmpeg.exe'];
+    if (c && c.version && c.url && /^[0-9a-f]{64}$/i.test(String(c.sha256 || ''))
+        && validateEngineUrl('ffmpeg.exe', c.url, 'stable')
+        && (!c.exeSha256 || /^[0-9a-f]{64}$/i.test(String(c.exeSha256)))) {
+      return { version: c.version, url: c.url, sha256: String(c.sha256).toLowerCase(),
+        exeSha256: c.exeSha256 ? String(c.exeSha256).toLowerCase() : '', zip: true,
+        page: c.page || 'https://www.gyan.dev/ffmpeg/builds/',
+        notes: c.notes || 'gyan.dev essentials 固定版本包（zip+exe 双哈希校验）' };
+    }
+  } catch (e) {}
+  return { version: FFMPEG_WIN_PIN.version, url: FFMPEG_WIN_PIN.url, sha256: FFMPEG_WIN_PIN.sha256,
+    exeSha256: FFMPEG_WIN_PIN.exeSha256, zip: true,
+    page: 'https://www.gyan.dev/ffmpeg/builds/',
+    notes: '随包 pin 的 gyan.dev essentials 固定版本包（zip+exe 双哈希校验）' };
 }
 
 // ===== 自建开发版元数据（engine-dev.json 放 Pages 更新源同仓库）=====
@@ -445,9 +568,9 @@ async function getDevMeta() {
   for (const metaUrl of DEV_META_URLS) {
   try {
     const j = await getJson(metaUrl);
-    // 1.2 签名清单：带 sig 必须验过（现有更新公钥）；未签名旧清单靠 allowlist+sha256，生成侧应签名
+    // P1②：带 sig 必须验过；未签名必须与随包 pin 一致（镜像伪造清单拒采信）
     const entries = j && j.entries && typeof j.entries === 'object' ? j.entries : j;
-    if (j && typeof j === 'object' && updateSign.verifyEngineManifest({ entries, sig: j.sig, expiresAt: j.expiresAt, issuedAt: j.issuedAt, version: j.version }).ok) { _devMeta = entries; break; }
+    if (j && typeof j === 'object' && manifestPin.verifyManifest('engine-dev.json', j).ok) { _devMeta = entries; break; }
     _devMeta = {};
   } catch (e) { _devMeta = {}; }   // 直连不通试 jsdelivr 镜像；全拉不到 = 无 dev 通道，静默
   }
@@ -471,7 +594,7 @@ async function getStableMeta() {
       const j = await getJson(u);
       if (j && typeof j === 'object' && !Array.isArray(j)) {
         const entries = j.entries && typeof j.entries === 'object' ? j.entries : j;
-        if (!updateSign.verifyEngineManifest({ entries, sig: j.sig, expiresAt: j.expiresAt, issuedAt: j.issuedAt, version: j.version }).ok) continue;
+        if (!manifestPin.verifyManifest('engine-stable.json', j).ok) continue;   // P1② pin/签名闸
         _stableMeta = entries; _stableMetaAt = Date.now(); return entries;
       }
     } catch (e) {}   // 试下一个源
@@ -504,33 +627,129 @@ function isNewer(remote, local) {
 function isDevVer(v) { return /-dev|-nightly|master/i.test(String(v || '')); }
 // 探测带错误细节（2026-12-09：主人黑苹果 x86 包更新后仍失败——引擎「装上了」但探测失败的
 // 真实原因（EACCES/ENOEXEC/crash exit code）必须透出给 UI，否则每次都只能显示「未安装」无从定位）
+// 引擎落点：whisper 在 whisper/ 子目录（asr.js 约定），其余平铺 BIN。
+// engine 入参兼容逻辑名与文件名（'whisper'/'whisper-cli.exe'/'bili-probe.exe'）。
+function engineDestRel(engine) {
+  const k = String(engine || '').replace(/\.exe$/, '');
+  if (k === 'whisper' || k === 'whisper-cli') return path.join('whisper', IS_MAC ? 'whisper-cli' : 'whisper-cli.exe');
+  return binName(k);
+}
+function engineDestPath(engine, dir) { return path.join(dir || BIN || '', engineDestRel(engine)); }
+// 更新安装记录（P2 第五批①）：whisper 无 --version 自报、bili-probe win
+// 清单版本与自报版本口径不同，本地身份靠「清单哈希同一性 + 本记录」判定。
+// engines_boot.updateManifestEngine 装成功后写 BIN/.engine-versions.json。
+function readEngineVersions(dir) {
+  try { const j = JSON.parse(fs.readFileSync(path.join(dir || BIN || '', '.engine-versions.json'), 'utf8')); return (j && typeof j === 'object') ? j : {}; }
+  catch (e) { return {}; }
+}
 function probeEngine(engine, timeoutMs = 20000) {
   return new Promise(resolve => {
     if (!BIN) return resolve({ version: null, error: '未 configure' });
-    const bin = binName(engine);
-    const exe = fs.existsSync(path.join(BIN, bin)) ? path.join(BIN, bin)
-      : (FALLBACK_BIN && fs.existsSync(path.join(FALLBACK_BIN, bin)) ? path.join(FALLBACK_BIN, bin) : path.join(BIN, bin));
+    const rel = engineDestRel(engine);
+    const exe = fs.existsSync(path.join(BIN, rel)) ? path.join(BIN, rel)
+      : (FALLBACK_BIN && fs.existsSync(path.join(FALLBACK_BIN, rel)) ? path.join(FALLBACK_BIN, rel) : path.join(BIN, rel));
     if (!fs.existsSync(exe)) return resolve({ version: null, error: '文件不存在' });
-    // ffmpeg 只认单横线选项（--version 会 Unrecognized option 报错退出 1）
+    // ffmpeg 只认单横线选项（--version 会 Unrecognized option 报错退出 1）；
+    // whisper-cli 无 --version，--help exit 0 即活（版本靠安装记录/哈希同一性）
+    const probeArgs = /ffmpeg/i.test(engine) ? ['-version'] : /whisper/i.test(engine) ? ['--help'] : ['--version'];
     let child;
-    try { child = spawn(exe, /ffmpeg/i.test(engine) ? ['-version'] : ['--version'], { windowsHide: true }); }
+    try { child = spawn(exe, probeArgs, { windowsHide: true }); }
     catch (e) { return resolve({ version: null, error: 'spawn 异常 ' + (e.code || e.message || e) }); }
     let out = '', errOut = '', done = false;
     const timer = setTimeout(() => { if (!done) { done = true; try { child.kill('SIGKILL'); } catch (e) {} resolve({ version: null, error: '探测超时' }); } }, timeoutMs);
-    child.stdout.on('data', d => out += d);
-    child.stderr.on('data', d => errOut += d);
+    // 夜审计⑧：排空但限长——坏引擎狂刷输出不得把主进程内存撑爆
+    child.stdout.on('data', d => { if (out.length < 65536) out += d; });
+    child.stderr.on('data', d => { if (errOut.length < 65536) errOut += d; });
     child.on('error', e => { if (!done) { done = true; clearTimeout(timer); resolve({ version: null, error: (e.code || '') + ' ' + (e.message || e).slice(0, 80) }); } });
     child.on('close', code => {
       if (done) return;
       done = true; clearTimeout(timer);
-      const v = (out.trim().split('\n')[0] || '').replace(/^v/, '');
-      if (code === 0 && v) resolve({ version: v, error: null });
-      else resolve({ version: null, error: 'exit ' + code + (errOut ? '：' + errOut.trim().slice(0, 100) : '') });
+      let v = (out.trim().split('\n')[0] || '').replace(/^v/, '');
+      // bili-probe --version 输出 JSON {"code":0,"version":"2026.12.12",...}
+      if (/bili-probe/i.test(engine)) {
+        try { const j = JSON.parse(out.trim()); if (j && j.version) v = String(j.version); } catch (e) {}
+      }
+      if (/whisper/i.test(engine)) {
+        // --help 活着即 ok；version 不自报（null），调用方不得据此判坏
+        if (code === 0) resolve({ version: null, ok: true, error: null });
+        else resolve({ version: null, ok: false, error: 'exit ' + code + (errOut ? '：' + errOut.trim().slice(0, 100) : '') });
+        return;
+      }
+      if (code === 0 && v) resolve({ version: v, ok: true, error: null });
+      else resolve({ version: null, ok: false, error: 'exit ' + code + (errOut ? '：' + errOut.trim().slice(0, 100) : '') });
     });
   });
 }
 function localVersion(engine) {
   return probeEngine(engine).then(p => p.version);
+}
+
+async function extraEngineEntry(engineKey, base, remotePromise) {
+  let remote;
+  try { remote = await remotePromise; } catch (e) { return null; }   // 清单不可得不给条目（同 mac ffmpeg 降级语义，boot 兜底仍在）
+  if (!remote || !remote.version || !remote.url) return null;
+  const records = readEngineVersions(BIN);
+  const record = records[base] && records[base].version ? String(records[base].version) : null;
+  let local = null, localLabel = null;
+  const destIn = dir => engineDestPath(engineKey, dir);
+  const installedDir = [BIN, FALLBACK_BIN].find(d => d && fs.existsSync(destIn(d))) || null;
+  if (base === 'bili-probe') {
+    const pr = await probeEngine(engineKey).catch(() => ({ version: null }));
+    localLabel = pr.version || record;
+    // win 旧清单无 engineVersion 时 version 是 app 列车版本，与探针
+    // 日期版不可比：可比版本置空，靠哈希同一性判 upToDate（过渡期）
+    local = (IS_MAC || remote.hasEngineVersion) ? (pr.version || record) : record;
+    if (!IS_MAC && !remote.hasEngineVersion && record && cmpVer(record, remote.version) === null) local = null;
+  } else if (base === 'whisper') {
+    local = record;
+    if (!local && !IS_MAC) {
+      try {
+        const bl = JSON.parse(fs.readFileSync(path.join(BIN, 'whisper', '.installed.json'), 'utf8'));
+        if (bl && bl.version && verKey(bl.version)) local = String(bl.version);
+      } catch (e) {}
+    }
+    localLabel = local || (installedDir ? '已安装' : null);
+  } else if (base === 'ffmpeg') {
+    const pr = await probeEngine(engineKey).catch(() => ({ version: null }));
+    local = pr.version ? normFfVer(pr.version) : record;
+    localLabel = local;
+  }
+  // 哈希同一性
+  let identical = null;
+  try {
+    if (remote.files && remote.files.length) {
+      const dir = base === 'whisper' ? (installedDir ? path.join(installedDir, 'whisper') : null) : installedDir;
+      identical = !!dir;
+      if (dir) {
+        for (const f of remote.files) {
+          const fp = path.join(dir, f.asset);
+          if (!fs.existsSync(fp) || (await sha256File(fp)) !== f.sha256) { identical = false; break; }
+        }
+      }
+    } else if (base === 'ffmpeg' && !IS_MAC) {
+      identical = remote.exeSha256 && installedDir
+        ? (await sha256File(destIn(installedDir))) === remote.exeSha256 : null;
+    } else if (remote.sha256) {
+      identical = installedDir ? (await sha256File(destIn(installedDir))) === remote.sha256 : false;
+    }
+  } catch (e) { identical = null; }
+  const upToDate = identical === true;
+  let needUpdate;
+  if (upToDate) needUpdate = false;
+  else if (!installedDir) needUpdate = true;
+  else if (local) {
+    const c = cmpVer(remote.version, local);
+    needUpdate = c === null ? true : c >= 0;   // 同版不同构建也同步；更旧只作回退选项
+  } else needUpdate = true;
+  return {
+    engine: engineKey, local: local || null, localLabel: localLabel || local || null,
+    remote: remote.version, url: remote.url, needUpdate, upToDate,
+    stable: { version: remote.version, url: remote.url, sha256: remote.sha256 || '',
+      exeSha256: remote.exeSha256 || '', zip: !!remote.zip, files: remote.files || null,
+      hasEngineVersion: !!remote.hasEngineVersion,
+      notes: remote.notes || '', page: remote.page || '' },
+    dev: null,
+  };
 }
 
 // 检查全部引擎：每引擎给 稳定 stable + 开发 dev 两个可选通道
@@ -614,6 +833,21 @@ async function checkAll() {
       });
     } catch (e) { /* ffmpeg 清单不可得时不给条目（与 gUse 降级语义一致），boot 兜底仍在 */ }
   }
+  // P2 第五批①：bili-probe/whisper（双平台）+ Win ffmpeg 纳入更新通道。
+  // 本地身份判定：清单哈希同一性优先（装的就是清单这份构建 → upToDate，
+  // 不受版本口径差异干扰）；哈希不同再比版本（本地可比版本缺失时如实
+  // 提供更新到清单构建）；版本相同但哈希不同（同版重建）也提供同步更新。
+  const extras = IS_MAC
+    ? await Promise.all([
+        extraEngineEntry('bili-probe', 'bili-probe', latestMacEngine('bili-probe')),
+        extraEngineEntry('whisper', 'whisper', latestMacEngine('whisper')),
+      ])
+    : await Promise.all([
+        extraEngineEntry('bili-probe.exe', 'bili-probe', latestWinReleaseEngine('bili-probe')),
+        extraEngineEntry('whisper-cli.exe', 'whisper', latestWinReleaseEngine('whisper')),
+        extraEngineEntry('ffmpeg.exe', 'ffmpeg', latestFfmpegWin()),
+      ]);
+  for (const e of extras) if (e) out.push(e);
   return out;
 }
 
@@ -660,7 +894,7 @@ function updateEngine(engine, url, onProgress, expectSha, opts = {}) {
 async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) {
   const downloadImpl = opts.downloadImpl || download;       // 以下注入点供确定性单测（mock）
   const probeImpl = opts.probeImpl || probeEngine;
-  const getTextImpl = opts.getTextImpl || getTextMirrored;   // P2 SUMS 镜像回退（直连优先，哈希仍是硬闸）
+  const getTextImpl = opts.getTextImpl || getTextDirect;   // P1③ SUMS 只许直连官方（镜像可自洽投毒）
   const sleepImpl = opts.sleepImpl || sleep;
   if (!validateEngineUrl(engine, url, opts.channel)) throw new Error('update url not allowed');
   // 目标目录必须先建：userData/engines 平时不存在（Windows 引擎装在随包 resources/bin，
@@ -728,12 +962,15 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
   const sumsUrl = sumsUrlFor(engine, url);
   let expect = null;
   if (sumsUrl) {
-    const sumsText = await getTextImpl(sumsUrl).catch(() => null);   // 直连优先、镜像回退（P2）；二进制下载同为直连优先
+    const sumsText = await getTextImpl(sumsUrl).catch(() => null);   // P1③ 只许直连官方，镜像 SUMS 不采信
     // SUMS 行名按下载资产名（mac 的 yt-dlp 二进制在官方 SUMS 里叫 yt-dlp_macos）
     expect = sumsText ? parseEngineSha(sumsText, IS_MAC && engine === 'yt-dlp' ? 'yt-dlp_macos' : engine) : null;
-    if (!expect) {
+    if (!expect && !expectSha) {
+      // 直连 SUMS 不可得且无 pin 清单 expectSha 锚定：fail-closed。
+      // 有 expectSha（engine-stable/dev 经 pin 校验的条目哈希）时以它为
+      // 锚继续——二进制可走镜像，哈希不符在下方硬闸被拒。
       clearStaged();
-      throw new Error('官方 SHA2-256SUMS 拉取失败——拒绝安装未校验的引擎更新（防供应链劫持），请稍后重试');
+      throw new Error('官方 SHA2-256SUMS 直连拉取失败且无 pin 清单哈希锚定——拒绝安装未校验的引擎更新（防镜像投毒），请稍后重试');
     }
   }
   if (expect) {
@@ -780,8 +1017,9 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
     // Gatekeeper 加固：剥离下载隔离属性 + ad-hoc 重签（PyInstaller 产物无签名，
     // 某些 macOS 配置下隔离属性/无签名会导致 exec 被拒——两项都失败也不阻断，失败原因进探测错误）
     if (IS_MAC) {
-      await new Promise(r => { const c = spawn('xattr', ['-d', 'com.apple.quarantine', exe], { windowsHide: true }); c.on('close', () => r()); c.on('error', () => r()); });
-      await new Promise(r => { const c = spawn('codesign', ['--force', '-s', '-', exe], { windowsHide: true }); c.on('close', () => r()); c.on('error', () => r()); });
+      // 夜审计⑧：同 engines_boot.macHarden——超时+排空，挂死不占引擎锁
+      await runSpawn('xattr', ['-d', 'com.apple.quarantine', exe], { timeoutMs: 30000 });
+      await runSpawn('codesign', ['--force', '-s', '-', exe], { timeoutMs: 60000 });
     }
   }
   try { fs.unlinkSync(tmpMeta); } catch (e) {}   // 暂存已消费，元数据不留残骸
@@ -824,4 +1062,4 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
     fromVersion: localVersion || null, downgraded };   // 显式回退显形（UI 据此报「已回退」而非「已更新」）
 }
 
-module.exports = { configure, checkAll, updateEngine, localVersion, probeEngine, cmpVer, isDevVer, isNewer, getJsonPublic: getJson, downloadPublic: download, sha256File, parseEngineSha, sumsUrlFor, _binName: binName, _allow: ENGINE_ALLOW, _isMac: () => IS_MAC, _archKey: () => ARCH_KEY, _latestGalleryDlMac: latestGalleryDlMac, _latestFfmpegMac: latestFfmpegMac, _normFfVer: normFfVer, validateEngineUrl, getTextPublic: getText, _getTextMirrored: getTextMirrored, _getJsonMirrored: getJsonMirrored, _urlCandidates: urlCandidates };
+module.exports = { configure, checkAll, updateEngine, localVersion, probeEngine, cmpVer, isDevVer, isNewer, getJsonPublic: getJson, downloadPublic: download, sha256File, parseEngineSha, sumsUrlFor, _binName: binName, _allow: ENGINE_ALLOW, _isMac: () => IS_MAC, _archKey: () => ARCH_KEY, _latestGalleryDlMac: latestGalleryDlMac, _latestFfmpegMac: latestFfmpegMac, _latestMacEngine: latestMacEngine, _latestWinReleaseEngine: latestWinReleaseEngine, _latestFfmpegWin: latestFfmpegWin, FFMPEG_WIN_PIN, WIN_WHISPER_FILES, _engineDestRel: engineDestRel, _readEngineVersions: readEngineVersions, _extraEngineEntry: extraEngineEntry, _normFfVer: normFfVer, validateEngineUrl, getTextPublic: getText, _getTextDirect: getTextDirect, _getJsonMirrored: getJsonMirrored, _urlCandidates: urlCandidates };

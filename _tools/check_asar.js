@@ -13,6 +13,9 @@ const APP = path.join(ROOT, 'app');
 
 function requiredEntries() {
   const req = ['package.json', 'main.js', 'preload.js', 'index.html', 'mcp-entry.js',
+    // P2 安全组⑧：pin 锚文件必须随包（lib/*.js 枚举漏 .json——删/漏打包
+    // pin 文件时客户端全部清单 fail-closed，出货即砖而 CI 曾全绿）
+    'lib/engine_manifest_pins.json',
     'fonts/Geist-Variable.woff2',
     'node_modules/@mozilla/readability/package.json',
     'node_modules/@mozilla/readability/Readability.js'];
@@ -65,6 +68,21 @@ function checkConfig() {
     if (/resources[\\/]bin/.test(String(e.from || '')) || /^bin[\\/]/.test(String(e.to || '')))
       fails.push(`win extraResources 含随包引擎 ${e.from} -> ${e.to}（应首启下载）`);
   }
+  // P2⑧ pin 文件形态：releaseTag 合法、8 份清单键齐全、值 null 或 64 位
+  // 摘要（CI gen_manifest_pins 打包前覆盖生成；仓库内 null 是未锚定占位，
+  // 形态坏了 gen/客户端都会砖，配置级先红）
+  try {
+    const pins = JSON.parse(fs.readFileSync(path.join(APP, 'lib', 'engine_manifest_pins.json'), 'utf8'));
+    if (!/^v\d+\.\d+\.\d+$/.test(String(pins.releaseTag || '')))
+      fails.push(`engine_manifest_pins.json releaseTag 非法: ${pins.releaseTag}`);
+    const wantPins = ['gallery-dl-mac.json', 'ffmpeg-mac.json', 'bili-probe-mac.json', 'whisper-mac.json',
+      'bili-probe-win.json', 'whisper-win.json', 'engine-stable.json', 'engine-dev.json'];
+    for (const k of wantPins) {
+      if (!(k in (pins.manifests || {}))) fails.push(`engine_manifest_pins.json 缺清单键 ${k}`);
+      else if (pins.manifests[k] !== null && !/^[0-9a-f]{64}$/.test(String(pins.manifests[k])))
+        fails.push(`engine_manifest_pins.json ${k} 摘要形态非法: ${pins.manifests[k]}`);
+    }
+  } catch (e) { fails.push('engine_manifest_pins.json 校验失败: ' + e.message); }
   // 生产依赖由 electron-builder 按 dependencies 自动收集；断言它仍声明在 dependencies 而非 dev
   if (!(pkg.dependencies && pkg.dependencies['@mozilla/readability']))
     fails.push('@mozilla/readability 不在 dependencies，打包不会收集');

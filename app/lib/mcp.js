@@ -77,7 +77,10 @@ async function toolLibraryQuery(userData, a) {
     const ti = require('./textindex');
     const idx = readJsonSafe(path.join(userData, 'text-index.json'));
     if (idx && idx.index) {
-      ti.configure({ file: path.join(userData, 'text-index.json') });
+      // P3 夜审计持久化⑤：只读工具不得写盘——readOnly 配置不自愈落盘、
+      // 不隔离损坏索引（旧实现 configure 触发 atomicWrite，与主进程抢
+      // 固定 tmp 且违背 readOnlyHint 承诺）
+      ti.configure({ file: path.join(userData, 'text-index.json'), readOnly: true });
       try { docs = ti.search(kw, 60); } catch (e) {}
     }
   }

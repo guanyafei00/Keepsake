@@ -16,7 +16,7 @@
 //      /web/mp/articles?bookId=&offset= 仅作风控放行时的历史增强（当前必现 -2041，静默回退）。
 //      微信读书网页端搜不到公众号（scope/type 六种组合全返回出版书 type:0），按昵称搜索这条路不存在。
 const { BrowserWindow, session } = require('electron');
-const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
+const { guardRemoteWindow, hostAllowlist } = require('./session_guard');   // P1-1 权限全拒 + 第二批导航/下载中央闸
 const https = require('https');
 const zlib = require('zlib');
 const path = require('path');
@@ -25,6 +25,7 @@ const { atomicWrite, readJson } = require('./jsonfile');
 // ---- 契约常量区（⚠ 以小号实测为准；改版只动这里）----
 const PARTITION = 'persist:weread';
 const HOME = 'https://weread.qq.com/';
+const isAllowedWereadUrl = hostAllowlist(['weread.qq.com']);   // 第二批：登录窗主框架域名锁（后缀锚定防同前缀伪造域）
 // 2026-11 带有效登录 Cookie 逐条实测（wr_skey/wr_vid/wr_rt 全在）：下列 5 个端点 200；
 // 旧 mpSearch / mpSubscribe / articleList / renewal 四个端点均 404 HTML，已删除，绝不再发请求。
 // articles 的 offset 是「列表偏移量」（每页按返回条数递增），不是时间戳——旧 maxTime 游标已废弃。
@@ -54,6 +55,9 @@ const ARTICLE_PAGE_TIMEOUT_MS = 5000;    // 文章页探针超时（实测正文
 const NO_BIZ_REASON = '这条链接读不到公众号标识。请在微信里打开该公众号任意一篇文章 → 右上角「…」→「复制链接」，再粘贴到这里';
 
 let STATE_FILE = null;
+let _lastSaveError = null, _onSaveError = null;   // P3 旁路保存失败显形（旧静默吞）
+function onSaveError(cb) { _onSaveError = typeof cb === 'function' ? cb : null; }
+function lastSaveError() { return _lastSaveError; }
 let state = { nickname: null, lastRenewalAt: 0, expired: false, riskAt: 0 };
 
 function configure({ userData }) {
@@ -64,7 +68,13 @@ function configure({ userData }) {
 }
 function saveState() {
   if (!STATE_FILE) return;
-  try { atomicWrite(STATE_FILE, JSON.stringify(state, null, 2)); } catch (e) { /* 状态文件写失败不致命 */ }
+  try { atomicWrite(STATE_FILE, JSON.stringify(state, null, 2)); _lastSaveError = null; return { ok: true }; }
+  catch (e) {
+    _lastSaveError = e;
+    console.warn('[state] 保存失败:', e.message);
+    if (_onSaveError) { try { _onSaveError(e); } catch (e2) {} }
+    return { ok: false, reason: e.message };
+  }
 }
 
 // ---- 失效判定矩阵（纯函数，单测覆盖；§3.3）----
@@ -259,7 +269,7 @@ async function logout() {
   closeLoginWindow();
   try {
     const ses = session.fromPartition(PARTITION);
-    await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'cachestorage'] });
+    await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'indexdb', 'cachestorage', 'serviceworkers']  /* P3 夜审计安全④：SW 一并清（合法值无下划线） */ });
   } catch (e) {}
   state = { nickname: null, lastRenewalAt: 0, expired: false, riskAt: 0, lastExpiredDetail: null };
   saveState();
@@ -436,7 +446,13 @@ async function fetchForSub(sub, pages = 1, _get = apiGet) {
     }
     if (!raw.length) { articlesComplete = true; break; }   // 空页=历史到头，清单完整
     offset += raw.length;             // 按原始条数推进，被过滤的无效条目不会造成重复拉取
-    if (i === n - 1) articlesComplete = true;   // 请求页数全部成功拉完（窗口上限内完整）
+    if (i === n - 1) {
+      articlesComplete = true;        // 请求页数全部成功拉完
+      // P2（夜审计漏下⑥②）：末页仍有内容 = 窗口拉满、更早可能还有——
+      // windowFull 显形给调用方：回溯 5 页拉满不得当完整历史（subs 标
+      // partial），增量 1 页拉满+整窗 fresh 是断档信号（subs 断档检测）。
+      out.windowFull = true;
+    }
   }
   if (!articlesComplete) {
     out.partial = true;
@@ -473,10 +489,8 @@ function openLoginWindow() {
       return finish({ ok: false, reason: '登录窗口创建失败: ' + String(e && e.message || e).slice(0, 80) });
     }
     _loginWin = win;
-    denySessionPermissions(win.webContents.session);
-    // 导航限制：只许微信读书域名（尾锚 $|[/?#] 防 weread.qq.com.evil.com 同前缀伪造域绕过）；window.open 显式 deny（不重蹈 embed_browser QA 覆辙）
-    win.webContents.on('will-navigate', (e, url) => { if (!/^https:\/\/([a-z0-9-]+\.)*weread\.qq\.com($|[/?#])/i.test(url)) e.preventDefault(); });
-    win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+    guardRemoteWindow(win, isAllowedWereadUrl);   // 第二批中央闸：+子框架 https-only/下载全拒/弹窗 deny
+
     win.on('closed', () => { _loginWin = null; finish({ ok: false, reason: '登录窗口已关闭' }); });
     win.loadURL(HOME + '#login').catch(() => {});
     win.show();
@@ -612,12 +626,12 @@ async function fetchArticleNickname(articleUrl) {
   return meta ? meta.nickname : null;
 }
 
-module.exports = {
+module.exports = { onSaveError, lastSaveError,
   configure, wereadState, logout, openLoginWindow, closeLoginWindow, clearExpired, markExpired,
   shelfSync, bookIds, mpContent, mpCover, mpSearch, fetchForSub, fetchArticleMeta, fetchArticleNickname,
   // 纯函数（离线单测）
   isExpiredSignal, articleListToFeedItems, coverToFeedItem, flattenReviews, articleToken, bizToBookId, extractBiz,
   createThrottleGate, extractNicknameFromHtml, extractBizFromHtml, isWeixinArticleUrl, decodeArticleBody,
   // 常量（单测断言 / 校准参照 / 对外文案）
-  PARTITION, ENDPOINTS, MIN_GAP_MS, EXPIRED_CODES, RISK_CODES, LOGIN_PAGE_RE, NO_BIZ_REASON,
+  PARTITION, ENDPOINTS, MIN_GAP_MS, EXPIRED_CODES, isAllowedWereadUrl, RISK_CODES, LOGIN_PAGE_RE, NO_BIZ_REASON,
 };

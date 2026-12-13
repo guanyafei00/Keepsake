@@ -36,9 +36,13 @@ function launchEnv() {
 }
 
 async function launchApp() {
-  const app = await electron.launch({
-    args: ['.'], cwd: APP_DIR, headless: false, env: launchEnv(), timeout: 90 * 1000,
-  });
+  // P3 CI 不验打包产物：KEEPSAKE_E2E_EXE 指向打包后的 Keepsake.exe 时
+  // 直接驱动打包产物（win-unpacked），验证 asar/资源/启动链真实可用；
+  // 未设置时维持源码模式（electron + app 目录）。
+  const packagedExe = process.env.KEEPSAKE_E2E_EXE || '';
+  const app = await electron.launch(packagedExe
+    ? { executablePath: packagedExe, args: [], headless: false, env: launchEnv(), timeout: 90 * 1000 }
+    : { args: ['.'], cwd: APP_DIR, headless: false, env: launchEnv(), timeout: 90 * 1000 });
   const renderErrors = [];
   app.on('window', page => {
     page.on('pageerror', e => renderErrors.push(String(e && e.message || e)));

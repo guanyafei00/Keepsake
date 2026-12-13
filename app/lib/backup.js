@@ -8,6 +8,7 @@
 //   known/lastSeen/goneSeen 恢复防「换机误报删帖、重复下载」；来源索引随包防「来源对照断裂」。
 const fs = require('fs');
 const path = require('path');
+const urlnorm = require('./urlnorm');
 const { stripBom } = require('./jsonfile');   // P3：BOM JSON 不判损坏（与 jsonfile 同口径）
 
 const BUNDLE_VERSION = 2;
@@ -26,13 +27,29 @@ const NO_MIGRATE_KEYS = ['aiKey'];
 function stripProxyCreds(v) {
   if (typeof v !== 'string' || !v) return v;
   if (v.startsWith('enc:v1:')) return '';   // 落盘密文跨机不可解，绝不随包（导出读的是 settings.json 磁盘态）
-  try { const u = new URL(v); if (u.username || u.password) { u.username = ''; u.password = ''; return u.toString(); } } catch (e) {}
-  return v;
+  try {
+    const u = new URL(v);
+    // 无 scheme 的 user:pass@host 会被 URL 误解析成 scheme=user:——
+    // 非代理 scheme 一律按疑似凭据形态处理（下方 @ 判定）
+    if (!['http:', 'https:', 'socks5:', 'socks5h:', 'socks4:'].includes(u.protocol)) throw new Error('not a proxy url');
+    let changed = !!(u.username || u.password || u.hash);
+    u.username = ''; u.password = ''; u.hash = '';
+    for (const k of [...u.searchParams.keys()]) if (isSensitiveParam(k)) { u.searchParams.delete(k); changed = true; }
+    return changed ? u.toString() : v;   // 无可剥内容原样返回，不规范化改写用户填写形态
+  } catch (e) {}
+  // P3 夜审计持久化①：解析失败曾原样直通——无 scheme 的 user:pass@host
+  // 等形态凭据随包明文迁移。含 @（疑似内嵌凭据）一律丢弃，换机重填。
+  return v.includes('@') ? '' : v;
 }
 // notifyRemote 脱敏：token（密文）剔除，webhookUrl 可能含密钥路径同样不随包
 function cleanNotifyRemote(v) {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return undefined;
-  const out = { enable: !!v.enable, channel: ['serverchan', 'pushplus', 'webhook'].includes(v.channel) ? v.channel : 'serverchan' };
+  // P3 夜审计持久化④：partial notifyRemote 不得填默认值覆盖本机——包内
+  // 未带 enable/channel 时不下发（settings 局部 merge 保留本机值），
+  // 旧实现缺省 enable=false/channel=serverchan 会静默关推送/换渠道。
+  const out = {};
+  if (v.enable !== undefined) out.enable = !!v.enable;
+  if (['serverchan', 'pushplus', 'webhook'].includes(v.channel)) out.channel = v.channel;
   if (v.events && typeof v.events === 'object') {
     out.events = {};
     for (const k of ['gone', 'subNew', 'queueDone', 'subPaused']) if (v.events[k] !== undefined) out.events[k] = !!v.events[k];
@@ -43,16 +60,86 @@ function cleanSettingsForBundle(settings) {
   const out = {};
   for (const k of SETTINGS_KEYS) {
     if (!settings || settings[k] === undefined) continue;
-    if (k === 'notifyRemote') { const nr = cleanNotifyRemote(settings[k]); if (nr) out[k] = nr; }
-    else if (k === 'proxy') out[k] = stripProxyCreds(settings[k]);
-    else out[k] = settings[k];
+    const v = settings[k];
+    if (k === 'notifyRemote') { const nr = cleanNotifyRemote(v); if (nr && Object.keys(nr).length) out[k] = nr; }
+    else if (k === 'proxy') out[k] = stripProxyCreds(v);
+    // P3 夜审计持久化①：其余键曾原样直通——aiUrl/updateUrl 可带
+    // user:pass@ 与 ?api_key= 随包；ui/mcpTools 任意嵌套对象直通。
+    // URL 类过 cleanUrl（剥凭据/敏感参数/fragment），对象类白名单，
+    // 标量类只收 string/number/boolean 并钳长。
+    else if (k === 'aiUrl' || k === 'updateUrl') {
+      const u = cleanUrl(v);
+      if (u) {
+        // 无可剥内容保留用户填写原样（cleanUrl 会规范化尾斜杠等形态）
+        let dirty = true;
+        try { const pu = new URL(v); dirty = !!(pu.username || pu.password || pu.hash) || [...pu.searchParams.keys()].some(isSensitiveParam); } catch (e) {}
+        out[k] = dirty ? u : v;
+      }
+    }
+    else if (k === 'ui') {
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        const ui = {};
+        if (['light', 'dark', 'auto'].includes(v.theme)) ui.theme = v.theme;
+        if (['brand', 'purple', 'green'].includes(v.accent)) ui.accent = v.accent;
+        if (v.motionReduce !== undefined) ui.motionReduce = !!v.motionReduce;
+        if (v.opacitySolid !== undefined) ui.opacitySolid = !!v.opacitySolid;
+        if (Object.keys(ui).length) out[k] = ui;
+      }
+    } else if (k === 'mcpTools') {
+      if (v && typeof v === 'object' && !Array.isArray(v)) {
+        const mt = {};
+        for (const tk of Object.keys(v).slice(0, 50)) if (/^[a-z0-9_]{1,40}$/i.test(tk)) mt[tk] = !!v[tk];
+        if (Object.keys(mt).length) out[k] = mt;
+      }
+    } else if (typeof v === 'string') out[k] = v.slice(0, 2048);
+    else if (typeof v === 'number' && Number.isFinite(v)) out[k] = v;
+    else if (typeof v === 'boolean') out[k] = v;
   }
   return out;
 }
 
+// P3 导出 subs 未清洗：字段白名单 + URL 清洗 + 增量钳制（复用导入侧
+// extractIncrement 口径）。未知字段/瞬时失败账/URL 敏感参数不随包；
+// known/gone 账本等换机连续性字段保留。
+function cleanSubsForBundle(subs) {
+  if (!Array.isArray(subs)) return [];
+  const out = [];
+  for (const sub of subs) {
+    if (!sub || typeof sub !== 'object' || Array.isArray(sub)) continue;
+    const rec = {};
+    if (typeof sub.kind === 'string') rec.kind = sub.kind.slice(0, 40);
+    const url = cleanUrl(sub.url);
+    if (url) rec.url = url;
+    if (typeof sub.name === 'string') rec.name = sub.name.slice(0, 100);
+    if (sub.kind === 'weread') {
+      if (typeof sub.mpId === 'string' || typeof sub.mpId === 'number') rec.mpId = String(sub.mpId).slice(0, 64);
+      if (typeof sub.biz === 'string') rec.biz = sub.biz.slice(0, 64);
+    }
+    if (typeof sub.uid === 'string' || typeof sub.uid === 'number') rec.uid = String(sub.uid).slice(0, 100);
+    if (typeof sub.handle === 'string') rec.handle = sub.handle.slice(0, 100);
+    if (sub._auto === true) rec._auto = true;
+    if (typeof sub.group === 'string') rec.group = sub.group.slice(0, 20);
+    for (const k of ['userPaused', 'autoTranscribe', 'autoSubs', 'observe', 'mpBackfillDone']) if (sub[k] !== undefined) rec[k] = !!sub[k];
+    for (const k of ['latestN', 'maxBackfill', 'intervalMin']) { const n = cleanInt(sub[k], 0, 100000); if (n !== undefined) rec[k] = n; }
+    if (typeof sub.mpFakeid === 'string' && sub.mpFakeid.length <= 100) rec.mpFakeid = sub.mpFakeid;
+    for (const k of ['mpBackfillBegin', 'mpBackfillTotal', 'mpBackfillAdded', 'mpBackfillScanned', 'mpBackfillPageOffset']) {
+      const n = cleanInt(sub[k], 0, 1000000); if (n !== undefined) rec[k] = n;
+    }
+    if (typeof sub.mpBackfillPageAnchor === 'string' && sub.mpBackfillPageAnchor.length <= 2048) rec.mpBackfillPageAnchor = cleanUrl(sub.mpBackfillPageAnchor) || sub.mpBackfillPageAnchor.slice(0, 200);
+    const inc = extractIncrement(sub);
+    if (inc) Object.assign(rec, inc);
+    if (rec.url || rec.mpId) out.push(rec);
+  }
+  return out;
+}
 function buildBundle({ settings, subs, sourceIndex, sourceManifest, includeSourceIndex }) {
-  const cleanSettings = Object.fromEntries(Object.entries(settings || {}).filter(([k]) => !NO_MIGRATE_KEYS.includes(k)));
-  const withIndex = includeSourceIndex !== false && !!sourceIndex;
+  // P3 夜审计持久化②：buildBundle 本身必须安全——旧实现 settings 只剔
+  // aiKey、sourceIndex 原样直通，全靠调用方 collect 预清洗，任何新调用
+  // 方直传原始 settings/索引即把凭据/敏感参数打包（潜伏陷阱）。现与
+  // collect 同口径自清洗（重复清洗幂等）。
+  const cleanSettings = cleanSettingsForBundle(settings);
+  const cleanedIndex = (includeSourceIndex !== false && sourceIndex) ? cleanSourceIndex(sourceIndex, 20000) : undefined;
+  const withIndex = !!cleanedIndex;
   // P1（2026-12-12 审查）：归档清单与来源索引同属来源历史——「不含来源索引」
   // 必须一并关掉 manifest，且导出前与导入侧同口径清洗（URL 敏感参数/fragment/
   // 内嵌凭据、绝对路径 rp、字段白名单），不得原样导出绕过清洗。
@@ -62,8 +149,8 @@ function buildBundle({ settings, subs, sourceIndex, sourceManifest, includeSourc
     // 3.2 明示包内容：订阅/路径/标题/原文案随包；来源索引可关（includeSourceIndex=false，含归档清单）
     includes: ['settings', 'subs', ...(withIndex ? ['sourceIndex'] : []), ...(cleanedManifest ? ['sourceManifest'] : [])],
     _warning: 'AI Key 不随迁移包迁移（新机器请到设置重填）；包内含订阅、本地路径、标题与原文案，请妥善保管，不要分享',
-    settings: cleanSettings, subs,
-    ...(withIndex ? { sourceIndex } : {}),
+    settings: cleanSettings, subs: cleanSubsForBundle(subs),
+    ...(withIndex ? { sourceIndex: cleanedIndex } : {}),
     ...(cleanedManifest ? { sourceManifest: cleanedManifest } : {}),
   };
 }
@@ -134,6 +221,23 @@ function extractIncrement(sub) {
   const inc = {};
   const known = cleanIdList(sub.known, 100000);   // 3.5 known 不截断（仅防注入上限）
   if (known) inc.known = known;
+  // P2（第三批⑤⑦）：已处置账/失败尝试账随包走——否则换机后回溯全量重下、
+  // 确定性失败条目在新机重新每轮打站点。字段钳制同 known 口径。
+  const doneIds = cleanIdList(sub.doneIds, 100000);
+  if (doneIds) inc.doneIds = doneIds;
+  if (sub.failAttempts && typeof sub.failAttempts === 'object' && !Array.isArray(sub.failAttempts)) {
+    const fa = {};
+    for (const fid of Object.keys(sub.failAttempts).slice(0, 500)) {
+      const f = sub.failAttempts[fid];
+      if (!f || typeof f !== 'object' || !fid || fid.length > 300) continue;
+      const n = cleanInt(f.n, 1, 99);
+      if (n === undefined) continue;
+      fa[fid] = { n, lastAt: cleanInt(f.lastAt, 0, Date.now() + 86400000) || 0,
+        nextAt: cleanInt(f.nextAt, 0, Date.now() + 30 * 86400000) || null,
+        error: typeof f.error === 'string' ? f.error.slice(0, 160) : null };
+    }
+    if (Object.keys(fa).length) inc.failAttempts = fa;
+  }
   const lastSeen = cleanIdList(sub.lastSeen, 100);
   if (lastSeen) inc.lastSeen = lastSeen;
   const goneSeen = cleanRoundMap(sub.goneSeen, 500);
@@ -150,6 +254,9 @@ function extractIncrement(sub) {
   if (checked !== undefined) inc.checked = checked;
   if (typeof sub.baselined === 'boolean') inc.baselined = sub.baselined;   // P1-6 基线标记随迁移包走
   if (sub.baselinePending === true) inc.baselinePending = true;   // 复审第二批 P2：残缺清单待基线状态随包走
+  // P1：待基线锚点/中间篇待补随包走——换机后仍能按锚点补中间篇，不退回整窗吞
+  if (typeof sub.baselineAnchorId === 'string' && sub.baselineAnchorId) inc.baselineAnchorId = sub.baselineAnchorId.slice(0, 200);
+  if (sub.baselineGapPending === true) inc.baselineGapPending = true;
   const lastCheck = cleanInt(sub.lastCheck, 0, Date.now() + 86400000);
   if (lastCheck !== undefined) inc.lastCheck = lastCheck;
   // P3 迁移丢状态：关键词过滤/待回溯标记/自动暂停/观察档全状态/删帖计数下限
@@ -221,21 +328,28 @@ function cleanSourceIndex(v, cap) {
       subId: typeof r.subId === 'string' ? r.subId.slice(0, 100) : null,
       title: typeof r.title === 'string' ? r.title.slice(0, 300) : '',
       at: Number.isFinite(Number(r.at)) ? Number(r.at) : 0 };
-    if (typeof r.archiveId === 'string' && r.archiveId.length <= 2048) rec.archiveId = r.archiveId;
+    // P3 夜审计持久化①：archiveId/snap.cover/索引键曾原样直通——三者
+    // 都可能是带 xsec_token/签名/fragment 的 URL，清洗口径与 url 一致。
+    if (typeof r.archiveId === 'string' && r.archiveId.length <= 2048) rec.archiveId = cleanManifestId(r.archiveId, url);
     if (r.snap && typeof r.snap === 'object' && !Array.isArray(r.snap)) {
       const snap = {};
-      for (const sk of ['cover', 'text', 'date']) if (typeof r.snap[sk] === 'string') snap[sk] = r.snap[sk].slice(0, sk === 'text' ? 4000 : 1024);
+      if (typeof r.snap.cover === 'string') { const cv = cleanUrl(r.snap.cover); if (cv) snap.cover = cv; }
+      for (const sk of ['text', 'date']) if (typeof r.snap[sk] === 'string') snap[sk] = r.snap[sk].slice(0, sk === 'text' ? 4000 : 1024);
       for (const sk of ['dur', 'count', 'size']) if (Number.isFinite(Number(r.snap[sk]))) snap[sk] = Number(r.snap[sk]);
       if (Object.keys(snap).length) rec.snap = snap;
     }
-    out[k] = rec;
+    // 索引键是文件路径（正常形态）或 URL 形态 id——URL 键过 cleanUrl，
+    // 带 ?/# 的非 URL 键可能藏敏感参数，回落已清洗 url 作键
+    const cleanKey = /^https?:\/\//i.test(k) ? (cleanUrl(k) || url) : k;   // 文件路径键（含 # 的文件名）原样保留
+    out[cleanKey] = rec;
   }
   return Object.keys(out).length ? out : undefined;
 }
-// 相对路径安全：拒绝绝对路径与 .. 穿越
+// 相对路径安全：拒绝绝对路径与 .. 穿越（P3 夜审计安全①与 source.isSafeRp
+// 同口径收紧：UNC/盘符相对 C:foo/前导分隔符/NUL 一并拒，防跨平台导入绕过）
 function safeRp(rp) {
-  if (typeof rp !== 'string' || !rp || rp.length > 1024) return false;
-  if (path.isAbsolute(rp) || /^[a-zA-Z]:[\\/]/.test(rp)) return false;
+  if (typeof rp !== 'string' || !rp || rp.length > 1024 || rp.includes('\0')) return false;
+  if (path.isAbsolute(rp) || /^[a-zA-Z]:/.test(rp) || /^[\\/]/.test(rp)) return false;
   return !rp.split(/[\\/]/).includes('..');
 }
 
@@ -310,10 +424,13 @@ function collect(paths) {
     let subs = readOptional(paths.subsFile, '订阅文件');
     if (subs === null) subs = [];
     if (!Array.isArray(subs)) return { ok: false, reason: '订阅文件格式非法（应为数组），已中止导出' };
-    let sourceIndex = null;
+    let sourceIndex = null, sourceIndexRawCount = 0;
     if (paths.sourceIndexFile && paths.includeSourceIndex !== false) {
       const raw = readOptional(paths.sourceIndexFile, '来源索引');
-      if (raw !== null) sourceIndex = cleanSourceIndex(raw, 20000);
+      if (raw !== null) {
+        sourceIndexRawCount = (raw && typeof raw === 'object' && !Array.isArray(raw)) ? Object.keys(raw).length : 0;
+        sourceIndex = cleanSourceIndex(raw, 20000);
+      }
     }
     let sourceManifest = null;
     // P1：「不含来源索引」时归档清单同样不读不导（同属来源历史）
@@ -326,11 +443,7 @@ function collect(paths) {
     const bundle = buildBundle({
       settings: cleanSettingsForBundle(settings),
       // P3：null/非对象条目逐条剔除并计数显形——旧实现解构 null 直接抛，整包导出失败
-      subs: subs.filter(s => s && typeof s === 'object' && !Array.isArray(s)).map(s => {
-        // 轻量化：known/goneSeen/goneEvents 是增量比对与删帖账本核心要带上；瞬时失败计数不带
-        const { failStreak, ...rest } = s;
-        return rest;
-      }),
+      subs,   // buildBundle 内 cleanSubsForBundle 白名单清洗（P3）
       ...(sourceIndex ? { sourceIndex } : {}),
       ...(sourceManifest ? { sourceManifest } : {}),
       includeSourceIndex: paths.includeSourceIndex,
@@ -348,8 +461,16 @@ function collect(paths) {
     }
     if (bundleBytes > MAX_BUNDLE_BYTES)
       warnings.push('迁移包体积 ' + Math.round(bundleBytes / 1048576) + 'MB 超过导入上限 ' + Math.round(MAX_BUNDLE_BYTES / 1048576) + 'MB，导入时将被拒绝——建议导出时不含来源索引，或先清理订阅增量账本');
-    const subsSkippedInvalid = subs.length - bundle.subs.length;
+    const subsSkippedInvalid = subs.filter(s => !s || typeof s !== 'object' || Array.isArray(s)).length;
     if (subsSkippedInvalid) warnings.push('订阅文件里有 ' + subsSkippedInvalid + ' 条损坏记录（非对象）已剔除，其余正常导出');
+    // P3 夜审计持久化③：截断必须显形——旧实现 known/sourceIndex 超上限
+    // 静默 slice，换机后账本/索引少一截无从知晓（可能重复下载/误报删帖）。
+    if (sourceIndexRawCount > 20000)
+      warnings.push('来源索引共 ' + sourceIndexRawCount + ' 条超过迁移上限 20000，已截断导出——超出部分换机后来源对照会缺失');
+    const truncSubs = subs.filter(x => x && typeof x === 'object'
+      && ((Array.isArray(x.known) && x.known.length > 100000) || (Array.isArray(x.doneIds) && x.doneIds.length > 100000)));
+    if (truncSubs.length)
+      warnings.push('有 ' + truncSubs.length + ' 个订阅的已见/已处置账本超过 100000 条上限，已截断导出（保留最近部分）——换机后极旧条目可能被当新内容');
     const manifestKept = bundle.sourceManifest ? Object.keys(bundle.sourceManifest).length : 0;
     if (sourceManifest && Object.keys(sourceManifest).length > manifestKept)
       warnings.push('归档清单有 ' + (Object.keys(sourceManifest).length - manifestKept) + ' 个档案因 URL 非法或清洗后合并未原样导出（敏感参数已剥除，其余正常）');
@@ -446,7 +567,31 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
       if (Object.keys(mt).length) patch.mcpTools = mt; else delete patch.mcpTools;
     }
   }
-  if (patch.notifyRemote !== undefined) { const nr = cleanNotifyRemote(patch.notifyRemote); if (nr) patch.notifyRemote = nr; else delete patch.notifyRemote; }
+  if (patch.notifyRemote !== undefined) {
+    const nr = cleanNotifyRemote(patch.notifyRemote);
+    if (!nr || !Object.keys(nr).length) delete patch.notifyRemote;
+    else {
+      // P3 夜审计持久化④：partial events 重启用已禁用事件——events 语义
+      // 是「缺省=启用、false=禁用」，包内只带部分事件整表覆盖会把本机
+      // subNew:false 冲掉。与 mcpTools 同口径保守合并：本机已禁用保持
+      // 禁用（导入只能关、不能开），包未提及的事件保留本机状态。
+      const curNr = (currentSettings && currentSettings.notifyRemote && typeof currentSettings.notifyRemote === 'object')
+        ? currentSettings.notifyRemote : {};
+      const curEv = (curNr.events && typeof curNr.events === 'object') ? curNr.events : {};
+      if (nr.events || Object.keys(curEv).length) {
+        const ev = {};
+        for (const k of ['gone', 'subNew', 'queueDone', 'subPaused']) if (curEv[k] !== undefined) ev[k] = !!curEv[k];
+        for (const k of Object.keys(nr.events || {})) {
+          if (nr.events[k] && curEv[k] === false) {
+            ev[k] = false;
+            out.errors.push('notifyRemote.events.' + k + ': 本机已禁用，导入未静默重启用（保持禁用，如需开启请到设置页手动打开）');
+          } else ev[k] = nr.events[k];
+        }
+        if (Object.keys(ev).length) nr.events = ev; else delete nr.events;
+      }
+      patch.notifyRemote = nr;
+    }
+  }
   if (patch.proxy !== undefined && typeof patch.proxy !== 'string') delete patch.proxy;
   else if (patch.proxy && String(patch.proxy).startsWith('enc:v1:')) { delete patch.proxy; out.errors.push('proxy: 密文不随迁移包迁移，已忽略——请在新机器重填代理'); }
   else if (patch.proxy) patch.proxy = stripProxyCreds(patch.proxy);
@@ -473,7 +618,7 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
     if (subsIn !== undefined && subsIn !== null) out.errors.push('subs 字段类型非法（应为数组），已按空清单处理');
     subsIn = [];
   }
-  const existing = new Set((subsUrls || []).map(u => String(u).trim()));
+  const existing = new Set((subsUrls || []).map(u => urlnorm.normalize(u)).filter(Boolean));   // P3 与 subs.findByUrl 同口径归一去重
   // P2：公众号与普通订阅共用同一套属性恢复（旧实现 weread 只带 3 字段，autoSubs/latestN/
   // maxBackfill/intervalMin/observe 全丢）；mp 回溯断点字段一并钳制透传
   const buildExtra = sub => {
@@ -495,7 +640,15 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
     return extra;
   };
   if (subsIn.length > 5000) { out.errors.push('订阅条数超上限 5000，已截断'); subsIn = subsIn.slice(0, 5000); }
+  // P3 夜审计持久化③：导入侧截断同样显形（known/doneIds 超 100000 只留最近部分）
+  const truncIn = subsIn.filter(x => x && typeof x === 'object'
+    && ((Array.isArray(x.known) && x.known.length > 100000) || (Array.isArray(x.doneIds) && x.doneIds.length > 100000)));
+  if (truncIn.length) out.errors.push('有 ' + truncIn.length + ' 个订阅的已见/已处置账本超过 100000 条上限，已截断导入（保留最近部分）');
+  let _subIdx = 0;
   for (const sub of subsIn) {
+    // P2 第四批⑨：分片让出主进程——大包导入逐条同步处理曾整段冻结
+    // IPC/UI；每 100 条让一拍（落盘已由调用方批量合并为单次）。
+    if (++_subIdx % 100 === 0) await new Promise(r => setImmediate(r));
     try {
       if (!sub || typeof sub !== 'object' || Array.isArray(sub)) { out.errors.push('订阅条目格式非法，已跳过'); continue; }
       const url = String(sub.url || '').trim().slice(0, 2048);
@@ -509,7 +662,7 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
         continue;
       }
       if (!url) { out.errors.push(String(sub.name || '（无名订阅）') + ': URL 为空，已跳过'); continue; }
-      if (existing.has(url)) {
+      if (existing.has(urlnorm.normalize(url))) {
         // 1.4 已有订阅合并增量状态（subsMerge 回调），不再直接跳过丢连续性
         const inc0 = extractIncrement(sub);
         if (typeof subsMerge === 'function' && inc0) {
@@ -523,16 +676,22 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
       // A3：增量状态（known/lastSeen/goneSeen/删帖账本）单独走第 4 参——update 白名单不管这些内部字段
       const increment = extractIncrement(sub);
       const r = subsAdd(url, sub.name || undefined, extra, increment);
-      if (r && r.ok) { out.subsAdded++; existing.add(url); }
+      if (r && r.ok) { out.subsAdded++; existing.add(urlnorm.normalize(url)); if (r.sub && r.sub.url) existing.add(urlnorm.normalize(r.sub.url)); }
+      else if (r && /已在订阅/.test(r.reason || '')) { out.subsSkipped++; existing.add(urlnorm.normalize(url)); }
       else out.errors.push((sub.name || url) + ': ' + ((r && r.reason) || '添加失败').slice(0, 60));
     } catch (e) { out.errors.push('订阅导入异常: ' + String(e.message || e).slice(0, 60)); }
   }
   // 3) 来源索引随包恢复（A3）：合并语义由调用方 source.restoreAll 决定（本机已有键保留）
+  if (bundle.sourceIndex && typeof bundle.sourceIndex === 'object' && !Array.isArray(bundle.sourceIndex)
+    && Object.keys(bundle.sourceIndex).length > 20000)
+    out.errors.push('来源索引共 ' + Object.keys(bundle.sourceIndex).length + ' 条超过导入上限 20000，已截断导入——超出部分来源对照会缺失');
   const sourceIndex = cleanSourceIndex(bundle.sourceIndex, 20000);
   if (sourceIndex) out.sourceIndex = sourceIndex;
   // 4) 归档清单随包恢复（A2）：结构校验后原样出参，合并语义由 source.restoreManifests 决定
   const sm = bundle.sourceManifest;
   if (sm && typeof sm === 'object' && !Array.isArray(sm)) {
+    if (Object.keys(sm).length > 2000)
+      out.errors.push('归档清单共 ' + Object.keys(sm).length + ' 个档案超过导入上限 2000，已截断导入');
     const clean = cleanSourceManifest(sm, 2000) || {};   // 3.2 manifest 档案数上限；与导出侧同口径清洗（P1）
     // P3：绝对路径/穿越 rp 被 safeRp 剔除必须显形——旧实现注释写「计入 errors」但代码没计，
     // 用户换机后清单文件静默少一截无从知晓。
@@ -554,8 +713,11 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
 // 的地址（密文只标已设置），绝不把凭据打进确认框/日志。
 const SENSITIVE_IMPORT_KEYS = [
   ['proxy', '代理'], ['updateUrl', '更新源'], ['bridgeOn', '浏览器桥 bridge'],
-  ['mcpOn', 'MCP 服务'], ['autoStart', '开机自启'], ['clipboardWatch', '剪贴板监听'],
-  ['cookieBrowser', 'Cookie 浏览器'],
+  ['bridgePort', '浏览器桥端口'], ['mcpOn', 'MCP 服务'], ['autoStart', '开机自启'],
+  ['clipboardWatch', '剪贴板监听'], ['cookieBrowser', 'Cookie 浏览器'],
+  // P3 披露缺口：AI 模型/远程通知/公众号/自动更新同样改行为面，逐项披露
+  ['aiModel', 'AI 模型'], ['wereadEnabled', '公众号追更'],
+  ['engineAutoUpdate', '引擎自动更新'], ['appAutoUpdate', '应用自动更新'],
 ];
 const fmtMcpTools = v => {
   if (!v || typeof v !== 'object' || Array.isArray(v)) return '(未设置)';
@@ -577,6 +739,14 @@ function sensitiveImportPreview(bundleSettings, currentSettings) {
   }
   // P2 mcpTools 披露：包内开关与本机禁用状态一并明示（导入保守合并，
   // 本机已禁用者保持禁用——确认框先讲清，不静默重启用写工具）
+  if (bs.notifyRemote !== undefined && bs.notifyRemote !== null) {
+    const fmtNr = v => {
+      const nr = cleanNotifyRemote(v);
+      if (!nr) return '(未设置)';
+      return (nr.enable === undefined ? '（未带开关）' : nr.enable ? '开' : '关') + ' · ' + (nr.channel || '（未带渠道）') + '（凭据不随包/不展示）';
+    };
+    lines.push({ key: 'notifyRemote', label: '远程通知', from: fmtNr(cur.notifyRemote), to: fmtNr(bs.notifyRemote) });
+  }
   if (bs.mcpTools && typeof bs.mcpTools === 'object' && !Array.isArray(bs.mcpTools)) {
     const curTools = (cur.mcpTools && typeof cur.mcpTools === 'object') ? cur.mcpTools : {};
     const keptOff = Object.keys(bs.mcpTools).filter(k => bs.mcpTools[k] && curTools[k] === false);
@@ -586,4 +756,4 @@ function sensitiveImportPreview(bundleSettings, currentSettings) {
   return lines;
 }
 
-module.exports = { collect, apply, buildBundle, serializeBundle, parseBundle, cleanSourceIndex, cleanSourceManifest, cleanUrl, safeRp, extractIncrement, cleanSettingsForBundle, stripProxyCreds, cleanNotifyRemote, sensitiveImportPreview, SENSITIVE_IMPORT_KEYS, SETTINGS_KEYS, NO_MIGRATE_KEYS, MAX_BUNDLE_BYTES };
+module.exports = { collect, apply, buildBundle, serializeBundle, parseBundle, cleanSourceIndex, cleanSourceManifest, cleanUrl, safeRp, extractIncrement, cleanSettingsForBundle, cleanSubsForBundle, stripProxyCreds, cleanNotifyRemote, sensitiveImportPreview, SENSITIVE_IMPORT_KEYS, SETTINGS_KEYS, NO_MIGRATE_KEYS, MAX_BUNDLE_BYTES };

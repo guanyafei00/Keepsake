@@ -6,8 +6,16 @@
 // token 走 secure.encryptSecret（DPAPI，同 aiKey 机制）；推送失败静默记 log——通知链路故障不该打扰下载主流程。
 'use strict';
 
+const crypto = require('crypto');
 const THROTTLE_MS = 60 * 1000;
-const _lastPush = new Map();   // key=event+title → ts（同事件同标题 60s 内去重，防检查轮询重复推）
+const THROTTLE_MAX = 500;
+const _lastPush = new Map();   // key=event+title+bodyHash → ts（同事件同标题同正文 60s 内去重）
+// P3 夜审计持久化⑨：节流表无界增长——每条不同标题永久占一条。写入时
+// 顺带清过期项并钳上限（Map 插入序即淘汰序，最旧先走）。
+function pruneThrottle(now) {
+  for (const [k, ts] of _lastPush) if (now - ts >= THROTTLE_MS) _lastPush.delete(k);
+  while (_lastPush.size > THROTTLE_MAX) _lastPush.delete(_lastPush.keys().next().value);
+}
 const _inFlight = new Set();   // P3：在途去重（成功才记节流账，失败不占节流窗）
 
 // 各渠道请求构造：返回 { url, opts }（fetch 参数）
@@ -60,7 +68,9 @@ async function pushEvent(event, title, body, deps) {
   if (channel === 'webhook' ? !cfg.webhookUrl : !token) {
     return { ok: false, skipped: true, reason: '渠道凭据未配置: ' + channel };
   }
-  const key = event + '|' + title;
+  // P3 夜审计持久化⑨：节流键曾不含正文——同标题不同正文（如不同订阅
+  // 删帖详情）60s 内第二条被误吞。键含正文哈希，同文重复才去重。
+  const key = event + '|' + title + '|' + crypto.createHash('sha256').update(String(body || '')).digest('hex').slice(0, 16);
   const now = Date.now();
   if (now - (_lastPush.get(key) || 0) < THROTTLE_MS) return { ok: false, skipped: true, reason: '节流中' };
   if (_inFlight.has(key)) return { ok: false, skipped: true, reason: '同通知推送中' };
@@ -88,6 +98,7 @@ async function pushEvent(event, title, body, deps) {
       return { ok: false, reason: `${channel} 返回 http=${res.status}` };
     }
     _lastPush.set(key, Date.now());   // 成功才记节流账
+    pruneThrottle(Date.now());
     return { ok: true };
   } catch (e) {
     if (log) log.warn('notify', `远程推送异常(${channel}): ${String(e.message || e).slice(0, 120)}`);
@@ -105,4 +116,4 @@ async function testPush(deps) {
 
 function resetThrottle() { _lastPush.clear(); _inFlight.clear(); }   // 单测用
 
-module.exports = { pushEvent, testPush, buildRequest, resetThrottle, isHttpsOrLocalhost };
+module.exports = { pushEvent, testPush, buildRequest, resetThrottle, isHttpsOrLocalhost, _throttleSize: () => _lastPush.size, THROTTLE_MAX };
