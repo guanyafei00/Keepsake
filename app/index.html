@@ -1886,6 +1886,55 @@
   #page-dash .inset-group { margin-bottom:12px; }
   #page-dash .banner-strip { padding:9px 14px; margin-bottom:12px; }
   .obc { margin-top:auto; }
+
+  /* ===== 纠错 v2 批2 ===== */
+  .rv-addbar { margin-bottom:8px; }
+  .sub-add-opts { margin:0 0 10px; gap:6px; }
+  #rvSubFilters { margin-bottom:10px; }
+  .subrow { min-height:56px; padding:8px 0; }
+  .try-empty-card { background:var(--bg-surface); border:1px solid var(--border-hairline); border-radius:var(--r-lg); padding:16px; }
+  .try-empty-card .try-grid { display:grid; grid-template-columns:repeat(3,1fr); gap:10px; margin-top:12px; }
+  @media (max-width:900px){ .try-empty-card .try-grid{grid-template-columns:1fr} }
+  /* 03 已选条白底（参考图式）；07 全局已选黑条保留 */
+  #authorBulkBar { background:#fff; color:#1d1d1f; border:1px solid var(--border-hairline); box-shadow:var(--shadow); }
+  html[data-theme="dark"] #authorBulkBar { background:var(--bg-surface); color:var(--text-primary); }
+  #authorBulkBar .meta { color:var(--text-secondary); }
+  #authorBulkBar .rv-btn { background:#fff; color:#1d1d1f; border:1px solid var(--border-subtle); }
+  #authorBulkBar .rv-btn:hover { background:var(--bg-hover); }
+  #authorBulkBar .rv-btn--danger { background:#fff; color:var(--danger-solid); border-color:var(--border-subtle); font-weight:600; }
+  .work-card.sel { border-color:var(--border-hairline); box-shadow:none; }
+  .work-sel input { accent-color:#007aff; }
+  .author-kind-seg { flex:none; }
+  /* 07 行高贴参考图 + 封面多色由 hash 类承担 */
+  .filerow { min-height:52px; padding:6px 0; }
+  .lib-group-head { min-height:46px; }
+  /* 08 QuickLook 左置不遮抽屉 */
+  #quickPreview { justify-content:flex-start; padding:32px 24px 32px calc(var(--sidebar-w) + 28px); }
+  .qp-card { width:min(640px, calc(100vw - var(--sidebar-w) - 500px)); min-width:420px; }
+  @media (max-width:1200px){ #quickPreview{justify-content:center;padding:24px} .qp-card{width:min(760px,92vw);min-width:0} }
+  .qp-media { position:relative; min-height:320px; }
+  .qp-cover { position:absolute; inset:0; }
+  .qp-cover img { width:100%; height:100%; object-fit:cover; display:block; }
+  .qp-play { position:absolute; left:50%; top:46%; transform:translate(-50%,-50%); width:56px; height:56px; border-radius:50%; background:rgba(255,255,255,.92); color:#1d1d1f; display:grid; place-items:center; box-shadow:var(--shadow); }
+  .qp-play:hover { background:#fff; }
+  .qp-cap { position:absolute; left:18px; right:18px; bottom:14px; color:#fff; text-shadow:0 1px 8px rgba(0,0,0,.45); }
+  .qp-cap b { font-size:17px; display:block; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .qp-cap span { font-size:12px; opacity:.9; }
+  .qp-prog { height:4px; background:rgba(255,255,255,.35); border-radius:99px; margin-top:10px; overflow:hidden; }
+  .qp-prog i { display:block; height:100%; width:0; background:#fff; }
+  .qp-foot { gap:8px; }
+  .qp-thumbs { flex:1; min-width:0; overflow-x:auto; padding:2px; max-width:none; justify-content:flex-end; }
+  .qp-thumb { width:56px; height:36px; }
+  /* 09 右列模型卡不折行 + 表头白底小灰字 */
+  .trans-grid { grid-template-columns:minmax(0,1.55fr) minmax(300px,1fr); }
+  .modelrow .tt b, .modelrow .tt .meta { white-space:nowrap; }
+  .modelrow { gap:8px; }
+  .rv-tbl th { background:var(--bg-surface); font-size:11.5px; color:var(--text-tertiary); padding:10px 12px 8px 0; white-space:nowrap; }
+  .rv-tbl td { padding:9px 12px 9px 0; }
+  #page-trans .metric-strip { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:0; background:var(--bg-surface); border:0.5px solid var(--border-hairline); border-radius:var(--r-lg); overflow:hidden; margin-bottom:14px; }
+  #page-trans .metric-cell { background:none; border:none; border-right:0.5px solid var(--border-hairline); border-radius:0; padding:11px 14px; gap:2px; box-shadow:none; }
+  #page-trans .metric-cell:last-child { border-right:none; }
+  #page-trans .metric-k { font-size:11.5px; } #page-trans .metric-v { font-size:20px; line-height:25px; } #page-trans .metric-sub { font-size:11px; }
 </style>
 </head>
 <body>
@@ -2001,10 +2050,9 @@
     <div class="inset-group" id="rvQueueRows"><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:42%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:31%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:37%;margin:auto 14px"></span></div></div>
     <div id="taskDetail"></div>
     <div id="asrQueueBar" style="display:none"></div>
-    <div class="hint" style="margin:10px 2px 0">限流冷却中的任务不占下载名额。</div>
     <!-- 粘贴栏已上移内嵌顶栏（#urls/#btnAdd 由 renderP2 注入），此处不再有第二个加入队列 -->
     <div id="probeStrip" data-testid="probe-strip" style="display:none;margin:8px 2px 0;font-size:12px;line-height:1.6;color:var(--txt2);padding:7px 11px;background:var(--panel);border:1px dashed var(--line);border-radius:var(--r-md)"></div>
-    <div class="hint">支持多行同时粘贴 · 视频→yt-dlp（最高 1080P，游客）· 图文→gallery-dl · 公众号/知乎/B站专栏等文章→自动存档可离线阅读 · UP 主动态页会抓取全部图片和视频 · B 站音视频由 ffmpeg 自动合并</div>
+
   </div>
 
   <!-- 订阅页 -->
@@ -2886,7 +2934,8 @@ try {
   localStorage.removeItem('fetchie-opts');
   localStorage.removeItem('dgo-opts');
 } catch (e) {}
-try { syncPicks(); } catch (e) { console.warn('syncPicks fail:', e.message); }   // 顶层初始化防再犯：崩了也不能断掉后续绑定
+try { syncPicks(); } catch (e) { console.warn('syncPicks fail:', e.message); }
+try { if (typeof syncSubAddOpts === 'function') syncSubAddOpts(); } catch (e) {}   // 顶层初始化防再犯：崩了也不能断掉后续绑定
 
 let _adding = false;
 // ★★#6 粘贴先探测（机制借鉴 Parabolic 的元数据确认，clean-room）：输入框停止输入 600ms 后
@@ -3162,7 +3211,8 @@ function renderTaskRow(t) {
   const note = t.status==='held' ? '站点限流冷却，约 ' + heldMin(t.heldRemainMs||0) + ' 分钟后自动再试' : probing ? '正在读取视频信息…' : t.error ? (errLineHtml(t) || esc(translateError(t.error))) : '';
   const titleTip = taskTimeline(t).replace(/<[^>]+>/g,' ').replace(/\s+/g,' ');
   const bar = (t.status==='downloading'||t.status==='held') && pct > 0 ? `<div class="row-progress"><i style="transform:scaleX(${Math.min(100,Math.max(2,pct))/100});${t.status==='held'?'background:var(--sem-warn);':''}"></i></div>` : '';
-  const meta2 = [t.uploader, site, engName(t.engine), t.sizeText, options].filter(Boolean).join(' · ') + (note ? ' · ' + note : '');
+  const platName = ({ 'bilibili.com':'B站','xiaohongshu.com':'小红书','youtube.com':'YouTube','mp.weixin.qq.com':'公众号','x.com':'X','pixiv.net':'Pixiv','douyin.com':'抖音','kuaishou.com':'快手','zhihu.com':'知乎' })[String(site).toLowerCase()] || siteLabel(site) || site;
+  const meta2 = [t.uploader, platName].filter(Boolean).join(' · ') + (options ? ' · ' + options : '') + (note ? ' · ' + note : '');
   return `<div class="taskrow" data-task-id="${escAttr(t.id)}"><input type="checkbox" class="task-check" data-task-check="${escAttr(t.id)}" ${selectedTaskIds.has(t.id)?'checked':''} aria-label="选择 ${escAttr(prettyTaskTitle(t))}"><div class="task-main"><div class="task-title" title="${escHtmlAttr(prettyTaskTitle(t))}${titleTip}">${esc(prettyTaskTitle(t))}</div><div class="meta">${meta2}</div>${t.status==='downloading' && pct>0 ? `<div class="task-prog"><i style="width:${Math.min(100,Math.max(2,pct))}%"></i></div>` : ''}</div><span class="tag ${tone}">${esc(tagTxt)}</span><span class="row-actions">${ops}${folder}${cbzFolder}</span></div>`;
 }
 // 夜审计⑩ 焦点保持：队列/转写/档案列表全量 innerHTML 重建会销毁聚焦元素、
@@ -3419,17 +3469,24 @@ function renderTaskDetail() {
     const label = e ? e.title : '任务失败';
     const hint = e ? e.hint : translateError(t.error || '');
     const act = e && e.act === 'douyin' ? `<button type="button" class="btn-ghost" onclick="openDouyinWin()">${esc(e.label)}</button>`
+      : e && e.act === 'retry' ? `<button type="button" class="btn-ghost" onclick="retryTask('${escAttr(t.id)}')">${esc(e.label || '现在重试')}</button>`
+      : e ? `<span class="meta">${esc(e.label || '等待自动处理')}</span>`
       : `<button type="button" class="btn-ghost" onclick="retryTask('${escAttr(t.id)}')">现在重试</button>`;
     return `<div class="trow"><span class="tag ${e && e.tone === 'red' ? 'err' : 'warn'}">${esc(label)}</span><span class="tt" title="${escAttr(t.error || '')}">${esc(prettyTaskTitle(t))} · ${esc(hint)}</span>${act}</div>`;
   }).join('');
   const ignRows = ignored.slice(0, 6).map(t => `<div class="trow"><span class="tt">${esc(prettyTaskTitle(t))}</span><button type="button" class="btn-ghost" onclick="retryTask('${escAttr(t.id)}')">解除</button></div>`).join('');
-  host.innerHTML = tl + `<div class="dash-grid2">
+  const interruptedN = items.filter(t => t.status === 'interrupted').length;
+  const banner = interruptedN ? `<div class="banner-strip warn"><div style="display:flex;align-items:center;gap:8px;"><span class="tag warn">崩溃恢复</span><span>上次异常退出，有 ${interruptedN} 个任务未完成，已下载的部分保留，恢复后从断点继续</span></div><div style="display:flex;gap:6px;"><button type="button" class="ks-btn" onclick="window._intBannerHidden=true;renderTaskDetail()">忽略</button><button type="button" class="ks-btn pri" onclick="retryFailedAll()">一键恢复</button></div></div>` : '';
+  host.innerHTML = (window._intBannerHidden ? '' : banner) + tl + `<div class="dash-grid2">
     <section class="card dash-card"><div class="chead"><h2 class="sec">错误说明</h2><span class="meta">人话在前，下一步明确；原始报错悬停可见</span></div>${errRows || '<div class="trow"><span class="tag ok">正常</span><span class="tt">暂无失败任务</span></div>'}</section>
-    <section class="card dash-card"><div class="chead"><h2 class="sec">已忽略名单</h2><span class="meta">追新不再重推</span><span class="sp"></span><button type="button" class="btn-ghost" onclick="showIgnoredList()">全部 ›</button></div>${ignRows || '<div class="trow"><span class="tt meta">暂无忽略项</span></div>'}</section>
+    <div><section class="card dash-card"><div class="chead"><h2 class="sec">已忽略名单</h2><span class="meta">追新不再重推</span><span class="sp"></span><button type="button" class="btn-ghost" onclick="showIgnoredList()">全部 ›</button></div>${ignRows || '<div class="trow"><span class="tt meta">暂无忽略项</span></div>'}</section><div id="asrQueueSlot"></div></div>
   </div>`;
+  if (window._asrQueueState) renderAsrQueue(window._asrQueueState);
 }
 function renderAsrQueue(st) {
-  const bar = $('asrQueueBar'); if (!bar || !st) return;
+  window._asrQueueState = st;
+  const bar = $('asrQueueSlot') || $('asrQueueBar'); if (!bar || !st) return;
+  const legacy = $('asrQueueBar'); if (legacy && legacy !== bar) { legacy.style.display = 'none'; legacy.innerHTML = ''; }
   const cur = st.current, pend = st.pending || [];
   if (!cur && !pend.length && !st.paused) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
   bar.style.display = 'block';
@@ -5503,7 +5560,7 @@ async function openSubFolder(id) {
 }
 // UI v4：从 URL 直接建订阅的核心（顶栏粘贴识别/订阅页粘贴框共用）
 // 订阅添加处三选项（自动获取字幕/仅音频/转写）：状态存 localStorage，添加成功后写入新订阅
-let _subAddOpts = { subs:false, audio:false, trans:false };
+let _subAddOpts = { subs:true, audio:false, trans:false };   // 默认选中「自动获取字幕」带颜色
 try { Object.assign(_subAddOpts, JSON.parse(localStorage.getItem('keepsake-sub-add-opts') || '{}')); } catch (e) {}
 function syncSubAddOpts() { document.querySelectorAll('[data-sub-opt]').forEach(b => { const on = !!_subAddOpts[b.dataset.subOpt]; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }); }
 function toggleSubAddOpt(key, btn) { _subAddOpts[key] = !_subAddOpts[key]; try { localStorage.setItem('keepsake-sub-add-opts', JSON.stringify(_subAddOpts)); } catch (e) {} syncSubAddOpts(); }
@@ -5999,21 +6056,12 @@ const SUB_SUBBOX = '';   // UI v4 §6：添加订阅走顶栏粘贴识别，订�
 // ===== C3 空状态直接可试入口（2026-12-01）：空订阅页示例卡片 + 空任务页双入口 =====
 // 示例选稳定源：两个 RSS（公开稳定无需登录）+ 一个 B 站 UP（游客可下 ≤1080P，登录后更高清）。
 // 点卡片直接走现有 addSubFromUrl 流程——试订成功 loadSubs() 重渲染，卡片自然消失。
-const EMPTY_SUB_TRY = `<div class="empty" style="text-align:left;max-width:560px">还没有订阅主页——在顶栏粘贴主页地址开始追更，或点下面任一示例一键试订：
-  <div class="try-row">
-    <div class="try-card" onclick="addSubFromUrl('https://sspai.com/feed',0)" title="少数派的公开 RSS feed，订阅后自动收新文章">
-      <div class="try-name"><svg class="ico" style="width:13px;height:13px" aria-hidden="true"><use href="#i-feed"></use></svg> 少数派</div><div class="try-d">数字生活好物 · RSS 文章，无需登录</div>
-      <span class="try-btn">一键试订</span>
-    </div>
-    <div class="try-card" onclick="addSubFromUrl('https://www.ruanyifeng.com/blog/atom.xml',0)" title="阮一峰的网络日志 Atom feed，每周五科技爱好者周刊">
-      <div class="try-name"><svg class="ico" style="width:13px;height:13px" aria-hidden="true"><use href="#i-feed"></use></svg> 阮一峰周刊</div><div class="try-d">科技爱好者周刊 · RSS 文章，无需登录</div>
-      <span class="try-btn">一键试订</span>
-    </div>
-    <div class="try-card" onclick="addSubFromUrl('https://space.bilibili.com/94697492',0)" title="影视飓风的 B 站主页，游客可收 ≤1080P，登录后更清晰">
-      <div class="try-name"><svg class="ico" style="width:13px;height:13px" aria-hidden="true"><use href="#i-video"></use></svg> 影视飓风</div><div class="try-d">B 站视频 · 游客可收，登录更清晰</div>
-      <span class="try-btn">一键试订</span>
-    </div>
-  </div></div>`;
+const EMPTY_SUB_TRY = `<section class="try-empty-card"><div class="chead"><h2 class="sec">试订一下</h2><span class="meta">点任一公开来源一键试订，之后的新内容自动归档到本地；也可以在上方粘贴主页地址添加</span></div>
+  <div class="try-grid">
+    <button type="button" class="try-card2" onclick="addSubFromUrl('https://sspai.com/feed',0)" title="少数派的公开 RSS feed，订阅后自动收新文章"><b>少数派</b><span>RSS · 文章</span><span>科技生活方式</span></button>
+    <button type="button" class="try-card2" onclick="addSubFromUrl('https://www.ruanyifeng.com/blog/atom.xml',0)" title="阮一峰的网络日志 Atom feed"><b>阮一峰周刊</b><span>RSS · 文章</span><span>科技爱好者周刊</span></button>
+    <button type="button" class="try-card2" onclick="addSubFromUrl('https://space.bilibili.com/94697492',0)" title="影视飓风的 B 站主页，游客可收 ≤1080P"><b>影视飓风</b><span>B站 · 视频</span><span>影像与器材评测</span></button>
+  </div></section>`;
 const EMPTY_QUEUE_CTA = `<div class="empty">队列空空如也
   <div style="display:flex;gap:10px;justify-content:center;margin-top:12px">
     <button type="button" class="btn-mini" onclick="libViewGo('subs')">去添加订阅（自动追更）</button>
@@ -6162,7 +6210,7 @@ function renderSubsGallery() {
   const kw = libKw.toLowerCase();
   const list = subs.filter(s => { const ui = subUiState(s); return (subStatusFilter === 'all' || ui.bucket === subStatusFilter || (subStatusFilter === 'paused' && ui.paused)) && (!kw || String(s.name || '').toLowerCase().includes(kw)); });
   if (!subs.length) {
-    el.innerHTML = '<div class="rv-state"><div class="rv-state__big">0</div><div class="rv-state__title">先连接一个来源</div><div class="rv-state__desc">粘贴主页或 RSS 地址，之后的新内容会自动归档到本地。也可以点下面的公开来源试订。</div><div class="rv-state__actions"><button class="rv-btn rv-btn--primary" onclick="rvSubUrl&&rvSubUrl.focus()">添加第一个订阅</button></div></div>' + EMPTY_SUB_TRY;
+    el.innerHTML = EMPTY_SUB_TRY;
     return;
   }
   if (!list.length) {
@@ -6309,7 +6357,12 @@ function workCard(it, gone) {
   let h = 0; const nm = String(g.uploader || stem); for (const c of nm + stem) h = (h * 31 + c.codePointAt(0)) % 997;
   const kindZh2 = f.kind === 'video' ? '视频' : f.kind === 'image' ? '图文' : f.kind === 'audio' ? '音频' : '文章';
   const dur = f.src && f.src.snap && f.src.snap.dur;
-  const durTxt = dur ? Math.floor(dur / 60) + ':' + String(Math.round(dur % 60)).padStart(2, '0') : '';
+  const snap = (f.src && f.src.snap) || {};
+  const imgN = snap.count || snap.imgCount || snap.imageCount || f.imgCount || f.imageCount;
+  const readMin = snap.readMin || snap.readingMin || (f.article && (f.article.readMin || f.article.readingMin)) || (snap.words ? Math.max(1, Math.round(snap.words / 400)) : null);
+  const durTxt = dur ? Math.floor(dur / 60) + ':' + String(Math.round(dur % 60)).padStart(2, '0')
+    : (f.kind === 'image' && imgN) ? imgN + ' 图'
+    : (f.kind === 'article' && readMin) ? '约 ' + readMin + ' 分钟' : '';
   const d = f.mtime ? new Date(f.mtime) : null;
   const dateTxt = d ? (d.getMonth() + 1) + ' 月 ' + d.getDate() + ' 日' : '—';
   const pill = gone ? '<span class="tag gone">源站已删 · 本地保留</span>' : f.hasText ? '<span class="tag run">文稿已生成</span>' : '<span class="tag ok">已归档</span>';
@@ -6517,9 +6570,12 @@ function renderLibrary() {
     const hit = txtHit(f);
     const snip = hit && hit.snippet ? '文稿片段：…' + esc(hit.snippet) + '…' : manual ? '手动保存 · ' + esc(siteLabel(g.site)) : (!['video','image','article'].includes(f.kind) ? '无可预览封面 · 仅文件名视图可定位' : esc(g.uploader || '') + ' · ' + esc(siteLabel(g.site)));
     const tags = (f.hasText?'<span class="tag ok">有文稿</span>':'') + (manual?'<span class="tag neutral">手动保存</span>':(!['video','image','article'].includes(f.kind)?'<span class="tag neutral">仅文件名</span>':''));
-    let h=0; for (const c of String(g.uploader||stem)) h=(h*31+c.codePointAt(0))%997;
+    let h=0; for (const c of String(stem)) h=(h*31+c.codePointAt(0))%997;
     const dur = f.src && f.src.snap && f.src.snap.dur;
-    const durTxt = dur ? Math.floor(dur/60)+':'+String(Math.round(dur%60)).padStart(2,'0') : f.kind==='article' ? '文章' : f.kind==='image' ? '图集' : '';
+    const snap2 = (f.src && f.src.snap) || {};
+    const imgN2 = snap2.count || snap2.imgCount || f.imgCount;
+    const readMin2 = snap2.readMin || (f.article && f.article.readMin);
+    const durTxt = dur ? Math.floor(dur/60)+':'+String(Math.round(dur%60)).padStart(2,'0') : (f.kind==='image' && imgN2) ? imgN2 + ' 图' : (f.kind==='article' && readMin2) ? '约' + readMin2 + '分钟' : f.kind==='article' ? '文章' : f.kind==='image' ? '图集' : '';
     const snapCover=f.src&&f.src.snap&&f.src.snap.cover;
     const cover=f.kind==='image'?f.path:(snapCover&&/\.(jpe?g|png|webp|gif|bmp)$/i.test(snapCover)?snapCover:null);
     return `<div class="filerow${libSelSet.has(f.path)?' sel':''}" role="button" tabindex="0" title="${escHtmlAttr(f.name)} · 点开详情抽屉" onclick="openFileDrawer('${escAttr(g.key)}','${escAttr(f.path)}')" onkeydown="if(event.key==='Enter'){this.click()}">
@@ -6567,19 +6623,20 @@ function renderLibrary() {
       const vN = all.filter(it => it.f.kind === 'video').length, iN = all.filter(it => it.f.kind === 'image').length, aN = all.filter(it => it.f.kind === 'article').length;
       const ui = sub ? subUiState(sub) : null;
       const head = `<section class="card author-head">${authorAvatar(g ? g.uploader : '', 52)}<div class="author-main"><div class="author-name">${esc(g ? g.uploader : '')} ${ui ? `<span class="tag ${ui.tone === 'ok' ? 'ok' : ui.tone === 'err' ? 'err' : ui.tone === 'warn' ? 'warn' : 'neutral'}">${esc(ui.label)}</span>` : ''}${goneN ? `<span class="tag gone">源站已删 ${goneN}</span>` : ''}</div><div class="meta">${esc(siteLabel(g ? g.site : ''))} · 已归档 ${all.length} 件（视频 ${vN} · 图文 ${iN} · 文章 ${aN}）${g && g.sizeText ? ' · 占用 ' + esc(g.sizeText) : ''}${sub && sub.lastCheck ? ' · ' + esc(timeAgo(sub.lastCheck)) + '同步' : ''}</div></div><span class="sp"></span>${g && g.files && g.files[0] ? `<button type="button" class="ks-btn" onclick="openPath('${escAttr(g.files[0].path)}')">打开文件夹</button>` : ''}${sub ? `<button type="button" class="ks-btn" onclick="editSubOpts('${escAttr(sub.id)}')">订阅设置</button><button type="button" class="ks-btn pri" onclick="subSmartAct('${escAttr(sub.id)}',event)">同步</button>` : ''}</section>`;
-      const kindBtn = (k, lb) => `<button type="button" class="opt-pill${authorKind===k?' on':''}" aria-pressed="${authorKind===k}" data-kind="${k}" onclick="authorKind=this.dataset.kind;renderLibrary()">${lb}</button>`;
-      const bulkBar = `<div class="bulk-bar" id="authorBulkBar" role="toolbar" aria-label="已选批量操作" style="margin-bottom:12px"><b>已选 <span id="authorBulkN" class="rv-num">${libSelSet.size}</span> 件</b><span class="meta">仅当前筛选下可见项</span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibTranscribe()">转写</button><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibAi()">发给 AI</button><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" onclick="bulkLibDelete()">删除条目</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearLibSel()">取消选择</button></div>`;
-      const tabs = `<div class="author-tabs"><button type="button" class="atab${authorTab==='all'?' on':''}" onclick="authorTab='all';renderLibrary()">全部 ${all.length}</button><button type="button" class="atab${authorTab==='gone'?' on':''}" onclick="authorTab='gone';renderLibrary()">源站已删 ${goneN}</button><button type="button" class="atab${authorTab==='sus'?' on':''}" onclick="authorTab='sus';renderLibrary()">疑似消失 ${susN}</button><span style="display:inline-flex;gap:6px;margin-left:10px" role="group" aria-label="按类型筛选">${kindBtn('all','全部')}${kindBtn('video','视频')}${kindBtn('image','图片')}${kindBtn('text','文本')}</span><span class="sp"></span><span class="libseg"><button type="button" class="libseg-item${!authorGrid?' active':''}" onclick="authorGrid=false;renderLibrary()">列表</button><button type="button" class="libseg-item${authorGrid?' active':''}" onclick="authorGrid=true;renderLibrary()">网格</button></span><button type="button" class="btn-ghost" onclick="toggleLibSort()">${libSortAsc ? '最早归档 ↑' : '最新归档 ↓'}</button></div>`;
+      const kindBtn = (k, lb) => `<button type="button" class="libseg-item${authorKind===k?' active':''}" aria-pressed="${authorKind===k}" data-kind="${k}" onclick="authorKind=this.dataset.kind;renderLibrary()">${lb}</button>`;
+      const kindSeg = `<span class="libseg author-kind-seg" role="group" aria-label="按类型筛选">${kindBtn('all','全部')}${kindBtn('video','视频')}${kindBtn('image','图片')}${kindBtn('text','文本')}</span>`;
+      const bulkBar = `<div class="bulk-bar" id="authorBulkBar" role="toolbar" aria-label="已选批量操作" style="margin-bottom:12px"><b>已选 <span id="authorBulkN" class="rv-num">${libSelSet.size}</span> 件</b><span class="meta">共 ${esc(fmtBytes(all.filter(it => libSelSet.has(it.f.path)).reduce((a, it) => a + (Number(it.f.size) || 0), 0)))}</span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibTranscribe()">批量转写</button><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibAi()">发给 AI</button><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" onclick="bulkLibDelete()">移入回收站</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearLibSel()">取消选择</button></div>`;
+      const tabs = `<div class="author-tabs"><button type="button" class="atab${authorTab==='all'?' on':''}" onclick="authorTab='all';renderLibrary()">全部 ${all.length}</button><button type="button" class="atab${authorTab==='gone'?' on':''}" onclick="authorTab='gone';renderLibrary()">源站已删 ${goneN}</button><button type="button" class="atab${authorTab==='sus'?' on':''}" onclick="authorTab='sus';renderLibrary()">疑似消失 ${susN}</button><span class="sp"></span><span class="libseg"><button type="button" class="libseg-item${!authorGrid?' active':''}" onclick="authorGrid=false;renderLibrary()">列表</button><button type="button" class="libseg-item${authorGrid?' active':''}" onclick="authorGrid=true;renderLibrary()">网格</button></span><button type="button" class="btn-ghost" onclick="toggleLibSort()">${libSortAsc ? '最早归档 ↑' : '最新归档 ↓'}</button></div>`;
       const body = authorTab === 'sus'
         ? `<div class="card dash-card"><div class="trow"><span class="tag warn">疑似消失 ${susN}</span><span class="tt">连续多轮未在源站列表观察到、尚未达确认阈值的作品等待复核，本地副本完整保留。</span></div></div>`
         : authorGrid ? '<div class="works-grid">' + view.map(it => workCard(it, isGone(it))).join('') + '</div>'
         : '<div class="inset-group">' + view.map(it => row(it)).join('') + '</div>';
-      el.innerHTML = _errWarn + _scanWarn + _txtWarn + head + bulkBar + tabs + body + moreIn;   // 已选条在作者名称栏下方、主内容上方
+      el.innerHTML = _errWarn + _scanWarn + _txtWarn + head.replace('<span class="sp"></span>', '<span class="sp"></span>' + kindSeg) + bulkBar + tabs + body + moreIn;   // 已选条在作者名称栏下方、主内容上方
       syncLibBulk();
       return;
     }
     libVisibleItems = shown;
-    el.innerHTML=_errWarn+_scanWarn+_txtWarn+listHtml(shown)+moreIn;
+    el.innerHTML=_errWarn+_scanWarn+_txtWarn+_hitBanner+listHtml(shown)+moreIn;
     return;
   }
   // 2026-12-06 主人拍板：按人名分文件夹；1:1 preview 组头——sticky 吸顶 + 组名/站点 + 条数/大小/时间 + 全选/收起
@@ -7000,8 +7057,8 @@ async function refreshRules() {
 async function refreshLoginBadge() {
   const s = await window.keepsake.loginState();
   const b = $('loginBadge');
-  b.textContent = s.loggedIn ? '已登录 B 站' : '登录 B 站';
-  b.onclick = s.loggedIn ? logoutBili : openLogin;
+  if (b) b.textContent = s.loggedIn ? '已登录 B 站' : '登录 B 站';
+  if (b) b.onclick = s.loggedIn ? logoutBili : openLogin;
   const bt = $('biliStateTxt'); if (bt) bt.innerHTML = s.loggedIn ? '<span class="tag ok">已登录</span> 下载走账号通道' : '<span class="tag warn">未登录</span> 部分内容可能受站点限流';
 }
 async function openLogin() {
@@ -7490,17 +7547,30 @@ function renderQuickPreview() {
   const ov = $('quickPreview'); if (!ov || !_qpList.length) return;
   const it = _qpList[_qpIdx];
   const src = localImgUrl(it.f.path);
-  const media = it.f.kind === 'video'
-    ? `<video src="${escAttr(src)}" controls style="max-width:78vw;max-height:68vh;border-radius:var(--r-lg);background:#000" onerror="this.style.display='none'"></video>`
-    : it.f.kind === 'audio'
-    ? `<audio src="${escAttr(src)}" controls style="width:min(60vw,420px)"></audio>`
-    : `<img src="${escAttr(src)}" alt="" style="max-width:78vw;max-height:68vh;object-fit:contain;border-radius:var(--r-lg)" onerror="this.style.display='none'">`;
+  const stem = it.f.name.replace(/\.[^.]+$/, '');
+  const snapCover = it.f.src && it.f.src.snap && /\.(jpe?g|png|webp|gif|bmp)$/i.test(it.f.src.snap.cover || '') ? it.f.src.snap.cover : null;
+  const coverSrc = it.f.kind === 'image' ? src : (snapCover ? localImgUrl(snapCover) : null);
+  let h = 0; for (const c of stem) h = (h * 31 + c.codePointAt(0)) % 997;
+  const dur = it.f.src && it.f.src.snap && it.f.src.snap.dur;
+  const durTxt = dur ? Math.floor(dur / 60) + ':' + String(Math.round(dur % 60)).padStart(2, '0') : '';
+  const isAv = it.f.kind === 'video' || it.f.kind === 'audio';
+  const media = `<div class="qp-cover a${h % 6 + 1}">${coverSrc ? `<img src="${escAttr(coverSrc)}" alt="" onerror="this.remove()">` : ''}</div>` +
+    (isAv ? `<button type="button" class="qp-play" onclick="qpPlay(this)" aria-label="播放预览">${ico('play', 22)}</button>` : '') +
+    `<div class="qp-cap"><b>${esc(stem)}</b><span>${it.f.kind === 'video' ? '视频预览 · 关闭即停播，不在后台出声' : it.f.kind === 'audio' ? '音频预览 · 关闭即停播' : '图片预览'}${durTxt ? ' · ' + durTxt : ''}</span>${isAv ? '<div class="qp-prog"><i></i></div>' : ''}</div>`;
   ov.innerHTML = `<div class="qp-card">
-    <div class="qp-head"><b>QuickLook 预览</b><span class="meta">${_qpIdx + 1} / ${_qpList.length}</span><span class="qp-name" title="${escHtmlAttr(it.f.path)}">${esc(it.f.name)}</span><span class="meta">${esc(it.g ? it.g.uploader : '')} · 发帖 ${esc(postTimeTxt(it.f))}</span><span class="sp"></span><span class="meta">空格 / Esc 关闭</span><button type="button" class="btn-ghost" onclick="closeQuickPreview()" aria-label="关闭预览">✕</button></div>
-    <div class="qp-media">${media}</div>
-    <div class="qp-thumbs" role="listbox" aria-label="预览条目">${_qpList.map((x, i) => { const c = x.f.kind === 'image' ? x.f.path : (x.f.src && x.f.src.snap && /\.(jpe?g|png|webp|gif|bmp)$/i.test(x.f.src.snap.cover || '') ? x.f.src.snap.cover : null); return `<button type="button" class="qp-thumb" data-on="${i === _qpIdx ? 1 : 0}" data-qp-i="${i}" onclick="qpJump(this)" title="${escHtmlAttr(x.f.name)}" aria-selected="${i === _qpIdx}">${c ? `<img alt="" src="${localImgUrl(c)}" onerror="this.remove()">` : `<span>${esc(kindZh(x.f.kind))}</span>`}</button>`; }).join('')}</div>
-    <div class="qp-foot"><button type="button" class="ks-btn sm" onclick="qpNav(-1)">‹ 上一个</button><button type="button" class="ks-btn sm" onclick="qpNav(1)">下一个 ›</button><span class="meta">← / → 循环切换 · 点缩略图跳转 · 多选集优先</span><span class="sp"></span><span class="meta">图 / 视频 / 音频</span></div>
+    <div class="qp-head"><b>QuickLook 预览</b><span class="meta">${_qpIdx + 1} / ${_qpList.length}</span><span class="qp-name" title="${escHtmlAttr(it.f.path)}">${esc(it.f.name)}</span><span class="sp"></span><span class="meta">空格 / Esc 关闭</span><button type="button" class="btn-ghost" onclick="closeQuickPreview()" aria-label="关闭预览">✕</button></div>
+    <div class="qp-media" data-qp-src="${escAttr(src)}" data-qp-kind="${escAttr(it.f.kind)}">${media}</div>
+    <div class="qp-foot"><button type="button" class="ks-btn sm" onclick="qpNav(-1)">‹ 上一个</button><button type="button" class="ks-btn sm" onclick="qpNav(1)">下一个 ›</button><span class="meta">← / → 循环切换 · 多选集优先</span>
+    <div class="qp-thumbs" role="listbox" aria-label="预览条目">${_qpList.map((x, i2) => { const c = x.f.kind === 'image' ? x.f.path : (x.f.src && x.f.src.snap && /\.(jpe?g|png|webp|gif|bmp)$/i.test(x.f.src.snap.cover || '') ? x.f.src.snap.cover : null); let hh = 0; for (const ch of x.f.name) hh = (hh * 31 + ch.codePointAt(0)) % 997; return `<button type="button" class="qp-thumb a${hh % 6 + 1}" data-on="${i2 === _qpIdx ? 1 : 0}" data-qp-i="${i2}" onclick="qpJump(this)" title="${escHtmlAttr(x.f.name)}" aria-selected="${i2 === _qpIdx}">${c ? `<img alt="" src="${localImgUrl(c)}" onerror="this.remove()">` : ''}</button>`; }).join('')}</div><span class="meta">图 / 视频 / 音频</span></div>
   </div>`;
+  const on = ov.querySelector('.qp-thumb[data-on="1"]'); if (on) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+}
+function qpPlay(btn) {
+  const box = btn.closest('.qp-media'); if (!box) return;
+  const src = box.dataset.qpSrc, kind = box.dataset.qpKind;
+  box.innerHTML = kind === 'audio'
+    ? `<audio src="${escAttr(src)}" controls autoplay style="width:min(60vw,420px)"></audio>`
+    : `<video src="${escAttr(src)}" controls autoplay style="width:100%;height:100%;max-height:68vh;background:#000" onerror="this.style.display='none'"></video>`;
 }
 function qpJump(btn) { const i = Number(btn && btn.dataset.qpI); if (Number.isFinite(i) && _qpList[i]) { _qpIdx = i; renderQuickPreview(); } }
 function qpNav(d) { if (!_qpList.length) return; _qpIdx = (_qpIdx + d + _qpList.length) % _qpList.length; renderQuickPreview(); }
@@ -7527,13 +7597,14 @@ function setDrawerTab(tab) {
 function dFileOps(f) {
   const btn = (ic, fn, tip, extra, label) => `<button type="button" class="op-tile" onclick="event.stopPropagation();${fn}('${escAttr(f.path)}')" title="${tip}" aria-label="${escAttr(tip)}"${extra || ''}>${ic}<span>${label || tip}</span></button>`;
   const isAv = /\.(mp4|mkv|webm|mov|avi|flv|m4a|mp3|wav)$/i.test(f.name);
+  // 顺序对齐参考图08：发给 AI / 阅读 / AI 摘要 / 转写 / 双语字幕 / 烧字幕 / 成册 / 来源 / 删除（按类型过滤，不写死格数）
   let h = '';
-  h += btn(ico('spark',16), 'aiPackFile', '发给 AI：文字稿/原文案/关键帧组装进剪贴板，贴进 AI 对话即可', '', '发给 AI');   // 功能⑤：所有类型都能发
-  if (f.kind === 'article') h += btn(ico('doc',16), 'openArticle', '阅读（浏览器打开本地存档，离线可看）', '', '阅读') + btn(ico('retry',16), 'recheckArticle', '重新检查原文：是否被删除或编辑', '', '检查原文') + btn(ico('spark',16), 'aiPanel', 'AI 摘要（对归档正文 article.md）', '', 'AI 摘要');
-  if (isAv) h += btn(ico('text',16), 'transcribeFile', '本地转写出 SRT 字幕', '', '转写') + btn(ico('globe',16), 'translateFile', '生成中英双语字幕（无字幕会先自动转写；需在设置页配置 AI）', '', '双语字幕') + btn(ico('video',16), 'burnFile', '把字幕硬烧进视频（生成新视频文件）', '', '烧字幕') + btn(ico('spark',16), 'aiPanel', 'AI 文稿助理（摘要/翻译）', '', 'AI 摘要');
+  h += btn(ico('spark',16), 'aiPackFile', '发给 AI：文字稿/原文案/关键帧组装进剪贴板，贴进 AI 对话即可', '', '发给 AI');
+  if (f.kind === 'article') h += btn(ico('doc',16), 'openArticle', '阅读（浏览器打开本地存档，离线可看）', '', '阅读');
+  if (f.kind === 'article' || isAv || (f.kind === 'image' && f.hasText)) h += btn(ico('spark',16), 'aiPanel', 'AI 摘要', '', 'AI 摘要');
+  if (isAv) h += btn(ico('text',16), 'transcribeFile', '本地转写出 SRT 字幕', '', '转写') + btn(ico('globe',16), 'translateFile', '生成中英双语字幕（无字幕会先自动转写；需在设置页配置 AI）', '', '双语字幕') + btn(ico('video',16), 'burnFile', '把字幕硬烧进视频（生成新视频文件）', '', '烧字幕');
   if (f.kind === 'image') h += btn(ico('doc',16), 'makeCbz', '把该图片所在目录的散图打包成 .cbz 漫画册（含 ComicInfo 元数据）', '', '成册 .cbz');
-  if (f.kind === 'image' && f.hasText) h += btn(ico('spark',16), 'aiPanel', 'AI 摘要（对笔记正文 note.md）', '', 'AI 摘要');
-  h += btn(ico('link',16), 'openLibSource', '打开来源链接（浏览器）', '', '来源') + btn(ico('folder-open',16), 'openPath', '打开所在文件夹', '', '文件夹') + btn(ico('trash',16), 'trashFile', '删除（移入回收站，可恢复）', ' style="color:var(--sem-err)"', '删除');
+  h += btn(ico('link',16), 'openLibSource', '打开来源链接（浏览器）', '', '来源') + btn(ico('trash',16), 'trashFile', '删除（移入回收站，可恢复）', ' style="color:var(--sem-err)"', '删除');
   return h;
 }
 
