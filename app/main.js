@@ -184,13 +184,13 @@ function createTray() {
   if (tray) return;
   try {
     tray = new Tray(trayIcon());
-    tray.setToolTip('Keepsake — 媒体下载与订阅');
+    tray.setToolTip('Keepsake · 本地媒体归档 · 只存这台电脑');
     const buildTrayMenu = () => Menu.buildFromTemplate([
-      { label: '显示 Keepsake', click: () => { if (win) { win.show(); win.focus(); } } },
       { label: '全部同步', click: () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); win.webContents.send('tray:checkAll'); } } },
-      { label: (queue && queue.stopNew) ? '继续接新任务' : '暂停接新任务', click: () => { if (queue) queue.setGracefulStop(!queue.stopNew); tray.setContextMenu(buildTrayMenu()); } },
+      { label: (queue && queue.stopNew) ? '继续接新任务' : '暂停接新任务', sublabel: '已开始的跑完', click: () => { if (queue) queue.setGracefulStop(!queue.stopNew); tray.setContextMenu(buildTrayMenu()); } },
       { type: 'separator' },
-      { label: '退出 Keepsake', click: () => { quitting = true; app.quit(); } }
+      { label: '打开主界面', click: () => { if (win) { win.show(); win.focus(); } } },
+      { label: '退出 Keepsake', sublabel: '停止后台追更', click: () => { quitting = true; app.quit(); } }
     ]);
     tray.setContextMenu(buildTrayMenu());
     tray.on('double-click', () => { if (win) { win.show(); win.focus(); } });

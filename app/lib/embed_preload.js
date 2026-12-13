@@ -142,10 +142,10 @@ function ensureToolbar() {
   const { host, shadow } = makeHost('keepsake-bar-host', 'bar');
   barHost = host;
   const bar = document.createElement('div');
-  bar.style.cssText = 'display:flex;gap:8px;align-items:center;background:rgba(20,24,32,.92);color:#fff;padding:8px 12px;border-radius:10px;font:600 13px/1.4 system-ui,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.35)';
+  bar.style.cssText = 'display:flex;gap:8px;align-items:center;background:rgba(29,29,31,.94);color:#fff;padding:8px 10px;border-radius:999px;font:600 13px/1.4 system-ui,sans-serif;box-shadow:0 8px 28px rgba(0,0,0,.35)';
   const btn = document.createElement('button');
   btn.textContent = '📥 归档当前内容';
-  btn.style.cssText = 'border:none;background:#38bdf8;color:#04283a;font-weight:700;padding:6px 12px;border-radius:8px;cursor:pointer;font:inherit';
+  btn.style.cssText = 'border:none;background:#0062CC;color:#fff;font-weight:600;padding:7px 16px;border-radius:999px;cursor:pointer;font:inherit';
   btn.addEventListener('click', (ev) => {
     if (!ev.isTrusted || !isSaneBarGeometry(btn, host, ev)) return;
     if (act('archive')) {
@@ -156,7 +156,7 @@ function ensureToolbar() {
   bar.appendChild(btn);
   const cp = document.createElement('button');
   cp.textContent = '🔗 复制链接';
-  cp.style.cssText = 'border:none;background:rgba(255,255,255,.14);color:#fff;font-weight:600;padding:6px 12px;border-radius:8px;cursor:pointer;font:inherit';
+  cp.style.cssText = 'border:none;background:#fff;color:#1D1D1F;font-weight:600;padding:7px 16px;border-radius:999px;cursor:pointer;font:inherit';
   cp.addEventListener('click', (ev) => {
     if (!ev.isTrusted || !isSaneBarGeometry(cp, host, ev)) return;
     act('copy');

@@ -1791,6 +1791,67 @@
   .drawer-file { display:flex; align-items:center; gap:10px; min-height:44px; border-top:1px solid var(--border-hairline); cursor:pointer; }
   .drawer-file:hover { background:var(--bg-hover); }
   .drawer-file .tt { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+
+  /* ===== 参考图复刻：转写 + 设置双栏 ===== */
+  .trans-grid { grid-template-columns:1.6fr 1fr; align-items:start; }
+  .trans-table-card { padding:6px 16px 12px; overflow-x:auto; }
+  .rv-tbl { width:100%; border-collapse:collapse; font-size:13px; }
+  .rv-tbl th { text-align:left; font-size:12px; font-weight:500; color:var(--text-secondary); padding:10px 8px 8px 0; border-bottom:1px solid var(--border-hairline); }
+  .rv-tbl td { padding:10px 8px 10px 0; border-bottom:1px solid var(--border-hairline); vertical-align:middle; }
+  .rv-tbl tr:last-child td { border-bottom:none; }
+  .modelrow { display:flex; align-items:center; gap:10px; min-height:46px; border-top:1px solid var(--border-hairline); }
+  .modelrow:first-child { border-top:none; }
+  .modelrow .tt { flex:1; min-width:0; }
+  .setline { display:flex; align-items:center; gap:10px; padding:12px 0; border-top:1px solid var(--border-hairline); }
+  .setline:first-child { border-top:none; padding-top:2px; }
+  .ks-switch { width:44px; height:26px; border-radius:99px; background:var(--bg-recessed); position:relative; flex:none; transition:background 160ms ease; }
+  .ks-switch::after { content:""; position:absolute; left:2px; top:2px; width:22px; height:22px; border-radius:50%; background:#fff; box-shadow:0 1px 3px rgba(0,0,0,.25); transition:transform 160ms ease; }
+  .ks-switch.on { background:var(--accent); }
+  .ks-switch.on::after { transform:translateX(18px); }
+  .ks-switch:hover { filter:brightness(.97); }
+  /* 设置：seg + 双栏卡片网格 */
+  #rvSetNavHost { display:flex; align-items:center; gap:12px; margin-bottom:14px; }
+  #rvSetNav { display:inline-flex; }
+  #rvSetNav .setNavItem { height:28px; padding:0 14px; border-radius:var(--r-sm); font-size:13px; color:var(--text-secondary); display:flex; align-items:center; }
+  #rvSetNav .setNavItem:hover { color:var(--text-primary); }
+  #rvSetNav .setNavItem.on { background:var(--bg-surface); color:var(--text-primary); font-weight:600; box-shadow:0 1px 3px rgba(0,0,0,.1); }
+  .rv-set > div:last-child { display:grid; grid-template-columns:1fr 1fr; gap:14px; align-items:start; }
+  .rv-set .setCard { background:var(--bg-surface); border:1px solid var(--border-hairline); border-radius:var(--r-lg); padding:14px 16px; margin:0; }
+  .rv-set .setCard > summary { font-size:15px; font-weight:600; list-style:none; cursor:pointer; margin-bottom:8px; }
+  .rv-set .setCard > summary::-webkit-details-marker { display:none; }
+  .rv-set .setCard > summary:hover { color:var(--acc2); }
+  .rv-set__state { grid-column:1/-1; display:flex; align-items:center; gap:8px; background:var(--bg-surface); border:1px solid var(--border-hairline); border-radius:var(--r-lg); padding:12px 16px; flex-wrap:wrap; }
+  .rv-set .rv-meta { grid-column:1/-1; }
+  #set-strategy, #set-engines { grid-column:1/-1; }
+  #page-settings .row { display:flex; align-items:center; gap:12px; padding:9px 0; border-top:1px solid var(--border-hairline); flex-wrap:wrap; }
+  #page-settings .row:first-of-type { border-top:none; }
+  #page-settings .row > label:first-child { min-width:110px; font-weight:500; }
+  #page-settings input[type="text"], #page-settings input[type="password"], #page-settings input[type="number"], #page-settings select, #page-settings textarea { height:32px; border:1px solid var(--border-subtle); border-radius:var(--r); padding:0 10px; background:var(--bg-surface); font-size:13px; }
+  #page-settings textarea { height:auto; padding:8px 10px; }
+  .btn-mini { height:28px; padding:0 12px; border:1px solid var(--border-subtle); border-radius:var(--r); background:var(--bg-surface); font-size:13px; display:inline-flex; align-items:center; gap:6px; }
+  .btn-mini:hover { background:var(--bg-hover); }
+  @media (max-width:1100px){ .rv-set > div:last-child{grid-template-columns:1fr} .trans-grid{grid-template-columns:1fr} }
+
+  /* ===== 参考图复刻：引导/CmdK/状态集 ===== */
+  .ob-card { width:560px; border-radius:var(--r-lg); padding:22px 24px; }
+  .ob-visual { display:none; }
+  .ob-step { display:flex; gap:14px; padding:14px 0; border-top:1px solid var(--border-hairline); }
+  .ob-num { width:28px; height:28px; border-radius:50%; background:var(--bg-recessed); color:var(--text-primary); font-weight:700; display:flex; align-items:center; justify-content:center; flex:none; }
+  .ob-body h3 { font-size:15px; margin-bottom:4px; }
+  .ob-body p { color:var(--text-secondary); font-size:13px; line-height:1.6; }
+  .ob-go { display:flex; gap:8px; margin-top:10px; }
+  .ob-foot { display:flex; align-items:center; gap:12px; padding-top:14px; border-top:1px solid var(--border-hairline); }
+  .ob-skip { color:var(--text-secondary); cursor:pointer; }
+  .ob-skip:hover { color:var(--text-primary); }
+  .ck-grid { display:grid; grid-template-columns:1fr 1fr; gap:2px 10px; }
+  .ck-item { border-radius:var(--r); }
+  .ck-item.sel { background:var(--bg-recessed); }
+  #toast { border-left:4px solid var(--sem-ok); border-radius:var(--r-lg); padding:12px 16px; }
+  #toast.err { border-left-color:var(--sem-err); }
+  .rv-state { border-radius:var(--r-lg); padding:22px; text-align:center; }
+  .rv-state__actions { justify-content:center; }
+  .rv-state__title { font-size:15px; }
+  .banner-strip.blocking { border-top:3px solid var(--sem-err); font-size:14px; }
 </style>
 </head>
 <body>
@@ -1996,9 +2057,26 @@
 
   <!-- 转写文稿（六视图改版新增：本地 whisper / AI 文稿产物一览；只读 items，零新 IPC） -->
   <div class="page" id="page-trans">
-    <div class="toolbar-inline"><span class="set-desc">Whisper 本地推理 · 生成的 .srt / .txt 与媒体同目录 · 音频不上传</span><button type="button" class="ks-btn" onclick="checkTransModel()">检查模型</button></div>
-    <div class="rv-chiprow"><span class="rv-meta">文稿条目 <b id="transCnt">0</b></span><span class="rv-spacer"></span><span class="rv-meta" id="rvTransSummary">—</span></div>
-    <div id="transList"><div class="rv-skeleton"><div class="rv-skeleton__line"></div><div class="rv-skeleton__line"></div><div class="rv-skeleton__line"></div></div></div>
+    <div class="chead" style="align-items:flex-start"><div><h2 class="sec" style="font-size:17px">本地转写文稿</h2><div class="meta" style="margin-top:2px">Whisper 离线转写，音视频不出本机 · 输出同目录 SRT + TXT · 有官方字幕时自动跳过</div></div><span class="sp"></span><button type="button" class="ks-btn" onclick="checkTransModel()">检查模型</button></div>
+    <div class="metric-strip" id="transKpis"></div>
+    <div class="dash-grid2 trans-grid">
+      <div>
+        <div id="transProgress"></div>
+        <div id="transList"><div class="rv-skeleton"><div class="rv-skeleton__line"></div><div class="rv-skeleton__line"></div><div class="rv-skeleton__line"></div></div></div>
+      </div>
+      <div>
+        <section class="card dash-card"><div class="chead"><h2 class="sec">Whisper 模型</h2><span class="sp"></span><button type="button" class="btn-ghost" onclick="checkTransModel()">下载源与镜像 ›</button></div>
+          <div class="meta" style="margin-bottom:6px">官方 HuggingFace 可切换 · 下载后 SHA-256 校验 · 删除释放空间</div>
+          <div id="transModels"><div class="meta">模型状态加载中…</div></div></section>
+        <section class="card dash-card">
+          <div class="setline"><div><b>自动字幕</b><div class="meta">新视频先抓官方字幕，无字幕时本地转写兜底</div></div><span class="sp"></span><button type="button" class="ks-switch" id="transAutoSubSw" aria-label="自动字幕开关" onclick="toggleTransAuto('sub')"></button></div>
+          <div class="setline"><div><b>双语字幕保留</b><div class="meta">生成双语后保留哪些文件</div></div><span class="sp"></span><button type="button" class="ks-btn sm" onclick="checkTransModel()">去设置 ›</button></div>
+          <div class="setline"><div><b>自动成册</b><div class="meta">图站任务完成后自动打包 .cbz 漫画册</div></div><span class="sp"></span><button type="button" class="ks-switch" id="transAutoCbzSw" aria-label="自动成册开关" onclick="toggleTransAuto('cbz')"></button></div>
+          <div class="setline" style="border-top:none"><div><b>订阅自动转写</b><div class="meta">按作者在订阅设置里单独开启</div></div><span class="sp"></span><button type="button" class="btn-ghost" onclick="libViewGo('subs')">去订阅设置 ›</button></div>
+        </section>
+      </div>
+    </div>
+    <span id="transCnt" hidden>0</span><span id="rvTransSummary" hidden>—</span>
   </div>
 
   <!-- 设置页 -->
@@ -2467,7 +2545,7 @@
       <input id="cmdkInput" type="text" placeholder="搜索媒体库，或输入 &gt; 调出指令…" autocomplete="off" spellcheck="false" aria-label="指令输入">
     </div>
     <div class="cmdk-list" id="cmdkList" role="listbox" aria-label="结果列表"></div>
-    <div class="cmdk-foot"><span><b>↑↓</b> 选择</span><span><b>↵</b> 执行</span><span><b>esc</b> 关闭</span><span><b>&gt;</b> 指令模式</span></div>
+    <div class="cmdk-foot"><span><b>↑↓</b> 选择</span><span><b>Enter</b> 执行</span><span><b>Esc</b> 关闭</span><span><b>&gt;</b> 指令模式</span><span class="sp"></span><span>输入法组合中 Enter 不触发</span></div>
   </div>
 </div>
 
@@ -2495,14 +2573,15 @@
 <div class="ob-mask" id="onboardMask" style="display:none">
   <div class="ob-card" role="dialog" aria-modal="true" aria-label="首次使用引导">
     <div class="ob-visual" aria-hidden="true"><div class="obv-side"><span class="obv-dot"></span><span class="obv-dot"></span><span class="obv-dot"></span><span class="obv-dot obv-acc"></span></div><div class="obv-main"><div class="obv-bar"></div><div class="obv-row"><i class="obv-chip"></i><i style="width:52%"></i><i style="width:18%"></i></div><div class="obv-row"><i class="obv-chip obv-acc"></i><i style="width:64%"></i><i class="obv-prog"></i></div><div class="obv-row"><i class="obv-chip"></i><i style="width:40%"></i><i style="width:14%"></i></div></div></div>
-    <h2>欢迎使用 Keepsake</h2>
-    <div class="ob-sub">三步快速上手，把喜欢的内容存进本地媒体库。</div>
+    <div class="ks-logo" style="padding:0 0 10px"><span class="ks-logo-mark">K</span><span class="ks-logo-name">Keepsake</span></div>
+    <h2 style="font-size:20px">欢迎使用 Keepsake</h2>
+    <div class="ob-sub">本地媒体归档 · 只存这台电脑。三步快速上手，把喜欢的内容存进本地媒体库。</div>
     <div class="ob-step">
       <div class="ob-num">1</div>
       <div class="ob-body">
         <h3>添加订阅或粘贴链接下载</h3>
         <p>订阅一个 B站UP主 / YouTube频道 / 图站用户，它会自动追更；或直接把视频/图片链接粘贴到首页「任务队列」点「加入队列」。</p>
-        <div class="ob-go"><button class="btn-mini" onclick="obGo('rss')">去添加订阅</button><button class="btn-mini" onclick="obGo('tasks')">去粘贴链接</button></div>
+        <div class="ob-go"><button class="ks-btn primary" onclick="obGo('tasks')">粘贴链接试试</button><button class="btn-mini" onclick="obGo('rss')">去添加订阅</button></div>
       </div>
     </div>
     <div class="ob-step">
@@ -2511,7 +2590,7 @@
         <h3>设置浏览器登录态 / cookies</h3>
         <p>想下载更高清、更稳定的内容？到设置里选一个已登录的浏览器（引擎自动读取），或导入 cookies.txt。登录态只存本机。</p>
         <div class="ob-warn">浏览器读取 Cookie 时请先<strong>完全退出</strong>该浏览器——Windows 会锁定 Cookie 文件，正在运行会导致读取失败（呼应之前的登录态锁检测）。</div>
-        <div class="ob-go"><button class="btn-mini" onclick="obGo('set-cookies')">去设置登录态</button></div>
+        <div class="ob-go"><button class="btn-mini" onclick="obGo('set-cookies')">去登录 B 站</button></div>
       </div>
     </div>
     <div class="ob-step">
@@ -2519,12 +2598,13 @@
       <div class="ob-body">
         <h3>删帖检测是什么</h3>
         <p>订阅的博主如果删了某篇内容，Keepsake 会在下次检查时发现并标记「已删除」，你已存到本地的那份不会被动。可在订阅页导出「删帖清单」逐条核对。</p>
-        <div class="ob-go"><button class="btn-mini" onclick="obGo('set-subs')">查看删帖清单</button></div>
+        <div class="ob-go"><button class="btn-mini" onclick="obGo('set-subs')">知道了</button></div>
       </div>
     </div>
     <div class="ob-foot">
-      <span class="ob-skip" onclick="obClose(true)" role="button" tabindex="0">跳过引导 ›</span>
-      <button class="btn-dl" onclick="obClose(true)">开始使用</button>
+      <span class="meta">第 1 / 3 步</span><span class="sp"></span>
+      <span class="ob-skip" onclick="obClose(true)" role="button" tabindex="0">跳过引导</span>
+      <button class="ks-btn primary" onclick="obClose(true)">开始使用</button>
     </div>
   </div>
 </div>
@@ -2552,7 +2632,7 @@ function _toastNext() {
   const t = $('toast'); const cur = _toastQ.shift();
   if (!t || !cur) { _toastBusy = false; if (t) t.classList.remove('on'); return; }
   _toastBusy = true;
-  t.textContent = cur.text; t.classList.add('on');
+  t.textContent = cur.text; t.classList.add('on'); t.classList.toggle('err', !!cur.isErr);
   clearTimeout(t._h);
   t._h = setTimeout(_toastNext, cur.isErr ? 4200 : 2600);
 }
@@ -3706,15 +3786,48 @@ function renderTrans() {
   const cnt=$('transCnt');if(cnt)cnt.textContent=rows.length;
   const summary=$('rvTransSummary');if(summary)summary.textContent=rows.length?`完成 ${rows.filter(r=>r.state==='done').length} · 处理中 ${rows.filter(r=>['preparing','running'].includes(r.state)).length} · 失败 ${rows.filter(r=>r.state==='error').length}`:'—';
   if(!rows.length){el.innerHTML='<div class="rv-state"><div class="rv-state__title">还没有转写文稿</div><div class="rv-state__desc">下载时勾「转写」，或对音视频点「转写」。本地运行，音频不上传。</div><div class="rv-state__actions"><button class="rv-btn rv-btn--primary" onclick="libViewGo(\'manual\')">去档案库生成</button><button class="rv-btn" onclick="checkTransModel()">检查模型</button></div></div>';return;}
+  const doneN=rows.filter(r=>r.state==='done').length, runN=rows.filter(r=>['preparing','running'].includes(r.state)).length, errN=rows.filter(r=>r.state==='error').length;
+  const kpis=$('transKpis');
+  if(kpis)kpis.innerHTML=[['文稿总数',rows.length,'本机全部文稿'],['已完成',doneN,'SRT + TXT 已落盘'],['处理中',runN,'串行队列 · 低优先级'],['失败',errN,'可逐条重试']]
+    .map(x=>`<div class="metric-cell" style="cursor:default"><span class="metric-k">${x[0]}</span><span class="metric-v">${x[1]}</span><span class="metric-sub">${x[2]}</span></div>`).join('');
+  const running=rows.find(r=>r.state==='running'||r.state==='preparing');
+  const prog=$('transProgress');
+  if(prog)prog.innerHTML=running?`<section class="card dash-card"><div class="chead"><span class="tag run">转写中 ${running.asr&&running.asr.pct!=null?running.asr.pct+'%':''}</span><b>${esc(running.f.name.replace(/\.[^.]+$/,''))}</b><span class="meta">${esc(transModelLabel(running))} 模型</span><span class="sp"></span><button type="button" class="btn-ghost" onclick="switchPage('tasks')">暂停 · 取消</button></div><div class="task-prog" style="max-width:none"><i style="width:${running.asr&&running.asr.pct!=null?running.asr.pct:8}%"></i></div><div class="meta" style="margin-top:8px">准备音频 ✓ → <b>识别转写</b> → 生成 SRT / TXT · 重启后队列自动恢复</div></section>`:'';
+  renderTransModels();
   const shown=rows.slice(0,200);
   const tr=r=>{
-    const p=r.f.path, state=r.state==='done'?'完成':r.state==='running'?(r.asr.pct!=null?`转写中 ${r.asr.pct}%`:'转写中'):r.state==='preparing'?'准备中':r.state==='error'?'失败':'—';
+    const p=r.f.path, state=r.state==='done'?'已完成':r.state==='running'?(r.asr.pct!=null?`转写中 ${r.asr.pct}%`:'转写中'):r.state==='preparing'?'准备中':r.state==='error'?'失败':'—';
     const tone=r.state==='done'?'ok':r.state==='error'?'err':['running','preparing'].includes(r.state)?'run':'';
-    const action=r.state==='error'?`<button class="rv-btn rv-btn--sm" onclick="transcribeFile('${escAttr(p)}')">重试</button>`:r.g?`<button class="rv-btn rv-btn--sm" onclick="openFileDrawer('${escAttr(r.g.key)}','${escAttr(p)}')">${r.state==='done'?'查看':'详情'}</button>`:`<button class="rv-btn rv-btn--sm" onclick="openPath('${escAttr(p)}')">定位文件</button>`;
+    const action=r.state==='error'?`<button class="btn-ghost" onclick="transcribeFile('${escAttr(p)}')">重试转写</button>`:r.g?`<button class="btn-ghost" onclick="openFileDrawer('${escAttr(r.g.key)}','${escAttr(p)}')">${r.state==='done'?'查看':r.state==='running'?'详情':'文件夹'}</button>`:`<button class="btn-ghost" onclick="openPath('${escAttr(p)}')">定位文件</button>`;
     const author=r.g?`${esc(r.g.uploader||'—')}<div class="rv-meta">${esc(siteLabel(r.g.site))}</div>`:'—';
-    return `<tr data-trans-path="${escAttr(p)}"><td><div class="rv-titlecell" title="${escHtmlAttr(p)}">${esc(r.f.name)}</div><div class="rv-meta">${esc(author.replace(/<[^>]*>/g,''))}</div></td><td>${esc(transModelLabel(r))}</td><td><span class="rv-pill rv-pill--${tone}">${esc(state)}</span></td><td class="rv-r rv-num">${transDuration(r.f)}</td><td>${esc(transOutputLabel(r))}</td><td>${action}</td></tr>`;
+    return `<tr data-trans-path="${escAttr(p)}"><td><div class="rv-titlecell" title="${escHtmlAttr(p)}">${esc(r.f.name.replace(/\.[^.]+$/,''))}</div><div class="meta">${esc(author.replace(/<[^>]*>/g,''))}</div></td><td>${esc(transModelLabel(r))}</td><td><span class="tag ${tone||'neutral'}">${esc(state)}</span></td><td class="rv-r rv-num">${transDuration(r.f)}</td><td>${esc(transOutputLabel(r))}</td><td>${action}</td></tr>`;
   };
-  el.innerHTML=`<div class="rv-tbl-wrap"><table class="rv-tbl rv-tbl--trans" aria-label="转写文稿"><thead><tr><th>条目</th><th>模型</th><th>状态</th><th class="rv-r">时长</th><th>输出</th><th>操作</th></tr></thead><tbody>${shown.map(tr).join('')}</tbody></table></div>`+(rows.length>200?`<div class="lib-more">仅展示最新 200 条，另有 ${rows.length-200} 条未显示</div>`:'');
+  el.innerHTML=`<div class="card dash-card trans-table-card"><table class="rv-tbl rv-tbl--trans" aria-label="转写文稿"><thead><tr><th>条目</th><th>模型</th><th>状态</th><th class="rv-r">时长</th><th>输出</th><th>操作</th></tr></thead><tbody>${shown.map(tr).join('')}</tbody></table><div class="meta" style="padding:10px 2px 2px">超过 200 条时只展示最新 200 条并在此注明 · 失败行可直接重试入队${rows.length>200?' · 另有 '+(rows.length-200)+' 条未显示':''}</div></div>`;
+}
+function renderTransModels() {
+  const host=$('transModels'); if(!host)return;
+  const r=window._asrData;
+  const sw1=$('transAutoSubSw'),sw2=$('transAutoCbzSw');
+  if(sw1)sw1.classList.toggle('on',!!($('autoSubtitleChk')&&$('autoSubtitleChk').checked));
+  if(sw2)sw2.classList.toggle('on',!!($('autoCbzChk')&&$('autoCbzChk').checked));
+  if(!r||!Array.isArray(r.models)){host.innerHTML='<div class="meta">模型状态加载中…</div>';return;}
+  host.innerHTML=r.models.map(m=>{
+    const prog=window._asrProg&&window._asrProg[m.id]!==undefined&&window._asrProg[m.id]<100;
+    const isActive=m.downloaded&&r.activeModel===m.id;
+    const st=isActive?'<span class="tag ok">使用中</span>':prog?`<span class="tag run">下载中 ${window._asrProg[m.id]}%</span>`:m.downloaded?'<span class="tag neutral">已下载</span>':'<span class="tag neutral">未下载</span>';
+    const act=isActive?'<span class="meta">默认模型</span> <button type="button" class="btn-ghost" onclick="delModel(\''+escAttr(m.id)+'\',\''+escAttr(m.label)+'\')">删除</button>'
+      :prog?`<button type="button" class="btn-ghost" onclick="cancelDlModel('${escAttr(m.id)}')">取消下载</button>`
+      :m.downloaded?`<button type="button" class="btn-ghost" onclick="setActiveModel('${escAttr(m.id)}')">设为默认</button> <button type="button" class="btn-ghost" onclick="delModel('${escAttr(m.id)}','${escAttr(m.label)}')">删除</button>`
+      :`<button type="button" class="btn-ghost" onclick="dlModel('${escAttr(m.id)}')">下载</button>`;
+    return `<div class="modelrow"><div class="tt"><b>${esc(m.label)}</b>${m.rec?' · 推荐':''} <span class="meta">${esc(m.size||'')}</span>${prog?`<div class="task-prog"><i style="width:${window._asrProg[m.id]}%"></i></div>`:''}</div>${st}${act}</div>`;
+  }).join('');
+}
+function toggleTransAuto(kind) {
+  const chk=$(kind==='sub'?'autoSubtitleChk':'autoCbzChk');
+  if(!chk){checkTransModel();return;}
+  chk.checked=!chk.checked;
+  if(kind==='sub')saveAutoSubtitle(chk.checked);else saveAutoCbz(chk.checked);
+  renderTransModels();
 }
 function checkTransModel(){switchPage('settings');switchSet('set-asr');loadAsr();const c=$('set-asr');if(c)c.scrollIntoView({block:'center',behavior:'smooth'});}
 
@@ -3829,7 +3942,7 @@ function renderP2() {
     // 参考图复刻：粘贴框 + 搜索框常驻双框（档案页搜索框切文件名/文稿全文口径）
     tbP.style.display = ''; tbS.style.display = '';
     const kw = $('libKw');
-    if (kw) kw.placeholder = page === 'lib' ? '搜索文件名 / 作者 / 文稿全文' : '搜索作者或作品';
+    if (kw) kw.placeholder = (page === 'lib' && typeof libView !== 'undefined' && libView !== 'subs') ? '搜索文件名 / 作者 / 文稿全文' : '搜索作者或作品';
   }
   const hidden = !P2_META[page] || ['tasks','lib','dash'].includes(page);
   const m = P2_META[page] || {};
@@ -7202,8 +7315,8 @@ function renderCmdk(raw) {
     return;
   }
   // 空态：快速操作
-  cmdkResults = [0, 1, 2, 4, 5, 6].map(i => ({ type: 'action', a: CK_ACTIONS[i] }));
-  cmdkList.innerHTML = '<div class="ck-label">快速操作</div>' + cmdkResults.map((r, i) => ckActionRow(r.a, i, '')).join('');
+  cmdkResults = CK_ACTIONS.map(a => ({ type: 'action', a }));
+  cmdkList.innerHTML = '<div class="ck-label">快速操作 · ' + CK_ACTIONS.length + ' 条指令</div><div class="ck-grid">' + cmdkResults.map((r, i) => ckActionRow(r.a, i, '')).join('') + '</div>';
 }
 function cmdkMove(dir) {
   if (!cmdkResults.length) return;
