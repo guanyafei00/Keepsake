@@ -1909,7 +1909,7 @@
   .filerow { min-height:52px; padding:6px 0; }
   .lib-group-head { min-height:46px; }
   /* 08 QuickLook 左置不遮抽屉 */
-  #quickPreview { justify-content:flex-start; padding:32px 24px 32px calc(var(--sidebar-w) + 28px); }
+  #quickPreview { justify-content:flex-start; padding:32px 24px 32px calc(var(--sidebar-w) + 28px); background:rgba(20,20,25,.14); backdrop-filter:none; }
   .qp-card { width:min(640px, calc(100vw - var(--sidebar-w) - 500px)); min-width:420px; }
   @media (max-width:1200px){ #quickPreview{justify-content:center;padding:24px} .qp-card{width:min(760px,92vw);min-width:0} }
   .qp-media { position:relative; min-height:320px; }
@@ -1923,7 +1923,7 @@
   .qp-prog { height:4px; background:rgba(255,255,255,.35); border-radius:99px; margin-top:10px; overflow:hidden; }
   .qp-prog i { display:block; height:100%; width:0; background:#fff; }
   .qp-foot { gap:8px; }
-  .qp-thumbs { flex:1; min-width:0; overflow-x:auto; padding:2px; max-width:none; justify-content:flex-end; }
+  .qp-thumbs { flex:1; min-width:0; overflow-x:auto; padding:2px; max-width:none; justify-content:flex-start; }
   .qp-thumb { width:56px; height:36px; }
   /* 09 右列模型卡不折行 + 表头白底小灰字 */
   .trans-grid { grid-template-columns:minmax(0,1.55fr) minmax(300px,1fr); }
@@ -1955,6 +1955,7 @@
   .rv-set[data-ai-variant="10"] #set-bridge { grid-column:2; }
   .chk-hidden { display:none !important; }
   #page-settings .row > label:first-child { font-size:13px; }
+  #cookieDomains { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
 </style>
 </head>
 <body>
@@ -2388,6 +2389,8 @@
       <div class="desc">选已下载的引擎文件手动安装（哈希校验不变）；首启缺失引擎会自动下载，进度显示在各引擎行内。</div>
       <div class="row" style="margin-bottom:0">
         <label>选择引擎</label>
+        <select id="localEngineSel" aria-label="本地安装的引擎" style="max-width:170px"><option value="yt-dlp">yt-dlp</option><option value="gallery-dl">gallery-dl</option><option value="ffmpeg">ffmpeg</option><option value="bili-probe">bili-probe</option><option value="whisper">whisper</option></select>
+        <button class="btn-mini" onclick="pickLocalEngine()">从本地文件安装</button>
       </div>
     </div>
 
@@ -2645,8 +2648,6 @@
         <label>自动更新</label>
         <input type="checkbox" id="engineAutoChk" onchange="saveEngineAuto(this.checked)">
         <button class="btn-mini" style="color:var(--acc2)" onclick="checkEngines()">立即检查</button>
-        <select id="localEngineSel" aria-label="本地安装的引擎" style="max-width:170px"><option value="yt-dlp">yt-dlp</option><option value="gallery-dl">gallery-dl</option><option value="ffmpeg">ffmpeg</option><option value="bili-probe">bili-probe</option><option value="whisper">whisper</option></select>
-        <button class="btn-mini" onclick="pickLocalEngine()">从本地文件安装</button>
       </div>
     </div>
 
@@ -6462,7 +6463,8 @@ function syncLibBulk() {
   const bar = $('libBulkBar'), n = $('libBulkN'), list = $('libList');
   if (n) n.textContent = libSelSet.size;
   if (bar) bar.classList.toggle('open', libSelSet.size > 0 && !libGroup);   // 作者页批量条在作者名称栏下方（内嵌 #authorBulkBar），全局条不重复出现
-  const ab = $('authorBulkBar'); if (ab) { ab.classList.toggle('open', libSelSet.size > 0); const an = $('authorBulkN'); if (an) an.textContent = libSelSet.size; }
+  const ab = $('authorBulkBar'); if (ab) { ab.classList.toggle('open', libSelSet.size > 0); const an = $('authorBulkN'); if (an) an.textContent = libSelSet.size;
+    const asz = $('authorBulkSize'); if (asz && libData && Array.isArray(libData.groups)) { let sum = 0; for (const g of libData.groups) for (const f of (g.files || [])) if (libSelSet.has(f.path)) sum += Number(f.size) || 0; asz.textContent = fmtBytes(sum); } }
   if (list) list.classList.toggle('multi-active', libSelSet.size > 0);
 }
 function toggleLibSel(path, on, el) {
@@ -6669,7 +6671,7 @@ function renderLibrary() {
       const head = `<section class="card author-head">${authorAvatar(g ? g.uploader : '', 52)}<div class="author-main"><div class="author-name">${esc(g ? g.uploader : '')} ${ui ? `<span class="tag ${ui.tone === 'ok' ? 'ok' : ui.tone === 'err' ? 'err' : ui.tone === 'warn' ? 'warn' : 'neutral'}">${esc(ui.label)}</span>` : ''}${goneN ? `<span class="tag gone">源站已删 ${goneN}</span>` : ''}</div><div class="meta">${esc(siteLabel(g ? g.site : ''))} · 已归档 ${all.length} 件（视频 ${vN} · 图文 ${iN} · 文章 ${aN}）${g && g.sizeText ? ' · 占用 ' + esc(g.sizeText) : ''}${sub && sub.lastCheck ? ' · ' + esc(timeAgo(sub.lastCheck)) + '同步' : ''}</div></div><span class="sp"></span>${g && g.files && g.files[0] ? `<button type="button" class="ks-btn" onclick="openPath('${escAttr(g.files[0].path)}')">打开文件夹</button>` : ''}${sub ? `<button type="button" class="ks-btn" onclick="editSubOpts('${escAttr(sub.id)}')">订阅设置</button><button type="button" class="ks-btn pri" onclick="subSmartAct('${escAttr(sub.id)}',event)">同步</button>` : ''}</section>`;
       const kindBtn = (k, lb) => `<button type="button" class="libseg-item${authorKind===k?' active':''}" aria-pressed="${authorKind===k}" data-kind="${k}" onclick="authorKind=this.dataset.kind;renderLibrary()">${lb}</button>`;
       const kindSeg = `<span class="libseg author-kind-seg" role="group" aria-label="按类型筛选">${kindBtn('all','全部')}${kindBtn('video','视频')}${kindBtn('image','图片')}${kindBtn('text','文本')}</span>`;
-      const bulkBar = `<div class="bulk-bar" id="authorBulkBar" role="toolbar" aria-label="已选批量操作" style="margin-bottom:12px"><b>已选 <span id="authorBulkN" class="rv-num">${libSelSet.size}</span> 件</b><span class="meta">共 ${esc(fmtBytes(all.filter(it => libSelSet.has(it.f.path)).reduce((a, it) => a + (Number(it.f.size) || 0), 0)))}</span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibTranscribe()">批量转写</button><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibAi()">发给 AI</button><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" onclick="bulkLibDelete()">移入回收站</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearLibSel()">取消选择</button></div>`;
+      const bulkBar = `<div class="bulk-bar" id="authorBulkBar" role="toolbar" aria-label="已选批量操作" style="margin-bottom:12px"><b>已选 <span id="authorBulkN" class="rv-num">${libSelSet.size}</span> 件</b><span class="meta">共 <span id="authorBulkSize">${esc(fmtBytes(all.filter(it => libSelSet.has(it.f.path)).reduce((a, it) => a + (Number(it.f.size) || 0), 0)))}</span></span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibTranscribe()">批量转写</button><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibAi()">发给 AI</button><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" onclick="bulkLibDelete()">移入回收站</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearLibSel()">取消选择</button></div>`;
       const tabs = `<div class="author-tabs"><button type="button" class="atab${authorTab==='all'?' on':''}" onclick="authorTab='all';renderLibrary()">全部 ${all.length}</button><button type="button" class="atab${authorTab==='gone'?' on':''}" onclick="authorTab='gone';renderLibrary()">源站已删 ${goneN}</button><button type="button" class="atab${authorTab==='sus'?' on':''}" onclick="authorTab='sus';renderLibrary()">疑似消失 ${susN}</button><span class="sp"></span><span class="libseg"><button type="button" class="libseg-item${!authorGrid?' active':''}" onclick="authorGrid=false;renderLibrary()">列表</button><button type="button" class="libseg-item${authorGrid?' active':''}" onclick="authorGrid=true;renderLibrary()">网格</button></span><button type="button" class="btn-ghost" onclick="toggleLibSort()">${libSortAsc ? '最早归档 ↑' : '最新归档 ↓'}</button></div>`;
       const body = authorTab === 'sus'
         ? `<div class="card dash-card"><div class="trow"><span class="tag warn">疑似消失 ${susN}</span><span class="tt">连续多轮未在源站列表观察到、尚未达确认阈值的作品等待复核，本地副本完整保留。</span></div></div>`
