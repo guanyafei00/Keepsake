@@ -177,7 +177,9 @@ const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.ma
     });
     await ok('③ 镜像只供二进制：dl 展开 codeberg/github 二进制候选（源契约）', () => {
       const src = read('app/lib/engines_boot.js');
-      assert.ok(/github\\\.com\|codeberg\\\.org/.test(src), 'dl 二进制镜像展开含 codeberg');
+      // 2026-12-13 下载源选择抽到 download_source.candidates（github/codeberg 展开口径不变）
+      assert.ok(src.includes('downloadSource.candidates'), 'dl 经 download_source 展开候选');
+      assert.ok(/github\\\.com\|codeberg\\\.org/.test(read('app/lib/download_source.js')), '候选展开含 codeberg');
       assert.ok(!src.includes('fetchTextMirrored') && !read('app/lib/autoupdate.js').includes('getTextMirrored'),
         '镜像 SUMS 拉取函数已删除（防复活）');
     });

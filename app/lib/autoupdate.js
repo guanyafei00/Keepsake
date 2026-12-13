@@ -56,10 +56,9 @@ function binName(engine) {
 // 仅保留 gh-proxy.com：ghfast.top 实测 SSL 握手失败(exit 35)已失效
 // 2026-12-07 增补 ghfast.top 双镜像：单镜像早高峰抖动时 2 轮重试全撞同一故障点
 const GH_MIRRORS = ['https://gh-proxy.com/', 'https://ghfast.top/'];
+const downloadSource = require('./download_source');   // 下载源选择（auto/direct/mirror，用户规格12）
 function urlCandidates(url) {
-  const u = String(url || '');
-  if (/^https:\/\/(github\.com|codeberg\.org)\//.test(u)) return [u, ...GH_MIRRORS.map(m => m + u)];
-  return [u];
+  return downloadSource.candidates(url, ['', ...GH_MIRRORS]);
 }
 
 // 通用超时 GET（GitHub 半开连接不再让检查永久挂死）

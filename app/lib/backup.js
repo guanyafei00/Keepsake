@@ -18,7 +18,7 @@ const BUNDLE_VERSION = 2;
 // 仍不迁移：aiKey/notifyRemote.token（密文跨机不可解）、bridge 设备密钥/配对码（本机凭据）。
 const SETTINGS_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'aiUrl', 'aiModel', 'asrMirror', 'minFreeMB', 'maxConcurrent', 'rateLimitMB',
   'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled',
-  'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'updateUrl', 'proxy', 'autoStart', 'autoSummary',
+  'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'downloadSource', 'updateUrl', 'proxy', 'autoStart', 'autoSummary',
   'closeAction', 'notifyRemote', 'appAutoUpdate', 'asrModel'];   // P3：appAutoUpdate/asrModel 曾不在白名单，换机丢更新开关与转写模型选择
 // A3：aiKey 永不随包（导出剔除 + 导入剔除双闸）。settings.json 里它是 safeStorage 密文，
 // 跨机器解不开——导出只会得到一串废密文，导入还会被当明文 key 配给 AI（换机 AI 必坏的根因）
@@ -520,12 +520,13 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
   }
   for (const k of ['notifyDone', 'autoCbz', 'autoSubtitle', 'clipboardWatch', 'wereadEnabled', 'autoStart', 'autoSummary', 'mcpOn', 'bridgeOn', 'engineAutoUpdate', 'appAutoUpdate']) if (patch[k] !== undefined) patch[k] = !!patch[k];
   if (patch.asrModel !== undefined) { if (typeof patch.asrModel === 'string' && patch.asrModel.length <= 100) patch.asrModel = patch.asrModel.trim(); else delete patch.asrModel; }
-  for (const k of ['cookieBrowser', 'biliLine', 'notifyMode', 'aiModel', 'updateUrl', 'asrMirror', 'srtKeep', 'closeAction']) if (patch[k] !== undefined && typeof patch[k] !== 'string') { delete patch[k]; out.errors.push(k + ': 类型非法，已跳过'); }
+  for (const k of ['cookieBrowser', 'biliLine', 'notifyMode', 'aiModel', 'updateUrl', 'asrMirror', 'downloadSource', 'srtKeep', 'closeAction']) if (patch[k] !== undefined && typeof patch[k] !== 'string') { delete patch[k]; out.errors.push(k + ': 类型非法，已跳过'); }
   // P2 扩白名单配套钳制：枚举/对象型设置逐个校验，坏值剔除不落盘
   if (patch.notifyMode !== undefined && !['each', 'batch'].includes(patch.notifyMode)) delete patch.notifyMode;
   if (patch.srtKeep !== undefined && !['all', 'bilingual', 'zh', 'original'].includes(patch.srtKeep)) delete patch.srtKeep;
   if (patch.closeAction !== undefined && !['minimize', 'exit'].includes(patch.closeAction)) delete patch.closeAction;
   if (patch.asrMirror !== undefined && !['mirror', 'hf'].includes(patch.asrMirror)) delete patch.asrMirror;
+  if (patch.downloadSource !== undefined && !['auto', 'direct', 'mirror'].includes(patch.downloadSource)) delete patch.downloadSource;
   if (patch.cookieBrowser !== undefined && !['', 'chrome', 'edge', 'firefox', 'brave'].includes(patch.cookieBrowser)) delete patch.cookieBrowser;
   if (patch.biliLine !== undefined && !['', 'baidu', 'tencent', 'aliyun', 'wscloud', 'huawei'].includes(patch.biliLine)) delete patch.biliLine;
   if (patch.ui !== undefined) {

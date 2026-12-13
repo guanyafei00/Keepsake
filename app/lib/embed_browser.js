@@ -287,12 +287,14 @@ class EmbedBrowserManager {
     this._ipcReady = false;
     this._onPayload = null;   // main 注入：payload → queue.add（免嗅探直落）
     this._onEvent = null;     // main 注入：{ siteKey, type, msg } 通知中转（toast）
+    this._onAuthor = null;    // main 注入：{ siteKey, url } 归档当前作者（订阅主页）
   }
 
   /** 注入归档回调（main.js 在队列就绪后调用）。 */
-  configure({ onPayload, onEvent } = {}) {
+  configure({ onPayload, onEvent, onAuthor } = {}) {
     if (onPayload) this._onPayload = onPayload;
     if (onEvent) this._onEvent = onEvent;
+    if (onAuthor) this._onAuthor = onAuthor;
   }
 
   _emit(msg) { if (this._onEvent) { try { this._onEvent(msg); } catch (e) {} } }
@@ -312,6 +314,10 @@ class EmbedBrowserManager {
         try { win.webContents.send('ks-embed:init', { nonce: rec.nonce, siteKey: rec.siteKey }); } catch (err) {}
         if (data.type === 'archive') this.archiveCurrent(rec.siteKey);
         else if (data.type === 'copy') this.copyCurrent(rec.siteKey, win.webContents.getURL());
+        else if (data.type === 'author' && this._onAuthor) {
+          // URL 只取窗口当前地址（同 copy 口径，页面塞不了任意链接）；是否作者主页由 main 的 subs.classify 判定
+          try { this._onAuthor({ siteKey: rec.siteKey, url: win.webContents.getURL() }); } catch (err) {}
+        }
       });
     } catch (e) {}
   }
