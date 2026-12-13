@@ -24,6 +24,7 @@ function evUnbind(channel, cb) {
 contextBridge.exposeInMainWorld('keepsake', {
   // UI v4：Win 自绘标题栏窗口控制
   winCtrl: (act) => ipcRenderer.invoke('win:ctrl', act),
+  onTrayCheckAll: (cb) => evBind('tray:checkAll', cb),
   probe: () => ipcRenderer.invoke('engine:probe'),
   checkUpdate: () => ipcRenderer.invoke('engine:checkUpdate'),
   aiPack: (filePath) => ipcRenderer.invoke('ai:pack', { filePath }),   // 功能⑤ 发给 AI：文字稿+关键帧进剪贴板
