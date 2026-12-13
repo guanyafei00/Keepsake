@@ -128,12 +128,12 @@
   html[data-motion="reduce"] *:active { transform:none !important; }
   /* --- 减少透明度兜底（Win 关闭透明效果/设置开关）：玻璃一律换实底 --- */
   html[data-opacity="solid"] .toolbar, html[data-opacity="solid"] .sidebar,
-  html[data-opacity="solid"] .cmdk-overlay, html[data-opacity="solid"] .ob-mask { backdrop-filter:none !important; }
+  html[data-opacity="solid"] .cmdk-overlay, html[data-opacity="solid"] .ob-mask, html[data-opacity="solid"] .toolbar-top { backdrop-filter:none !important; -webkit-backdrop-filter:none !important; }
   html[data-opacity="solid"] .toolbar { background:var(--panel); }
 
   /* ===== 应用骨架：顶部工具栏 + 工作区（侧栏 / 主区 / 抽屉）===== */
   .app { display:grid; grid-template-columns:var(--sidebar-w) minmax(0,1fr);
-    grid-template-rows:auto 52px minmax(0,1fr);
+    grid-template-rows:auto 54px minmax(0,1fr);
     grid-template-areas:"tb tb" "rail top" "rail main";
     height:100vh; height:100dvh; min-width:0; position:relative; }
   /* 原型骨架：rail 通顶占左列（2026-12-06），顶栏只占右侧；Win 标题栏横贯首行 */
@@ -202,7 +202,7 @@
   .sidebar {
     width:var(--sidebar-w); flex:none; overflow-y:auto; overflow-x:hidden;
     padding:0 0 10px; display:flex; flex-direction:column; gap:0;
-    background:var(--bg-sidebar);
+    background:var(--bg-sidebar); backdrop-filter:blur(20px) saturate(180%); -webkit-backdrop-filter:blur(20px) saturate(180%);
     border-right:0.5px solid var(--border-subtle);
     transition:width 320ms var(--ease-spring), opacity 220ms var(--ease-out), padding 320ms var(--ease-spring);
     z-index:10;
@@ -214,7 +214,7 @@
   #sidebarToggle { display:none; }
   .side-scrim { display:none; position:absolute; inset:0; z-index:55; background:var(--scrim); }
   @media (max-width:900px) {
-    .app { grid-template-columns:minmax(0,1fr); grid-template-rows:auto 52px minmax(0,1fr);
+    .app { grid-template-columns:minmax(0,1fr); grid-template-rows:auto 54px minmax(0,1fr);
       grid-template-areas:"tb" "top" "main"; }   /* 窄窗：rail 列归零，侧栏转浮层 */
     #sidebarToggle { display:inline-flex; align-items:center; justify-content:center; }
     .sidebar {
@@ -1362,7 +1362,7 @@
   .side-pulse:hover { background:var(--bg-active); color:var(--text-primary); }
 
   /* 顶栏 */
-  .toolbar-top { height:52px; padding:0 18px; flex-shrink:0; background:var(--bg-toolbar); backdrop-filter:none; border-bottom:0.5px solid var(--border-hairline); display:flex; align-items:center; justify-content:space-between; gap:12px; }
+  .toolbar-top { height:54px; padding:0 18px; flex-shrink:0; background:var(--bg-toolbar); backdrop-filter:blur(20px) saturate(180%); -webkit-backdrop-filter:blur(20px) saturate(180%); border-bottom:0.5px solid var(--border-hairline); display:flex; align-items:center; justify-content:space-between; gap:12px; }
   .view-heading { font-size:15px; font-weight:600; letter-spacing:-0.015em; white-space:nowrap; }
   .toolbar-right { display:flex; align-items:center; gap:10px; flex:1; justify-content:flex-end; min-width:0; }
 
@@ -5213,6 +5213,7 @@ async function backfillSub(id) {
   } catch (e) { toast('回溯失败：' + (e.message || e)); }
   loadSubs();
 }
+if (window.keepsake && window.keepsake.onTrayCheckAll) window.keepsake.onTrayCheckAll(() => { if (typeof checkAllSubs === 'function') checkAllSubs(); });
 async function checkAllSubs() {
   // R2 全部同步预览（§3.5）：点击前显形「将检查 N 个平台 / M 个订阅 / X 轮错峰 / Y 个冷却中将跳过」，确认才跑
   let p = null;
@@ -5581,18 +5582,18 @@ function subUiState(s, now = Date.now()) {
   const goneN = s.sourceDeleted || 0;
   let health;
   if (paused) health = { bucket:'paused', tone:'', label:'已暂停' };
-  else if (recentFail) health = { bucket:'attention', tone:'err', label:'检查失败' };
+  else if (recentFail) health = { bucket:'attention', tone:'err', label:/登录|过期|扫码|cookie/i.test(String(s.lastError||'')) ? '需重新登录' : '检查失败' };
   else if (coolLeft > 0) health = { bucket:'attention', tone:'warn', label:'冷却中' };
   else if (!s.lastCheck) health = { bucket:'ok', tone:'', label:'待首检' };
-  else health = { bucket:'ok', tone:'ok', label:'正常' };
+  else health = { bucket:'ok', tone:'ok', label:'已对齐' };
   if (goneN > 0) {   // 删帖警报槽：正交升位，绝不被健康态掩盖
     health.bucket = 'attention';
     health.tone = 'err';
-    if (health.label !== '检查失败') health.label = health.label === '正常' || health.label === '待首检' ? '源头已删' : `源头已删·${health.label}`;
+    if (health.label !== '检查失败') health.label = health.label === '已对齐' || health.label === '待首检' ? '源站已删' : `源站已删·${health.label}`;
   } else if (s.goneSuspected && Object.keys(s.goneSuspected).length) {   // A1：疑似消失次级警报（低于确认删除）
     health.bucket = 'attention';
     if (health.tone !== 'err') health.tone = 'warn';
-    if (health.label === '正常' || health.label === '待首检') health.label = '疑似消失';
+    if (health.label === '已对齐' || health.label === '待首检') health.label = '疑似消失';
   }
   return { ...health, coolLeft, gone: goneN > 0, recentFail, paused };   // P3：paused 正交透出——删帖升 attention 后 bucket 不再是 paused，按钮/筛选不得据 bucket 判暂停
 }
