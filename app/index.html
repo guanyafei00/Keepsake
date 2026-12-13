@@ -1529,6 +1529,101 @@
     .ks-row .row-gone { grid-column:3/4; grid-row:2/3; }
     .ks-row .row-actions { grid-column:4/5; grid-row:1/3; }
   }
+
+  /* ===== 2026-12-13 参考图真复刻层（18 张终稿图）：壳层 ===== */
+  .sidebar { padding:20px 14px 16px; }
+  .ks-logo { display:flex; align-items:center; gap:9px; padding:2px 10px 4px; }
+  .ks-logo-mark { width:26px; height:26px; border-radius:var(--r); background:var(--acc-solid); color:var(--acc-solid-text); display:flex; align-items:center; justify-content:center; font-size:15px; font-weight:700; flex:none; }
+  .ks-logo-txt { display:flex; flex-direction:column; line-height:1.25; }
+  .ks-logo .logo-name { font-size:19px; font-weight:700; }
+  .ks-logo-sub { font-size:12px; color:var(--text-secondary); }
+  .side-group-title { font-size:12px; font-weight:600; color:var(--text-secondary); padding:18px 10px 7px; }
+  .side-nav { display:flex; flex-direction:column; gap:2px; }
+  .side-item { height:32px; padding:0 10px; border-radius:var(--r); gap:10px; color:var(--text-primary); font-weight:400; justify-content:flex-start; }
+  .side-item .side-item-left { display:flex; align-items:center; gap:10px; }
+  .side-item .ric { width:17px; height:17px; opacity:1; }
+  .side-item:hover { background:var(--bg-hover); }
+  .side-item.on { background:var(--bg-surface); color:var(--acc2); font-weight:600; box-shadow:0 1px 3px rgba(0,0,0,.07); }
+  .side-item .side-cnt { font:inherit; font-size:12px; color:var(--text-secondary); }
+  .side-item.on .side-cnt { color:var(--acc2); }
+  .side-item .side-dot { margin-left:auto; width:7px; height:7px; }
+  .side-quick { display:flex; flex-direction:column; gap:2px; }
+  .side-qrow { height:30px; display:flex; align-items:center; gap:9px; padding:0 10px; border-radius:var(--r); font-size:13px; color:var(--text-primary); text-align:left; }
+  .side-qrow svg { width:15px; height:15px; color:var(--text-secondary); flex:none; }
+  .side-qrow:hover { background:var(--bg-hover); }
+  .obc { margin:auto 0 0; padding:12px; background:rgba(255,255,255,.75); border:1px solid var(--border-hairline); border-radius:var(--r-lg); }
+  html[data-theme="dark"] .obc { background:var(--bg-surface); }
+  .obc-t { font-size:13px; font-weight:700; display:flex; align-items:center; }
+  .obc-bar { height:6px; background:var(--bg-recessed); border-radius:99px; margin-top:9px; overflow:hidden; }
+  .obc-bar i { display:block; height:100%; width:0; background:var(--accent); border-radius:99px; transition:width 300ms var(--ease-out); }
+  .side-foot { margin-top:12px; padding:10px 0 0; line-height:1.45; }
+  .side-pulse { background:none; padding:0 8px; height:30px; border-radius:var(--r); }
+  .side-pulse:hover { background:var(--bg-hover); }
+  .side-foot .frow { height:30px; padding:0 8px; }
+  .privacy { background:none; border:none; margin-top:0; padding:0 8px; height:30px; }
+  .toolbar { height:54px; padding:0 20px; gap:12px; background:var(--bg-toolbar); backdrop-filter:blur(20px) saturate(180%); -webkit-backdrop-filter:blur(20px) saturate(180%); border-bottom:1px solid var(--border-hairline); }
+  .view-heading { font-size:17px; font-weight:600; }
+  .toolbar-right { display:flex; align-items:center; gap:12px; flex:1; min-width:0; }
+  .omni-wrap { flex:1; max-width:430px; width:auto; }
+  .ks-field-shell { height:32px; border-radius:var(--r); background:var(--bg-recessed); border:none; padding:0 10px; gap:8px; }
+  .ks-field-shell input { font-size:13px; }
+  .search.ks-field-shell { flex:0 1 196px; min-width:130px; }
+  .tb-kbd { font-size:11px; border:1px solid var(--border-subtle); border-radius:var(--r-xs); padding:1px 5px; background:rgba(255,255,255,.6); color:var(--text-secondary); }
+  html[data-theme="dark"] .tb-kbd { background:var(--bg-surface); }
+  .tb-status { margin-left:auto; gap:7px; }
+  .tb-chip { display:inline-flex; align-items:center; gap:6px; height:24px; padding:0 9px; border-radius:999px; background:var(--bg-surface); border:1px solid var(--border-hairline); font-size:12px; color:var(--text-secondary); }
+  .toolbar .btn.pri, .toolbar .ks-btn.pri { height:28px; padding:0 14px; border-radius:var(--r); font-size:13px; font-weight:600; }
+  .page { padding:20px 24px 24px; max-width:none; }
+  /* 通用组件复刻：卡片/徽章/按钮/筛选胶囊/分段 */
+  .card { border-radius:var(--r-lg); border:1px solid var(--border-hairline); padding:14px 16px; margin-bottom:14px; }
+  .card h3 { font-size:15px; font-weight:600; }
+  .tag { height:22px; padding:0 8px; border-radius:999px; font-size:12px; font-weight:500; gap:6px; }
+  .tag::before { content:""; width:6px; height:6px; border-radius:50%; background:currentColor; flex:none; }
+  .ks-btn { height:28px; padding:0 14px; border-radius:var(--r); font-size:13px; border:1px solid var(--border-subtle); background:var(--bg-surface); }
+  .ks-btn:hover { background:var(--bg-hover); }
+  .rv-chip { min-height:26px; height:26px; padding:0 11px; font-size:12px; color:var(--text-secondary); border:1px solid var(--border-subtle); background:var(--bg-surface); }
+  .rv-chip[aria-pressed="true"] { background:var(--text-primary); color:var(--bg-surface); border-color:var(--text-primary); font-weight:600; }
+  .rv-chip:hover { color:var(--text-primary); }
+  .rv-chip[aria-pressed="true"]:hover { color:var(--bg-surface); }
+  .inset-group { border-radius:var(--r-lg); border:1px solid var(--border-hairline); margin-bottom:14px; }
+  .sec-head { margin:0 0 8px; padding:0; }
+  .sec-title { font-size:15px; font-weight:600; color:var(--text-primary); }
+  .banner-strip { border-radius:var(--r-lg); border:1px solid var(--border-hairline); padding:10px 16px; margin-bottom:14px; }
+
+  /* ===== 参考图复刻：巡检页 ===== */
+  .metric-strip { display:grid; grid-template-columns:repeat(4,1fr); gap:14px; background:none; border:none; overflow:visible; margin-bottom:14px; }
+  .metric-cell { background:var(--bg-surface); border:1px solid var(--border-hairline); border-radius:var(--r-lg); padding:18px 16px; gap:3px; cursor:pointer; }
+  .metric-cell:hover { background:var(--bg-surface); border-color:var(--border-strong); }
+  .metric-k { font-size:12px; color:var(--text-secondary); font-weight:400; }
+  .metric-v { font-size:26px; line-height:1.25; font-weight:700; }
+  .metric-sub { font-size:12px; color:var(--text-secondary); }
+  .dash-grid2 { display:grid; grid-template-columns:1.25fr 1fr; gap:14px; }
+  .dash-grid2b { display:grid; grid-template-columns:1fr 1.25fr; gap:14px; }
+  .dash-card { margin-bottom:14px; }
+  .chead { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+  .chead h2.sec { font-size:15px; font-weight:600; }
+  .chead .meta, .meta { font-size:12px; color:var(--text-secondary); }
+  .sp { flex:1; }
+  .btn-ghost { border:none; background:none; color:var(--acc2); font-size:13px; padding:0 7px; height:28px; border-radius:var(--r); cursor:pointer; white-space:nowrap; }
+  .btn-ghost:hover { background:var(--bg-hover); }
+  .ks-btn.sm { height:26px; padding:0 10px; font-size:12px; }
+  .trow { display:flex; align-items:center; gap:10px; min-height:54px; border-top:1px solid var(--border-hairline); }
+  .trow .tt { flex:1; line-height:1.4; min-width:0; }
+  .rrow { display:flex; align-items:center; gap:10px; min-height:42px; border-top:1px solid var(--border-hairline); }
+  .rrow .rmeta { flex:1; min-width:0; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .rbar { width:86px; height:6px; background:var(--bg-recessed); border-radius:99px; overflow:hidden; flex:none; }
+  .rbar i { display:block; height:100%; background:var(--accent); border-radius:99px; }
+  .rnum { width:34px; text-align:right; flex:none; }
+  .audit { display:flex; align-items:center; gap:10px; margin-top:9px; background:var(--bg-canvas); border-radius:var(--r); padding:8px 10px; }
+  .engine-bar { display:flex; align-items:center; gap:10px; min-height:46px; padding:8px 16px; }
+  .gdot { width:7px; height:7px; border-radius:50%; background:var(--sem-ok); flex:none; }
+  .gdot.warn { background:var(--sem-warn); }
+  .recrow { display:flex; align-items:center; gap:10px; min-height:54px; border-top:1px solid var(--border-hairline); }
+  .rec-main { flex:1; min-width:0; }
+  .rec-main .rt { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .av { border-radius:50%; color:#fff; display:flex; align-items:center; justify-content:center; font-weight:600; flex:none; }
+  .a1{background:#46688F}.a2{background:#3E7C7B}.a3{background:#6B5B95}.a4{background:#7A5C7E}.a5{background:#546E7A}.a6{background:#3F5E8C}
+  @media (max-width:1080px){ .dash-grid2,.dash-grid2b{grid-template-columns:1fr} .metric-strip{grid-template-columns:repeat(2,1fr)} }
 </style>
 </head>
 <body>
@@ -1566,28 +1661,33 @@
 
 <aside class="rail sidebar" id="sidebar" aria-label="主导航">
   <div>
-    <!-- 2026-12-07 1:1 preview：侧栏撤大 brand 块（应用名只在窗口标题栏），导航从「归档台」组标题起 -->
+    <!-- 2026-12-13 参考图复刻：侧栏品牌块（K 标 + Keepsake + 本地媒体归档） -->
+    <div class="ks-logo"><span class="ks-logo-mark" aria-hidden="true">K</span><span class="ks-logo-txt"><span class="logo-name">Keepsake</span><span class="ks-logo-sub">本地媒体归档</span></span></div>
     <div class="side-group-title">归档台</div>
     <nav class="side-nav" id="nav">
-      <button class="side-item on" data-view="guard" data-testid="nav-guard" onclick="go('guard')" title="归档总览、待处置告警与引擎状态"><span class="side-item-left"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2" width="5" height="5"/><rect x="9" y="2" width="5" height="5"/><rect x="2" y="9" width="5" height="5"/><rect x="9" y="9" width="5" height="5"/></svg><span>巡检</span></span><span class="side-dot" id="guardDot" style="display:none"></span></button>
-      <button class="side-item" data-view="subs" data-testid="nav-subs" onclick="go('subs')" title="订阅追更：粘贴主页地址即可添加"><span class="side-item-left"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M2 4h12M2 8h12M2 12h8"/><circle cx="12" cy="12" r="2"/></svg><span>订阅</span></span><span class="side-cnt" id="sideSubCnt">0</span></button>
-      <button class="side-item" data-view="tasks" data-testid="nav-tasks" onclick="go('tasks')" title="下载、转写与重试的实时状态"><span class="side-item-left"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 4h10M3 8h10M3 12h6"/></svg><span>任务</span></span><span class="side-cnt" id="q-cnt">0</span></button>
-      <button class="side-item" data-view="library" data-testid="nav-library" onclick="go('library')" title="所有本地已归档媒体，支持同位多选批量操作"><span class="side-item-left"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="3" width="12" height="10" rx="1"/><path d="M2 10l4-3 3 2 2-2 3 3"/></svg><span>档案</span></span><span class="side-cnt" id="l-fileManual">0</span><span id="l-fileOnly" hidden>0</span><span id="l-fileAll" hidden>0</span></button>
-      <button class="side-item" data-view="system" data-testid="nav-system" onclick="go('system')" title="引擎、登录凭据与本地策略等全部偏好"><span class="side-item-left"><svg class="ric" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="2.5"/><path d="M8 1.5v2M8 12.5v2M1.5 8h2M12.5 8h2M3.4 3.4l1.4 1.4M11.2 11.2l1.4 1.4M12.6 3.4l-1.4 1.4M4.8 11.2l-1.4 1.4"/></svg><span>系统</span></span></button>
+      <button class="side-item on" data-view="guard" data-testid="nav-guard" onclick="go('guard')" title="归档总览、待处置告警与引擎状态"><span class="side-item-left"><svg class="ric" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13a8 8 0 1 1 16 0"/><path d="M12 13l4-4"/><circle cx="12" cy="13" r="1.4"/></svg><span>巡检</span></span><span class="side-dot" id="guardDot" style="display:none"></span></button>
+      <button class="side-item" data-view="subs" data-testid="nav-subs" onclick="go('subs')" title="订阅追更：粘贴主页地址即可添加"><span class="side-item-left"><svg class="ric" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5a2 2 0 0 1 2-2h12a2 2 0 0 1 2 2v14l-8-4-8 4z"/></svg><span>订阅</span></span><span class="side-cnt" id="sideSubCnt">0</span></button>
+      <button class="side-item" data-view="tasks" data-testid="nav-tasks" onclick="go('tasks')" title="下载、转写与重试的实时状态"><span class="side-item-left"><svg class="ric" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>任务</span></span><span class="side-cnt" id="q-cnt">0</span></button>
+      <button class="side-item" data-view="library" data-testid="nav-library" onclick="go('library')" title="所有本地已归档媒体，支持同位多选批量操作"><span class="side-item-left"><svg class="ric" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/></svg><span>档案</span></span><span class="side-cnt" id="l-fileManual">0</span><span id="l-fileOnly" hidden>0</span><span id="l-fileAll" hidden>0</span></button>
+      <button class="side-item" data-view="system" data-testid="nav-system" onclick="go('system')" title="引擎、登录凭据与本地策略等全部偏好"><span class="side-item-left"><svg class="ric" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg><span>系统</span></span></button>
     </nav>
+    <div class="side-group-title">快捷入口</div>
+    <div class="side-quick">
+      <button type="button" class="side-qrow" onclick="switchPage('trans')"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M5 4h14M5 9h14M5 14h9M5 19h6"/></svg><span>转写文稿</span></button>
+      <button type="button" class="side-qrow" onclick="openXhsWin()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5a13 13 0 0 1 0 17M12 3.5a13 13 0 0 0 0 17"/></svg><span id="xhsWinBtn">小红书受控浏览</span></button>
+      <button type="button" class="side-qrow" onclick="openLogin()"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12.5l5 5L20 6.5"/></svg><span id="loginBadge">登录 B 站</span></button>
+    </div>
   </div>
   <div class="obc" id="obCard" style="display:none">
-    <div class="obc-t">上手清单<span class="act" style="margin-left:auto;cursor:pointer;color:var(--txt3)" onclick="dismissOnboard()" title="关闭后不再出现">✕</span></div>
+    <div class="obc-t">上手清单<span class="obc-n" id="obcCount"></span><span class="act" style="margin-left:auto;cursor:pointer;color:var(--txt3)" onclick="dismissOnboard()" title="关闭后不再出现">✕</span></div>
     <div id="obcItems"></div>
+    <div class="obc-bar"><i id="obcBarFill"></i></div>
   </div>
   <div class="side-foot">
     <button class="side-pulse" id="sidePulse" onclick="go('tasks')" title="后台管道状态">
       <span style="display:flex;align-items:center;gap:6px;"><span style="width:6px;height:6px;border-radius:50%;background:var(--accent);"></span><span id="sidePulseTxt">空闲</span></span>
       <span id="sidePulseErr" style="color:var(--sem-err);font-weight:500;display:none">异常</span>
     </button>
-    <div class="frow"><svg viewBox="0 0 256 256" fill="currentColor"><path d="M224,144v64a8,8,0,0,1-8,8H40a8,8,0,0,1-8-8V144a8,8,0,0,1,16,0v56H208V144a8,8,0,0,1,16,0Zm-101.66,5.66a8,8,0,0,0,11.32,0l40-40a8,8,0,0,0-11.32-11.32L136,124.69V32a8,8,0,0,0-16,0v92.69L93.66,98.34a8,8,0,0,0-11.32,11.32Z"/></svg><span id="loginBadge" class="act" onclick="openLogin()">登录 B 站</span></div>
-    <div class="frow"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="3" y="3" width="10" height="10" rx="2.5"/><path d="M6 10V6l4 4V6"/></svg><span class="act" id="xhsWinBtn" onclick="openXhsWin()">小红书受控浏览</span></div>
-    <div class="frow"><svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><path d="M3 3h10v10H3zM5.5 6h5M5.5 9h5M5.5 12h3"/></svg><span class="act" onclick="switchPage('trans')">转写文稿</span></div>
     <div class="frow"><svg viewBox="0 0 256 256" fill="currentColor"><path d="M208,40H48A16,16,0,0,0,32,56v56c0,52.72,25.52,84.67,46.93,102.19,23.06,18.86,46,25.27,47,25.53a8,8,0,0,0,4.2,0c1-.26,23.91-6.67,47-25.53C198.48,196.67,224,164.72,224,112V56A16,16,0,0,0,208,40Zm0,72c0,37.07-13.66,67.16-40.6,89.42A129.3,129.3,0,0,1,128,223.62a128.25,128.25,0,0,1-38.92-21.81C61.82,179.51,48,149.3,48,112l0-56,160,0Z"/></svg>限流规则 <span class="act" onclick="refreshRules()" id="rulesVer">自动更新</span></div>
     <div class="frow"><svg viewBox="0 0 256 256" fill="currentColor"><path d="M224,48V96a8,8,0,0,1-8,8H168a8,8,0,0,1,0-16h28.69L182.06,73.37a79.56,79.56,0,0,0-56.13-23.43h-.45A79.52,79.52,0,0,0,69.59,72.71,8,8,0,0,1,58.41,61.27a96,96,0,0,1,135,.79L208,76.69V48a8,8,0,0,1,16,0ZM186.41,183.29a80,80,0,0,1-112.47-.66L59.31,168H88a8,8,0,0,0,0-16H40a8,8,0,0,0-8,8v48a8,8,0,0,1,16,0V179.31l14.63,14.63A95.43,95.43,0,0,0,130,222.06h.53a95.36,95.36,0,0,0,67.07-27.33,8,8,0,0,0-11.18-11.44Z"/></svg><span class="act" onclick="checkEngines()">检查引擎更新</span> <span id="updBadge" onclick="doUpdate()">可更新!</span></div>
     <div class="privacy"><span class="dot"></span><span>媒体与凭据只存本机 · 无遥测</span></div>
@@ -1614,15 +1714,14 @@
       <div class="omni-wrap" id="tbPasteWrap">
         <div class="ks-field-shell">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="color:var(--text-tertiary)"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-          <input id="tbUrl" data-testid="task-url-input" placeholder="粘贴链接归档 / 订阅，或 Ctrl+K 检索…" autocomplete="off" spellcheck="false" onkeydown="if(event.key==='Enter'){const v=this.value.trim();if(v&&!/^https?:\\/\\//i.test(v)&&!/^www\\./i.test(v)){openCmdk(v);}else{addUrls('tb');}}" oninput="omniHint(this.value)">
+          <input id="tbUrl" data-testid="task-url-input" placeholder="＋ 粘贴主页或作品链接…" autocomplete="off" spellcheck="false" onkeydown="if(event.key==='Enter'){const v=this.value.trim();if(v&&!/^https?:\\/\\//i.test(v)&&!/^www\\./i.test(v)){openCmdk(v);}else{addUrls('tb');}}" oninput="omniHint(this.value)">
           <kbd class="tb-kbd" id="tbCmdk" onclick="openCmdk()" title="命令面板：搜索媒体与指令" style="cursor:pointer">Ctrl K</kbd>
         </div>
         <div class="omni-card" id="omniCard"></div>
       </div>
-      <div class="search ks-field-shell" id="tbSearchWrap" style="display:none;width:340px">
+      <div class="search ks-field-shell" id="tbSearchWrap">
         <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" style="color:var(--text-tertiary)"><circle cx="11" cy="11" r="7"/><line x1="20" y1="20" x2="16.65" y2="16.65"/></svg>
-        <input id="libKw" placeholder="过滤创作者或文件名…" autocomplete="off" spellcheck="false" oninput="if(typeof renderSideSubs==='function')renderSideSubs();setLibKw(this.value)">
-        <kbd class="tb-kbd">Ctrl K</kbd>
+        <input id="libKw" placeholder="搜索作者或作品" autocomplete="off" spellcheck="false" oninput="if(typeof renderSideSubs==='function')renderSideSubs();setLibKw(this.value)">
       </div>
       <div class="tb-status" id="tbStatus"></div>
       <button type="button" class="btn ks-btn pri" onclick="checkAllSubs()" title="全部订阅增量检查一次">全部同步</button>
@@ -1702,20 +1801,28 @@
 
   <!-- 巡检（1:1 还原 preview：4 等分无洞 metric-strip + 待处置 ks-row 列表 + 引擎/趋势条 + 近期入库 media-row；数据全走现有 renderDash 管道，零新 IPC） -->
   <div class="page on" id="page-dash">
-    <div class="metric-strip" id="dashKpis"><div style="padding:12px 16px"><div class="skel" style="height:10px;width:52px"></div><div class="skel" style="height:18px;width:84px;margin-top:8px"></div></div><div style="padding:12px 16px"><div class="skel" style="height:10px;width:44px"></div><div class="skel" style="height:18px;width:70px;margin-top:8px"></div></div><div style="padding:12px 16px"><div class="skel" style="height:10px;width:58px"></div><div class="skel" style="height:18px;width:64px;margin-top:8px"></div></div><div style="padding:12px 16px"><div class="skel" style="height:10px;width:48px"></div><div class="skel" style="height:18px;width:76px;margin-top:8px"></div></div></div>
-    <div class="sec-head">
-      <span class="sec-title" id="dashTodoTitle">待处置事项</span>
-      <button type="button" class="ks-btn" onclick="go('subs')">全部订阅</button>
+    <div class="metric-strip" id="dashKpis"></div>
+    <div class="dash-grid2">
+      <section class="card dash-card">
+        <div class="chead"><h2 class="sec">待处置事项</h2><span class="meta" id="dashTodoTitle"></span><span class="sp"></span><button type="button" class="btn-ghost" onclick="go('subs')">全部订阅 ›</button></div>
+        <div id="dashTodo"></div>
+      </section>
+      <section class="card dash-card" id="dashRiskCard">
+        <div class="chead"><h2 class="sec">账号风险</h2><span class="meta">今日预算与冷却</span><span class="sp"></span><button type="button" class="btn-ghost" onclick="renderRiskSummary()">刷新</button></div>
+        <div id="dashRisk"></div>
+      </section>
     </div>
-    <div class="inset-group" id="dashTodo"><div class="ks-row" style="height:42px"><span class="row-meta" style="grid-column:2/6">一切正常 · 无待处置事项</span></div></div>
-    <div class="sec-head" id="riskHead" style="display:none"><span class="sec-title">账号风险 · 各平台今日预算与冷却</span><button type="button" class="ks-btn" onclick="renderRiskSummary()">刷新</button></div>
-    <div class="inset-group" id="dashRisk" style="display:none"></div>
-    <div class="banner-strip" id="dashEngineBar" style="display:none"></div>
-    <div class="sec-head">
-      <span class="sec-title">近期入库成果</span>
-      <button type="button" class="ks-btn" onclick="go('library')">进入档案库</button>
+    <div class="card engine-bar" id="dashEngineBar" style="display:none"></div>
+    <div class="dash-grid2b">
+      <section class="card dash-card">
+        <div class="chead"><h2 class="sec">近 7 日归档趋势</h2><span class="meta" id="dashTrendMeta"></span></div>
+        <div id="dashTrend"></div>
+      </section>
+      <section class="card dash-card">
+        <div class="chead"><h2 class="sec">近期入库</h2><span class="sp"></span><button type="button" class="btn-ghost" onclick="go('library')">进入档案库 ›</button></div>
+        <div id="dashRecent"></div>
+      </section>
     </div>
-    <div class="inset-group" id="dashRecent"><div class="ks-row" style="height:34px"><span class="row-meta" style="grid-column:2/6">还没有归档内容——添加订阅或粘贴链接后，新内容会出现在这里</span></div></div>
   </div>
 
   <!-- 转写文稿（六视图改版新增：本地 whisper / AI 文稿产物一览；只读 items，零新 IPC） -->
@@ -3223,25 +3330,25 @@ function renderDash() {
     const needN = goneSubs.length + failN;
     const healthy = subs.filter(s => !(s.paused || s.userPaused) && !s.observe && !s.sourceDeleted && !(s.lastError && (!s.lastCheck || (s.lastFailAt || 0) > (s.lastCheck || 0)))).length;
     kp.innerHTML =
-      '<button type="button" class="metric-cell" onclick="go(\'library\')"><span class="metric-k">累计归档 / 本周新增</span><span class="metric-v">' + dashFmtN(totalArc) + (weekNew ? ' <span style="font-size:13px;color:var(--sem-ok)">+' + weekNew + '</span>' : '') + '</span><span class="metric-sub">总占用 ' + esc(fmtBytes((libData && libData.totalSize) || 0)) + (weekNew ? '' : ' · 近 7 天无新增') + '</span></button>' +
-      '<button type="button" class="metric-cell" onclick="_gotoSettingsCard(\'set-downloads\')"><span class="metric-k">磁盘余量</span><span class="metric-v">' + freeTxt + '</span><span class="metric-sub">' + capSub + '</span></button>' +
-      '<button type="button" class="metric-cell" onclick="go(\'subs\')"><span class="metric-k">订阅健康度</span><span class="metric-v">' + dashFmtN(healthy) + ' / ' + dashFmtN(subs.length) + '</span><span class="metric-sub">' + (needN ? '<span style="color:var(--sem-warn)">' + goneSubs.length + ' 删帖 · ' + failN + ' 失败</span>' : (subs.length ? (paused.length ? paused.length + ' 个已暂停' : '全部正常') : '还没有订阅')) + '</span></button>' +
-      '<button type="button" class="metric-cell" onclick="go(\'tasks\')"><span class="metric-k">后台管道</span><span class="metric-v">' + (runningN ? runningN + ' 运行' : '空闲') + '</span><span class="metric-sub">' + ((heldN || failN) ? heldN + ' 挂起 · ' + failN + ' 失败' : '无挂起 · 无失败') + '</span></button>';
+      '<button type="button" class="metric-cell" onclick="go(\'library\')"><span class="metric-k">累计归档</span><span class="metric-v">' + dashFmtN(totalArc) + ' 件</span><span class="metric-sub">本周新增 ' + weekNew + ' 件 · 进入档案库 ›</span></button>' +
+      '<button type="button" class="metric-cell" onclick="_gotoSettingsCard(\'set-downloads\')"><span class="metric-k">磁盘余量</span><span class="metric-v">' + freeTxt + '</span><span class="metric-sub">下载目录可用 · 查看存储 ›</span></button>' +
+      '<button type="button" class="metric-cell" onclick="go(\'subs\')"><span class="metric-k">订阅健康度</span><span class="metric-v">' + dashFmtN(healthy) + ' / ' + dashFmtN(subs.length) + ' 正常</span><span class="metric-sub">' + (needN ? needN + ' 个需关注 · 查看订阅 ›' : (paused.length ? paused.length + ' 个已暂停 · 查看订阅 ›' : '全部正常 · 查看订阅 ›')) + '</span></button>' +
+      '<button type="button" class="metric-cell" onclick="go(\'tasks\')"><span class="metric-k">后台管道</span><span class="metric-v">' + (runningN ? '运行中' : '空闲') + '</span><span class="metric-sub">下载 ' + runningN + ' · 排队 ' + tasks.filter(t => t.status === 'queued').length + ' · 冷却 ' + heldN + ' ›</span></button>';
   }
   // 待处置事项（1:1 preview：ks-row 列表——删帖对照 / 登录态修复 / 失败任务重试；空态一行）
   const todo = $('dashTodo');
   const todoTitle = $('dashTodoTitle');
   const todoRows = [];
   for (const s of goneSubs) todoRows.push({
-    site: s.url, title: '「' + esc(s.name || s.url || '订阅') + '」检测到 ' + s.sourceDeleted + ' 条源头内容已删除',
-    meta: '本地文件保留，完整性见档案清单（未记录不伪造）', gone: '<span class="tag gone">已删 ' + s.sourceDeleted + '</span>', status: '<span class="tag warn">源头异常</span>',
+    site: s.url, title: esc(s.name || s.url || '订阅') + ' · ' + s.sourceDeleted + ' 件作品源站已删，本地副本已保留',
+    meta: '本地文件保留，完整性见档案清单（未记录不伪造）', gone: '<span class="tag gone">源站已删</span>', status: '',
     act: '<button type="button" class="ks-btn" onclick="exportGone()">对照</button>'
   });
   for (const s of subs) {
     // R4 观察档：全日冷却自动转/用户未批准——发现新内容暂不入队，待处置区显形批准入口
     if (s.observe) {
       todoRows.push({
-        site: s.url, title: '「' + esc(s.name || s.url || '订阅') + '」处于观察档：' + (s.observeFreshCount ? '已发现 ' + s.observeFreshCount + ' 条新内容暂缓入队' : '新内容将暂缓入队') + ((s.paused||s.userPaused) ? '（同时已暂停）' : ''),
+        site: s.url, title: esc(s.name || s.url || '订阅') + ' · ' + (s.observeFreshCount ? '冷却恢复后发现 ' + s.observeFreshCount + ' 件新内容，尚未自动入库' : '观察档中，新内容暂缓入队') + ((s.paused||s.userPaused) ? '（同时已暂停）' : ''),
         meta: '站点曾反复触发风控冷却；批准执行后新内容恢复自动入库', gone: '<span class="tag warn">观察档</span>', status: '<span class="tag warn">已降级保护</span>',
         act: '<button type="button" class="ks-btn pri" onclick="approveObserve(\'' + escAttr(s.id) + '\')">批准执行</button>'
       });
@@ -3254,63 +3361,78 @@ function renderDash() {
     const _failFriendly = friendlySubFail(s.lastError);
     const _engMiss = /引擎缺失/.test(_failFriendly);
     todoRows.push({
-      site: s.url, title: '「' + esc(s.name || s.url || '订阅') + '」' + (_engMiss ? '下载引擎缺失，检查无法进行' : '检查失败，登录态可能失效'),
-      meta: esc(String(_failFriendly || '').replace(/\s+/g, ' ').slice(0, 48)), gone: '', status: '<span class="tag err">需关注</span>',
+      site: s.url, title: esc(s.name || s.url || '订阅') + ' · ' + (_engMiss ? '下载引擎缺失，检查无法进行' : '上次检查失败，登录态可能失效'),
+      meta: esc(String(_failFriendly || '').replace(/\s+/g, ' ').slice(0, 48)), gone: '<span class="tag warn">检查失败</span>', status: '',
       act: '<button type="button" class="ks-btn pri" onclick="checkSub(\'' + escAttr(s.id) + '\')">重试</button>'
     });
   }
   for (const t of failedTasks.slice(0, 3)) todoRows.push({
-    site: t.url || '', title: esc(prettyTaskTitle(t)), meta: esc(String(t.error || t.err || '').replace(/\s+/g, ' ').slice(0, 48)) || '任务失败',
-    gone: '', status: '<span class="tag err">失败</span>',
+    site: t.url || '', title: '1 个下载任务失败 · ' + esc(prettyTaskTitle(t)), meta: esc(String(t.error || t.err || '').replace(/\s+/g, ' ').slice(0, 48)) || '任务失败',
+    gone: '<span class="tag err">任务失败</span>', status: '',
     act: '<button type="button" class="ks-btn" onclick="retryTask(\'' + escAttr(t.id) + '\')">重试</button>'
   });
-  if (todoTitle) todoTitle.textContent = '待处置事项' + (todoRows.length ? '（' + todoRows.length + '）' : '');
+  if (todoTitle) todoTitle.textContent = todoRows.length ? todoRows.length + ' 项' : '';
   if (todo) todo.innerHTML = todoRows.length ? todoRows.map(r =>
-    '<div class="ks-row">' + dashBadge(r.site) + '<span class="row-title">' + r.title + '</span><span class="row-meta">' + r.meta + '</span><span class="row-gone">' + r.gone + '</span><span class="row-status">' + r.status + '</span><span class="row-actions">' + r.act + '</span></div>'
-  ).join('') : '<div class="ks-row" style="height:34px"><span class="row-meta" style="grid-column:2/6">一切正常 · 无待处置事项</span></div>';
-  // 引擎条 + 近 7 日趋势 sparkline（1:1 preview banner-strip：左引擎/策略按钮，右 sparkline）
+    '<div class="trow">' + (r.gone || r.status) + '<span class="tt" title="' + r.meta + '">' + r.title + '</span>' + r.act.replace('ks-btn pri','ks-btn sm').replace('ks-btn','ks-btn sm') + '</div>'
+  ).join('') : '<div class="trow"><span class="tag ok">已对齐</span><span class="tt">一切正常 · 无待处置事项</span></div>';
+  // 引擎条（参考图：单行卡）+ 近 7 日趋势大图卡
   const eng = $('dashEngineBar');
-  if (eng) {
-    if (!files.length && !subs.length) { eng.style.display = 'none'; eng.innerHTML = ''; }
-    else {
-      eng.style.display = '';
-      const d0 = new Date(); d0.setHours(0, 0, 0, 0);
-      const pts = [];
-      for (let i = 6; i >= 0; i--) {
-        const t0 = d0.getTime() - i * 864e5, t1 = t0 + 864e5;
-        pts.push(files.filter(it => (it.f.mtime || 0) >= t0 && (it.f.mtime || 0) < t1).length);
-      }
+  const trend = $('dashTrend'), trendMeta = $('dashTrendMeta');
+  {
+    const d0 = new Date(); d0.setHours(0, 0, 0, 0);
+    const pts = [], labels = [];
+    const wk = ['周日','周一','周二','周三','周四','周五','周六'];
+    for (let i = 6; i >= 0; i--) {
+      const t0 = d0.getTime() - i * 864e5, t1 = t0 + 864e5;
+      pts.push(files.filter(it => (it.f.mtime || 0) >= t0 && (it.f.mtime || 0) < t1).length);
+      labels.push(i === 0 ? '今天' : wk[new Date(t0).getDay()]);
+    }
+    if (trendMeta) trendMeta.textContent = '共 ' + pts.reduce((a,b)=>a+b,0) + ' 件';
+    if (trend) {
       const mx = Math.max(1, ...pts);
-      const poly = pts.map((n, i) => (2 + i * 15.3).toFixed(1) + ',' + (19 - Math.round(n / mx * 15))).join(' ');
-      refreshEngineState();
-      const engBadge2 = !_engState ? '引擎状态检测中…'
-        : _engState.ready ? '引擎就绪：yt-dlp · gallery-dl · ffmpeg'
-        : `<span style="color:var(--sem-warn);font-weight:600" role="button" tabindex="0" onclick="_gotoSettingsCard('set-engines')" title="点击去引擎设置">引擎缺失：${esc((_engState.missing || []).join(' / '))}</span>`;
-      eng.innerHTML = '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">' + engBadge2 + '<button type="button" class="ks-btn" onclick="_gotoSettingsCard(\'set-engines\')">引擎与策略</button></div>' +
-        '<div style="display:flex;align-items:center;gap:8px;"><span class="set-desc">近 7 日归档趋势</span><svg width="96" height="22" viewBox="0 0 96 22" aria-hidden="true"><polyline fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="' + poly + '"/></svg></div>';
+      const xy = pts.map((n,i)=>[10+i*82, 78-Math.round(n/mx*56)]);
+      trend.innerHTML = '<svg width="100%" height="118" viewBox="0 0 520 104" preserveAspectRatio="none" aria-hidden="true"><polyline points="' + xy.map(p=>p.join(',')).join(' ') + '" fill="none" stroke="var(--accent)" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>' +
+        xy.map(p=>'<circle cx="'+p[0]+'" cy="'+p[1]+'" r="3.5" fill="var(--accent)"/>').join('') +
+        xy.map((p,i)=>'<text x="'+Math.max(0,p[0]-14)+'" y="100" font-size="11" fill="var(--text-secondary)">'+labels[i]+' '+pts[i]+'</text>').join('') + '</svg>';
+    }
+    if (eng) {
+      if (!files.length && !subs.length) { eng.style.display = 'none'; eng.innerHTML = ''; }
+      else {
+        eng.style.display = '';
+        refreshEngineState();
+        const ready = _engState && _engState.ready;
+        eng.innerHTML = '<span class="gdot' + (ready ? '' : ' warn') + '"></span><b>' + (!_engState ? '引擎状态检测中…' : ready ? '引擎就绪' : '引擎缺失') + '</b><span class="meta">' +
+          (!_engState ? '正在探测 yt-dlp · gallery-dl · ffmpeg · whisper' : ready ? 'yt-dlp · gallery-dl · ffmpeg · whisper 均已安装，版本为最新稳定版' : esc((_engState.missing || []).join(' / ')) + ' 未安装，去设置补齐') +
+          '</span><span class="sp"></span><button type="button" class="ks-btn sm" onclick="_gotoSettingsCard(\'set-engines\')">引擎与策略</button>';
+      }
     }
   }
   // 近期入库成果（1:1 preview：media-row——站点徽章 + 形态图标 + 文稿/删帖角标 + 打开按钮）
   const rc = $('dashRecent');
   if (rc) {
-    if (!files.length) rc.innerHTML = '<div class="ks-row" style="height:34px"><span class="row-meta" style="grid-column:2/7">还没有归档内容——添加订阅或粘贴链接后，新内容会出现在这里</span></div>';
+    if (!files.length) rc.innerHTML = '<div class="trow"><span class="tt meta">还没有归档内容——添加订阅或粘贴链接后，新内容会出现在这里</span></div>';
     else {
       files.sort((a, b) => (b.f.mtime || 0) - (a.f.mtime || 0));
       // P2：删帖标按文件精确匹配（gone id 命中文件名/来源 URL、文章 status=deleted），
       // 不再按站点整片误报——同站其他作者/未删内容曾全被标「源头已删」
       const gonePaths = new Set();
       for (const s of goneSubs) { try { const fm = matchGoneFiles(s); for (const [gid, ps] of Object.entries(fm)) if (String(gid).length >= 5) for (const fp of ps) gonePaths.add(fp); } catch (e) {} }
-      rc.innerHTML = files.slice(0, 8).map(it => {
+      rc.innerHTML = files.slice(0, 4).map(it => {
         const stem = it.f.name.replace(/\.[^.]+$/, '');
-        const meta = dashAgo(it.f.mtime || now) + ' · ' + esc(it.f.sizeText || fmtBytes(it.f.size || 0));
+        const meta = esc(it.g.uploader || '') + ' · ' + (it.f.kind === 'video' ? '视频' : it.f.kind === 'image' ? '图文' : it.f.kind === 'audio' ? '音频' : '文章') + ' · ' + dashAgo(it.f.mtime || now);
         const gone = dashFileGone(it, goneSubs, gonePaths);
-        const docTag = it.f.hasText ? '<span class="tag ok">文稿</span>' : '';
-        const pill = gone ? '<span class="tag gone">源头已删</span>' : '<span class="tag ok">已归档</span>';
-        const kindIco = ico(it.f.kind === 'audio' ? 'headphone' : it.f.kind === 'image' ? 'image' : it.f.kind === 'video' ? 'video' : 'doc', 12);
-        return '<div class="ks-row media-row">' + dashBadge(it.g.site) + '<span class="thumb-mini">' + kindIco + '</span><span class="row-title" title="' + escAttr(stem) + '">' + esc(stem) + '</span><span class="row-meta">' + meta + '</span><span class="row-gone">' + docTag + '</span><span class="row-status">' + pill + '</span><span class="row-actions"><button type="button" class="ks-btn" onclick="openMediaFile(\'' + escAttr(it.f.path) + '\',\'' + escAttr(it.f.kind) + '\')">打开</button></span></div>';
+        const pill = gone ? '<span class="tag gone">源站已删 · 本地保留</span>' : it.f.hasText ? '<span class="tag run">文稿已生成</span>' : '<span class="tag ok">已归档</span>';
+        return '<div class="recrow">' + authorAvatar(it.g.uploader) + '<div class="rec-main"><div class="rt" title="' + escAttr(stem) + '">' + esc(stem) + '</div><div class="meta">' + meta + '</div></div>' + pill + '</div>';
       }).join('');
     }
   }
+}
+// 作者识别色头像（参考图：34px 圆 + 首字，六色低饱和轮换）
+function authorAvatar(name, size) {
+  const n = String(name || '?').trim() || '?';
+  let h = 0; for (const c of n) h = (h * 31 + c.codePointAt(0)) % 997;
+  const sz = size || 30;
+  return '<span class="av a' + (h % 6 + 1) + '" style="width:' + sz + 'px;height:' + sz + 'px;font-size:' + Math.round(sz * 0.42) + 'px" aria-hidden="true">' + esc(n.slice(0, 1)) + '</span>';
 }
 // 站点徽章（1:1 preview site-badge：单字母 + 品牌色底；未收录站点取站点名首字）
 function dashBadge(site) {
@@ -3492,9 +3614,10 @@ function renderP2() {
   // UI v4 §4：顶栏按页/视图切换——订阅主页顶层显示粘贴识别框；手动/仅文件名/下钻/搜索态显示搜索框（§6）
   const tbP = $('tbPasteWrap'), tbS = $('tbSearchWrap');
   if (tbP && tbS) {
-    const libSearch = page === 'lib' && (typeof libView !== 'undefined' && (libView !== 'subs' || (typeof libGroup !== 'undefined' && libGroup) || (typeof libKw !== 'undefined' && libKw)));
-    tbP.style.display = libSearch ? 'none' : '';
-    tbS.style.display = libSearch ? '' : 'none';
+    // 参考图复刻：粘贴框 + 搜索框常驻双框（档案页搜索框切文件名/文稿全文口径）
+    tbP.style.display = ''; tbS.style.display = '';
+    const kw = $('libKw');
+    if (kw) kw.placeholder = page === 'lib' ? '搜索文件名 / 作者 / 文稿全文' : '搜索作者或作品';
   }
   const hidden = !P2_META[page] || ['tasks','lib','dash'].includes(page);
   const m = P2_META[page] || {};
@@ -4376,6 +4499,9 @@ async function renderOnboard() {
     return `<div class="obc-i ${cls}"><span class="mk">${mk}</span><span class="lb">${s.lb}</span>${cls === 'now' && s.go ? `<span class="go" onclick="${s.go}">去完成</span>` : ''}</div>`;
   }).join('');
   $('obcItems').innerHTML = html;
+  const _doneN = states.filter(x => x === 'done').length;
+  const _oc = $('obcCount'); if (_oc) _oc.textContent = ' · ' + _doneN + '/' + OBC_STEPS.length;
+  const _ob = $('obcBarFill'); if (_ob) _ob.style.width = Math.round(_doneN / OBC_STEPS.length * 100) + '%';
   card.style.display = 'block';
 }
 async function loadSubs() {
@@ -5291,7 +5417,7 @@ async function approveObserve(id) {
   else toast((r && r.reason) || '操作失败');
 }
 async function renderRiskSummary() {
-  const head = $('riskHead'), box = $('dashRisk');
+  const head = $('dashRiskCard'), box = $('dashRisk');
   if (!head || !box) return;
   let d = null;
   try { d = await window.keepsake.riskSummary(); } catch (e) { return; }
@@ -5299,25 +5425,22 @@ async function renderRiskSummary() {
   const audit = (d && Array.isArray(d.audit)) ? d.audit : [];
   const observeN = (d && Array.isArray(d.observeSubs)) ? d.observeSubs.length : 0;
   const interesting = hosts.some(h => h.breaker || h.dayCool || (h.used > 0)) || audit.length || observeN;
-  if (!interesting) { head.style.display = 'none'; box.style.display = 'none'; return; }
-  const tierName = { low: '低', mid: '中', high: '高' };
+  if (!interesting) { box.innerHTML = '<div class="trow"><span class="tag ok">正常</span><span class="tt">各平台预算与冷却均正常</span></div>'; return; }
+  const tierName = { low: '低风险', mid: '中风险', high: '高风险' };
+  const hostName = k => ({ bilibili:'B 站', xiaohongshu:'小红书', youtube:'YouTube', rss:'RSS', douyin:'抖音', x:'X', pixiv:'Pixiv', zhihu:'知乎', weixin:'公众号' }[String(k).toLowerCase()] || k);
   const rows = hosts.map(h => {
     const pct = h.budget ? Math.min(100, Math.round(h.used / h.budget * 100)) : 0;
-    const st = h.dayCool ? '<span class="tag err">全日冷却</span>'
-      : h.breaker ? `<span class="tag warn">冷却 ${h.breakerRemainMin} 分</span>`
-      : h.trips ? `<span class="tag warn">今日熔断 ${h.trips} 次</span>` : '<span class="tag ok">正常</span>';
-    const clearBtn = h.dayCool ? `<button type="button" class="ks-btn" onclick="clearDayCool('${escAttr(h.key)}')">确认解除</button>` : '';
-    return `<div class="ks-row"><span class="row-ico" style="grid-column:1/2"></span>
-      <span class="row-main" style="grid-column:2/4"><b>${esc(h.key)}</b> <span class="row-meta">${tierName[h.tier] || '中'}风险 · 今日检查计数 ${h.used}${h.budget ? '/' + h.budget : ''}（不含下载请求）${h.fails && Object.keys(h.fails).length ? ' · 失败 ' + Object.entries(h.fails).map(([k,v])=>k+':'+v).join(' ') : ''}${h.level ? ' · 退避档 +' + h.level : ''}</span></span>
-      <span style="grid-column:4/6">${st}${h.budget ? ` <span class="row-meta">预算 ${pct}%</span>` : ''} ${clearBtn}</span></div>`;
+    const note = h.dayCool ? ' · 全日冷却中' : h.breaker ? ' · 冷却 ' + h.breakerRemainMin + ' 分' : '';
+    const clearBtn = h.dayCool ? `<button type="button" class="ks-btn sm" onclick="clearDayCool('${escAttr(h.key)}')">确认解除冷却</button>` : '';
+    return `<div class="rrow"><b>${esc(hostName(h.key))}</b><span class="meta">${tierName[h.tier] || '中风险'}</span><span class="meta rmeta">今日检查 ${h.used}${h.budget ? ' / ' + h.budget : ' 次'}${note}</span><span class="rbar"><i style="width:${h.budget ? pct : 6}%"></i></span><span class="meta rnum">${h.budget ? pct + '%' : '—'}</span>${clearBtn}</div>`;
   }).join('');
-  const auditRows = audit.slice(0, 20).map(a => {
-    const t = a.t ? new Date(a.t).toLocaleString('zh-CN', { hour12: false }) : '';
-    const txt = a.action === 'manual-check-bypass' ? `手动绕闸检查「${esc(a.sub || '')}」（${esc(a.host || '')}）` : a.action === 'daycool-clear' ? `确认解除 ${esc(a.host || '')} 全日冷却` : esc(a.action || '');
-    return `<div class="ks-row" style="height:34px"><span class="row-meta" style="grid-column:2/6">${t} · ${txt}</span></div>`;
-  }).join('');
-  head.style.display = ''; box.style.display = '';
-  box.innerHTML = rows + (auditRows ? `<div class="d-ops-hint" style="margin-top:8px">手动覆盖审计（近 ${Math.min(audit.length, 20)} 条，只存本机）</div>` + auditRows : '');
+  const auditStrip = audit.length ? (() => {
+    const a = audit[0];
+    const t = a.t ? new Date(a.t).toLocaleString('zh-CN', { month:'numeric', day:'numeric', hour:'2-digit', minute:'2-digit', hour12:false }) : '';
+    const txt = a.action === 'manual-check-bypass' ? `手动绕闸检查「${esc(a.sub || '')}」` : a.action === 'daycool-clear' ? `手动解除${esc(hostName(a.host || ''))}全日冷却（已留痕）` : esc(a.action || '');
+    return `<div class="audit"><span class="meta" style="flex:1">审计：${t} ${txt} · 近 ${Math.min(audit.length, 20)} 条只存本机</span></div>`;
+  })() : '';
+  box.innerHTML = rows + auditStrip;
 }
 async function clearDayCool(host) {
   const r = await window.keepsake.riskClearDayCool(host);
@@ -7114,7 +7237,7 @@ function renderTbStatus() {
   const el = $('tbStatus'); if (!el) return;
   let act = [];
   try { act = (typeof items !== 'undefined' && Array.isArray(items)) ? items.filter(t => t.status === 'downloading') : []; } catch (e) {}
-  let html = '<span class="tb-dot"></span><span>' + (act.length ? '正在下载 ' + act.length : '引擎就绪') + '</span>';
+  let html = '<span class="tb-chip"><span class="tb-dot"></span>引擎就绪</span>' + (act.length ? '<span class="tb-chip">正在下载 ' + act.length + '</span>' : '');
   try {
     const cool = (subsItems || []).map(s => ({ s, u: s._observability && s._observability.cooldownUntil }))
       .filter(x => x.u > Date.now()).sort((a, b) => a.u - b.u)[0];
