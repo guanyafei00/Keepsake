@@ -145,14 +145,10 @@ function ensureToolbar() {
   if (!document.body) return;
   const { host, shadow } = makeHost('keepsake-bar-host', 'bar');
   barHost = host;
-  // 参考图15：地址胶囊 + 底部居中双钮（归档当前作者｜下载当前作品）+ 窗底信任说明。
+  // 参考图15：底部居中双钮（归档当前作者｜下载当前作品），浮条上下不加胶囊/提示条。
   // 原生窗口标题栏/地址栏不自绘（风险高），地址与登录态以只读胶囊显形真实 hostname。
   const wrap = document.createElement('div');
   wrap.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:6px;font:600 13px/1.4 system-ui,sans-serif';
-  const addr = document.createElement('div');
-  addr.textContent = '🔒 ' + location.hostname + ' · 受控浏览，登录态只存本机';
-  addr.style.cssText = 'background:rgba(255,255,255,.92);color:#1D1D1F;font-size:11px;font-weight:500;padding:3px 12px;border-radius:999px;box-shadow:0 2px 10px rgba(0,0,0,.18);pointer-events:none';
-  wrap.appendChild(addr);
   const bar = document.createElement('div');
   bar.style.cssText = 'display:flex;gap:8px;align-items:center;background:rgba(29,29,31,.94);color:#fff;padding:8px 10px;border-radius:999px;box-shadow:0 8px 28px rgba(0,0,0,.35);pointer-events:auto';
   const mk = (label, bg, color, type) => {
@@ -170,12 +166,7 @@ function ensureToolbar() {
   };
   bar.appendChild(mk('归档当前作者', '#0062CC', '#fff', 'author'));
   bar.appendChild(mk('下载当前作品', '#fff', '#1D1D1F', 'archive'));
-  bar.appendChild(mk('复制链接', 'rgba(255,255,255,.14)', '#fff', 'copy'));
   wrap.appendChild(bar);
-  const tip = document.createElement('div');
-  tip.textContent = '播放后点「下载当前作品」一键归档 · 在作者主页点「归档当前作者」订阅追更';
-  tip.style.cssText = 'font-size:11px;font-weight:500;color:#fff;background:rgba(29,29,31,.72);padding:2px 10px;border-radius:999px;pointer-events:none';
-  wrap.appendChild(tip);
   shadow.appendChild(wrap);
   document.body.appendChild(host);
   raiseHost(host);

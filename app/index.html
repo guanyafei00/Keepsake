@@ -1935,6 +1935,26 @@
   #page-trans .metric-cell { background:none; border:none; border-right:0.5px solid var(--border-hairline); border-radius:0; padding:11px 14px; gap:2px; box-shadow:none; }
   #page-trans .metric-cell:last-child { border-right:none; }
   #page-trans .metric-k { font-size:11.5px; } #page-trans .metric-v { font-size:20px; line-height:25px; } #page-trans .metric-sub { font-size:11px; }
+
+  /* ===== 纠错 v2 批3 设置 ===== */
+  .rv-set > h2 { display:none; }
+  .rv-set .rv-meta { font-size:12px; color:var(--text-secondary); }
+  .set-bottom-strip { grid-column:1/-1; display:flex; align-items:center; gap:10px; background:var(--bg-surface); border:1px solid var(--border-hairline); border-radius:var(--r-lg); padding:12px 16px; flex-wrap:wrap; font-size:12.5px; }
+  .set-bottom-strip b { font-size:13px; }
+  #set-ai .row { flex-direction:column; align-items:stretch; gap:4px; }
+  #set-ai .row > label:first-child { min-width:0; font-size:12px; color:var(--text-secondary); font-weight:500; }
+  #set-ai .row input[type="text"], #set-ai .row input[type="password"], #set-ai .row select { width:100%; }
+  .tool-caps { display:flex; gap:6px; flex-wrap:wrap; margin:10px 0; }
+  .tool-cap { height:26px; padding:0 11px; border-radius:999px; border:1px solid var(--border-subtle); background:var(--bg-surface); color:var(--text-secondary); font:12px ui-monospace,Consolas,monospace; cursor:pointer; }
+  .tool-cap.on { color:var(--acc2); border-color:var(--acc2); background:var(--accent-soft); font-weight:600; }
+  .eng-tbl { width:100%; border-collapse:collapse; font-size:13px; }
+  .eng-tbl th { text-align:left; font-size:11.5px; font-weight:500; color:var(--text-tertiary); padding:8px 10px 8px 0; border-bottom:1px solid var(--border-hairline); white-space:nowrap; }
+  .eng-tbl td { padding:9px 10px 9px 0; border-bottom:1px solid var(--border-hairline); vertical-align:middle; white-space:nowrap; }
+  .eng-tbl tr:last-child td { border-bottom:none; }
+  #set-engines, #set-strategy { grid-column:1/-1; }
+  .rv-set[data-ai-variant="10"] #set-bridge { grid-column:2; }
+  .chk-hidden { display:none !important; }
+  #page-settings .row > label:first-child { font-size:13px; }
 </style>
 </head>
 <body>
@@ -2321,6 +2341,16 @@
         <button class="btn-mini" onclick="openCookieDir()">打开文件位置</button>
         <div id="cookieDomains" style="flex:1;min-width:0;overflow:hidden;white-space:nowrap;text-align:right"><span class="chip2">（暂无，B 站登录后自动出现 bilibili.com）</span></div>
       </div>
+      <div class="row" style="margin:12px 0 0">
+        <label>剪贴板监听</label>
+        <input type="checkbox" id="clipChk" onchange="saveClipboardWatch(this.checked)">
+        <span class="note">只在窗口聚焦时读取剪贴板并识别链接（后台/最小化完全不读，复制密码等敏感内容不会被触碰）；只填框，加入队列仍需手动点按钮确认；默认开启</span>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>浏览器登录态直读 <span class="rec">Chrome / Edge / Firefox / Brave</span></h3>
+      <div class="desc">由引擎直接读取浏览器 Cookie，不经第三方；读不到时回落手动导入 cookies.txt。</div>
       <div class="row" style="margin:12px 0 0" id="cookieReadRow">
         <label>浏览器登录态</label>
         <select id="cookieBrowserSel" onchange="saveCookieBrowser()" style="max-width:260px">
@@ -2333,17 +2363,16 @@
         <button class="btn-mini" id="cookieReadBtn" onclick="readBrowserCookies()">一键读取并保存登录态</button>
         <span id="cookieReadState" class="note"></span>
       </div>
-      <div class="desc" style="margin:12px 0 0">其他站点（YouTube / Pixiv / X / Instagram…）用浏览器扩展 <b>Get cookies.txt LOCALLY</b> 导出 cookies.txt 后在此导入；B 站登录后自动写入。Cookie 只存本机。</div>
+      <div class="desc" style="margin:12px 0 0">导入合并、不覆盖已有站 · Cookie 只存本机。</div>
       <details class="note" style="margin:6px 0 0"><summary style="cursor:pointer">怎么导出 cookies.txt？/ 浏览器登录态说明</summary>
         <div class="note" style="margin:6px 0 0">用浏览器扩展 <b>Get cookies.txt LOCALLY</b> 登录后导出 Netscape 格式 cookies.txt，导入后下载时自动带对应站点的登录态（更高清晰度、更稳定）。</div>
         <div class="note" style="margin:6px 0 0">选了浏览器后下载与订阅检查直接带该浏览器的登录态，<b>免手动导出 cookies.txt</b>（需浏览器已登录目标站点；Chrome 新版部分站点可能加密读不到，读不到时再回落手动导入）。改完即时生效。注意：该浏览器正在运行时 Windows 会锁定 Cookie 文件导致读取失败——请先完全退出它再下载/订阅。</div>
       </details>
       <div id="cookieBrowserHint" class="note" style="margin:8px 0 0;display:none"></div>
-      <div class="row" style="margin:12px 0 0">
-        <label>剪贴板监听</label>
-        <input type="checkbox" id="clipChk" onchange="saveClipboardWatch(this.checked)">
-        <span class="note">只在窗口聚焦时读取剪贴板并识别链接（后台/最小化完全不读，复制密码等敏感内容不会被触碰）；只填框，加入队列仍需手动点按钮确认；默认开启</span>
-      </div>
+    </div>
+
+    <div class="card">
+      <h3>Pixiv 授权 <span class="rec">OAuth</span></h3>
       <div class="row" style="margin:12px 0 0">
         <label>Pixiv 授权</label>
         <div style="flex:1;display:flex;align-items:center;gap:8px">
@@ -2352,6 +2381,19 @@
         </div>
       </div>
       <div class="note" style="margin:6px 0 0">Pixiv 下载不走 cookie（官方接口只认 OAuth refresh-token，实测带 cookie 照样被拒）。点上面按钮弹出 Pixiv 官方登录窗，登录成功即自动完成授权——之后 Pixiv 订阅和下载全部可用。token 只存本机。</div>
+    </div>
+
+    <div class="card">
+      <h3>本地文件安装引擎 <span class="rec">手动安装</span></h3>
+      <div class="desc">选已下载的引擎文件手动安装（哈希校验不变）；首启缺失引擎会自动下载，进度显示在各引擎行内。</div>
+      <div class="row" style="margin-bottom:0">
+        <label>选择引擎</label>
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>AI 调用记录 <span class="rec">本机审计</span></h3>
+      <div id="mcpRecent" style="font-size:12px;line-height:1.6;color:var(--txt2)"></div>
     </div>
 
     <div class="card">
@@ -2401,7 +2443,7 @@
       <div class="row" style="margin-bottom:0">
         <label>代理地址</label>
         <input id="proxyInput" type="text" placeholder="http://127.0.0.1:7890" style="flex:1">
-        <button class="btn-mini" onclick="saveProxy()">保存</button>
+        <button class="ks-btn pri" onclick="saveProxy()">保存代理</button>
       </div>
     </div>
 
@@ -2440,7 +2482,7 @@
         </div>
         <div class="row" id="nrTokenRow">
           <label>SendKey/Token</label>
-          <input type="text" id="nrTokenInput" placeholder="Server酱填 SendKey，PushPlus 填 token" style="flex:1;max-width:340px;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
+          <input type="password" id="nrTokenInput" autocomplete="off" placeholder="Server酱填 SendKey，PushPlus 填 token" style="flex:1;max-width:340px;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
           <button type="button" class="btn-mini" id="nrTokenClearBtn" style="display:none" onclick="saveNotifyRemote({clearToken:true})">清除已存 Token</button>
           <span class="note">本机加密存储（同 AI 密钥机制），不会明文落盘；留空保存不改动已存 Token</span>
         </div>
@@ -2512,7 +2554,7 @@
       </div>
       <div class="row" style="margin-bottom:0">
         <label></label>
-        <button class="btn-mini" type="button" onclick="saveAiConfig()">保存</button>
+        <button class="ks-btn pri" type="button" onclick="saveAiConfig()">保存 AI 配置</button>
         <span id="aiCfgState" style="font-size:12px;line-height:1.6;color:var(--txt2)"></span><span id="aiCfgBadge"></span>
       </div>
       <div style="margin-top:12px;padding:8px 12px;border-radius:var(--r-sm);background:var(--accbg,#F0F9FF);font-size:12px;color:var(--txt2,#525b66)">Key 经系统加密后只存本机，调用时发往你配置的接口；结果存为同名 <code style="font-family:Consolas,monospace">.ai.md</code>。</div>
@@ -2535,8 +2577,15 @@
           <span id="mcpExePath" style="font-size:12px;line-height:1.6;color:var(--txt2);margin-left:8px"></span>
         </div>
       </div>
+      <div class="tool-caps" role="group" aria-label="MCP 工具开关">
+        <button type="button" class="tool-cap on" data-mcp-tool="library_query" onclick="toggleMcpTool(this)">library_query</button>
+        <button type="button" class="tool-cap on" data-mcp-tool="subs_list" onclick="toggleMcpTool(this)">subs_list</button>
+        <button type="button" class="tool-cap on" data-mcp-tool="tasks_status" onclick="toggleMcpTool(this)">tasks_status</button>
+        <button type="button" class="tool-cap on" data-mcp-tool="export_paths" onclick="toggleMcpTool(this)">export_paths</button>
+        <button type="button" class="tool-cap on" data-mcp-tool="trigger_check" onclick="toggleMcpTool(this)">trigger_check</button>
+        <span class="meta">逐工具可单独关</span>
+      </div>
       <div class="note" style="margin:6px 0 0">Cursor 用户在 MCP 设置里加同一条 stdio 命令即可。触发检查需主程序正在运行（30 秒内被取走执行）。</div>
-      <div id="mcpRecent" style="margin-top:10px;font-size:12px;line-height:1.6;color:var(--txt2)"></div>
     </div>
 
     <div class="card">
@@ -2564,8 +2613,8 @@
 
     <div class="card">
       <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-up"></use></svg> 软件更新 <span class="cnt" id="appVer" style="font-size:12px"></span></h3>
-      <div class="desc">手动点「检查更新」；新版发布后每天启动时也会自动提醒（任务队列空闲时才装，不会打断下载）。更新源是一个 JSON 地址，格式：<code>{"version":"0.2.0","url":"新版安装包下载地址"}</code></div>
-      <div class="row">
+      <div class="desc">更新清单验签 + SHA-256 校验，拒绝降级；新版发布后每天启动时自动提醒（任务队列空闲时才装，不会打断下载）。更新源为预置地址，不在此暴露输入。</div>
+      <div class="row" style="display:none">
         <label>更新源 URL</label>
         <input id="updateUrlInput" type="text" placeholder="https://example.com/keepsake/update.json" style="flex:1">
         <button class="btn-mini" onclick="saveUpdateUrl()">保存</button>
@@ -3485,6 +3534,7 @@ function renderTaskDetail() {
 }
 function renderAsrQueue(st) {
   window._asrQueueState = st;
+  if (window._aiVariant !== '10' && document.getElementById('aiBottomStrip') && typeof applyAiVariant === 'function') applyAiVariant('13');
   const bar = $('asrQueueSlot') || $('asrQueueBar'); if (!bar || !st) return;
   const legacy = $('asrQueueBar'); if (legacy && legacy !== bar) { legacy.style.display = 'none'; legacy.innerHTML = ''; }
   const cur = st.current, pend = st.pending || [];
@@ -4438,45 +4488,27 @@ async function loadEngines() {
   try {
     const list = await window.keepsake.checkUpdate();
     window._engineCh = window._engineCh || {};
-    $('engineList').innerHTML = list.map(u => {
+    $('engineList').innerHTML = '<table class="eng-tbl" aria-label="下载引擎"><thead><tr><th>引擎</th><th>本地版本</th><th>远端版本</th><th>状态</th><th>通道</th><th>操作</th></tr></thead><tbody>' + list.map(u => {
       const local = u.local || '';
       const s = u.stable || { version: u.remote, url: u.url, notes: '' };
       const chans = _engChannels(u);
       window._engineCh[u.engine] = {};
       chans.forEach(x => { window._engineCh[u.engine][x.key] = x; });
-      let state;
-      if (!chans.length) {
-        state = `<span class="dl-state ok">最新</span> <button type="button" class="btn-mini" style="color:var(--acc2)" data-eng="${escHtmlAttr(u.engine)}" onclick="redownloadEngine(this)" title="重新下载稳定版并替换（文件损坏/想刷新构建时用，哈希校验不变）">下载</button>`;
-      } else {
-        // P2 第四批⑦：引擎名/通道键/版本均可来自远程清单，入 innerHTML
-        // 前按上下文转义（属性 escHtmlAttr / JS 字符串 escAttr / 文本 esc）
-        const opts = chans.map(x => `<option value="${escHtmlAttr(x.key)}">${esc(x.label)}</option>`).join('');
-        state = `<span id="engBtns-${escHtmlAttr(u.engine)}" style="display:inline-flex;gap:6px;align-items:center">
-          <select id="engSel-${escHtmlAttr(u.engine)}" onchange="engSelChange('${escAttr(u.engine)}')" style="max-width:170px;padding:6px 9px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt);outline:none">${opts}</select>
-          <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="applyEngineUpdateSel('${escAttr(u.engine)}')" title="下载所选版本并替换（悬停下拉框看更新内容）">更新</button>
-        </span>`;
-      }
-      // P2 第四批⑦：版本号是远程字符串（清单/GitHub），未转义直拼 innerHTML
-      // = 远程 XSS 面（镜像/上游被攻破即可在渲染层执行脚本）；全部 esc
       const localShown = u.localLabel || local;
-      const desc = chans.length
-        ? `本地 ${esc(localShown || '未安装')} · 稳定 ${esc(s.version ? String(s.version).replace(/^v/, '') : '?')}${u.dev ? ' · 开发 ' + esc(u.dev.version) : ''}（悬停下拉框看所选版本的更新内容）`
-        : `已是最新（${esc(localShown || '未安装')}）`;
-      return `
-      <div class="model">
-        <div class="mi">${chans.length ? '<span style="color:var(--sem-warn)">' + ico('dl',16) + '</span>' : '<span style="color:var(--sem-ok)">' + ico('check',16) + '</span>'}</div>
-        <div class="mt"><b>${esc(String(u.engine || '').replace('.exe', ''))}</b>
-          <div class="d">${desc}</div>
-          <div id="engProg-${escHtmlAttr(u.engine)}" style="display:none;margin-top:6px">
-            <div style="height:6px;border-radius:var(--r-xs);background:var(--panel2);overflow:hidden"><i id="engProgBar-${escHtmlAttr(u.engine)}" style="display:block;height:100%;width:0;background:var(--acc2);transition:width .2s"></i></div>
-            <div class="d" id="engProgTxt-${escHtmlAttr(u.engine)}" style="margin-top:3px">正在下载新引擎…</div>
-          </div>
-        </div>
-        <div>${state}</div>
-      </div>`;
-    }).join('') + (navigator.userAgent.includes('Mac')
-      ? `<div class="d" style="opacity:.65;margin-top:4px">macOS：五个引擎（yt-dlp/gallery-dl/ffmpeg/bili-probe/whisper）均可在此更新——yt-dlp 用官方 mac 版资产（官方校验和）；其余上游不提供 mac 官方二进制，由 Keepsake CI 构建/分发（清单 pin/签名锚定+sha256 校验，失败保留旧版）。首次启动也会自动安装缺失的引擎。</div>`
-      : `<div class="d" style="opacity:.65;margin-top:4px">开发版 = 上游最新代码（修复快但未充分测试）；稳定版 = 正式发布（更稳）。选哪个看你要新修复还是要安稳。</div>`);
+      const remoteShown = s.version ? String(s.version).replace(/^v/, '') : '?';
+      const hasUpdate = chans.some(x => !x.back);
+      const status = !local ? '<span class="tag warn">未安装</span>' : hasUpdate ? '<span class="tag warn">可更新</span>' : '<span class="tag ok">最新</span>';
+      const chanCell = chans.length
+        ? `<select id="engSel-${escHtmlAttr(u.engine)}" onchange="engSelChange('${escAttr(u.engine)}')" aria-label="版本通道" style="max-width:170px;padding:6px 9px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt);outline:none">${chans.map(x => `<option value="${escHtmlAttr(x.key)}">${esc(x.label)}</option>`).join('')}</select>`
+        : '<span class="meta">通道 稳定版</span>';
+      const op = chans.length
+        ? `<span id="engBtns-${escHtmlAttr(u.engine)}"><button type="button" class="btn-ghost" onclick="applyEngineUpdateSel('${escAttr(u.engine)}')" title="下载所选版本并替换（悬停通道下拉看更新内容）">${hasUpdate ? '更新到 ' + esc(remoteShown) : '下载'}</button></span>`
+        : `<button type="button" class="btn-ghost" data-eng="${escHtmlAttr(u.engine)}" onclick="redownloadEngine(this)" title="重新下载稳定版并替换（文件损坏/想刷新构建时用，哈希校验不变）">下载</button>`;
+      return `<tr><td><b>${esc(String(u.engine || '').replace('.exe', ''))}</b></td><td>${esc(localShown || '未安装')}</td><td>稳定版 ${esc(s.version ? String(s.version).replace(/^v/, '') : '?')}${u.dev ? ' · 开发 ' + esc(u.dev.version) : ''}</td><td>${status}</td><td>${chanCell}</td><td>${op}</td></tr>
+      <tr id="engProg-${escHtmlAttr(u.engine)}" style="display:none"><td colspan="6"><div style="height:6px;border-radius:var(--r-xs);background:var(--panel2);overflow:hidden"><i id="engProgBar-${escHtmlAttr(u.engine)}" style="display:block;height:100%;width:0;background:var(--acc2);transition:width .2s"></i></div><div class="d" id="engProgTxt-${escHtmlAttr(u.engine)}" style="margin-top:3px">正在下载新引擎…</div></td></tr>`;
+    }).join('') + '</tbody></table>' + (navigator.userAgent.includes('Mac')
+      ? `<div class="d" style="opacity:.65;margin-top:4px">macOS：五个引擎均可在此更新——yt-dlp 用官方 mac 版资产（官方校验和）；其余由 Keepsake CI 构建/分发（清单 pin/签名锚定+sha256 校验，失败保留旧版）。更新进度在行内显示。</div>`
+      : `<div class="d" style="opacity:.65;margin-top:4px">更新进度在行内显示（下载 MB / 百分比）· 开发版 = 上游最新代码，稳定版 = 正式发布；降级回退需显式确认。</div>`);
     // 渲染完给每个下拉挂上初始悬停提示
     list.forEach(u => { if ($('engSel-' + u.engine)) engSelChange(u.engine); });
     _engRetryUsed = false;
@@ -4538,7 +4570,7 @@ async function applyEngineUpdate(engine, channel, allowDowngrade) {
   const prog = $('engProg-' + engine), bar = $('engProgBar-' + engine), txt = $('engProgTxt-' + engine);
   const btns = $('engBtns-' + engine);
   if (btns) btns.style.display = 'none';         // 防连点重复触发更新
-  if (prog) prog.style.display = 'block';
+  if (prog) prog.style.display = 'table-row';
   if (txt) txt.textContent = '正在下载新引擎…';
   try {
     const r = await window.keepsake.applyUpdate(engine, channel, allowDowngrade === true);
@@ -4642,6 +4674,14 @@ async function saveMcpOn(on) {
   toast(on ? 'MCP 服务器已启用——AI 客户端连接后即可使用' : 'MCP 服务器已关闭——AI 客户端看不到任何工具');
 }
 async function saveMcpTrigger(on){ if(!window.keepsake.mcpSetTool) return toast('当前版本不支持该设置'); const r = await saveCall(window.keepsake.mcpSetTool('trigger_check', !!on)); if (saveFailed(r)) { initMcpCard(); return; } toast(on?'已允许 AI 触发检查':'已禁止 AI 触发检查'); }
+async function toggleMcpTool(btn) {
+  const tool = btn.dataset.mcpTool, on = !btn.classList.contains('on');
+  const r = await saveCall(window.keepsake.mcpSetTool(tool, on));
+  if (saveFailed(r)) return;
+  btn.classList.toggle('on', on);
+  if (tool === 'trigger_check') { const t = $('mcpTriggerChk'); if (t) t.checked = on; syncSettingToggles(); }
+  toast('工具 ' + tool + (on ? ' 已启用' : ' 已单独关闭'));
+}
 async function copyMcpConf() {
   const r = await window.keepsake.mcpConf();
   await navigator.clipboard.writeText(r.conf); if (window.keepsake.markClipboardSelf) window.keepsake.markClipboardSelf('mcp-conf');
@@ -4652,6 +4692,8 @@ async function initMcpCard() {
   const chk = $('mcpOnChk');
   if (chk) chk.checked = !!r.mcpOn;
   const tchk = $('mcpTriggerChk'); if (tchk) tchk.checked = r.triggerCheck !== false;
+  const cap = document.querySelector('[data-mcp-tool="trigger_check"]'); if (cap) cap.classList.toggle('on', r.triggerCheck !== false);
+  if (typeof syncSettingToggles === 'function') syncSettingToggles();
   const box = $('mcpConfBox');
   if (box) box.value = r.conf;
   // C6 页化（2026-12-02 主理人拍板）：全量按天归组 + 清空/导出；>5MB 掐头提示，行数上限内渲染
@@ -5482,6 +5524,8 @@ async function loadAiConfig() {
     $('aiModelHint').textContent = '填好接口地址 + API Key 后点「拉取模型」自动获取；拉取失败可手动填写。';
     $('aiCfgState').textContent = c.ready ? '✓ 已就绪' : '未配置';
     const ab = $('aiCfgBadge'); if (ab) ab.innerHTML = c.ready ? '<span class="tag ok">已就绪</span>' + (c.hasKey ? ' <span class="tag neutral">Key 已加密存本机</span>' : '') : '<span class="tag warn">未配置完整</span>';
+    const sum = document.querySelector('#set-ai > summary'); if (sum && !sum.querySelector('.ai-ready-badge')) { const sp = document.createElement('span'); sp.className = 'ai-ready-badge'; sp.style.marginLeft = '8px'; sum.appendChild(sp); }
+    const rb = document.querySelector('#set-ai .ai-ready-badge'); if (rb) rb.innerHTML = c.ready ? '<span class="tag ok">已就绪</span>' : '<span class="tag warn">未配置</span>';
   } catch (e) {}
 }
 async function saveAiConfig() {
@@ -7152,6 +7196,10 @@ const SET_GROUPS = [   // 设置页（六视图改版 2026-12-06：单页制，�
   ]},
   { name: '本地连接', hint: '浏览器与本地设备的联动入口', items: [
     ['set-bridge', 'link', '浏览器插件', '配对 / 一键保存'],
+    ['set-pixiv', 'key', 'Pixiv 授权', 'OAuth'],
+    ['set-direct', 'key', '浏览器登录态直读', '直读'],
+    ['set-localeng', 'wrench', '本地文件安装引擎', '手动安装'],
+    ['set-mcplog', 'bot', 'AI 调用记录', '审计'],
   ]},
   { name: '维护', hint: '备份与迁移', items: [
     ['set-data', 'db', '数据安全', '备份迁移'],
@@ -7171,6 +7219,10 @@ function switchSet(id, pageId, scroll=true) {
   const rvName=id.startsWith('rvgroup:')?id.slice(8):null;
   const legacyName=id.startsWith('group:')?id.slice(6):null;
   let groupName=rvName||legacyName;
+  // 10/13 同段双排版：AI 与 MCP=参考图10排，转写与 AI=参考图13排（同一批卡节点重排，不复制 ID）
+  if(groupName==='AI 与 MCP'){window._aiVariant='10';groupName='转写与 AI';}
+  else if(groupName==='转写与 AI'){window._aiVariant='13';}
+  if(typeof applyAiVariant==='function')applyAiVariant(window._aiVariant||'13');
   if(!groupName&&id!=='__all__'){const host=RV_SET_GROUPS.find(g=>g.items.includes(id));if(host)groupName=host.name;}   // 单卡直达：反查所属段并切到该子页
   const group=groupName?RV_SET_GROUPS.find(g=>g.name===groupName):null;
   // 1:1 preview 系统视图：seg 子页制——只显示目标段 panel（未知 id 兜底显示全部，不白屏）
@@ -7183,7 +7235,9 @@ function switchSet(id, pageId, scroll=true) {
   const singleCard = !groupName && id !== '__all__';
   targets.forEach(c=>{if(c.tagName==='DETAILS')c.open=true;let p=c.parentElement;while(p&&p!==page){if(p.tagName==='DETAILS')p.open=true;p=p.parentElement;}if(singleCard)c.classList.add('rv-search-hit');});
   if(singleCard&&targets.length)setTimeout(()=>targets.forEach(c=>c.classList.remove('rv-search-hit')),2000);
-  page.querySelectorAll('.setNavItem').forEach(d=>d.classList.toggle('on',!!group&&d.dataset.set==='rvgroup:'+groupName));
+  const navName=(window._aiVariant==='10'&&groupName==='转写与 AI')?'AI 与 MCP':groupName;
+  page.querySelectorAll('.setNavItem').forEach(d=>d.classList.toggle('on',!!group&&d.dataset.set==='rvgroup:'+navName));
+  if(typeof syncSettingToggles==='function')syncSettingToggles();
   try{localStorage.setItem('keepsake.setSection',id);}catch(e){}
   if(scroll&&targets.length)setTimeout(()=>targets[0].scrollIntoView({block:'center',behavior:'smooth'}),50);
 }
@@ -7200,12 +7254,13 @@ function filterSetNav(q,pageId){
   return first;
 }
 const RV_SET_GROUPS = [
-  // 顺序规划（2026-12-13 用户规格）：11 通行证=B站登录态→受控浏览(小红书并入卡内)→Cookie→公众号→网络代理；
-  // 10/13 同「转写与 AI」段：Whisper 模型→字幕与文稿自动化(含 AI 自动总结)→AI 接口→MCP→浏览器插件桥沉底
-  {name:'站点通行证',hint:'登录态、Cookie 与公众号 · 设置即时保存，保存失败自动回滚并提示',items:['set-bili','set-native','set-cookies','set-weread','set-proxy']},
-  {name:'下载与引擎',hint:'引擎、保存位置与并发 · 设置即时保存，保存失败自动回滚并提示',items:['set-engines','set-downloads','set-conc']},
-  {name:'转写与 AI',hint:'Whisper、字幕自动化、AI 与 MCP · 设置即时保存，保存失败自动回滚并提示',items:['set-asr','set-automation','set-ai','set-mcp','set-bridge']},
-  {name:'存储与同步',hint:'外观、容量、删帖账本、通知与更新 · 设置即时保存，保存失败自动回滚并提示',items:['set-appearance','set-data','set-subs','set-notify','set-update','set-about','set-strategy']},
+  // 2026-12-14 纠错：11 首屏 B站+受控打头（小红书并入受控卡），Cookie 瘦身，Pixiv/直读独立卡，公众号沉底，代理右列底；
+  // 12 并发左上、本地安装右上、引擎通栏表（下载目录卡移存储段）；10/13 同段双排版（AI 与 MCP / 转写与 AI 两入口）；
+  // 14 左外观→数据目录→删帖账本，右通知→更新→关于细条，限流/远程/自适应沉底通栏
+  {name:'站点通行证',hint:'登录态、Cookie 与公众号 · 设置即时保存，保存失败自动回滚并提示',items:['set-bili','set-native','set-cookies','set-direct','set-pixiv','set-proxy','set-weread']},
+  {name:'下载与引擎',hint:'并发、本地安装与引擎 · 设置即时保存，保存失败自动回滚并提示',items:['set-conc','set-localeng','set-engines']},
+  {name:'转写与 AI',hint:'Whisper、字幕自动化、AI 与 MCP · 设置即时保存，保存失败自动回滚并提示',items:['set-asr','set-automation','set-ai','set-mcp','set-mcplog','set-bridge']},
+  {name:'存储与同步',hint:'外观与通知即时生效 · 失败回滚',items:['set-appearance','set-notify','set-downloads','set-update','set-subs','set-about','set-data','set-strategy']},
 ];
 function _setPanel(group, primary) {
   // 2026-12-06 主人截图反馈「扩展卡只剩标题+大片空白」：根因是 ext 卡用 <details> 默认收起，
@@ -7215,12 +7270,55 @@ function _setPanel(group, primary) {
   const p=document.createElement('div');p.className='rv-meta';p.textContent=group.hint;p.style.marginBottom='8px';panel.appendChild(p);
   const content=document.createElement('div');panel.appendChild(content);return{panel,content};
 }
+function applyAiVariant(v) {
+  window._aiVariant = v === '10' ? '10' : '13';
+  const panel = document.querySelector('[data-set-panel="转写与 AI"]');
+  if (!panel) return;
+  panel.dataset.aiVariant = window._aiVariant;
+  const content = panel.querySelector(':scope > div:last-child'); if (!content) return;
+  const order = window._aiVariant === '10'
+    ? ['set-ai','set-automation','set-mcp','set-mcplog','set-bridge']
+    : ['set-asr','set-ai','set-automation','set-mcp','set-bridge','set-mcplog'];
+  const strip = document.getElementById('aiBottomStrip');
+  for (const id of order) { const c = document.getElementById(id); if (c) content.appendChild(c); }
+  const asr = document.getElementById('set-asr'), log = document.getElementById('set-mcplog');
+  if (asr) asr.style.display = window._aiVariant === '10' ? 'none' : '';
+  if (log) log.style.display = window._aiVariant === '10' ? '' : 'none';
+  if (strip) {
+    content.appendChild(strip);
+    if (window._aiVariant === '10') strip.innerHTML = '<b>专题总结</b><span class="meta">整组最多 20 篇文稿 AI 综述，保存路径回显</span><span class="meta">|</span><b>发给 AI</b><span class="meta">文稿 + 原文案 + 关键帧路径组装进剪贴板</span><span class="sp"></span><span class="meta">AI Key 与调用记录只存本机 · MCP 输出剥离凭据</span>';
+    else {
+      const st = window._asrQueueState, cur = st && st.current, pend = (st && st.pending) || [];
+      strip.innerHTML = '<span class="tag run">转写队列</span><span>' + (cur ? '正在转写《' + esc(cur.name) + '》' + (cur.pct != null ? ' ' + cur.pct + '%' : '') + ' · 待转 ' + pend.length + ' 条' : '转写队列空闲 · 待转 ' + pend.length + ' 条') + '</span>' + (cur && cur.pct != null ? '<span class="task-prog" style="flex:1;max-width:220px;margin:0"><i style="width:' + cur.pct + '%"></i></span>' : '') + '<span class="sp"></span><button type="button" class="ks-btn sm" onclick="toggleAsrQueuePause(' + (st && st.paused ? 'false' : 'true') + ')">' + (st && st.paused ? '恢复转写' : '暂停转写') + '</button>';
+    }
+  }
+}
+// 设置 toggle 化：checkbox 保留为状态源（隐藏），旁置 44×24 蓝色 switch 同步
+function initSettingToggles() {
+  document.querySelectorAll('#page-settings input[type="checkbox"]').forEach(chk => {
+    if (chk.dataset.toggled || /^nrEv/.test(chk.id || '')) return;
+    chk.dataset.toggled = '1'; chk.classList.add('chk-hidden');
+    const b = document.createElement('button');
+    b.type = 'button'; b.className = 'ks-switch'; b.dataset.forChk = chk.id || '';
+    b.setAttribute('aria-label', (chk.closest('.row')?.querySelector('label')?.textContent || '开关').trim());
+    b.onclick = () => { chk.checked = !chk.checked; chk.dispatchEvent(new Event('change', { bubbles: true })); syncSettingToggles(); };
+    chk.after(b);
+  });
+  syncSettingToggles();
+}
+function syncSettingToggles() {
+  document.querySelectorAll('#page-settings .ks-switch[data-for-chk]').forEach(b => {
+    const chk = b.dataset.forChk && document.getElementById(b.dataset.forChk);
+    if (chk) { b.classList.toggle('on', !!chk.checked); b.setAttribute('aria-pressed', String(!!chk.checked)); }
+  });
+}
 function initSettingsPages() {
   const page=$('page-settings'),pool=[...page.querySelectorAll(':scope > .card')],consumed=new Set(),byId=new Map();
   for(const c of pool){const h3=(c.querySelector('h3')||{}).textContent||'';const meta=SET_ALL.find(x=>h3.includes(x[2]));if(meta&&!byId.has(meta[0]))byId.set(meta[0],c);}
   const grid=document.createElement('div');grid.className='rv-set-grid';grid.id='rvSetGrid';
   const navHost=$('rvSetNavHost'),nav=document.createElement('div');nav.className='seg';nav.id='rvSetNav';navHost.appendChild(nav);
-  for(const group of RV_SET_GROUPS){const chip=document.createElement('button');chip.className='setNavItem';chip.type='button';chip.dataset.set='rvgroup:'+group.name;chip.textContent=group.name;chip.onclick=()=>switchSet('rvgroup:'+group.name,'page-settings',false);nav.appendChild(chip);}
+  for(const group of RV_SET_GROUPS){const chip=document.createElement('button');chip.className='setNavItem';chip.type='button';chip.dataset.set='rvgroup:'+group.name;chip.textContent=group.name;chip.onclick=()=>switchSet('rvgroup:'+group.name,'page-settings',false);nav.appendChild(chip);
+    if(group.name==='下载与引擎'){const c2=document.createElement('button');c2.className='setNavItem';c2.type='button';c2.dataset.set='rvgroup:AI 与 MCP';c2.textContent='AI 与 MCP';c2.onclick=()=>switchSet('rvgroup:AI 与 MCP','page-settings',false);nav.appendChild(c2);}}
   _setGroupIds['page-settings']={};
   for(const group of RV_SET_GROUPS){
     const primary=!group.ext,{panel,content}=_setPanel(group,primary);
@@ -7228,7 +7326,9 @@ function initSettingsPages() {
       const c=byId.get(id);if(!c)continue;c.id=id;c.classList.add('setCard');c.dataset.setId=id;
       const h3=c.querySelector('h3'),title=(h3||{}).textContent||id;
       const details=document.createElement('details');details.className='setCard';details.id=id;details.dataset.setId=id;details.open=true;   // 2026-12-06 主人要求：条目不折叠，内容直接可见，超高的靠卡内滚动
-      const summary=document.createElement('summary');summary.textContent=title;
+      const summary=document.createElement('summary');
+      const TITLE_MAP={'set-ai':'AI 接口（自带 Key）','set-mcp':'MCP 服务器','set-bridge':'浏览器插件桥','set-asr':'本地转写模型（Whisper）','set-automation':'字幕与文稿自动化','set-bili':'B站登录态','set-native':'受控浏览窗口','set-cookies':'Cookie 导入','set-direct':'浏览器登录态直读','set-pixiv':'Pixiv 授权','set-proxy':'网络代理','set-engines':'下载引擎','set-conc':'并发与限速','set-localeng':'本地文件安装引擎','set-mcplog':'AI 调用记录','set-appearance':'外观','set-notify':'通知与自启','set-downloads':'数据目录与容量','set-update':'软件更新','set-subs':'删帖账本与迁移','set-data':'迁移与磁盘保护','set-about':'关于 Keepsake','set-strategy':'限流策略 · 远程规则 · 运行自适应','set-weread':'公众号追更'};
+      summary.textContent=TITLE_MAP[id]||title;
       if(h3)for(const node of [...h3.children])if(node.id)summary.appendChild(node);   // 保留版本号等标题内真实状态挂点
       details.appendChild(summary);
       const inner=document.createElement('div');inner.className='setCardInner';
@@ -7244,8 +7344,14 @@ function initSettingsPages() {
   page.appendChild(setScroll);
   const orphans=pool.filter(c=>!consumed.has(c));orphans.forEach(c=>c.remove());
   let last=null;try{last=localStorage.getItem('keepsake.setSection');}catch(e){}
-  if(last&&[...RV_SET_GROUPS.flatMap(g=>g.items),...RV_SET_GROUPS.map(g=>'rvgroup:'+g.name)].includes(last))switchSet(last,'page-settings',false);
+  if(last&&[...RV_SET_GROUPS.flatMap(g=>g.items),...RV_SET_GROUPS.map(g=>'rvgroup:'+g.name),'rvgroup:AI 与 MCP'].includes(last))switchSet(last,'page-settings',false);
   else switchSet('rvgroup:'+RV_SET_GROUPS[0].name,'page-settings',false);   // 默认亮第一段
+  // 底部条：11 登录失效怎么办 / 10 专题条 / 13 转写队列条（同一 strip 元素按排版换文案）
+  const passPanel=page.querySelector('[data-set-panel="站点通行证"] > div:last-child');
+  if(passPanel&&!passPanel.querySelector('.set-bottom-strip')){const d=document.createElement('div');d.className='set-bottom-strip';d.innerHTML='<b>登录失效怎么办</b><span class="meta">巡检页会以徽章提醒重新登录，本地档案完整无损、不会被删除；其余作者不受影响。</span><span class="sp"></span><span class="meta">密钥解密失败会在此显形并提示重填，原密文保留</span>';passPanel.appendChild(d);}
+  const aiPanel=page.querySelector('[data-set-panel="转写与 AI"]');
+  if(aiPanel&&!aiPanel.querySelector('.set-bottom-strip')){const d=document.createElement('div');d.className='set-bottom-strip';d.id='aiBottomStrip';aiPanel.querySelector(':scope > div:last-child').appendChild(d);}
+  initSettingToggles(); applyAiVariant(window._aiVariant||'13');
   loadWereadSetState();loadXhsState();
 }
 function initSettingsPagesLegacy() {
