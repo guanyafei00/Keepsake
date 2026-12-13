@@ -2534,7 +2534,7 @@ app.whenReady().then(() => {
     // P2（第三批③）：任务 url 用笔记页（稳定身份），不用签名 CDN 直链——
     // 旧实现 queue.add(first) 拿签名直链做去重/串行/忽略/来源键，每次
     // 解析签名都变，同笔记可并发双下共写同一 .part。直链只进 payload。
-    const t = queue.add(noteUrl, { engine: 'direct', title, uploader: payload.uploader, _directPayload: payload, _subId: sub.id, _knownIds: knownId ? [knownId] : null, _pageUrl: noteUrl, _backfill: !!extra.backfill, _backfillAuto: !!extra.backfillAuto });
+    const t = queue.add(noteUrl, { engine: 'direct', title, uploader: payload.uploader, _directPayload: payload, _subId: sub.id, _knownIds: knownId ? [knownId] : null, _pageUrl: noteUrl, _backfill: !!extra.backfill, _backfillAuto: !!extra.backfillAuto, _audio: !!sub.autoAudio, _transcribe: !!sub.autoTranscribe });
     if (t && t.duplicate) return 'duplicate';
     if (t && t.status === 'ignored') return 'duplicate';   // 已忽略：不记失败尝试、不重复推
     return 'ok';
@@ -2657,7 +2657,7 @@ app.whenReady().then(() => {
             if (it.type === 'feed') {
               const url2 = subs.itemUrl(s, it);
               if (!url2) return 'skip';   // 无链接条目记 known 跳过（P2：返回 undefined 不记 known，每轮重复报新）
-              const t2 = queue.add(url2, { engine: engineForFeedItem(url2), title: `[订阅] ${s.name} · ${(it.text || '新文章').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
+              const t2 = queue.add(url2, { engine: engineForFeedItem(url2), title: `[订阅] ${s.name} · ${(it.text || '新文章').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _audio: !!real.autoAudio, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
               if (t2 && t2.duplicate) return false;   // 同 URL 已在队列：不记 known，下轮重查防吞
               return true;
             }
@@ -2676,14 +2676,14 @@ app.whenReady().then(() => {
             if (s.kind === 'kuaishou-user') {
               const url2 = subs.itemUrl(s, it);
               if (!url2) return false;
-              const t3 = queue.add(url2, { engine: 'direct', title: `[订阅] ${s.name} · ${(it.text || '新作品').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });   // P1-3：快手单作品走 direct（漏传 engine 默认 unknown 直接 error）
+              const t3 = queue.add(url2, { engine: 'direct', title: `[订阅] ${s.name} · ${(it.text || '新作品').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _audio: !!real.autoAudio, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });   // P1-3：快手单作品走 direct（漏传 engine 默认 unknown 直接 error）
               if (t3 && t3.duplicate) return false;   // 同 URL 已在队列：不记 known，下轮重查防吞
               return true;
             }
             // 知乎/B站专栏新文章：type=article，链接走 article 引擎（identify 已判 zhihu /p/、question/answer、bilibili read/cv）
             const engine = it.type === 'video' ? 'yt-dlp' : (it.type === 'article' ? 'article' : 'gallery-dl');
             // #70④ 自动转写 / U1b 抓官方字幕：订阅开关透传到队列标记（下载完自动转写；yt-dlp 抓平台字幕）
-            const t = queue.add(subs.itemUrl(s, it), { engine, title: `[订阅] ${s.name} · ${it.text || it.type}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
+            const t = queue.add(subs.itemUrl(s, it), { engine, title: `[订阅] ${s.name} · ${it.text || it.type}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _audio: !!real.autoAudio, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
             if (t && t.duplicate) return false;   // 同 URL 任务已在队列（可能失败/被取消）→ 不记 known，下轮仍算 fresh 重查，防增量被永久吞掉
             return true;
           }, { forceRetry: !!onlyId });   // P2（第三批⑦）：手动单查 = 用户明确重试，绕过失败退避/上限
@@ -2697,7 +2697,7 @@ app.whenReady().then(() => {
             }
             for (const [a, b, ids] of runs) {
               const gt = queue.add(real.url, { engine: 'gallery-dl', _range: a === b ? String(a) : `${a}-${b}`,
-                title: `[订阅] ${real.name} · 新内容 #${a}${b !== a ? '-' + b : ''}`, _subId: real.id, _knownIds: ids, _transcribe: !!real.autoTranscribe });
+                title: `[订阅] ${real.name} · 新内容 #${a}${b !== a ? '-' + b : ''}`, _subId: real.id, _knownIds: ids, _subs: !!real.autoSubs, _audio: !!real.autoAudio, _transcribe: !!real.autoTranscribe });
               if (gt && gt.duplicate) { /* 已有活跃任务：不记 known，下轮重查 */ }
               else { r.enqueued = (r.enqueued || 0) + ids.length; r.newCount = r.enqueued; real.lastNew = (real.lastNew || 0) + ids.length; }
             }
@@ -3248,7 +3248,7 @@ app.whenReady().then(() => {
     if (real.kind === 'gdl') {
       if (!subStillActive(real.id)) return { ok: false, reason: '订阅已暂停或已删除，回溯中止', added: 0, skipped: 0, total: 0, media: 0 };
       // P2：回溯上限 maxBackfill 以 --range 1-N 落地（旧实现整页任务无视上限全量拉）
-      const gt = queue.add(real.url, { engine: 'gallery-dl', _range: real.maxBackfill > 0 ? `1-${real.maxBackfill}` : null, title: `[订阅回溯] ${real.name} · ${real.maxBackfill > 0 ? '最近 ' + real.maxBackfill + ' 条' : '全量'}`, _subId: real.id, _backfill: true, _backfillAuto: !!opts.auto });
+      const gt = queue.add(real.url, { engine: 'gallery-dl', _range: real.maxBackfill > 0 ? `1-${real.maxBackfill}` : null, title: `[订阅回溯] ${real.name} · ${real.maxBackfill > 0 ? '最近 ' + real.maxBackfill + ' 条' : '全量'}`, _subId: real.id, _backfill: true, _backfillAuto: !!opts.auto, _subs: !!s.autoSubs, _audio: !!s.autoAudio, _transcribe: !!s.autoTranscribe });
       if (win && !win.isDestroyed()) win.webContents.send('queue:snapshot', queue.snapshot());
       return { ok: true, added: gt && gt.duplicate ? 0 : 1, pendingActive: gt && gt.duplicate ? 1 : 0, skipped: 0, total: 0, media: 0 };
     }
@@ -3279,7 +3279,7 @@ app.whenReady().then(() => {
         : it.type === 'feed' ? engineForFeedItem(url) : (it.type === 'video' ? 'yt-dlp' : (it.type === 'article' ? 'article' : 'gallery-dl'));
       // P2（第三批⑤）：回溯任务带 _knownIds——旧实现不带，下载完成不记
       // known/doneIds，下轮回溯全量重下、失败条目也无从记尝试账。
-      const bt = queue.add(url, { engine, title: `[订阅回溯] ${s.name} · ${(it.text || it.type || '').slice(0, 30)}`, _subId: s.id, _knownIds: [it.id], _backfill: true, _backfillAuto: !!opts.auto });
+      const bt = queue.add(url, { engine, title: `[订阅回溯] ${s.name} · ${(it.text || it.type || '').slice(0, 30)}`, _subId: s.id, _knownIds: [it.id], _backfill: true, _backfillAuto: !!opts.auto , _subs: !!s.autoSubs, _audio: !!s.autoAudio, _transcribe: !!s.autoTranscribe });
       if (bt && bt.duplicate) { skipped++; pendingActive++; } else added++;
     }, { force: !opts.auto && !opts.gap, untilId: opts.untilId || null });   // 夜审计② gap 锚点限定
     // 小红书回溯统一入队：cut.enqueue 是最新在前，反转后旧→新逐条解析（标题带发帖日期）
