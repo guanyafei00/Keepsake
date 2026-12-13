@@ -109,9 +109,10 @@ const big = p => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeF
     const gal = read('.github/workflows/gallery-dl-mac.yml');
     assert.ok(gal.includes("group: gallery-dl-mac-assets-${{ inputs.release_tag || 'latest' }}"), '发布 run 专属组不被定时/手动取消');
     assert.ok(/cancel-in-progress: false/.test(gal));
-    assert.ok(gal.includes('.new-$GITHUB_RUN_ID') && gal.includes('-X PATCH'), '暂存上传+改名交换');
-    assert.ok(!/gh release upload "\$TAG" \\\n\s+dist\//.test(gal), '不再 clobber 直传正式名');
-    assert.ok(gal.indexOf('swap_assets gallery-dl-macos-x64') < gal.indexOf('swap_assets gallery-dl-mac.json'), '二进制先、manifest 后');
+    const assets = read('.github/workflows/gallery-dl-mac-assets.yml');
+    assert.ok(assets.includes('.new-$GITHUB_RUN_ID') && assets.includes('-X PATCH'), '暂存上传+改名交换');
+    assert.ok(!/gh release upload "\$TAG" \\\n\s+dist\//.test(assets), '不再 clobber 直传正式名');
+    assert.ok(assets.indexOf('swap_assets gallery-dl-macos-x64') < assets.indexOf('swap_assets gallery-dl-mac.json'), '二进制先、manifest 后');
   });
 
   // ---------- 7 sameDownloadIntent ----------

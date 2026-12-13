@@ -28,7 +28,7 @@ const big = p => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeF
     fs.mkdirSync(path.join(root, '.github/workflows'), { recursive: true });
     fs.mkdirSync(path.join(root, '.github/requirements'), { recursive: true });
     fs.copyFileSync(path.join(ROOT, '_tools/check_workflows.js'), path.join(root, '_tools/check_workflows.js'));
-    for (const f of ['gallery-dl-mac.yml', 'release.yml', 'test.yml'])
+    for (const f of ['gallery-dl-mac.yml', 'gallery-dl-mac-assets.yml', 'release.yml', 'test.yml'])
       fs.copyFileSync(path.join(ROOT, '.github/workflows', f), path.join(root, '.github/workflows', f));
     fs.copyFileSync(path.join(ROOT, '.github/requirements/pyinstaller-macos.txt'), path.join(root, '.github/requirements/pyinstaller-macos.txt'));
     const good = spawnSync(process.execPath, [path.join(root, '_tools/check_workflows.js')], { encoding: 'utf8' });

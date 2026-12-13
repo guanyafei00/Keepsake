@@ -74,8 +74,8 @@ if (!/needs:\s*\[[^\]]*build-win[^\]]*build-mac[^\]]*mac-engines[^\]]*\]/.test(p
 const macSeg = (rel.split(/^ {2}mac-engines:/m)[1] || '').split(/^ {2}\w[\w-]*:/m)[0];
 if (/needs:\s*\[?publish\]?/.test(macSeg))
   fails.push('release.yml: mac-engines needs publish（先建 draft 后挂资产，提前发布资产不全）');
-if (!/artifact_only:\s*true/.test(macSeg))
-  fails.push('release.yml: mac-engines 未以 artifact_only 调用（应只产 artifact 由 publish 汇总）');
+if (!/permissions:\s*\n\s*contents:\s*read/.test(macSeg))
+  fails.push('release.yml: mac-engines 调用方权限应为 contents:read（构建只产 artifact 由 publish 汇总）');
 if (!/check_release_assets\.js/.test(pubSeg))
   fails.push('release.yml: publish 建 draft 前未跑资产全集断言 check_release_assets.js');
 if (!/check_release\.js/.test(rel)) fails.push('release.yml: 未跑发布预检脚本 check_release.js');
@@ -130,16 +130,55 @@ if (/^concurrency:/m.test(gal)) fails.push('gallery-dl-mac.yml: 顶层 concurren
 if (!/^ {4}concurrency:\s*\n {6}group: gallery-dl-mac-assets-/m.test(gal))
   fails.push('gallery-dl-mac.yml: 缺 job 级 concurrency 并发锁（定时/手动/发布三路可同时替换资产）');
 // P2 安全组⑥：手动 dispatch 默认不得覆盖已发布资产（打失效 pin），
-// 须 overwrite_published 显式确认；守卫删了 CI 必须红
-if (!/overwrite_published:/.test(gal) || !/OVERWRITE_PUBLISHED/.test(gal)
-  || !/默认拒绝覆盖/.test(gal))
-  fails.push('gallery-dl-mac.yml: 缺 overwrite_published 显式确认守卫（手动 dispatch 可覆盖已发布资产打失效 pin）');
-const uploadIdx = gal.indexOf('gh release upload');
-const deleteIdx = gal.indexOf('-X DELETE');
+// 须 overwrite_published 显式确认；守卫在 dispatch wrapper，删了 CI 必须红
+const galAssets = stripComments(fs.readFileSync(path.join(wfDir, 'gallery-dl-mac-assets.yml'), 'utf8'));
+if (!/overwrite_published:/.test(galAssets) || !/OVERWRITE_PUBLISHED/.test(galAssets)
+  || !/默认拒绝覆盖/.test(galAssets))
+  fails.push('gallery-dl-mac-assets.yml: 缺 overwrite_published 显式确认守卫（手动 dispatch 可覆盖已发布资产打失效 pin）');
+const uploadIdx = galAssets.indexOf('gh release upload');
+const deleteIdx = galAssets.indexOf('-X DELETE');
 if (deleteIdx !== -1 && uploadIdx !== -1 && deleteIdx < uploadIdx)
-  fails.push('gallery-dl-mac.yml: 上传前预删除资产（非原子替换，中途失败 latest 不一致）');
-if (!/gh release download/.test(gal) || !/上传后校验/.test(gal))
-  fails.push('gallery-dl-mac.yml: 缺上传后回下载校验');
+  fails.push('gallery-dl-mac-assets.yml: 上传前预删除资产（非原子替换，中途失败 latest 不一致）');
+if (!/gh release download/.test(galAssets) || !/上传后校验/.test(galAssets))
+  fails.push('gallery-dl-mac-assets.yml: 缺上传后回下载校验');
+// v0.4.6 startup failure 防回归：reusable workflow 权限上限静态校验。
+// GitHub 触发时校验整个调用图，被调用文件任一 job 请求的 contents 权限
+// 不得超过调用 job 上限（带 if 跳过也不例外）——超了整条流水线
+// startup failure、零 job 零日志。逐个本地 uses 调用核对。
+{
+  const LEVEL = { none: 0, read: 1, write: 2 };
+  const contentsLevel = (seg) => {
+    const m = /permissions:\s*\n((?:\s+\S.*\n?)+)/.exec(seg);
+    if (!m) return null;
+    const c = /contents:\s*(none|read|write)/.exec(m[1]);
+    return c ? LEVEL[c[1]] : 0;
+  };
+  const jobSegs = (src) => {
+    const jobsPart = src.split(/^jobs:\s*$/m)[1] || '';
+    return jobsPart.split(/^ {2}(?=[\w-]+:\s*$)/m).filter(s => /^[\w-]+:/.test(s));
+  };
+  for (const f of fs.readdirSync(wfDir).filter(x => /\.ya?ml$/.test(x))) {
+    const src = stripComments(fs.readFileSync(path.join(wfDir, f), 'utf8'));
+    const topLevel = contentsLevel(src.split(/^jobs:\s*$/m)[0]);
+    for (const seg of jobSegs(src)) {
+      const use = /uses:\s*\.\/\.github\/workflows\/([\w.-]+\.ya?ml)/.exec(seg);
+      if (!use) continue;
+      const caller = contentsLevel(seg) ?? topLevel;
+      const calleePath = path.join(wfDir, use[1]);
+      if (!fs.existsSync(calleePath)) { fails.push(`${f}: 调用的本地 workflow 不存在: ${use[1]}`); continue; }
+      const callee = stripComments(fs.readFileSync(calleePath, 'utf8'));
+      const calleeTop = contentsLevel(callee.split(/^jobs:\s*$/m)[0]);
+      for (const cseg of jobSegs(callee)) {
+        const lvl = contentsLevel(cseg) ?? calleeTop;
+        if (caller !== null && lvl !== null && lvl > caller)
+          fails.push(`${f}: 被调用 ${use[1]} 的 job 请求 contents 权限高于调用方上限（startup failure，v0.4.6 实锤）`);
+      }
+    }
+  }
+  // 构建 workflow 本身不得再出现 write（写资产只在 dispatch wrapper）
+  if (/contents:\s*write/.test(gal))
+    fails.push('gallery-dl-mac.yml: 构建 workflow 出现 contents:write（写资产应只在 gallery-dl-mac-assets.yml）');
+}
 for (const k of ['GALLERY_DL_COMMIT', 'WHISPER_COMMIT'])
   if (!new RegExp(k + ":\\s*'[0-9a-f]{40}'").test(gal)) fails.push(`gallery-dl-mac.yml: ${k} 未 pin 40 位 commit`);
 if (!/rev-parse HEAD/.test(gal)) fails.push('gallery-dl-mac.yml: clone 后未断言上游 commit');
