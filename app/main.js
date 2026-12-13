@@ -185,11 +185,14 @@ function createTray() {
   try {
     tray = new Tray(trayIcon());
     tray.setToolTip('Keepsake — 媒体下载与订阅');
-    tray.setContextMenu(Menu.buildFromTemplate([
+    const buildTrayMenu = () => Menu.buildFromTemplate([
       { label: '显示 Keepsake', click: () => { if (win) { win.show(); win.focus(); } } },
+      { label: '全部同步', click: () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); win.webContents.send('tray:checkAll'); } } },
+      { label: (queue && queue.stopNew) ? '继续接新任务' : '暂停接新任务', click: () => { if (queue) queue.setGracefulStop(!queue.stopNew); tray.setContextMenu(buildTrayMenu()); } },
       { type: 'separator' },
-      { label: '退出', click: () => { quitting = true; app.quit(); } }
-    ]));
+      { label: '退出 Keepsake', click: () => { quitting = true; app.quit(); } }
+    ]);
+    tray.setContextMenu(buildTrayMenu());
     tray.on('double-click', () => { if (win) { win.show(); win.focus(); } });
   } catch (e) {
     console.error('[tray] create fail (主窗口不受影响):', e.message);

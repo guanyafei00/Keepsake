@@ -198,7 +198,7 @@ function configure({ file, defaultOutDir }) {
   // 2026-11-21 主人拍板：界面风格只保留默认 grid，方案 X(stream)/Y(dash) 已移除；
   // 老用户 settings.json 里若存了 stream/dash，这里统一洗回 grid，避免卡在无法切回的风格。
   if (!data.ui || typeof data.ui !== 'object' || Array.isArray(data.ui)) data.ui = {};
-  if (!['light', 'dark', 'auto'].includes(data.ui.theme)) data.ui.theme = 'light';
+  if (!['light', 'dark', 'auto'].includes(data.ui.theme)) data.ui.theme = 'auto';
   if (!['brand', 'purple', 'green'].includes(data.ui.accent)) data.ui.accent = 'brand';
   data.ui.layout = 'grid';
   if (data.ui.motionReduce !== undefined) data.ui.motionReduce = !!data.ui.motionReduce;   // 减少动效手动兑底（系统偏好读不到时）
@@ -244,7 +244,7 @@ function set(patch) {
     const cur = { ...data.ui };
     const inc = (p.ui && typeof p.ui === 'object' && !Array.isArray(p.ui)) ? p.ui : {};
     p.ui = { ...cur, ...inc };
-    if (!['light', 'dark', 'auto'].includes(p.ui.theme)) p.ui.theme = 'light';
+    if (!['light', 'dark', 'auto'].includes(p.ui.theme)) p.ui.theme = 'auto';
     if (!['brand', 'purple', 'green'].includes(p.ui.accent)) p.ui.accent = 'brand';
     p.ui.layout = 'grid';   // 风格锁定默认（2026-11-21）；写入侧同样洗回，防止 IPC 传入 stream/dash
     if (p.ui.motionReduce !== undefined) p.ui.motionReduce = !!p.ui.motionReduce;
