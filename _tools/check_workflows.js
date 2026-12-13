@@ -103,6 +103,8 @@ if (!/check_asar\.js/.test(rel)) fails.push('release.yml: 未跑 ASAR 内容断�
 const testYml = stripComments(fs.readFileSync(path.join(wfDir, 'test.yml'), 'utf8'));
 if (!/electron-builder --win --dir/.test(testYml) || !/KEEPSAKE_E2E_EXE/.test(testYml))
   fails.push('test.yml: 缺打包产物验证（win-unpacked 构建 + KEEPSAKE_E2E_EXE 打包冒烟）');
+if (/file "\$BIN" \| grep -q "\$arch"/.test(rel))
+  fails.push('release.yml: Verify dmg 用 dmg 后缀 x64 grep file 输出（实为 x86_64，永不命中，v0.4.6 实锤）');
 if (!/Packaged E2E smoke \(win-unpacked\)/.test(rel) || !/Verify dmg contents/.test(rel))
   fails.push('release.yml: 缺打包产物验证（win-unpacked 冒烟 / 双 dmg 挂载校验）');
 // SHA256SUMS 只扫顶层安装包（CI P2：递归收进 win-unpacked 未发布 exe，校验文件永远验不过）
