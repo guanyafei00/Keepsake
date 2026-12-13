@@ -1692,6 +1692,7 @@
   .confirm-opts { display:flex; align-items:center; gap:8px; margin-top:14px; flex-wrap:wrap; }
   .opt-pill { height:26px; padding:0 12px; border-radius:999px; border:1px solid var(--border-subtle); display:inline-flex; align-items:center; font-size:12px; color:var(--text-primary); background:var(--bg-surface); cursor:pointer; font-family:inherit; }
   .opt-pill.on { border-color:var(--acc2); color:var(--acc2); font-weight:600; background:var(--accent-soft); }
+  .opt-pill:hover { border-color:var(--acc2); }
   .confirm-foot { display:flex; align-items:center; gap:8px; margin-top:16px; padding-top:14px; border-top:1px solid var(--border-hairline); }
 
   /* ===== 参考图复刻：任务队列/详情 ===== */
@@ -1783,7 +1784,8 @@
   .qp-thumbs { display:flex; gap:8px; overflow-x:auto; padding:10px 14px 2px; max-width:82vw; }
   .qp-thumb { width:72px; height:46px; flex:none; border-radius:var(--r); overflow:hidden; border:2px solid transparent; background:var(--bg-recessed); color:var(--text-secondary); font-size:11px; cursor:pointer; padding:0; }
   .qp-thumb img { width:100%; height:100%; object-fit:cover; display:block; }
-  .qp-thumb.on { border-color:var(--acc2); }
+  .qp-thumb[data-on="1"] { border-color:var(--acc2); }
+  .qp-thumb:hover { border-color:var(--border-strong); }
 
   .drawer-top { display:flex; gap:12px; align-items:flex-start; }
   .drawer-cover { position:relative; width:72px; height:48px; border-radius:var(--r); overflow:hidden; flex:none; }
@@ -7503,7 +7505,7 @@ function renderQuickPreview() {
   ov.innerHTML = `<div class="qp-card">
     <div class="qp-head"><b>QuickLook 预览</b><span class="meta">${_qpIdx + 1} / ${_qpList.length}</span><span class="qp-name" title="${escHtmlAttr(it.f.path)}">${esc(it.f.name)}</span><span class="meta">${esc(it.g ? it.g.uploader : '')} · 发帖 ${esc(postTimeTxt(it.f))}</span><span class="sp"></span><span class="meta">空格 / Esc 关闭</span><button type="button" class="btn-ghost" onclick="closeQuickPreview()" aria-label="关闭预览">✕</button></div>
     <div class="qp-media">${media}</div>
-    <div class="qp-thumbs" role="listbox" aria-label="预览条目">${_qpList.map((x, i) => { const c = x.f.kind === 'image' ? x.f.path : (x.f.src && x.f.src.snap && /\.(jpe?g|png|webp|gif|bmp)$/i.test(x.f.src.snap.cover || '') ? x.f.src.snap.cover : null); return `<button type="button" class="qp-thumb${i === _qpIdx ? ' on' : ''}" data-qp-i="${i}" onclick="qpJump(this)" title="${escHtmlAttr(x.f.name)}" aria-selected="${i === _qpIdx}">${c ? `<img alt="" src="${localImgUrl(c)}" onerror="this.remove()">` : `<span>${esc(kindZh(x.f.kind))}</span>`}</button>`; }).join('')}</div>
+    <div class="qp-thumbs" role="listbox" aria-label="预览条目">${_qpList.map((x, i) => { const c = x.f.kind === 'image' ? x.f.path : (x.f.src && x.f.src.snap && /\.(jpe?g|png|webp|gif|bmp)$/i.test(x.f.src.snap.cover || '') ? x.f.src.snap.cover : null); return `<button type="button" class="qp-thumb" data-on="${i === _qpIdx ? 1 : 0}" data-qp-i="${i}" onclick="qpJump(this)" title="${escHtmlAttr(x.f.name)}" aria-selected="${i === _qpIdx}">${c ? `<img alt="" src="${localImgUrl(c)}" onerror="this.remove()">` : `<span>${esc(kindZh(x.f.kind))}</span>`}</button>`; }).join('')}</div>
     <div class="qp-foot"><button type="button" class="ks-btn sm" onclick="qpNav(-1)">‹ 上一个</button><button type="button" class="ks-btn sm" onclick="qpNav(1)">下一个 ›</button><span class="meta">← / → 循环切换 · 点缩略图跳转 · 多选集优先</span><span class="sp"></span><span class="meta">图 / 视频 / 音频</span></div>
   </div>`;
 }
