@@ -1615,7 +1615,7 @@
   .rbar i { display:block; height:100%; background:var(--accent); border-radius:99px; }
   .rnum { width:34px; text-align:right; flex:none; }
   .audit { display:flex; align-items:center; gap:10px; margin-top:9px; background:var(--bg-canvas); border-radius:var(--r); padding:8px 10px; }
-  .engine-bar { display:flex; align-items:center; gap:10px; min-height:46px; padding:8px 16px; }
+  .engine-bar { display:flex; align-items:center; gap:10px; min-height:46px; padding:8px 16px; margin-bottom:14px; }
   .gdot { width:7px; height:7px; border-radius:50%; background:var(--sem-ok); flex:none; }
   .gdot.warn { background:var(--sem-warn); }
   .recrow { display:flex; align-items:center; gap:10px; min-height:54px; border-top:1px solid var(--border-hairline); }
@@ -1626,7 +1626,8 @@
   @media (max-width:1080px){ .dash-grid2,.dash-grid2b{grid-template-columns:1fr} .metric-strip{grid-template-columns:repeat(2,1fr)} }
 
   /* ===== 参考图复刻：订阅页 ===== */
-  .rv-addbar { display:none !important; }
+  .rv-addbar { display:flex; max-width:none; margin-bottom:10px; }
+  .sub-add-opts { display:flex; align-items:center; gap:8px; margin:0 0 14px; flex-wrap:wrap; }
   #rvSubFilters { display:flex; align-items:center; gap:8px; margin-bottom:14px; flex-wrap:wrap; }
   .libseg { display:inline-flex; background:var(--bg-recessed); border-radius:var(--r); padding:2px; gap:2px; }
   .libseg-item { height:24px; padding:0 12px; border-radius:var(--r-sm); font-size:12px; color:var(--text-secondary); }
@@ -1689,7 +1690,7 @@
   .pl-row:hover { background:var(--bg-hover); }
   .pl-title { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .confirm-opts { display:flex; align-items:center; gap:8px; margin-top:14px; flex-wrap:wrap; }
-  .opt-pill { height:26px; padding:0 12px; border-radius:999px; border:1px solid var(--border-subtle); display:inline-flex; align-items:center; font-size:12px; color:var(--text-secondary); }
+  .opt-pill { height:26px; padding:0 12px; border-radius:999px; border:1px solid var(--border-subtle); display:inline-flex; align-items:center; font-size:12px; color:var(--text-primary); background:var(--bg-surface); cursor:pointer; font-family:inherit; }
   .opt-pill.on { border-color:var(--acc2); color:var(--acc2); font-weight:600; background:var(--accent-soft); }
   .confirm-foot { display:flex; align-items:center; gap:8px; margin-top:16px; padding-top:14px; border-top:1px solid var(--border-hairline); }
 
@@ -1999,6 +2000,13 @@
         <button class="rv-btn rv-btn--primary" id="rvSubAddBtn" type="button" onclick="addUrls('subPage')">识别并添加</button>
       </div>
       <div id="rvSubError" class="rv-inline-error" role="alert" hidden></div>
+      <div class="sub-add-opts" role="group" aria-label="新订阅默认下载选项">
+        <span class="meta">新订阅默认</span>
+        <button type="button" class="opt-pill" data-sub-opt="subs" aria-pressed="false" onclick="toggleSubAddOpt('subs',this)">自动获取字幕</button>
+        <button type="button" class="opt-pill" data-sub-opt="audio" aria-pressed="false" onclick="toggleSubAddOpt('audio',this)">仅音频</button>
+        <button type="button" class="opt-pill" data-sub-opt="trans" aria-pressed="false" onclick="toggleSubAddOpt('trans',this)">转写</button>
+        <span class="meta">添加订阅时写入该订阅，之后可在订阅设置里改</span>
+      </div>
       <div class="rv-chiprow" id="rvSubFilters" role="group" aria-label="订阅状态筛选">
         <button class="rv-chip" data-sub-filter="all" aria-pressed="true">全部 <span class="rv-chip__n"></span></button>
         <button class="rv-chip" data-sub-filter="ok" aria-pressed="false">正常 <span class="rv-chip__n"></span></button>
@@ -2024,7 +2032,7 @@
       <span class="rv-spacer"></span><span class="rv-meta" id="rvLibResult">—</span>
       <button type="button" class="ks-btn sm" onclick="loadLibrary(true)">重新扫描</button>
     </div>
-    <div class="bulk-bar" id="libBulkBar" role="toolbar" aria-label="批量操作"><b>已选 <span id="libBulkN" class="rv-num">0</span> 件</b><span class="meta">仅当前筛选下可见项 · 筛选外与上限外的未选</span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" onclick="bulkLibDelete()">移入回收站</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearLibSel()">取消选择</button></div>
+    <div class="bulk-bar" id="libBulkBar" role="toolbar" aria-label="批量操作"><b>已选 <span id="libBulkN" class="rv-num">0</span> 件</b><span class="meta">仅当前筛选下可见项 · 筛选外与上限外的未选</span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibTranscribe()">转写</button><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibAi()">发给 AI</button><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" onclick="bulkLibDelete()">删除条目</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearLibSel()">取消选择</button></div>
     <div id="libList"><div class="empty">还没有下载任何媒体——用工具栏「粘贴链接下载」单独收一条，或添加订阅自动追更</div></div>
     <div class="lib-footnote">只读展示，绝不自动删除文件 · 打开文件、转写、删除检测都在档案抽屉内</div>
   </div>
@@ -2032,6 +2040,7 @@
   <!-- 巡检（1:1 还原 preview：4 等分无洞 metric-strip + 待处置 ks-row 列表 + 引擎/趋势条 + 近期入库 media-row；数据全走现有 renderDash 管道，零新 IPC） -->
   <div class="page on" id="page-dash">
     <div class="metric-strip" id="dashKpis"></div>
+    <div class="card engine-bar" id="dashEngineBar" style="display:none"></div>
     <div class="dash-grid2">
       <section class="card dash-card">
         <div class="chead"><h2 class="sec">待处置事项</h2><span class="meta" id="dashTodoTitle"></span><span class="sp"></span><button type="button" class="btn-ghost" onclick="go('subs')">全部订阅 ›</button></div>
@@ -2042,7 +2051,6 @@
         <div id="dashRisk"></div>
       </section>
     </div>
-    <div class="card engine-bar" id="dashEngineBar" style="display:none"></div>
     <div class="dash-grid2b">
       <section class="card dash-card">
         <div class="chead"><h2 class="sec">近 7 日归档趋势</h2><span class="meta" id="dashTrendMeta"></span></div>
@@ -2964,7 +2972,7 @@ function renderConfirmCard(card) {
     ? '<button class="ks-btn pri" onclick="doConfirmAdd()">仍要添加</button>'
     : '<button class="ks-btn pri" id="confirmDlBtn" onclick="doConfirmAdd()">开始下载 ' + nSel + ' 件</button>';
   const opts = (_confirm && _confirm.opts) || {};
-  const pill = (on, label) => `<span class="opt-pill${on ? ' on' : ''}">${label}</span>`;
+  const pill = (on, label, key) => `<button type="button" class="opt-pill${on ? ' on' : ''}" aria-pressed="${!!on}" data-opt-key="${key}" onclick="toggleConfirmOpt(this.dataset.optKey,this)" title="点选切换，选中带颜色、未选白底黑字">${label}</button>`;
   openModal('确认下载', `
     <div class="confirm-head">
       ${card.cover ? `<img src="${escHtmlAttr(card.cover)}" class="confirm-cover" onerror="this.style.display='none'">` : '<div class="confirm-cover a1"></div>'}
@@ -2974,7 +2982,7 @@ function renderConfirmCard(card) {
         <div class="confirm-badges"><span class="tag run">平台已识别</span><span class="tag ok">可下载高清</span><span class="meta">来源 ${esc(card.domain || '')} · 引擎 ${eng}</span></div>
       </div>
     </div>${_plPickerHTML(card)}${note}
-    <div class="confirm-opts">${pill(opts.subs, '带字幕')}${pill(opts.audio, '仅音频')}${pill(opts.trans, '转写')}<span class="meta">下载后在任务队列查看进度</span></div>
+    <div class="confirm-opts">${pill(opts.subs, '带字幕', 'subs')}${pill(opts.audio, '仅音频', 'audio')}${pill(opts.trans, '转写', 'trans')}<span class="meta">带字幕：优先抓官方中文字幕；仅音频：转存 mp3；转写：下载后本地生成文字稿 · 下载后在任务队列查看进度</span></div>
     <div class="confirm-foot"><span class="meta">取消后链接会回到输入框，不会丢失</span><span class="sp"></span>
       <button class="ks-btn" onclick="cancelConfirm()">取消</button>${btns}
     </div>`);
@@ -3007,6 +3015,12 @@ function _plBoxes() { return [...document.querySelectorAll('input[data-pl]')]; }
 function _plToggle(n, on) { if (!_plSel) return; on ? _plSel.add(n) : _plSel.delete(n); const el = document.getElementById('plCount'); if (el) el.textContent = '已选 ' + _plSel.size + ' / ' + (_confirm && _confirm.entries ? _confirm.entries.length : _plSel.size); const b = document.getElementById('confirmDlBtn'); if (b) b.textContent = '开始下载 ' + _plSel.size + ' 件'; }
 function _plAll(on) { _plBoxes().forEach(c => { c.checked = on; _plToggle(+c.dataset.pl, on); }); }
 function _plFirst10() { _plBoxes().forEach(c => { const on = +c.dataset.pl <= 10; c.checked = on; _plToggle(+c.dataset.pl, on); }); }
+function toggleConfirmOpt(key, btn) {
+  if (!_confirm) return;
+  _confirm.opts = _confirm.opts || {};
+  _confirm.opts[key] = !_confirm.opts[key];
+  if (btn) { btn.classList.toggle('on', !!_confirm.opts[key]); btn.setAttribute('aria-pressed', String(!!_confirm.opts[key])); }
+}
 async function doConfirmAdd() {
   if (!_confirm) return closeModal();
   const { url, opts, entries } = _confirm;
@@ -3693,7 +3707,7 @@ function renderDash() {
         eng.style.display = '';
         refreshEngineState();
         const ready = _engState && _engState.ready;
-        eng.innerHTML = '<span class="gdot' + (ready ? '' : ' warn') + '"></span><b>' + (!_engState ? '引擎状态检测中…' : ready ? '引擎就绪' : '引擎缺失') + '</b><span class="meta">' +
+        eng.innerHTML = '<h2 class="sec" style="font-size:15px;font-weight:600">引擎状态</h2><span class="gdot' + (ready ? '' : ' warn') + '"></span><b>' + (!_engState ? '引擎状态检测中…' : ready ? '引擎就绪' : '引擎缺失') + '</b><span class="meta">' +
           (!_engState ? '正在探测 yt-dlp · gallery-dl · ffmpeg · whisper' : ready ? 'yt-dlp · gallery-dl · ffmpeg · whisper 均已安装，版本为最新稳定版' : esc((_engState.missing || []).join(' / ')) + ' 未安装，去设置补齐') +
           '</span><span class="sp"></span><button type="button" class="ks-btn sm" onclick="_gotoSettingsCard(\'set-engines\')">引擎与策略</button>';
       }
@@ -4938,6 +4952,7 @@ function editSubOpts(id) {
         <div id="soTranscribeHint" style="font-size:12px;line-height:1.6;color:var(--txt2);margin:4px 0 0 24px"></div>
       </div>
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soSubs" ${s.autoSubs ? 'checked' : ''}> 新下载抓官方字幕（B站/YouTube 等有字幕源才有效；拿不到不阻塞下载）</label>
+      <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soAudio" ${s.autoAudio ? 'checked' : ''}> 仅音频（新下载只存 mp3，体积小；图文/文章不受影响）</label>
       <div>
         <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:5px">分组（留空 = 未分组，最多 20 字）</div>
         <input id="soGroup" value="${escHtmlAttr(s.group || '')}" placeholder="如：追更 / 学习 / 保存" style="width:100%;box-sizing:border-box;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
@@ -5005,6 +5020,7 @@ async function saveSubOpts(id) {
     userPaused: $('soPaused').checked,
     autoTranscribe: $('soTranscribe').checked,
     autoSubs: $('soSubs').checked,
+    autoAudio: $('soAudio').checked,
     group: $('soGroup').value,
     intervalMin: Number($('soInterval').value),
     latestN: Number($('soLatestN').value),
@@ -5421,12 +5437,23 @@ async function openSubFolder(id) {
   if (r && r.ok === false) toast('打开文件夹失败：' + (r.reason || '未知原因'));
 }
 // UI v4：从 URL 直接建订阅的核心（顶栏粘贴识别/订阅页粘贴框共用）
+// 订阅添加处三选项（自动获取字幕/仅音频/转写）：状态存 localStorage，添加成功后写入新订阅
+let _subAddOpts = { subs:false, audio:false, trans:false };
+try { Object.assign(_subAddOpts, JSON.parse(localStorage.getItem('keepsake-sub-add-opts') || '{}')); } catch (e) {}
+function syncSubAddOpts() { document.querySelectorAll('[data-sub-opt]').forEach(b => { const on = !!_subAddOpts[b.dataset.subOpt]; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }); }
+function toggleSubAddOpt(key, btn) { _subAddOpts[key] = !_subAddOpts[key]; try { localStorage.setItem('keepsake-sub-add-opts', JSON.stringify(_subAddOpts)); } catch (e) {} syncSubAddOpts(); }
+setTimeout(syncSubAddOpts, 0);
 async function addSubFromUrl(url, maxBackfill) {
   if (!url) return { ok:false, mode:'invalid', reason:'先粘贴 UP 主页、频道或 RSS feed 链接' };
   let r;
   try { r = await window.keepsake.subsAdd(url, null, Number(maxBackfill) || 0); }
   catch (e) { const reason = translateError(e && e.message || e); toast(reason); return { ok:false, mode:'fail', reason }; }
   if (!r || !r.ok) { const reason = friendlySubFail(r && r.reason || '添加订阅失败'); toast(reason); return { ok:false, mode:'fail', reason }; }
+  // 添加处三选项写入新订阅（自动字幕/仅音频/转写）；写失败显形不静默
+  if (r.sub && r.sub.id && (_subAddOpts.subs || _subAddOpts.audio || _subAddOpts.trans)) {
+    try { const ur = await window.keepsake.subsUpdate(r.sub.id, { autoSubs: !!_subAddOpts.subs, autoAudio: !!_subAddOpts.audio, autoTranscribe: !!_subAddOpts.trans });
+      if (ur && ur.ok === false) toast('订阅已添加，但默认选项保存失败：' + (ur.reason || '可在订阅设置里改')); } catch (e) { toast('订阅已添加，但默认选项保存失败，可在订阅设置里改'); }
+  }
   toast(r.sub && r.sub.kind === 'rss' ? '订阅成功，正在拉取 feed 记录已发布文章…' : '订阅成功，正在记录内容清单…');
   if (r.warning) toast('⚠ ' + r.warning);
   // 夜审计⑦：loadSubs 必须 await——旧实现不等待，确认框读的是刷新前
@@ -6115,10 +6142,7 @@ function renderSubsGallery() {
   const othersCard = '<section class="card dash-card"><div class="chead"><h2 class="sec">其他归档</h2><span class="meta">无订阅归属的本地文件组</span></div>' +
     (others.length ? others.map(g => `<div class="orow" role="button" tabindex="0" onclick="enterLibGroup('${escAttr(g.key)}')" onkeydown="if(event.key==='Enter'){this.click()}"><span class="adot a${(String(g.uploader||'').length % 6) + 1}"></span><span class="tt">${esc(g.uploader || '—')}</span><span class="meta">${g.fileCount || 0} 件${g.sizeText ? ' · ' + esc(g.sizeText) : ''}</span><button type="button" class="btn-ghost" onclick="event.stopPropagation();openLibDrawer('${escAttr(g.key)}')">查看 ›</button></div>`).join('')
       : '<div class="orow"><span class="tt meta">暂无无归属文件组</span></div>') + '</section>';
-  const tryCard = '<section class="card dash-card"><div class="chead"><h2 class="sec">试订一下</h2><span class="meta">点卡片直接订阅，之后可随时取消</span></div><div class="try-grid">' +
-    [['少数派','RSS · 文章','科技与生活方式','https://sspai.com/feed'],['阮一峰周刊','RSS · 文章','科技爱好者周刊','https://www.ruanyifeng.com/blog/atom.xml'],['影视飓风','B 站 · 视频','影像创作与评测','https://space.bilibili.com/94697492']]
-      .map(t => `<button type="button" class="try-card2" onclick="addSubFromUrl('${escAttr(t[3])}',0)"><b>${t[0]}</b><span>${t[1]}</span><span>${t[2]}</span></button>`).join('') + '</div></section>';
-  el.innerHTML = '<div class="card sub-list-card">' + rows + '</div><div class="dash-grid2 sub-bottom">' + othersCard + tryCard + '</div>';
+  el.innerHTML = '<div class="card sub-list-card">' + rows + '</div>' + othersCard;   // 试订只在订阅页空白（无订阅）时显示，添加订阅后自动消失
 }
 function rvSubFilterGo(v) { subStatusFilter = v; renderSubsGallery(); }
 // 订阅卡点击：原地下钻进该订阅的归档（2026-11-25 拍板：不再跳「所有归档」视图）
@@ -6139,7 +6163,7 @@ function enterSubGroup(id) {
     else toast('「' + s.name + '」还没有归档内容——追更下载后自动出现在这里');
     return;
   }
-  libGroup = g.key;
+  libGroup = g.key; authorKind = 'all'; authorTab = 'all';
   _clearLibFilterState();   // 进组不继承顶层筛选（作者/站点 facet 会把组内容滤空）
   try { renderLibrary(); } catch (e) {}
   window.scrollTo(0, 0); const mc = document.querySelector('.main'); if (mc) mc.scrollTop = 0;
@@ -6207,6 +6231,8 @@ async function subSmartAct(id, ev) {
 }
 let libManualOnly = false, libSortAsc = false;
 let authorTab = 'all';
+let authorKind = 'all';   // 作者作品类型钮：all/video/image/text（与源站已删页签正交）
+let authorGrid = true;    // 作者页默认封面网格（参考图03），与档案页列表/网格偏好独立
 // 作者作品封面卡（参考图03：封面+类型角标+时长/图数+标题+日期大小+状态徽章+左上勾选）
 function workCard(it, gone) {
   const { g, f } = it, stem = f.name.replace(/\.[^.]+$/, '');
@@ -6270,7 +6296,8 @@ function pruneLibSel(items) {
 function syncLibBulk() {
   const bar = $('libBulkBar'), n = $('libBulkN'), list = $('libList');
   if (n) n.textContent = libSelSet.size;
-  if (bar) bar.classList.toggle('open', libSelSet.size > 0);
+  if (bar) bar.classList.toggle('open', libSelSet.size > 0 && !libGroup);   // 作者页批量条在作者名称栏下方（内嵌 #authorBulkBar），全局条不重复出现
+  const ab = $('authorBulkBar'); if (ab) { ab.classList.toggle('open', libSelSet.size > 0); const an = $('authorBulkN'); if (an) an.textContent = libSelSet.size; }
   if (list) list.classList.toggle('multi-active', libSelSet.size > 0);
 }
 function toggleLibSel(path, on, el) {
@@ -6315,6 +6342,19 @@ function libSelScopeText(selPaths, items, visiblePaths) {
   return text;
 }
 function clearLibSel() { libSelSet.clear(); syncLibBulk(); try { renderLibrary(); } catch (e) {} }
+async function bulkLibTranscribe() {
+  const paths = [...libSelSet].filter(p => /\.(mp4|mkv|webm|mov|avi|flv|m4a|mp3|wav)$/i.test(p));
+  if (!paths.length) return toast('已选条目里没有可转写的音视频');
+  try { const r = await window.keepsake.asrBatch(paths);
+    toast(r && r.ok === false ? '批量转写未加入：' + (r.reason || '未知原因') : '已加入转写队列 ' + paths.length + ' 件（本地串行转写）');
+  } catch (e) { toast('批量转写失败：' + translateError(e && e.message)); }
+}
+async function bulkLibAi() {
+  const paths = [...libSelSet];
+  if (!paths.length) return;
+  let ok = 0; for (const p of paths) { try { const r = await window.keepsake.aiPack(p); if (r && r.ok) ok++; } catch (e) {} }
+  toast(ok ? '已组装 ' + ok + '/' + paths.length + ' 件发给 AI（剪贴板为最后一件，贴进 AI 对话即可）' : '发给 AI 失败：所选条目暂无可组装的文稿/原文案');
+}
 let _bulkDeleting = false;
 async function bulkLibDelete() {
   if (_bulkDeleting) return;   // P3 忙碌守卫：执行中重复点击不重入
@@ -6452,16 +6492,21 @@ function renderLibrary() {
       const goneN = all.filter(isGone).length || (sub ? (sub.sourceDeleted || 0) : 0);
       let view = shown;
       if (authorTab === 'gone') view = shown.filter(isGone);
+      if (authorKind === 'video') view = view.filter(it => it.f.kind === 'video');
+      else if (authorKind === 'image') view = view.filter(it => it.f.kind === 'image');
+      else if (authorKind === 'text') view = view.filter(it => it.f.kind === 'article');
       libVisibleItems = view;
       const vN = all.filter(it => it.f.kind === 'video').length, iN = all.filter(it => it.f.kind === 'image').length, aN = all.filter(it => it.f.kind === 'article').length;
       const ui = sub ? subUiState(sub) : null;
       const head = `<section class="card author-head">${authorAvatar(g ? g.uploader : '', 52)}<div class="author-main"><div class="author-name">${esc(g ? g.uploader : '')} ${ui ? `<span class="tag ${ui.tone === 'ok' ? 'ok' : ui.tone === 'err' ? 'err' : ui.tone === 'warn' ? 'warn' : 'neutral'}">${esc(ui.label)}</span>` : ''}${goneN ? `<span class="tag gone">源站已删 ${goneN}</span>` : ''}</div><div class="meta">${esc(siteLabel(g ? g.site : ''))} · 已归档 ${all.length} 件（视频 ${vN} · 图文 ${iN} · 文章 ${aN}）${g && g.sizeText ? ' · 占用 ' + esc(g.sizeText) : ''}${sub && sub.lastCheck ? ' · ' + esc(timeAgo(sub.lastCheck)) + '同步' : ''}</div></div><span class="sp"></span>${g && g.files && g.files[0] ? `<button type="button" class="ks-btn" onclick="openPath('${escAttr(g.files[0].path)}')">打开文件夹</button>` : ''}${sub ? `<button type="button" class="ks-btn" onclick="editSubOpts('${escAttr(sub.id)}')">订阅设置</button><button type="button" class="ks-btn pri" onclick="subSmartAct('${escAttr(sub.id)}',event)">同步</button>` : ''}</section>`;
-      const tabs = `<div class="author-tabs"><button type="button" class="atab${authorTab==='all'?' on':''}" onclick="authorTab='all';renderLibrary()">全部 ${all.length}</button><button type="button" class="atab${authorTab==='gone'?' on':''}" onclick="authorTab='gone';renderLibrary()">源站已删 ${goneN}</button><button type="button" class="atab${authorTab==='sus'?' on':''}" onclick="authorTab='sus';renderLibrary()">疑似消失 ${susN}</button><span class="sp"></span><span class="libseg"><button type="button" class="libseg-item${!libGrid?' active':''}" onclick="if(libGrid)toggleLibGrid()">列表</button><button type="button" class="libseg-item${libGrid?' active':''}" onclick="if(!libGrid)toggleLibGrid()">网格</button></span><button type="button" class="btn-ghost" onclick="toggleLibSort()">${libSortAsc ? '最早归档 ↑' : '最新归档 ↓'}</button></div>`;
+      const kindBtn = (k, lb) => `<button type="button" class="opt-pill${authorKind===k?' on':''}" aria-pressed="${authorKind===k}" data-kind="${k}" onclick="authorKind=this.dataset.kind;renderLibrary()">${lb}</button>`;
+      const bulkBar = `<div class="bulk-bar" id="authorBulkBar" role="toolbar" aria-label="已选批量操作" style="margin-bottom:12px"><b>已选 <span id="authorBulkN" class="rv-num">${libSelSet.size}</span> 件</b><span class="meta">仅当前筛选下可见项</span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibTranscribe()">转写</button><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibAi()">发给 AI</button><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" onclick="bulkLibDelete()">删除条目</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearLibSel()">取消选择</button></div>`;
+      const tabs = `<div class="author-tabs"><button type="button" class="atab${authorTab==='all'?' on':''}" onclick="authorTab='all';renderLibrary()">全部 ${all.length}</button><button type="button" class="atab${authorTab==='gone'?' on':''}" onclick="authorTab='gone';renderLibrary()">源站已删 ${goneN}</button><button type="button" class="atab${authorTab==='sus'?' on':''}" onclick="authorTab='sus';renderLibrary()">疑似消失 ${susN}</button><span style="display:inline-flex;gap:6px;margin-left:10px" role="group" aria-label="按类型筛选">${kindBtn('all','全部')}${kindBtn('video','视频')}${kindBtn('image','图片')}${kindBtn('text','文本')}</span><span class="sp"></span><span class="libseg"><button type="button" class="libseg-item${!authorGrid?' active':''}" onclick="authorGrid=false;renderLibrary()">列表</button><button type="button" class="libseg-item${authorGrid?' active':''}" onclick="authorGrid=true;renderLibrary()">网格</button></span><button type="button" class="btn-ghost" onclick="toggleLibSort()">${libSortAsc ? '最早归档 ↑' : '最新归档 ↓'}</button></div>`;
       const body = authorTab === 'sus'
         ? `<div class="card dash-card"><div class="trow"><span class="tag warn">疑似消失 ${susN}</span><span class="tt">连续多轮未在源站列表观察到、尚未达确认阈值的作品等待复核，本地副本完整保留。</span></div></div>`
-        : libGrid ? '<div class="works-grid">' + view.map(it => workCard(it, isGone(it))).join('') + '</div>'
+        : authorGrid ? '<div class="works-grid">' + view.map(it => workCard(it, isGone(it))).join('') + '</div>'
         : '<div class="inset-group">' + view.map(it => row(it)).join('') + '</div>';
-      el.innerHTML = _errWarn + _scanWarn + _txtWarn + head + tabs + body + moreIn;
+      el.innerHTML = _errWarn + _scanWarn + _txtWarn + head + bulkBar + tabs + body + moreIn;   // 已选条在作者名称栏下方、主内容上方
       syncLibBulk();
       return;
     }
