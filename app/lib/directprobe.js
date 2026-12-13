@@ -58,48 +58,90 @@ function vidOf(pageUrl) {
 
 // ---- 小红书 __INITIAL_STATE__ 纯解析（可离线单测，不依赖 electron）----
 // 返回 { kind, url, urls, title, uploader, vid } 或 null（页面结构变化/非笔记页）
-function pickXhsImage(im) {
-  // 无水印优先级：urlDefault（原始高清）> infoList 里 WB_DFT 场景 > infoList 最后一项（越靠后越高清）> url
-  // livePhoto（实况图）没有可用的 urlDefault，取其静态高清帧
+function pickXhsShownImage(im) {
   if (!im) return null;
-  if (im.urlDefault && !im.livePhoto) return im.urlDefault;
+  if (im.urlDefault) return im.urlDefault;
   const scenes = Array.isArray(im.infoList) ? im.infoList : [];
-  for (const s of scenes) if (s && s.url && s.imageScene === 'WB_DFT') return s.url;
+  for (const sc of scenes) if (sc && sc.url && sc.imageScene === 'WB_DFT') return sc.url;
   for (let i = scenes.length - 1; i >= 0; i--) if (scenes[i] && scenes[i].url) return scenes[i].url;
   return im.url || null;
+}
+
+// 显示图地址 -> 原图地址：CDN 路径末段是文件 ID，后面的 !nd_* 是缩放/水印处理参数。
+// 只对 xhscdn 且带处理参数的地址转换，其余原样返回，避免误伤未知形态。
+function xhsOriginalImageUrl(shown) {
+  try {
+    const u = new URL(String(shown || ''));
+    if (!/(^|\.)xhscdn\.com$/i.test(u.hostname)) return shown || null;
+    const seg = decodeURIComponent(u.pathname.split('/').filter(Boolean).pop() || '');
+    const bang = seg.indexOf('!');
+    if (bang <= 0) return shown;
+    const fileId = seg.slice(0, bang);
+    if (!/^[\w-]+$/.test(fileId)) return shown;
+    return 'https://sns-img-qc.xhscdn.com/' + fileId;
+  } catch (e) { return shown || null; }
+}
+
+function pickXhsLiveUrl(im) {
+  const stream = im && im.stream;
+  if (!stream || typeof stream !== 'object') return null;
+  for (const codec of ['h264', 'h265', 'av1']) {
+    const arr = stream[codec];
+    if (Array.isArray(arr)) {
+      const hit = arr.find(x => x && x.masterUrl);
+      if (hit) return hit.masterUrl;
+    } else if (arr && arr.masterUrl) return arr.masterUrl;
+  }
+  return null;
+}
+
+function pickXhsImage(im) {
+  const shown = pickXhsShownImage(im);
+  return shown ? xhsOriginalImageUrl(shown) : null;
+}
+
+function xhsImageItem(im) {
+  const shown = pickXhsShownImage(im);
+  if (!shown) return null;
+  const original = xhsOriginalImageUrl(shown);
+  return {
+    url: original,
+    fallbackUrl: original !== shown ? shown : null,
+    liveUrl: im && im.livePhoto ? pickXhsLiveUrl(im) : null,
+    sniffExt: true,
+  };
 }
 
 function parseXhsState(state, wantId) {
   try {
     const map = state && state.note && state.note.noteDetailMap;
     if (!map) return null;
-    // 精确选帖（2026-12-07）：只在能无歧义锁定目标笔记时才解析——
-    //   ① URL 里的 note ID（wantId）在 map 中 → 用它；② 页面 currentNoteId 在 map 中 → 用它；
-    //   ③ map 只有一条 → 无歧义，用它；④ 多条且都锁不中 → 拒绝猜测返回 null（宁可失败不下错帖）
+    // 精确选帖：URL 已给出 note ID 时只认该 ID，绝不回退 current/唯一条目；
+    // 短链无 ID 时认页面 currentNoteId，仍无则仅在 map 唯一时解析。
     const keys = Object.keys(map);
     let cur = null;
-    if (wantId && map[wantId]) cur = wantId;
-    else if (state.note.currentNoteId && map[state.note.currentNoteId]) cur = state.note.currentNoteId;
+    if (wantId) {
+      if (!map[wantId]) return null;
+      cur = wantId;
+    } else if (state.note.currentNoteId && map[state.note.currentNoteId]) cur = state.note.currentNoteId;
     else if (keys.length === 1) cur = keys[0];
     if (!cur) return null;
     const nd = map[cur] && map[cur].note;
     if (!nd) return null;
+    const vid = String(nd.noteId || cur || '');
+    if (vid !== String(cur) || (wantId && vid !== String(wantId))) return null;
     const title = String(nd.title || nd.desc || '');
     const uploader = String((nd.user && (nd.user.nickname || nd.user.nickName)) || '');
-    const vid = String(nd.noteId || cur || '');
-    // 视频笔记：与 xhs.js 共用 stream 展平（P1-9）——真实形态是 media.stream 对象
-    // （EF4/EF5… 分组），只认 media.videoStream 数组会落到 imageList 把封面当图组下。
-    // 视频优先于图组：视频笔记 imageList 里也带封面帧。xhs.js 顶层不 require electron，可直引。
     const best = require('./xhs').pickBestXhsStream(nd.video && nd.video.media);
     if (best) return { kind: 'video', url: best.masterUrl, urls: null, title, uploader, vid };
-    // 图文笔记：无水印图组（去重保序）
     const list = Array.isArray(nd.imageList) ? nd.imageList : [];
-    const urls = [];
+    const imageItems = [];
+    const seen = new Set();
     for (const im of list) {
-      const u = pickXhsImage(im);
-      if (u && !urls.includes(u)) urls.push(u);
+      const item = xhsImageItem(im);
+      if (item && item.url && !seen.has(item.url)) { seen.add(item.url); imageItems.push(item); }
     }
-    if (urls.length) return { kind: 'images', url: null, urls, title, uploader, vid };
+    if (imageItems.length) return { kind: 'images', url: null, urls: imageItems.map(x => x.url), imageItems, title, uploader, vid };
     return null;
   } catch (e) { return null; }
 }
@@ -107,17 +149,28 @@ function parseXhsState(state, wantId) {
 // 归一化成功结果（补 headers，保证契约字段齐整）
 // 复审 P1：截获 URL（webRequest/页面 __INITIAL_STATE__，均可被页面污染）统一过闸——
 // 视频直链被拒整单失败（不降级收封面），图组过滤内网项、全拒失败；下载侧每跳另有复检。
-function okResult(site, kind, { url = null, urls = null, title = null, uploader = null, vid = null, coverUrl = null, ua = '', referer = '' } = {}) {
+function okResult(site, kind, { url = null, urls = null, imageItems = null, title = null, uploader = null, vid = null, coverUrl = null, ua = '', referer = '' } = {}) {
   if (kind === 'video') {
     url = url ? normalizeMediaUrl(url) : null;
     if (!url) return { ok: false, error: '截获的媒体直链未通过安全校验（非 https 公网地址），已拒绝' };
   }
   if (kind === 'images') {
-    urls = (Array.isArray(urls) ? urls : []).map(u => normalizeMediaUrl(u)).filter(Boolean);
+    if (Array.isArray(imageItems) && imageItems.length) {
+      imageItems = imageItems.map(x => x && {
+        url: normalizeMediaUrl(x.url),
+        fallbackUrl: x.fallbackUrl ? normalizeMediaUrl(x.fallbackUrl) : null,
+        liveUrl: x.liveUrl ? normalizeMediaUrl(x.liveUrl) : null,
+        sniffExt: !!x.sniffExt,
+      }).filter(x => x && x.url);
+      urls = imageItems.map(x => x.url);
+    } else {
+      urls = (Array.isArray(urls) ? urls : []).map(u => normalizeMediaUrl(u)).filter(Boolean);
+      imageItems = null;
+    }
     if (!urls.length) return { ok: false, error: '截获的图片直链未通过安全校验（非 https 公网地址），已拒绝' };
   }
   return {
-    ok: true, site, kind, url, urls,
+    ok: true, site, kind, url, urls, imageItems: kind === 'images' ? imageItems : null,
     title: title || null, uploader: uploader || null, vid: vid || null, coverUrl,
     headers: { 'User-Agent': ua, 'Referer': referer },
   };
@@ -135,7 +188,7 @@ function originOf(pageUrl) {
 //   ② 精确选帖：parseXhsState 收 wantId（URL 里的 note ID），多条歧义时拒绝猜测
 function _probeXiaohongshu(pageUrl, { BrowserWindow, timeoutMs = 25000 }) {
   return new Promise(resolveP => {
-    let settled = false, win = null, imgs = null;
+    let settled = false, win = null, imageItems = null;
     let meta = { title: null, uploader: null, vid: vidOf(pageUrl) };
     const finish = (val) => {
       if (settled) return;
@@ -145,9 +198,9 @@ function _probeXiaohongshu(pageUrl, { BrowserWindow, timeoutMs = 25000 }) {
       resolveP(val);
     };
     const tryFinish = () => {
-      if (imgs && imgs.length) {
+      if (imageItems && imageItems.length) {
         finish(okResult('xiaohongshu', 'images', {
-          urls: imgs, title: meta.title, uploader: meta.uploader, vid: meta.vid, ua: UA_XHS, referer: 'https://www.xiaohongshu.com/',
+          imageItems, title: meta.title, uploader: meta.uploader, vid: meta.vid, ua: UA_XHS, referer: 'https://www.xiaohongshu.com/',
         }));
         return true;
       }
@@ -169,13 +222,15 @@ function _probeXiaohongshu(pageUrl, { BrowserWindow, timeoutMs = 25000 }) {
           const raw = await win.webContents.executeJavaScript(
             'JSON.stringify(window.__INITIAL_STATE__ && window.__INITIAL_STATE__.note ? { note: window.__INITIAL_STATE__.note } : null)', true);
           if (raw && raw !== 'null') {
-            const parsed = parseXhsState(JSON.parse(raw), meta.vid);
-            if (parsed) {
+            const finalId = vidOf(win.webContents.getURL());
+            const wantId = meta.vid || finalId;
+            const parsed = parseXhsState(JSON.parse(raw), wantId);
+            if (parsed && (!wantId || parsed.vid === wantId)) {
               if (parsed.title) meta.title = parsed.title;
               if (parsed.uploader) meta.uploader = parsed.uploader;
               if (parsed.vid) meta.vid = parsed.vid;
               if (parsed.kind === 'video' && parsed.url) { finish(okResult('xiaohongshu', 'video', { url: parsed.url, title: meta.title, uploader: meta.uploader, vid: meta.vid, ua: UA_XHS, referer: 'https://www.xiaohongshu.com/' })); return; }
-              if (parsed.kind === 'images' && Array.isArray(parsed.urls)) imgs = parsed.urls;
+              if (parsed.kind === 'images' && Array.isArray(parsed.imageItems)) imageItems = parsed.imageItems;
             }
           }
         } catch (e) {}
@@ -192,7 +247,7 @@ function _probeXiaohongshu(pageUrl, { BrowserWindow, timeoutMs = 25000 }) {
           if (!tryFinish()) finish({ ok: false, error: '未能从页面提取内容（可能需要登录或触发验证），请改用小红书受控浏览器浏览并一键归档' });
         }, 2500);
       });
-      win.webContents.on('did-fail-load', () => { if (!imgs && !settled) finish({ ok: false, error: '页面加载失败（网络不可达或链接已失效）' }); });
+      win.webContents.on('did-fail-load', () => { if (!imageItems && !settled) finish({ ok: false, error: '页面加载失败（网络不可达或链接已失效）' }); });
       win.loadURL(pageUrl).catch(() => {});
     } catch (e) {
       finish({ ok: false, error: '探测窗口创建失败: ' + String(e && e.message || e).slice(0, 80) });
@@ -306,4 +361,4 @@ function directOutPath({ outDir, site, uploader, title, vid, kind = 'video' }) {
   return path.join(String(outDir), sanitizeName(site, 'other'), up, tt + suffix + (kind === 'images' ? '' : '.mp4'));
 }
 
-module.exports = { probe, sanitizeName, siteOf, vidOf, parseXhsState, pickXhsImage, directOutPath, okResult, MEDIA_URL_RE, IMG_RE, UA_MOBILE, UA_XHS , isAllowedProbeUrl };
+module.exports = { probe, sanitizeName, siteOf, vidOf, parseXhsState, pickXhsImage, pickXhsShownImage, xhsOriginalImageUrl, pickXhsLiveUrl, xhsImageItem, directOutPath, okResult, MEDIA_URL_RE, IMG_RE, UA_MOBILE, UA_XHS , isAllowedProbeUrl };
