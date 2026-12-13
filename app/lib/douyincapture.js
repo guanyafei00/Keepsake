@@ -10,7 +10,9 @@
 const path = require('path');
 const fs = require('fs');
 const dy = require('./douyin');
-const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
+const crypto = require('crypto');
+const { guardRemoteWindow } = require('./session_guard');   // P1-1 权限全拒 + 第二批导航/下载中央闸
+const { normalizeMediaUrl, guardedMediaGet } = require('./netguard');   // 第二批 SSRF：info-JSON 直链/短链过闸
 
 const HOSTS = ['douyin.com', 'iesdouyin.com', 'snssdk.com'];
 function isAllowedUrl(url) {
@@ -33,28 +35,42 @@ function recordStats(statsDir, entry) {
 }
 
 // ---- 短链跟跳（纯 Node，无 electron）：返回落地的最终 URL ----
-function followShortUrl(url) {
+// 第二批 SSRF：短链只跟 https 抖音域，且连接走 guardedMediaGet（DNS 公网+钉 IP），
+// 域名被重绑定到内网时连接前拒。
+function followShortUrl(url, opts = {}) {
   return new Promise(resolve => {
-    try {
-      if (!isAllowedUrl(url)) return resolve(null);   // 短链只跟 https 抖音域
-      const mod = require('https');
-      const req = mod.get(url, { headers: { 'User-Agent': UA_DESKTOP } }, res => {
-        res.resume();
-        // 30x 且有 Location：手动跟一跳（Node 自动跟随需 maxRedirects 支持，原生 http 无）
-        if ([301, 302, 303, 307, 308].includes(res.statusCode)) {
-          const loc = res.headers.location;
-          const next = loc ? new URL(loc, url).toString() : url;
-          resolve(isAllowedUrl(next) ? next : null);
-        } else if (res.statusCode === 200) {
-          resolve(url);   // 无跳转（少见，短链直接渲染）——原样返回
-        } else {
-          resolve(null);
-        }
-      });
+    (async () => {
+      if (!isAllowedUrl(url)) return resolve(null);
+      let req;
+      try {
+        req = await guardedMediaGet(url, { headers: { 'User-Agent': UA_DESKTOP }, lookupImpl: opts.lookupImpl, getImpl: opts.getImpl }, res => {
+          res.resume();
+          if ([301, 302, 303, 307, 308].includes(res.statusCode)) {
+            const loc = res.headers.location;
+            let next = null;
+            try { next = loc ? new URL(loc, url).toString() : url; } catch (e) {}
+            resolve(next && isAllowedUrl(next) ? next : null);
+          } else if (res.statusCode === 200) {
+            resolve(url);   // 无跳转（少见，短链直接渲染）——原样返回
+          } else {
+            resolve(null);
+          }
+        });
+      } catch (e) { return resolve(null); }
       req.on('error', () => resolve(null));
-      req.setTimeout(12000, () => { req.destroy(); resolve(null); });
-    } catch (e) { resolve(null); }
+      if (req.setTimeout) req.setTimeout(12000, () => { try { req.destroy(); } catch (e) {} resolve(null); });
+    })();
   });
+}
+
+// hook 记录验真（第二批）：tag = sha256(nonce + url + body)，nonce 只在主进程与
+// preload 闭包；页面伪造/篡改的记录 tag 对不上，一律忽略。
+function verifyHookItem(it, nonce) {
+  if (!it || !nonce || typeof it.tag !== 'string' || !it.tag) return false;
+  const expect = crypto.createHash('sha256')
+    .update(String(nonce) + '\n' + String(it.url || '') + '\n' + String(it.body || ''), 'utf8').digest('hex');
+  const a = Buffer.from(expect), b = Buffer.from(it.tag);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
 }
 
 // ---- 捕获一个视频的详情 ----
@@ -88,23 +104,24 @@ function probe(url, { electron, note, statsDir } = {}) {
     const openPage = () => {
       attempt++;
       try { if (win && !win.isDestroyed()) win.destroy(); } catch (e) {}
+      const hookNonce = crypto.randomBytes(24).toString('hex');   // 第二批：本窗一次性 hook 凭据（登记窗校验）
       win = new BrowserWindow({
         show: false, width: 1280, height: 800,
         webPreferences: {
           preload: path.join(__dirname, 'dyhook.js'),
           contextIsolation: false,   // 必须关：preload 要包装页面主世界的 fetch/XHR
-          sandbox: false,
+          sandbox: true,   // P3：沙箱 preload 无 Node require/process 特权（dyhook 纯 JS SHA-256），页面逃逸不到 Node
+          nodeIntegration: false,
+          additionalArguments: ['--ks-dy-nonce=' + hookNonce],
           partition: 'persist:douyin',   // 与抖音受控窗（embed_browser）共享登录态：登录一次风控放行率大幅提升（实测无 cookie 新会话直接落验证码中间页）
           javascript: true,
         },
       });
-      denySessionPermissions(win.webContents.session);
+      win.__ksHookNonce = hookNonce;
       if (pageCaptchaSeen) prevPageCaptcha = true;   // 上一页见过验证码墙：本页再见即止损
       pageCaptchaSeen = false;
       win.webContents.session.setUserAgent(UA_DESKTOP);
-      win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-      win.webContents.on('will-navigate', (e, url) => { if (!isAllowedUrl(url)) e.preventDefault(); });
-      win.webContents.on('will-redirect', (e, url) => { if (!isAllowedUrl(url)) e.preventDefault(); });
+      guardRemoteWindow(win, isAllowedUrl);   // 中央闸：权限/下载全拒+主框架抖音域+子框架 https-only+弹窗 deny
       let pageDone = false;
       const deadline = Date.now() + PAGE_TIMEOUT;
       let blocked = 0;
@@ -137,6 +154,7 @@ function probe(url, { electron, note, statsDir } = {}) {
         // judge：只认本视频的详情请求（页面还会请求推荐视频的详情）
         for (const it of hook.items) {
           if (!it || !it.body) continue;
+          if (!verifyHookItem(it, win.__ksHookNonce)) continue;   // 第二批：页面伪造记录不入判（不计被拦壳）
           const hookKey = String(it.url || '') + '|' + String(it.body).length + '|' + String(it.body).slice(0, 200);
           if (seenHook.has(hookKey)) continue;   // P2 去重：同一响应只判一次
           seenHook.add(hookKey);
@@ -189,14 +207,16 @@ function _titleTrim(desc) {
 // 播放 API 端点（带签名时效、经常 302 且限速）不是好直链；url_list 里通常有一个 CDN 域名候选
 const PLAY_API_RE = /\/aweme\/v1\/play|api\.amemv\.com|\/play\/\?video_id/i;
 function _pickPlayUrl(urls) {
-  const list = (Array.isArray(urls) ? urls : []).filter(Boolean);
+  // 第二批 SSRF：直链先过 netguard（https-only/http 公网升 https/内网拒），
+  // info-JSON 交给 yt-dlp 后它会自行跟跳——内网直链绝不能写进去
+  const list = (Array.isArray(urls) ? urls : []).map(u => normalizeMediaUrl(u)).filter(Boolean);
   if (!list.length) return null;
   return list.find(u => !PLAY_API_RE.test(u)) || list[0];
 }
 
 // 图集：JPEG 优先（浏览器/照片应用兼容最好；url_list 里可能混 webp/heic）
 function _pickImageUrl(im) {
-  const list = (im && Array.isArray(im.url_list) ? im.url_list : []).filter(Boolean);
+  const list = (im && Array.isArray(im.url_list) ? im.url_list : []).map(u => normalizeMediaUrl(u)).filter(Boolean);
   if (!list.length) return null;
   return list.find(u => /\.jpe?g(\?|$)/i.test(u)) || list[0];
 }
@@ -216,11 +236,12 @@ function detailToInfo(detail, pageUrl) {
   const uploader = (detail.author && detail.author.nickname) || null;
   const title = _titleTrim(detail.desc) || '抖音视频';
   const duration = Number(detail.duration || video.duration || 0) / 1000 || null;   // aweme duration 单位 ms
-  const thumb = (video.origin_cover && (video.origin_cover.url_list || [])[0])
-    || (video.cover && (video.cover.url_list || [])[0]) || null;
+  const thumb = [video.origin_cover, video.cover]
+    .flatMap(c => (c && Array.isArray(c.url_list)) ? c.url_list : [])
+    .map(u => normalizeMediaUrl(u)).find(Boolean) || null;   // 第二批：封面直链同样过闸
 
   const common = {
-    webpage_url: pageUrl,
+    webpage_url: normalizeMediaUrl(pageUrl),
     uploader,
     uploader_id: (detail.author && (detail.author.sec_uid || detail.author.unique_id)) || null,
     duration,
@@ -318,4 +339,4 @@ function captureToInfoFile(url, { electron, tmpDir } = {}) {
   });
 }
 
-module.exports = { probe, detailToInfo, captureToInfoFile, followShortUrl, recordStats, UA_DESKTOP, ATTEMPTS, isAllowedUrl };
+module.exports = { probe, detailToInfo, captureToInfoFile, followShortUrl, recordStats, UA_DESKTOP, ATTEMPTS, isAllowedUrl, verifyHookItem };

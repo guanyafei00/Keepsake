@@ -34,15 +34,34 @@ function configure(c) { CFG = { ...CFG, ...c }; }
 function ready() { return !!(CFG.url && CFG.key && CFG.model && validateAiUrl(CFG.url).ok); }
 
 // P3 AI 请求无超时：接口挂死时 fetch 永不返回，摘要/翻译任务无限期悬挂。
-// run 默认 120s（长文稿生成慢）、fetchModels 每候选 15s；AbortController
-// 同时覆盖响应头与正文读取。opts 注入点供单测。
-async function fetchWithTimeout(url, opts, timeoutMs, fetchImpl) {
+// run 默认 120s（长文稿生成慢）、fetchModels 每候选 15s。opts 注入点供单测。
+// P2 夜审计：旧实现响应头一到就 clearTimeout，正文读取（res.json/text）
+// 在超时之外——接口半挂（发头+半截 body 后停滞）无限悬挂，堵死串行
+// 摘要链。现 consume(res, signal) 回调在同一 deadline 内读完正文；
+// deadline 用 Promise.race 兜底，即使正文 promise 不响应 abort 也按时
+// 拒绝（真实 fetch 的 abort 会同时中断 body 读取，race 是第二道闸）。
+// 无 consume 时只覆盖响应头（兼容旧签名），内部调用方必须传 consume。
+async function fetchWithTimeout(url, opts, timeoutMs, fetchImpl, consume) {
   const ctl = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), timeoutMs);
-  try { return await (fetchImpl || fetch)(url, { ...opts, signal: ctl.signal }); }
+  const timeoutErr = () => {
+    const e = new Error('AI 接口请求超时（' + Math.round(timeoutMs / 1000) + ' 秒无响应），请检查接口地址/网络后重试');
+    e.code = 'KS_AI_TIMEOUT';
+    return e;
+  };
+  let timer = null;
+  const deadline = new Promise((_, rej) => {
+    timer = setTimeout(() => { try { ctl.abort(); } catch (e) {} rej(timeoutErr()); }, timeoutMs);
+  });
+  const work = (async () => {
+    const res = await (fetchImpl || fetch)(url, { ...opts, signal: ctl.signal });
+    return typeof consume === 'function' ? consume(res, ctl.signal) : res;
+  })();
+  work.catch(() => {});   // deadline 先赢时 work 的迟到拒绝不产生 unhandled rejection
+  try { return await Promise.race([work, deadline]); }
   catch (e) {
-    if (e && (e.name === 'AbortError' || /abort/i.test(String(e.message || ''))))
-      throw new Error('AI 接口请求超时（' + Math.round(timeoutMs / 1000) + ' 秒无响应），请检查接口地址/网络后重试');
+    if (e && e.code === 'KS_AI_TIMEOUT') throw e;
+    if (ctl.signal.aborted && e && (e.name === 'AbortError' || /abort/i.test(String(e.message || ''))))
+      throw timeoutErr();
     throw e;
   } finally { clearTimeout(timer); }
 }
@@ -61,13 +80,15 @@ async function run(taskId, text, opts = {}) {
     ],
     temperature: 0.4,
   });
-  const res = await fetchWithTimeout(CFG.url.replace(/\/+$/, '') + '/chat/completions', {
+  // 正文（错误 text / 成功 json）都在同一 deadline 内读完，半挂不堵链
+  const j = await fetchWithTimeout(CFG.url.replace(/\/+$/, '') + '/chat/completions', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + CFG.key },
     body,
-  }, opts.timeoutMs || 120000, opts.fetchImpl);
-  if (!res.ok) throw new Error('AI 接口 ' + res.status + ': ' + (await res.text()).slice(0, 200));
-  const j = await res.json();
+  }, opts.timeoutMs || 120000, opts.fetchImpl, async res => {
+    if (!res.ok) throw new Error('AI 接口 ' + res.status + ': ' + (await res.text()).slice(0, 200));
+    return res.json();
+  });
   const out = j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
   if (!out) throw new Error('AI 返回为空');
   return out;
@@ -86,15 +107,26 @@ async function fetchModels(baseUrl, apiKey, opts = {}) {
   for (let i = 0; i < candidates.length; i++) {
     const url = candidates[i];
     try {
-      const res = await fetchWithTimeout(url, {
+      // 正文读取同在 deadline 内：半挂 body 不无限悬挂；非 200 不读 body
+      // 直接 cancel 释放连接（不 await，cancel 本身也可能停滞）
+      const got = await fetchWithTimeout(url, {
         method: 'GET',
         headers: { Authorization: 'Bearer ' + (apiKey || '') },
-      }, opts.timeoutMs || 15000, opts.fetchImpl);
-      if (!res.ok) {
-        lastErr = new Error('拉取失败：接口返回 HTTP ' + res.status);
+      }, opts.timeoutMs || 15000, opts.fetchImpl, async (res, signal) => {
+        if (!res.ok) {
+          try { if (res.body && res.body.cancel) res.body.cancel().catch(() => {}); } catch (e) {}
+          return { ok: false, status: res.status, json: null };
+        }
+        let json = null;
+        try { json = await res.json(); }
+        catch (e) { if (signal.aborted) throw e; json = null; }   // 超时中断不吞成结构错误
+        return { ok: true, status: res.status, json };
+      });
+      if (!got.ok) {
+        lastErr = new Error('拉取失败：接口返回 HTTP ' + got.status);
         continue;   // 非 200 试下一个候选
       }
-      const j = await res.json().catch(() => null);
+      const j = got.json;
       const data = j && Array.isArray(j.data) ? j.data : null;
       if (!data) {
         // 200 但结构不是 OpenAI 的 { data:[...] } —— 试下一个候选；都失败则报人话错误

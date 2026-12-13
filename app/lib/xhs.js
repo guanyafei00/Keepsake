@@ -6,7 +6,7 @@
 // 失败语义：登录态失效抛 e.xhsExpired（main 短路不计 failStreak，同公众号 wereadExpired 模式）。
 'use strict';
 function electron() { return require('electron'); }
-const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
+const { guardRemoteWindow } = require('./session_guard');   // P1-1 权限全拒 + 第二批导航/下载中央闸
 const { loadWithTimeout } = require('./load_timeout');   // P2 loadURL 总超时（timeout 选项被 Electron 忽略）
 
 // 固定正常 Chrome UA：Electron 默认 UA 带 Electron 字样，小红书会风控
@@ -27,11 +27,9 @@ function _hiddenWindow() {
     show: false, width: 480, height: 900,
     webPreferences: { partition: PARTITION, contextIsolation: true, nodeIntegration: false, sandbox: true },
   });
-  denySessionPermissions(win.webContents.session);
+  guardRemoteWindow(win, isAllowedUrl);
   win.webContents.setUserAgent(UA);
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('will-navigate', (e, url) => { if (!isAllowedUrl(url)) e.preventDefault(); });
-  win.webContents.on('will-redirect', (e, url) => { if (!isAllowedUrl(url)) e.preventDefault(); });
+
   // dom-ready 尽早注入 hook：挂载时客户端发出的 user_posted 第一页若在注入前发出就永久漏掉
   win.webContents.on('dom-ready', () => { win.webContents.executeJavaScript(HOOK_JS, true).catch(() => {}); });
   return win;
@@ -257,7 +255,13 @@ async function fetchPosted(uid, opts = {}) {
       e.xhsParseEmpty = true;
       throw e;
     }
-    return { items, mpName: nickname || null };
+    // P2（夜审计漏下③）：SSR 首屏（最新一页）解析不到、只剩 hook 翻页 =
+    // 清单缺头部，截断清单会把最新笔记的缺席误判删帖——标 partial，
+    // subs 据此冻结删帖证据/不覆盖 lastSeen。hook 页缺失（只剩 SSR）不标
+    // partial（头部完整、增量可用），窗口收缩由 subs windowVariable 冻结尾部证据。
+    const partial = !ssr.length;
+    return { items, mpName: nickname || null, partial: partial || undefined,
+      partialReason: partial ? '小红书主页首屏未解析到，本轮清单缺最新一页，不判删帖' : undefined };
   } finally {
     try { win.destroy(); } catch (e) {}
   }

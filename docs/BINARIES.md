@@ -47,3 +47,57 @@ bili-probe.exe 与 whisper/ 全集由 CI（`_tools/gen_win_engine_manifests.js`�
 | ffmpeg（Win） | 以首启下载源为准 | gyan.dev（备选 BtbN） | 上游构建原样分发 | 以下载校验为准 | LGPL-2.1+/GPL（依构建） |
 | ffmpeg-macos-x64/arm64 | 6.1.1（tag b6.1.1） | https://github.com/eugeneware/ffmpeg-static | 上游静态构建原样转发 | `binary-manifest.json` | GPL-3.0 |
 | bili-probe-macos-x64/arm64 | 构建日期版 | 本仓库 `app/tools/bili_probe.py` | Keepsake CI PyInstaller（锁定工具链） | `binary-manifest.json` | MIT（Keepsake） |
+
+## 引擎清单 pin（防镜像投毒，P1 v0.4.5 审查②）
+
+引擎清单（`*-mac.json` / `*-win.json` / `engine-stable.json` / `engine-dev.json`）
+未签名时，客户端只采信与随包 pin 摘要（`app/lib/engine_manifest_pins.json`，
+算法 `app/lib/manifest_pin.js`）一致的清单；清单与二进制都从 pin 记录的
+`releaseTag` 拉取（不走 `latest`），国内镜像只作传输。清单带有效 Ed25519
+签名时以签名为准（`_tools/sign_engine_manifest.js`），不受 pin 约束。
+
+发版时 pin 如何更新：`release.yml` 两个 build job 在打包前自动执行——
+从上一个已发布 Release 直连下载 6 份引擎清单、从 Pages 拉
+`engine-stable.json` / `engine-dev.json`，跑
+`node _tools/gen_manifest_pins.js --tag <上一个 tag> --dir .manifest-pins`
+覆盖 pin 文件后才打包；任一清单缺失即构建失败。代价：引擎版本滞后一个
+app 版本，stable/dev 清单更新须等下个 app 版本刷新 pin（或给清单签名）。
+mac 引擎月度定时重建已停用（覆盖已发布资产会让已出货 pin 失效），
+只随新 Release 构建。手动补 pin：把 8 份清单放同一目录后跑同一命令。
+
+上游 SUMS 锚定（P1 2026-12-12 夜审计③）：yt-dlp `SHA2-256SUMS` /
+gallery-dl `SHA256SUMS` 及上游 tag/API 元数据无 pin 覆盖，**只许直连
+官方**（TLS 源站认证即锚），绝不走 ghproxy 类镜像——代理 TLS 在代理
+处终止，可同时改写 SUMS 与二进制使哈希自洽投毒。国内镜像只供二进制
+字节与自家 pin 清单；期望哈希只能来自直连 SUMS 或 pin 锚定的
+`engine-stable.json` 条目（`yt-dlp.exe` / `gallery-dl.exe`，mac 的
+`yt-dlp_macos` 条目待 stable 清单补齐后同口径生效）。直连不通时首启
+回落 pin 清单版本（滞后但真品），更新通道靠 pin 条目 `expectSha`
+锚定；两路皆无则 fail-closed 拒装并显形原因。
+
+## 引擎更新通道（P2 v0.4.5 审查第五批①）
+
+五引擎在设置页均可更新，不再首启装上即冻结：yt-dlp/gallery-dl 走上游/
+自建清单单文件通道；bili-probe/whisper（双平台）与 Win ffmpeg 走清单
+驱动整套换装（`engines_boot.updateManifestEngine`：staging 全量下载+
+逐文件 sha256 → 备份旧版 → 整套换装 → 装后探测 → 失败回滚旧版）。
+清单来源：mac `bili-probe-mac.json`/`whisper-mac.json`（per-arch）、
+win `bili-probe-win.json`/`whisper-win.json`（files 全集，whisper 须
+exe+12 DLL 整套同版）、Win ffmpeg 为 `engine-stable.json` 的
+`ffmpeg.exe` 条目（`{version,url,sha256,exeSha256}`，zip+exe 双哈希；
+无条目回落随包 `FFMPEG_WIN_PIN`）。全部清单先过 pin/签名闸（见上节），
+`exeSha256` 与 bili-probe 的 `engineVersion` 条件入 pin 摘要。
+本地身份判定：清单哈希同一性优先（装的就是清单构建即最新），哈希
+不同再比版本（安装记录 `engines/.engine-versions.json` + 探针自报）；
+whisper 上游版本未登记前以 app 列车版本+哈希同一性判定，不编造版本号。
+Win 静默自动更新同走此通道（仅严格新版）；mac 为手动更新。
+
+## 应用更新清单过期与 legacy 迁移（P2 第五批③）
+
+`update.json` / `update-mac.json` 须带 `issuedAt`/`expiresAt` 入签
+（`tools/sign_update.js` / `_tools/sign_mac_manifest.js` 默认 180 天
+有效期，客户端上限一年）。无日期 legacy 清单客户端只兼容到
+2027-03-31，之后拒绝防重放并显形原因；作者须在此前用新工具重签
+线上清单并部署（旧客户端 canonical 本就认日期字段，重签不影响存量），
+且每次发版/过期前重签。发布预检 `check_release.js --update-manifest`
+对 legacy/过期清单直接报错。

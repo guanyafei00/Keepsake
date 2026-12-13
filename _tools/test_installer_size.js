@@ -17,6 +17,8 @@ async function ok(name, fn) {
 const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
 const sha = buf => crypto.createHash('sha256').update(buf).digest('hex');
 const H = 'a'.repeat(64);
+const mp = require(path.join(APP, 'lib/manifest_pin'));   // P1② mock 清单 pin 注入
+const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.manifestDigest(name, j) } });
 
 (async () => {
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-size-'));
@@ -135,7 +137,7 @@ const H = 'a'.repeat(64);
         };
       };
       const dir = path.join(tmp, 'win-dl'); fs.mkdirSync(dir);
-      const label = await boot._installWinReleaseEngine('whisper', dir, null, { fetchImpl });
+      const label = await boot._installWinReleaseEngine('whisper', dir, null, { fetchImpl, pins: pinsFor('whisper-win.json', manifest) });
       assert.strictEqual(label, 'whisper-win(1.2.3)');
       for (const f of boot.WIN_WHISPER_FILES)
         assert.ok(fs.existsSync(path.join(dir, 'whisper', f)), f + ' 落 engines/whisper/');
@@ -148,7 +150,7 @@ const H = 'a'.repeat(64);
       const badFetch = async url => String(url).endsWith('whisper-win.json')
         ? { ok: true, json: async () => badManifest } : fetchImpl(url);
       const dir2 = path.join(tmp, 'win-dl-bad'); fs.mkdirSync(dir2);
-      await assert.rejects(boot._installWinReleaseEngine('whisper', dir2, null, { fetchImpl: badFetch }),
+      await assert.rejects(boot._installWinReleaseEngine('whisper', dir2, null, { fetchImpl: badFetch, pins: pinsFor('whisper-win.json', badManifest) }),
         /sha256 校验失败/);
       assert.ok(!fs.existsSync(path.join(dir2, 'whisper', 'whisper-cli.exe')));
     });

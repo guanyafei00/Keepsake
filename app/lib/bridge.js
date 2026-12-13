@@ -307,18 +307,23 @@ function state() {
 /** 生成一次性配对码（10 分钟有效，单次消费）。 */
 function newPairToken() {
   const token = crypto.randomBytes(16).toString('hex');
-  _cfg.setSettings({ bridgePairToken: { hash: sha256hex(token), at: Date.now() } });   // 只存哈希
+  const _sr = _cfg.setSettings({ bridgePairToken: { hash: sha256hex(token), at: Date.now() } });   // 只存哈希
+  // P2 第四批①：哈希没落盘就把配对码给用户=配对必失败还无从排查
+  if (_sr && _sr._saveOk === false) return { ok: false, reason: '配对码保存失败：' + (_sr._saveError || '磁盘写入失败') + '——检查磁盘空间与权限后重试' };
   return { ok: true, token, ttlMin: PAIR_TOKEN_TTL / 60000 };
 }
 
 /** 撤销：deviceKey 与 origin 白名单全部清空，已配对浏览器立即失效。 */
 function revoke(deviceId) {
+  let _sr;
   if (deviceId) {
     const list = devices().filter(d => d.id !== deviceId);
-    _cfg.setSettings({ bridgeDevices: list, bridgeDeviceKey: null, bridgeOrigins: Array.from(new Set(list.map(d => d.origin).filter(Boolean))) });
+    _sr = _cfg.setSettings({ bridgeDevices: list, bridgeDeviceKey: null, bridgeOrigins: Array.from(new Set(list.map(d => d.origin).filter(Boolean))) });
   } else {
-    _cfg.setSettings({ bridgeDevices: [], bridgeDeviceKey: null, bridgeOrigins: [], bridgePairToken: null });
+    _sr = _cfg.setSettings({ bridgeDevices: [], bridgeDeviceKey: null, bridgeOrigins: [], bridgePairToken: null });
   }
+  // P2 第四批①：撤销没落盘=重启后已配对凭据复活，绝不谎报已撤销
+  if (_sr && _sr._saveOk === false) { audit({ ep: '/revoke', origin: null, status: 'save-fail' }); return { ok: false, reason: '撤销保存失败：' + (_sr._saveError || '磁盘写入失败') + '——凭据可能在重启后恢复，请检查磁盘后重试撤销' }; }
   audit({ ep: '/revoke', origin: null, status: 'ok' });
   return { ok: true };
 }

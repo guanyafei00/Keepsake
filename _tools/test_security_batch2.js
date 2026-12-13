@@ -38,9 +38,12 @@ const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
       found.length >= 9 && found.every(p => guard.REMOTE_PARTITIONS.includes(p)));
     t('P1-1 main boot 预上闸 + 主窗口 check handler',
       read('app/main.js').includes('guardAllRemoteSessions') && read('app/main.js').includes('setPermissionCheckHandler'));
+    // 第二批起创建点统一走中央闸 guardRemoteWindow（内部调 denySessionPermissions
+    // 做权限/下载全拒，另加导航白名单）；embed/login 另保留 session 预上闸
     for (const f of ['embed_browser', 'login', 'xhs', 'kuaishou', 'zhihu', 'douyincapture', 'weread', 'mpadmin', 'pixivauth', 'article', 'directprobe']) {
-      t('P1-1 ' + f + ' 窗口创建点上闸', read('app/lib/' + f + '.js').includes('denySessionPermissions'));
+      t('P1-1 ' + f + ' 窗口创建点上闸', read('app/lib/' + f + '.js').includes('guardRemoteWindow('));
     }
+    t('P1-1 中央闸内含权限全拒', read('app/lib/session_guard.js').includes('denySessionPermissions(wc.session)'));
 
     // ---------- P1-2 不可伪造标记 + dispatch 校验 + 复制一致 ----------
     const embedSrc = read('app/lib/embed_browser.js');
@@ -134,9 +137,9 @@ const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
     const old = [{ name: 'SESSDATA', value: 'old', expirationDate: 100 }, { name: 'DedeUserID', value: '1' }];
     const snap = login.sessSnapshot(old);
     t('P2 旧 SESSDATA 原样不触发 finish', login.sessChanged(snap, old) === false);
-    t('P2 新 SESSDATA/换号/无旧凭证新登录触发',
+    t('P2 新 SESSDATA/无旧凭证新登录触发；P3 夜审计⑤仅 uid 变不触发（防导出旧凭证）',
       login.sessChanged(snap, [{ name: 'SESSDATA', value: 'new', expirationDate: 200 }, { name: 'DedeUserID', value: '1' }]) === true
-      && login.sessChanged(snap, [{ name: 'SESSDATA', value: 'old', expirationDate: 100 }, { name: 'DedeUserID', value: '2' }]) === true
+      && login.sessChanged(snap, [{ name: 'SESSDATA', value: 'old', expirationDate: 100 }, { name: 'DedeUserID', value: '2' }]) === false
       && login.sessChanged({}, old) === true
       && login.sessChanged(snap, []) === false);
 

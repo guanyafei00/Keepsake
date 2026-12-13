@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// 公众号历史回溯（mpadmin）阻断测试：响应解析 fixture / 节流配额熔断 / known 比对 / 关闭搜索
+// 公众号历史回溯（mpadmin）阻断测试：响应解析 fixture / 节流配额熔断 / doneIds 比对（P1②）/ 关闭搜索
 'use strict';
 const assert = require('assert');
 const fs = require('fs'); const os = require('os'); const path = require('path');
@@ -41,7 +41,7 @@ assert(page3.ok && page3.items[0].aid === '7');
 assert.strictEqual(mp.parsePublishPage({ base_resp: { ret: 200013, err_msg: 'freq' } }).kind, 'risk');
 console.log('mpadmin publish parse: passed');
 
-// ---- known 比对计划 ----
+// ---- doneIds 比对计划（P1②：只跳已处置，known 基线见过不跳）----
 const mpId = 'MP_WXS_123';
 const items = [
   { aid: '1_1', title: '已存', link: 'https://mp.weixin.qq.com/s/AbC_123-xyz' },
@@ -54,14 +54,14 @@ const knownId = mp.knownIdFor(mpId, items[0]);
 assert.strictEqual(knownId, 'MP_WXS_123_AbC~123-xyz', 'weread reviewId format (_ encoded as ~)');
 const plan = mp.planBackfillItems(items, {
   mpId,
-  knownIds: [knownId, mp.knownIdFor(mpId, items[3])],
+  doneIds: [knownId, mp.knownIdFor(mpId, items[3])],
   queuedUrls: ['https://mp.weixin.qq.com/s/Que_Tok3'],
 });
 assert.strictEqual(plan.enqueue.length, 1);
 assert.strictEqual(plan.enqueue[0].item.title, '新篇');
-assert.strictEqual(plan.skippedKnown, 1);
+assert.strictEqual(plan.skippedDone, 1);
 assert.strictEqual(plan.skippedQueued, 1);
-assert.deepStrictEqual(plan.deletedKnown, [mp.knownIdFor(mpId, items[3])]);
+assert.deepStrictEqual(plan.deletedDone, [mp.knownIdFor(mpId, items[3])]);
 console.log('mpadmin plan: passed');
 
 // ---- 节流闸 + 日配额 ----

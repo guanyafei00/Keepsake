@@ -55,3 +55,24 @@ jobs:
       - name: E2E smoke
         working-directory: app
         run: npm run test:e2e
+      # P3：打包产物验证——此前 CI 只跑源码启动，asar 缺文件/打包资源
+      # 路径错要到 release 才暴露。构建 win-unpacked 后断言 asar 内容
+      # 并用同一 E2E 冒烟驱动打包后的 Keepsake.exe。
+      - name: Build packaged app (win-unpacked)
+        working-directory: app
+        run: npx electron-builder --win --dir
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Packaged ASAR assertion
+        shell: pwsh
+        run: |
+          $asar = 'app/dist/win-unpacked/resources/app.asar'
+          if (-not (Test-Path $asar)) { Write-Error 'packaged app.asar not found'; exit 1 }
+          node _tools/check_asar.js $asar
+          if (-not (Test-Path 'app/dist/win-unpacked/Keepsake.exe')) { Write-Error 'packaged Keepsake.exe not found'; exit 1 }
+      - name: Packaged E2E smoke
+        working-directory: app
+        shell: pwsh
+        run: |
+          $env:KEEPSAKE_E2E_EXE = (Resolve-Path 'dist/win-unpacked/Keepsake.exe').Path
+          npm run test:e2e

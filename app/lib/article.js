@@ -23,12 +23,14 @@ const fs = require('fs');
 const crypto = require('crypto');
 function electron() { return require('electron'); }   // 惰性：纯函数可 Node 单测
 const sites = require('./article-sites');
-const { denySessionPermissions } = require('./session_guard');   // P1-1 远程 partition 权限全拒
+const { guardRemoteWindow } = require('./session_guard');   // P1-1 权限全拒 + 第二批导航/下载中央闸
+const netguard = require('./netguard');   // 第二批 SSRF：页面/图片每跳过闸
 const { atomicWrite } = require('./jsonfile');
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36';
 const LOAD_TIMEOUT_MS = 45 * 1000;    // 页面加载上限（含网络慢）
 const IMG_TIMEOUT_MS = 30 * 1000;     // 单图下载上限
+const IMG_MAX_BYTES = 20 * 1024 * 1024;   // 单图大小上限（第二批：无上限时异常图床可把内存/磁盘打满）
 const MAX_IMAGES = 300;               // 单篇图片数上限（防异常页面把队列拖死）
 const EXEC_TIMEOUT_MS = 30 * 1000;    // 页内脚本执行上限（页面死循环卡死时兜底，防窗口泄漏+队列假死）
 
@@ -163,19 +165,87 @@ function buildExtractJs(rule, url) {
     // 存档安全清洗（P1-4）：快照以 file:// 打开即本地上下文，绝不能执行原站脚本——规则路径
     // contentHtml 原样保留 script/on* 事件属性，不清洗等于把原站 JS 带进用户本机。删远程脚本
     // 节点 + 全部 on* 事件属性 + javascript: 伪协议，纯静态展示（Readability 路径重复过这里，幂等无害）
-    Array.prototype.forEach.call(scope.querySelectorAll('script,iframe,object,embed'), n => n.remove());
-    Array.prototype.forEach.call(scope.querySelectorAll('*'), el => {
+    // P3 主动内容全集：form/base/link/meta/style/template/frame 与 SVG
+    // 动画元素同样能在 file:// 存档里导航、刷新、加载远程资源或改 DOM。
+    Array.prototype.forEach.call(scope.querySelectorAll(
+      'script,iframe,object,embed,form,base,link,meta,style,noscript,template,frame,frameset,applet,portal,animate,animateTransform,animateMotion,set,mpath,bgsound'
+    ), n => n.remove());
+    // P2 安全组④：①根元素自身属性也要清洗（querySelectorAll 只含后代，
+    // root 的 onload/style/background 曾原样进存档）；②href/src 改协议
+    // 白名单（黑名单漏 ms-msdt:/search-ms: 等外部协议，点击逃逸到本机
+    // 应用）；③src 类自动加载只许占位符/data 光栅/https 公网字面主机
+    // （http 与内网字面量打开存档即自动请求内网）；④style 里每个 url()
+    // 都须是占位符（旧逻辑只要有一个占位符就放行夹带的远程 url），
+    // image-set() 等无 url() 的取图函数同样剥。
+    const isPrivHost = host => {
+      const h = String(host || '').toLowerCase().replace(/^\\[|\\]$/g, '');
+      if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
+      const v4 = h.match(/^(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})\\.(\\d{1,3})$/);
+      if (v4) {
+        const a = +v4[1], b = +v4[2];
+        return a === 0 || a === 10 || a === 127 || a >= 240
+          || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31)
+          || (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127)
+          || (a === 198 && (b === 18 || b === 19));
+      }
+      if (h.indexOf(':') >= 0) {
+        if (h === '::1' || h === '::' || /^fe[89ab]/.test(h) || /^f[cd]/.test(h)) return true;
+        const mapped = h.match(/::ffff:(\\d{1,3}\\.\\d{1,3}\\.\\d{1,3}\\.\\d{1,3})$/);
+        if (mapped) return isPrivHost(mapped[1]);
+        const mappedHex = h.match(/::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);
+        if (mappedHex) {
+          const hi = parseInt(mappedHex[1], 16), lo = parseInt(mappedHex[2], 16);
+          return isPrivHost([hi >> 8, hi & 255, lo >> 8, lo & 255].join('.'));
+        }
+      }
+      return false;
+    };
+    const parseCleanUrl = v => {
+      // 浏览器解析 URL 会剥 scheme 内 TAB/LF/CR，判断前归一剥空白+C0
+      try { return new URL(String(v || '').replace(/[\\s\\x00-\\x1f]+/g, ''), location.href); }
+      catch (e) { return null; }
+    };
+    const safeAutoSrc = v => {
+      const raw = String(v || '').trim();
+      if (/^__KS_IMG_\\d+__$/.test(raw)) return true;
+      if (/^data:image\\/(png|jpe?g|gif|webp|bmp|avif);/i.test(raw)) return true;
+      const u = parseCleanUrl(raw);
+      return !!u && u.protocol === 'https:' && !isPrivHost(u.hostname);
+    };
+    const safeHref = v => {
+      const raw = String(v || '').trim();
+      if (raw.startsWith('#')) return true;
+      const u = parseCleanUrl(raw);
+      if (!u) return false;
+      if (u.protocol === 'mailto:' || u.protocol === 'tel:') return true;
+      return (u.protocol === 'https:' || u.protocol === 'http:') && !isPrivHost(u.hostname);
+    };
+    const allEls = [scope].concat(Array.prototype.slice.call(scope.querySelectorAll('*')));
+    allEls.forEach(el => {
       const attrs = Array.prototype.slice.call(el.attributes || []);
       attrs.forEach(a => {
-        if (/^on/i.test(a.name)) { el.removeAttribute(a.name); return; }
-        // 危险 scheme 判断：浏览器解析 URL 会剥 scheme 内 TAB/LF/CR（jav&#x09;ascript: 等效
-        // javascript:），判断前先把值里的空白+C0 控制符全部归一剥掉，杜绝变体绕过（QA 复核缺口）。
-        // 只在「判断」时归一，正常含空格 URL 不受影响；判定危险才整属性删除。
-        // 顺带封 vbscript: 与 data:text/html（后者不碰 data:image 等安全用途）
-        if (a.name === 'href' || a.name === 'src' || a.name === 'xlink:href') {
-          const v = String(a.value).replace(/[\\s\\x00-\\x1f]+/g, '');
-          if (/^(javascript|vbscript):/i.test(v) || /^data:text\\/html/i.test(v)) el.removeAttribute(a.name);
+        const an = String(a.name).toLowerCase();
+        if (/^on/i.test(an)) { el.removeAttribute(a.name); return; }
+        if (['ping','formaction','action','background','poster','srcset','imagesrcset','longdesc','manifest','profile','dynsrc','lowsrc','data-src','data-lazy-src','data-lazy-bgimg','code','codebase','archive','classid'].includes(an)) { el.removeAttribute(a.name); return; }
+        if (an === 'style') {
+          const sv = String(a.value || '');
+          const urls = sv.match(/url\\([^)]*\\)/gi) || [];
+          if (urls.some(u => !/^url\\(\\s*"?__KS_IMG_\\d+__"?\\s*\\)$/i.test(u))) { el.removeAttribute(a.name); return; }
+          if (/image-set\\s*\\(|cross-fade\\s*\\(|expression\\s*\\(|@import|javascript:|vbscript:|-moz-binding|behavior\\s*:/i.test(sv)) { el.removeAttribute(a.name); return; }
         }
+        if (an === 'src' || an === 'xlink:href') {
+          if (!safeAutoSrc(a.value)) el.removeAttribute(a.name);
+          return;
+        }
+        if (an === 'href' || an === 'cite') {
+          if (!safeHref(a.value)) el.removeAttribute(a.name);
+          return;
+        }
+        if (an === 'data' || an === 'usemap') {
+          if (!String(a.value || '').trim().startsWith('#')) el.removeAttribute(a.name);
+          return;
+        }
+        if (an === 'target' && String(a.value).toLowerCase() === '_blank') el.setAttribute('rel', 'noopener noreferrer');
       });
     });
   };
@@ -233,9 +303,10 @@ window.__ksHtmlToMd = function htmlToMd(rootEl) {
       else if (tag === 'code') out += '\\u0060' + ch.textContent + '\\u0060';
       else if (tag === 'a') {
         const href = ch.getAttribute('href') || '';
-        out += inner.trim() && href ? '[' + inner.trim() + '](' + href + ')' : inner;
+        const safe = /^(https?:|mailto:|tel:|#|__KS_IMG_)/i.test(href.replace(/[\\s\\x00-\\x1f]+/g, ''));
+        out += inner.trim() && href && safe ? '[' + inner.trim() + '](' + href + ')' : inner;
       }
-      else if (tag === 'img') { const src = ch.getAttribute('src') || ''; out += src ? '![](' + src + ')' : ''; }
+      else if (tag === 'img') { const src = ch.getAttribute('src') || ''; const safe = /^(https?:|assets\/|__KS_IMG_|data:image\/(png|jpe?g|gif|webp|avif);)/i.test(src); out += src && safe ? '![](' + src + ')' : ''; }
       else out += inner;
     });
     return out;
@@ -305,14 +376,52 @@ function hiddenWindowOptions() {
     },
   };
 }
+// 文章页主框架谓词：只许 https 公网（字面量内网/userinfo/降级 http 一律拒；
+// 初始 http 链接在加载前已升 https，见 validateArticleUrl）
+function isAllowedArticleUrl(url) {
+  try { return new URL(String(url || '')).protocol === 'https:' && !!netguard.normalizeMediaUrl(url); }
+  catch (e) { return false; }
+}
+
+// 加载前全校验：规范化（http 公网升 https）+ DNS 全地址公网。失败抛 ArticleError。
+async function validateArticleUrl(url, lookupImpl) {
+  try { return await netguard.assertPublicHttpsUrl(url, lookupImpl); }
+  catch (e) { throw new ArticleError('network', String((e && e.message) || e).slice(0, 120)); }
+}
+
+// Chromium 请求层 SSRF 闸（第二批）：一次性 partition 的全部请求（含主框架每跳
+// 重定向、子框架、子资源、XHR/fetch、wss）逐个校验——只许 https/wss 公网、
+// 无 userinfo，域名 DNS 全地址公网（按 host 缓存 60s 防逐请求查 DNS）。
+// 降级说明：Chromium 自行解析 DNS，无法像 Node 下载那样钉住已校验 IP，
+// 校验与连接之间仍有极小重绑定窗口；字面量内网与解析内网在请求发出前即拒。
+function installArticleRequestGate(ses, opts = {}) {
+  if (!ses || !ses.webRequest || typeof ses.webRequest.onBeforeRequest !== 'function') return false;
+  const cache = new Map();   // host -> { at, promise }
+  const hostOk = host => {
+    const hit = cache.get(host);
+    if (hit && Date.now() - hit.at < 60000) return hit.promise;
+    const promise = netguard.resolvePublicHost(host, opts.lookupImpl).then(() => true, () => false);
+    if (cache.size > 512) cache.clear();
+    cache.set(host, { at: Date.now(), promise });
+    return promise;
+  };
+  ses.webRequest.onBeforeRequest({ urls: ['*://*/*'] }, (details, cb) => {
+    let u;
+    try { u = new URL(String((details && details.url) || '')); } catch (e) { return cb({ cancel: true }); }
+    if (u.protocol === 'data:' || u.protocol === 'blob:' || u.protocol === 'about:') return cb({});
+    if ((u.protocol !== 'https:' && u.protocol !== 'wss:') || u.username || u.password) return cb({ cancel: true });
+    if (netguard.isPrivateHost(u.hostname)) return cb({ cancel: true });
+    hostOk(u.hostname).then(ok => cb(ok ? {} : { cancel: true }), () => cb({ cancel: true }));
+  });
+  return true;
+}
+
 function createHiddenWindow() {
   const { BrowserWindow } = electron();
   const win = new BrowserWindow(hiddenWindowOptions());
-  denySessionPermissions(win.webContents.session);   // 一次性内存 partition 同样全拒
-  // 页面弹窗/新窗口一律拒绝（防部分站点抓取过程中弹登录窗）
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
-  win.webContents.on('will-navigate', (e, url) => { if (!/^https?:\/\//i.test(url)) e.preventDefault(); });
-  win.webContents.on('will-redirect', (e, url) => { if (!/^https?:\/\//i.test(url)) e.preventDefault(); });
+  // 中央闸：权限/下载全拒 + 主框架 https 公网 + 子框架 https-only + 弹窗 deny
+  guardRemoteWindow(win, isAllowedArticleUrl);
+  installArticleRequestGate(win.webContents.session);   // 每跳/每请求 DNS 复检
   return win;
 }
 
@@ -380,28 +489,85 @@ async function scrollAndSettle(win, rule, cancel) {
 }
 
 // ---- 图片本地化 ----
+// P2 安全组③：wx_fmt 是远程可控参数，旧实现原样当扩展名——wx_fmt=exe/bat/html
+// 会把下载内容以可执行/网页扩展名落进存档目录。只认光栅图片白名单
+// （svg 可带脚本同样不在列），其余退到 URL 扩展名/Content-Type/默认 jpg。
+const IMG_EXT_ALLOW = new Set(['jpg', 'jpeg', 'png', 'gif', 'webp', 'bmp', 'avif']);
 function imgExt(u, contentType) {
-  const m = String(u).match(/wx_fmt=(\w+)/) || String(u).match(/\.(jpe?g|png|gif|webp|bmp|avif)(?:[?#]|$)/i);
+  const wx = String(u).match(/[?&]wx_fmt=([A-Za-z0-9]+)/i);
+  if (wx && IMG_EXT_ALLOW.has(wx[1].toLowerCase())) {
+    const e = wx[1].toLowerCase(); return e === 'jpeg' ? 'jpg' : e;
+  }
+  const m = String(u).match(/\.(jpe?g|png|gif|webp|bmp|avif)(?:[?#]|$)/i);
   if (m) { const e = m[1].toLowerCase(); return e === 'jpeg' ? 'jpg' : e; }
   const ct = String(contentType || '').toLowerCase();
   const mm = ct.match(/image\/(jpe?g|png|gif|webp|bmp|avif)/);
   if (mm) return mm[1] === 'jpeg' ? 'jpg' : mm[1];
   return 'jpg';
 }
+// P2 安全组④：图片下载失败时占位符回退原 URL 写进存档 HTML，打开即自动
+// 请求——只许 https 公网字面主机回退；http/内网字面量/localhost 一律置空
+// （公网域名 DNS 重绑定到内网靠 CSP img-src https + 浏览器同源策略兜底，
+// 字面量是可确定拦截的那部分）。
+function isPrivateHostLiteral(host) {
+  const h = String(host || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!h || h === 'localhost' || h.endsWith('.localhost') || h.endsWith('.local') || h.endsWith('.internal')) return true;
+  const v4 = h.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+  if (v4) {
+    const a = +v4[1], b = +v4[2];
+    if (a === 0 || a === 10 || a === 127 || a >= 240) return true;
+    if (a === 169 && b === 254) return true;
+    if (a === 172 && b >= 16 && b <= 31) return true;
+    if (a === 192 && b === 168) return true;
+    if (a === 100 && b >= 64 && b <= 127) return true;
+    if (a === 198 && (b === 18 || b === 19)) return true;
+    return false;
+  }
+  if (h.includes(':')) {   // IPv6 字面量
+    if (h === '::1' || h === '::') return true;
+    if (/^fe[89ab]/.test(h) || /^f[cd]/.test(h)) return true;
+    const mapped = h.match(/::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/);
+    if (mapped) return isPrivateHostLiteral(mapped[1]);
+    const mappedHex = h.match(/::ffff:([0-9a-f]{1,4}):([0-9a-f]{1,4})$/);   // URL 解析把映射地址归一成十六进制
+    if (mappedHex) {
+      const hi = parseInt(mappedHex[1], 16), lo = parseInt(mappedHex[2], 16);
+      return isPrivateHostLiteral([hi >> 8, hi & 255, lo >> 8, lo & 255].join('.'));
+    }
+  }
+  return false;
+}
+function isSafeRemoteImgUrl(u) {
+  try {
+    const url = new URL(String(u || ''));
+    return url.protocol === 'https:' && !isPrivateHostLiteral(url.hostname);
+  } catch (e) { return false; }
+}
 
-// 下载单图 → assets/img-001.jpg；失败返回 null（调用方保留原 URL，诚实降级）
-async function downloadImage(u, dir, idx) {
-  const { net } = require('electron');
-  const headers = {};
+// 下载单图 → assets/img-001.jpg；失败返回 null（调用方保留原 URL，诚实降级）。
+// 第二批 SSRF：走 netguard.guardedFetchBuffer——每跳 https-only（http 公网升
+// https）/DNS 公网/钉 IP/重定向复检 + 20MB 流式上限 + 30s 总超时；
+// 响应非图片（错误页 HTML 等）不落盘冒充图片。
+async function downloadImage(u, dir, idx, opts = {}) {
+  const headers = { 'User-Agent': UA };
   const ref = sites.refererFor(u);
   if (ref) headers.Referer = ref;   // 防盗链：按域名规则带页面 Referer（规则表见 lib/article-sites.js）
   try {
-    const resp = await net.fetch(u, { headers, userAgent: UA, signal: AbortSignal.timeout(IMG_TIMEOUT_MS) });
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
-    const buf = Buffer.from(await resp.arrayBuffer());
-    if (!buf.length) throw new Error('空响应');
-    const file = 'img-' + String(idx + 1).padStart(3, '0') + '.' + imgExt(u, resp.headers.get('content-type'));
-    fs.writeFileSync(path.join(dir, 'assets', file), buf);
+    const { buffer, contentType } = await netguard.guardedFetchBuffer(u, {
+      headers, maxBytes: IMG_MAX_BYTES, timeoutMs: IMG_TIMEOUT_MS, maxRedirects: 6,
+      lookupImpl: opts.lookupImpl, getImpl: opts.getImpl,
+    });
+    if (!buffer.length) throw new Error('空响应');
+    // P2③：只落光栅图片——image/svg+xml 可带脚本，以 .jpg 落盘被改名/嗅探
+    // 打开即执行；非光栅 image/* 与错误页一律不落盘（回退远程引用）。
+    if (contentType && !/^image\/(jpe?g|png|gif|webp|bmp|avif)(;|$)/.test(contentType)
+      && contentType !== 'application/octet-stream') {
+      throw new Error('响应非光栅图片: ' + contentType);
+    }
+    // 魔数兜底：octet-stream 冒充时 HTML/SVG 文本（< 开头）不落盘
+    const head = buffer.slice(0, 64).toString('utf8').replace(/^\uFEFF/, '').trimStart();
+    if (head.startsWith('<')) throw new Error('响应疑似 HTML/SVG 文本，非光栅图片');
+    const file = 'img-' + String(idx + 1).padStart(3, '0') + '.' + imgExt(u, contentType);
+    fs.writeFileSync(path.join(dir, 'assets', file), buffer);
     return 'assets/' + file;
   } catch (e) {
     return null;
@@ -465,6 +631,7 @@ function textHash(t) {
 function pageHtml(title, author, publishTime, url, contentHtml) {
   const esc = s => String(s || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   return `<!DOCTYPE html><html lang="zh"><head><meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; style-src 'unsafe-inline'; img-src 'self' data: https:; media-src 'self' data: https:; font-src 'self' data:">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>${esc(title)}</title>
 <style>body{max-width:680px;margin:40px auto;padding:0 20px;font:16px/1.9 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;color:#222;background:#fff}
@@ -486,15 +653,18 @@ ${contentHtml}
 // =====================================================================
 async function fetchArticle({ url, outDir, onProgress = () => {}, cancel = null }) {
   if (!/^https?:\/\//i.test(String(url || ''))) throw new ArticleError('network', '不是有效的 http(s) 链接');
+  // 第二批 SSRF：加载前全校验（https-only/http 公网升 https/DNS 公网），
+  // 内网文章链接在开窗前即拒；后续每跳由导航闸+请求闸复检
+  const pageUrl = await validateArticleUrl(url);
   const prog = (pct, note) => { try { onProgress(pct, note); } catch (e) {} };
-  const rule = sites.matchSite(url);
+  const rule = sites.matchSite(pageUrl);
 
   const win = createHiddenWindow();
   // 把窗口挂到 cancel 控制对象上：队列 cancel/看门狗 kill 时能 destroy 卡死的窗口（P1-1）
   if (cancel) cancel.win = win;
   try {
     prog(3, '加载页面');
-    await loadPage(win, url, cancel);
+    await loadPage(win, pageUrl, cancel);
 
     prog(15, '触发懒加载');
     await scrollAndSettle(win, rule, cancel);
@@ -510,7 +680,7 @@ async function fetchArticle({ url, outDir, onProgress = () => {}, cancel = null 
     try { await execWithTimeout(win, HTML_TO_MD_JS); } catch (e) { /* 注入失败退兜底 */ }
 
     prog(30, '提取正文');
-    const data = await execWithTimeout(win, buildExtractJs(rule, url));
+    const data = await execWithTimeout(win, buildExtractJs(rule, pageUrl));
     if (!data || typeof data !== 'object') throw new ArticleError('select', '页内脚本无返回');
     if (data.verdict === 'deleted') throw new ArticleError('deleted');
     if (data.verdict === 'paywall') throw new ArticleError('paywall');
@@ -531,7 +701,7 @@ async function fetchArticle({ url, outDir, onProgress = () => {}, cancel = null 
       checkCancel(cancel);
       const ref = await downloadImage(imgs[i], dir, i);
       if (ref) { swap.set('__KS_IMG_' + i + '__', ref); okN++; }
-      else { swap.set('__KS_IMG_' + i + '__', imgs[i]); failN++; }   // 诚实降级：保留原 URL，联网仍可看
+      else { swap.set('__KS_IMG_' + i + '__', isSafeRemoteImgUrl(imgs[i]) ? imgs[i] : ''); failN++; }   // 诚实降级：仅 https 公网原 URL 可回退（P2④ 防打开存档自动请求内网/http）
       prog(42 + Math.round((i + 1) / Math.max(1, imgs.length) * 48), '图片 ' + (i + 1) + '/' + imgs.length);
     }
     // 占位符 → 引用替换（占位符纯 ASCII 无 & 不受转义影响，split/join 全量替换）
@@ -540,7 +710,7 @@ async function fetchArticle({ url, outDir, onProgress = () => {}, cancel = null 
     // 兜底清扫（P1-3）：页内对全部图都打了占位符，但 Node 侧只下载前 MAX_IMAGES 张——
     // 超出部分的 __KS_IMG_n__ 字面量绝不能写进存档（有对应下载记录的用其引用，没有的置空）
     const allImgs = data.images || [];
-    const phFallback = m => swap.get(m) || allImgs[Number(m.replace(/\D/g, ''))] || '';   // P2：超 MAX_IMAGES 图回退原 URL，不静默丢图
+    const phFallback = m => swap.get(m) || (isSafeRemoteImgUrl(allImgs[Number(m.replace(/\D/g, ''))]) ? allImgs[Number(m.replace(/\D/g, ''))] : '');   // P2：超 MAX_IMAGES 图回退 https 公网原 URL，不静默丢图；内网/http 置空
     html = html.replace(/__KS_IMG_\d+__/g, phFallback);
     md = md.replace(/__KS_IMG_\d+__/g, phFallback);
 
@@ -566,9 +736,11 @@ async function fetchArticle({ url, outDir, onProgress = () => {}, cancel = null 
       editedAt: null,
       deletedAt: null,
     };
-    fs.writeFileSync(path.join(dir, 'index.html'), pageHtml(meta.title, meta.author, meta.publishTime, url, html), 'utf-8');
-    fs.writeFileSync(path.join(dir, 'article.md'),
-      `# ${meta.title}\n\n> ${meta.author || ''}${meta.author && meta.publishTime ? ' · ' : ''}${meta.publishTime || ''}\n> 原文：${url}\n\n${md}\n`, 'utf-8');
+    // P3 正文非原子直写：崩溃/断电留半截 index.html/article.md 且 meta
+    // 仍指向它。走 atomicWrite（tmp+fsync+rename；非 JSON 不生成 .bak）。
+    atomicWrite(path.join(dir, 'index.html'), pageHtml(meta.title, meta.author, meta.publishTime, url, html));
+    atomicWrite(path.join(dir, 'article.md'),
+      `# ${meta.title}\n\n> ${meta.author || ''}${meta.author && meta.publishTime ? ' · ' : ''}${meta.publishTime || ''}\n> 原文：${url}\n\n${md}\n`);
     atomicWrite(path.join(dir, 'meta.json'), JSON.stringify(meta, null, 2));
 
     prog(100, '完成');
@@ -587,15 +759,16 @@ async function recheck({ dir, cancel = null, onProgress = () => {} }) {
   try { meta = JSON.parse(fs.readFileSync(metaPath, 'utf-8')); }
   catch (e) { meta = JSON.parse(fs.readFileSync(metaPath + '.bak', 'utf-8')); }   // meta.json 坏时用 .bak 恢复
   if (!meta.url) throw new ArticleError('network', 'meta.json 缺少原文链接，无法复查');
+  const pageUrl = await validateArticleUrl(meta.url);   // 第二批 SSRF：复查同样先过闸
   const prog = pct => { try { onProgress(pct); } catch (e) {} };
-  const rule = sites.matchSite(meta.url);
+  const rule = sites.matchSite(pageUrl);
 
   const win = createHiddenWindow();
   // 同 fetchArticle：窗口挂到 cancel 控制对象上，取消时队列能 destroy 卡死窗口（P1-1）
   if (cancel) cancel.win = win;
   try {
     prog(10);
-    await loadPage(win, meta.url, cancel);
+    await loadPage(win, pageUrl, cancel);
     prog(40);
     await scrollAndSettle(win, rule, cancel);
     prog(70);
@@ -625,8 +798,10 @@ async function recheck({ dir, cancel = null, onProgress = () => {} }) {
   }
 }
 
-module.exports = { fetchArticle, recheck, ArticleError, hiddenWindowOptions,
+module.exports = { fetchArticle, recheck, ArticleError, hiddenWindowOptions, _pageHtml: pageHtml,
   // 页内脚本构建器一并导出：QA 可离线单测提取逻辑（不抓网、只喂 DOM）
   _pageScripts: { buildExtractJs, buildRecheckJs, HTML_TO_MD_JS, readabilitySrc },
   // 目录规划函数一并导出：QA 可离线单测路径穿越防护（P0-1）
-  _pathHelpers: { sanitizeSeg, slugify, resolveDir } };
+  _pathHelpers: { sanitizeSeg, slugify, resolveDir },
+  // 网络闸一并导出：QA 可离线单测 SSRF 阻断（注入 lookup/get）
+  _netHelpers: { downloadImage, validateArticleUrl, isAllowedArticleUrl, installArticleRequestGate, IMG_MAX_BYTES, IMG_TIMEOUT_MS, imgExt, isSafeRemoteImgUrl, isPrivateHostLiteral } };

@@ -30,7 +30,7 @@ const extractFn = (name, endMarker) => {
   T('多选：toggleLibSel 勾选加入、取消移除、非布尔真值不加入', () => {
     const libSelSet = new Set();
     const syncLibBulk = () => {};
-    const toggleLibSel = eval(extractFn('toggleLibSel', '\n}\n// preview 组头') + '\n}\ntoggleLibSel;');
+    const toggleLibSel = eval(extractFn('toggleLibSel', '\n}\n// P1④ 组头') + '\n}\ntoggleLibSel;');
     toggleLibSel('/a.mp4', true, null);
     toggleLibSel('/b.mp4', true, null);
     toggleLibSel('/a.mp4', false, null);   // 取消勾选

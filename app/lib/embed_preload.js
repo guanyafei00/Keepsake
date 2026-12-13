@@ -48,7 +48,13 @@ function isSaneBarGeometry(btn, host, ev) {
       if (mask && mask !== 'none') return false;
       if (cs.clipPath && cs.clipPath !== 'none') return false;
       if (cs.contentVisibility && cs.contentVisibility !== 'visible') return false;
-      if (el !== host && cs.transform && cs.transform !== 'none') return false;
+      if (cs.transform && cs.transform !== 'none') return false;   // P3：host 本身 transform 也拒（页面 !important 可覆盖 inline）
+      // P3（夜审计·安全③）：独立变换属性 translate/rotate/scale 不进
+      // transform——页面设 translate 即可移位浮条。任一非 none 即拒，
+      // 且 HOST_STYLE 已钉死三者为 none（与 embed_browser 镜像同口径）。
+      if (cs.translate && cs.translate !== 'none') return false;
+      if (cs.rotate && cs.rotate !== 'none') return false;
+      if (cs.scale && cs.scale !== 'none') return false;
       if (el === document.documentElement) break;
       el = el.parentElement;
     }
@@ -58,10 +64,25 @@ function isSaneBarGeometry(btn, host, ev) {
   } catch (e) { return false; }
 }
 
+// P3：全部声明 !important——页面样式表 !important 旧可覆盖 inline 的
+// transform/opacity/位置把浮条挪到诱饵上；inline !important 优先级最高。
+// inset/width/height 等同时钉死，抵消 popover UA 样式（margin:auto 居中等）。
+const imp = s => s.split(';').map(d => d.trim() + ' !important').join(';');
 const HOST_STYLE = {
-  bar: 'position:fixed;left:12px;bottom:70px;z-index:2147483647;display:block;opacity:1;visibility:visible;transform:none;margin:0;padding:0;border:none;background:transparent;pointer-events:auto',
-  trust: 'position:fixed;top:0;left:0;right:0;z-index:2147483647;display:block;opacity:1;visibility:visible;transform:none;margin:0;padding:0;border:none;background:transparent;pointer-events:auto',
+  bar: imp('position:fixed;inset:auto;left:12px;right:auto;top:auto;bottom:70px;width:auto;height:auto;max-width:none;max-height:none;overflow:visible;z-index:2147483647;display:block;opacity:1;visibility:visible;transform:none;translate:none;rotate:none;scale:none;filter:none;clip-path:none;margin:0;padding:0;border:none;background:transparent;color:inherit;pointer-events:auto'),
+  trust: imp('position:fixed;inset:auto;top:0;left:0;right:0;bottom:auto;width:auto;height:auto;max-width:none;max-height:none;overflow:visible;z-index:2147483647;display:block;opacity:1;visibility:visible;transform:none;translate:none;rotate:none;scale:none;filter:none;clip-path:none;margin:0;padding:0;border:none;background:transparent;color:inherit;pointer-events:auto'),
 };
+// P3 画在上面劫持：pointer-events:none 的不透明覆盖层 elementFromPoint
+// 查不到，z-index 再大也只是普通层叠。host 进 top layer（manual popover）
+// 后普通页面元素无论 z-index/pointer-events 都画不到浮条上面；页面后开
+// 自己的 popover/dialog 时 guard 观察到即重新 showPopover 夺回顶层。
+function raiseHost(host) {
+  try {
+    if (typeof host.showPopover !== 'function') return;
+    if (host.matches(':popover-open')) host.hidePopover();
+    host.showPopover();
+  } catch (e) {}
+}
 
 function guardHost(host, kind) {
   let restoring = false;
@@ -73,6 +94,7 @@ function guardHost(host, kind) {
       // P2（第五批）：被页面挪进隐藏容器（filter/mask/clip 祖先）也要抢回 body 直挂，
       // 旧实现只在断开连接时重挂，挪窝不触发
       if (document.body && host.parentElement !== document.body) document.body.appendChild(host);
+      if (host.isConnected && typeof host.showPopover === 'function' && !host.matches(':popover-open')) raiseHost(host);
     } catch (e) {}
     restoring = false;
   };
@@ -82,6 +104,20 @@ function guardHost(host, kind) {
       try {
         if (document.body) new MutationObserver(restore).observe(document.body, { childList: true });
         new MutationObserver(restore).observe(document.documentElement, { childList: true });
+        // 页面后开 popover/dialog（top layer）可能画到浮条上面：观察到
+        // 相关节点/属性变化即把 host 重新抬到顶层（节流防观察风暴）
+        let raiseTimer = null;
+        const scheduleRaise = () => {
+          if (raiseTimer) return;
+          raiseTimer = setTimeout(() => { raiseTimer = null; if (host.isConnected) raiseHost(host); }, 50);
+        };
+        new MutationObserver(muts => {
+          for (const m of muts) {
+            const nodes = [...(m.addedNodes || []), m.target];
+            if (nodes.some(n => n && n !== host && n.nodeType === 1
+              && (n.hasAttribute && (n.hasAttribute('popover') || n.tagName === 'DIALOG')))) { scheduleRaise(); return; }
+          }
+        }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['popover', 'open'] });
       } catch (e) {}
     };
     if (document.body) watch();
@@ -92,6 +128,7 @@ function guardHost(host, kind) {
 function makeHost(id, kind) {
   const host = document.createElement('div');
   host.id = id;
+  try { host.setAttribute('popover', 'manual'); } catch (e) {}
   host.style.cssText = HOST_STYLE[kind];
   const shadow = host.attachShadow({ mode: 'closed' });   // 页面不可达 shadow 内部
   guardHost(host, kind);
@@ -131,6 +168,7 @@ function ensureToolbar() {
   bar.appendChild(tip);
   shadow.appendChild(bar);
   document.body.appendChild(host);
+  raiseHost(host);
 }
 
 // B 级登录信任条（抖音受控窗）：同款 closed shadow，页面无法伪造/放大劫持「完成」。
@@ -171,6 +209,7 @@ function ensureTrustBar() {
   bar.appendChild(mkBtn('完成', '#007AFF', '#fff'));
   shadow.appendChild(bar);
   document.body.appendChild(host);
+  raiseHost(host);
 }
 
 function ensureBars() {

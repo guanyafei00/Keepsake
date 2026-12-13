@@ -27,13 +27,35 @@ on:
         description: '挂资产的 Release tag（空=最新已发布 Release）'
         required: false
         type: string
+      artifact_only:
+        description: '只产 artifact 不挂 Release（发布流水线汇总用）'
+        required: false
+        type: boolean
+        default: false
+      overwrite_published:
+        description: '显式确认覆盖已发布 Release 的同名资产（会打失效已出货客户端 pin，慎用）'
+        required: false
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       release_tag:
         required: false
         type: string
-  schedule:
-    - cron: '0 3 1 * *'   # 每月 1 日 03:00 UTC
+      # P2 第五批④：发布流水线以 artifact_only 调用——mac 引擎先产
+      # artifact，publish needs 全部资产 job 后一次性建 draft，
+      # 不再先建 draft 后挂资产（人工提前发布即资产不全）。
+      artifact_only:
+        required: false
+        type: boolean
+        default: false
+      overwrite_published:
+        required: false
+        type: boolean
+        default: false
+  # P1②：月度定时重建已停用——它覆盖已发布 Release 的清单+二进制资产，
+  # 会让已出货客户端随包 pin 摘要失效（引擎装不上）。mac 引擎只随新
+  # Release 由 release.yml workflow_call 构建，引擎更新骑 app 版本。
 
 # 4.4 版本锁定：升级任一项须改这里并在 PR 说明，禁止浮动取最新
 env:
@@ -326,13 +348,29 @@ jobs:
           PYEOF
 
       - name: Upload to latest Keepsake release (replace assets, manifests last)
+        if: ${{ !inputs.artifact_only }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OVERWRITE_PUBLISHED: ${{ inputs.overwrite_published }}
         run: |
           set -euo pipefail
           TAG="${{ inputs.release_tag }}"
           if [ -z "$TAG" ]; then TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName); fi
           echo "TAG=$TAG" >> "$GITHUB_ENV"
+          # P2 安全组⑥：默认不覆盖已发布 Release 的同名资产——手动 dispatch
+          # 一键重建会换掉清单+二进制摘要，已出货客户端随包 pin 全部失效
+          # （引擎装不上）。已发布且同名资产已存在时，须 dispatch 时显式勾
+          # overwrite_published 才放行；draft 或资产缺失（补挂）不受限。
+          IS_DRAFT=$(gh api "repos/$GITHUB_REPOSITORY/releases/tags/$TAG" --jq .draft)
+          if [ "$IS_DRAFT" != "true" ] && [ "$OVERWRITE_PUBLISHED" != "true" ]; then
+            EXISTING=$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name')
+            for F in gallery-dl-macos-x64 gallery-dl-macos-arm64 ffmpeg-macos-x64 ffmpeg-macos-arm64 bili-probe-macos-x64 bili-probe-macos-arm64 whisper-macos-x64 whisper-macos-arm64 gallery-dl-mac.json ffmpeg-mac.json bili-probe-mac.json whisper-mac.json binary-manifest.json; do
+              if printf '%s\n' "$EXISTING" | grep -qx "$F"; then
+                echo "FAIL: $TAG 已发布且资产 $F 已存在，默认拒绝覆盖（会打失效已出货客户端 pin）。确需覆盖请重新 dispatch 并勾选 overwrite_published，或随新 Release 发布。"
+                exit 1
+              fi
+            done
+          fi
           # 原子化替换（CI P2 + 复审第三批 P3）：gh release upload --clobber
           # 本质是先删旧资产再上传新资产，上传全程（大二进制数十秒）该资产
           # 缺席、旧 manifest 指向不存在的二进制——非真原子。现改暂存+改名
@@ -399,6 +437,7 @@ jobs:
           echo "uploaded to release $TAG"
 
       - name: Verify uploaded assets (download back + sha256 compare)
+        if: ${{ !inputs.artifact_only }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -435,6 +474,7 @@ jobs:
           [ "$FAIL" = "0" ] || exit 1
 
       - name: Remove legacy single-arch assets (after verify)
+        if: ${{ !inputs.artifact_only }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
@@ -448,3 +488,48 @@ jobs:
               if [ -n "$ID" ]; then gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$ID" || echo "legacy asset $A 删除失败（不阻断）"; fi
             done
           fi
+
+      - name: Verify manifests locally (artifact mode)
+        if: ${{ inputs.artifact_only }}
+        run: |
+          set -euo pipefail
+          # artifact 模式无 Release 可回下载：本地校验 manifest sha256
+          # 与 dist 二进制一致（publish 侧再做资产全集断言）
+          python3 - <<'PYEOF'
+          import hashlib, json, sys
+          pairs = [('gallery-dl-mac.json',), ('ffmpeg-mac.json',),
+                   ('bili-probe-mac.json',), ('whisper-mac.json',)]
+          bad = []
+          for (mf,) in pairs:
+              m = json.load(open('dist/' + mf))
+              for arch in ('x64', 'arm64'):
+                  ent = m[arch]
+                  h = hashlib.sha256(open('dist/' + ent['asset'], 'rb').read()).hexdigest()
+                  if h != ent['sha256']:
+                      bad.append(f"{mf} {arch} manifest sha256 与资产不一致")
+          if bad:
+              print('FAIL:', '; '.join(bad)); sys.exit(1)
+          print('manifest sha256 local cross-check OK (artifact mode)')
+          PYEOF
+          ls -la dist/
+
+      - name: Upload mac engine artifacts (artifact mode)
+        if: ${{ inputs.artifact_only }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          if-no-files-found: error
+          name: dist-mac-engines
+          path: |
+            dist/gallery-dl-macos-x64
+            dist/gallery-dl-macos-arm64
+            dist/ffmpeg-macos-x64
+            dist/ffmpeg-macos-arm64
+            dist/bili-probe-macos-x64
+            dist/bili-probe-macos-arm64
+            dist/whisper-macos-x64
+            dist/whisper-macos-arm64
+            dist/gallery-dl-mac.json
+            dist/ffmpeg-mac.json
+            dist/bili-probe-mac.json
+            dist/whisper-mac.json
+            dist/binary-manifest.json

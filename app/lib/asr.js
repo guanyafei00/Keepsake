@@ -9,6 +9,7 @@ const path = require('path');
 function exe(n) { return process.platform === 'win32' ? n + '.exe' : n; }
 const fs = require('fs');
 const https = require('https');
+const crypto = require('crypto');
 const urlMod = require('url');
 const subtitles = require('./subtitles');
 const procreg = require('./procregistry');   // 退出只杀登记 PID（P2：whisper/ffmpeg 不再按名误杀）   // 注意：勿用变量名 url——downloadModel 里的下载地址字符串曾遮蔽此模块，302 重定向时 url.resolve 必炸
@@ -28,6 +29,11 @@ let MODELS_DIR = null;
 let PERSIST = null;      // 持久化回调（settings.set），存 active 模型
 let activeModelId = null;
 const activeDownloads = {};   // id -> { tmp, req, out, reject }：活跃中的模型下载（#21 取消用）
+// P3 夜审计持久化⑧：模型在用登记——transcribe 在途计数 + 转写队列
+// 待转/在转计数。deleteModel 旧检查只认 activeModelId，未显式设默认
+// 时 anyModel() 回退的实际在用模型可被删，转写跑一半模型文件消失。
+const _modelInUse = new Map();   // modelId -> 在途 transcribe 数
+let _queueBusy = 0;              // 全部转写队列 pending+current 数
 
 function configure({ binDir, modelsDir, onPersist, enginesDir }) {
   BIN = binDir; MODELS_DIR = modelsDir; PERSIST = onPersist || null;
@@ -40,11 +46,11 @@ function configure({ binDir, modelsDir, onPersist, enginesDir }) {
 // 错值除了误导用户（默默吃掉 1.6G 磁盘），还让 downloaded() 的 0.8 阈值校验形同虚设
 //（下载一半的 900MB 残件会过 547*0.8 的线被误判完整）。sizeMB 必须如实。
 const MODELS = [
-  { id: 'tiny',             file: 'ggml-tiny.bin',             sizeMB: 75,    label: 'Tiny · 75MB · 最快，够用',        rec: false },
-  { id: 'base',             file: 'ggml-base.bin',             sizeMB: 142,   label: 'Base · 142MB · 快，更好',        rec: false },
-  { id: 'small',            file: 'ggml-small.bin',            sizeMB: 466,   label: 'Small · 466MB · 均衡，推荐',      rec: true },
-  { id: 'large-v3-turbo',   file: 'ggml-large-v3-turbo.bin',   sizeMB: 1550,  label: 'Turbo · 1.5GB · 最准，体积大',   rec: false },
-  { id: 'medium',           file: 'ggml-medium.bin',           sizeMB: 1530,  label: 'Medium · 1.5GB · 慢，更准',      rec: false },
+  { id: 'tiny',             file: 'ggml-tiny.bin',             sizeMB: 75, sha256: 'be07e048e1e599ad46341c8d2a135645097a538221678b7acdd1b1919c6e1b21',    label: 'Tiny · 75MB · 最快，够用',        rec: false },
+  { id: 'base',             file: 'ggml-base.bin',             sizeMB: 142, sha256: '60ed5bc3dd14eea856493d334349b405782ddcaf0028d4b5df4088345fba2efe',   label: 'Base · 142MB · 快，更好',        rec: false },
+  { id: 'small',            file: 'ggml-small.bin',            sizeMB: 466, sha256: '1be3a9b2063867b937e64e2ec7483364a79917e157fa98c5d94b5c1fffea987b',   label: 'Small · 466MB · 均衡，推荐',      rec: true },
+  { id: 'large-v3-turbo',   file: 'ggml-large-v3-turbo.bin',   sizeMB: 1550, sha256: '1fc70f774d38eb169993ac391eea357ef47c88757ef72ee5943879b7e8e2bc69',  label: 'Turbo · 1.5GB · 最准，体积大',   rec: false },
+  { id: 'medium',           file: 'ggml-medium.bin',           sizeMB: 1530, sha256: '6c14d5adee5f86394037b4e4e8b59f1673b6cee10e3cf0b11bbdbee79c156208',  label: 'Medium · 1.5GB · 慢，更准',      rec: false },
 ];
 const MIRRORS = [
   { id: 'mirror', label: '国内镜像（hf-mirror，推荐）', base: 'https://hf-mirror.com/ggerganov/whisper.cpp/resolve/main/' },
@@ -52,6 +58,7 @@ const MIRRORS = [
 ];
 let mirror = 'mirror';
 function setMirror(id) { if (MIRRORS.some(m => m.id === id)) mirror = id; }
+function getMirror() { return mirror; }
 
 function modelPath(id) {
   const m = MODELS.find(x => x.id === id);
@@ -95,6 +102,8 @@ function deleteModel(id) {
   if (!m) return { ok: false, reason: '未知模型' };
   if (!downloaded(id)) return { ok: false, reason: '该模型未下载' };
   if (activeModelId === id) return { ok: false, reason: '该模型正在使用中，请先切换到其他模型' };
+  if ((_modelInUse.get(id) || 0) > 0) return { ok: false, reason: '该模型正在转写中，转写完成后再删除' };
+  if (_queueBusy > 0 && anyModel() === id) return { ok: false, reason: '转写队列还有待转文件且该模型是当前实际使用的模型（未显式设默认时按顺序回退），队列清空或切换默认模型后再删除' };
   try {
     const sizeMB = Math.round(fs.statSync(modelPath(id)).size / 1048576);
     fs.unlinkSync(modelPath(id));
@@ -104,12 +113,33 @@ function deleteModel(id) {
   }
 }
 
+// 模型完整性：MODELS.sha256 为 ggerganov/whisper.cpp 官方文件 SHA-256
+// （HF Xet pointer 公示值，2026-12-12 核对）。镜像只作传输，哈希不符
+// 一律丢弃——旧实现只看体积，镜像投毒/同体积坏模型会被当好模型装上。
+function verifyModelFile(id, file) {
+  const m = MODELS.find(x => x.id === id);
+  if (!m || !m.sha256) return Promise.resolve(false);
+  return new Promise(resolve => {
+    const h = crypto.createHash('sha256');
+    const rs = fs.createReadStream(file);
+    rs.on('data', c => h.update(c));
+    rs.on('error', () => resolve(false));
+    rs.on('end', () => resolve(h.digest('hex') === m.sha256));
+  });
+}
+
 // 下载模型（content-length + chunk 计数报进度，onProgress(0-100)）；支持中途取消（#21，见 cancelDownload）
-function downloadModel(id, onProgress) {
+async function downloadModel(id, onProgress) {
+  const m0 = MODELS.find(x => x.id === id);
+  if (!m0) throw new Error('未知模型');
+  if (downloaded(id)) {
+    // 存量模型也验哈希：旧版无哈希时期装上的坏/投毒模型在此自愈重下
+    if (await verifyModelFile(id, modelPath(id))) return modelPath(id);
+    try { fs.unlinkSync(modelPath(id)); } catch (e) {}
+    if (activeModelId === id) activeModelId = null;
+  }
   return new Promise((resolve, reject) => {
-    const m = MODELS.find(x => x.id === id);
-    if (!m) return reject(new Error('未知模型'));
-    if (downloaded(id)) return resolve(modelPath(id));
+    const m = m0;
     fs.mkdirSync(MODELS_DIR, { recursive: true });
     const dlUrl = MIRRORS.find(x => x.id === mirror).base + m.file;
     const tmp = modelPath(id) + '.part';
@@ -134,9 +164,11 @@ function downloadModel(id, onProgress) {
         const out = fs.createWriteStream(tmp);
         rec.out = out;
         let got = 0, last = -1;
+        const hash = crypto.createHash('sha256');
         res.on('data', c => {
           if (settled) return;   // cancelDownload 已结算时忽略缓冲区里迟到的数据/进度
           got += c.length;
+          hash.update(c);
           if (total && onProgress) {
             const pct = Math.floor(got / total * 100);
             if (pct !== last) { last = pct; onProgress(pct); }
@@ -151,6 +183,10 @@ function downloadModel(id, onProgress) {
               if (total && got < total * 0.98) {
                 try { fs.unlinkSync(tmp); } catch (e) {}
                 return rec.reject(new Error(`下载不完整（${Math.round(got / 1048576)}MB / ${Math.round(total / 1048576)}MB），请重试或切换下载源`));
+              }
+              if (m.sha256 && hash.digest('hex') !== m.sha256) {
+                try { fs.unlinkSync(tmp); } catch (e) {}
+                return rec.reject(new Error('模型 SHA-256 校验失败（下载源内容与官方模型不一致），已丢弃——请切换下载源重试'));
               }
               fs.renameSync(tmp, modelPath(id));
               resolve2(modelPath(id));
@@ -285,6 +321,7 @@ function createTranscribeQueue(run, onChange, opts = {}) {
           });
           current._resolve(r);
         } catch (e) { current._reject(e); }
+        _queueBusy = Math.max(0, _queueBusy - 1);
         current = null;
         persist();
         emit();
@@ -302,6 +339,7 @@ function createTranscribeQueue(run, onChange, opts = {}) {
         const k = keyOf(it.mediaPath);
         if (seenKeys.has(k) || !fs.existsSync(it.mediaPath)) continue;
         seenKeys.add(k);
+        _queueBusy++;
         const item = { id: ++seq, mediaPath: it.mediaPath, source: it.source || 'task', status: 'pending', pct: null, phase: null };
         item._promise = new Promise((resolve, reject) => { item._resolve = resolve; item._reject = reject; });
         item._promise.catch(() => {});   // 恢复项无人等待，防 unhandled rejection
@@ -324,6 +362,7 @@ function createTranscribeQueue(run, onChange, opts = {}) {
       if (current && keyOf(current.mediaPath) === key && src !== 'manual') {
         return { id: current.id, promise: current._promise, duplicate: true };
       }
+      _queueBusy++;
       const item = { id: ++seq, mediaPath, source: src, status: 'pending', pct: null, phase: null };
       item._promise = new Promise((resolve, reject) => { item._resolve = resolve; item._reject = reject; });
       pending.push(item);
@@ -336,6 +375,7 @@ function createTranscribeQueue(run, onChange, opts = {}) {
       const i = pending.findIndex(x => x.id === id);
       if (i < 0) return false;   // 正在转的不取消（whisper 无安全中断点），只取消待转项
       const [item] = pending.splice(i, 1);
+      _queueBusy = Math.max(0, _queueBusy - 1);
       item._resolve({ cancelled: true });
       persist();
       emit();
@@ -364,37 +404,73 @@ function validateTranscribeOutputs(tmpBase) {
   return { ok: true };
 }
 function installTranscribeOutputs(tmpBase, base) {
+  // P3 夜审计持久化⑧：txt/srt 成对一致性——旧实现 txt 先装、srt 后装，
+  // srt 安装失败时新 txt 已配旧 srt；txt 缺失/为空时旧 txt 与新 srt
+  // 配对，文稿检索与字幕内容不一致。现：①txt 缺失/为空由 srt 派生
+  // 纯文本补齐；②两件先 staging 到目标同目录 tmp + 备份旧件，再成对
+  // rename，任一失败回滚已装件（有备份恢复备份、无备份移除新件）。
+  const srtSrc = tmpBase + '.srt', txtSrc = tmpBase + '.txt';
+  const readTrim = f => { try { return fs.readFileSync(f, 'utf-8'); } catch (e) { return null; } };
+  const srtText = readTrim(srtSrc);
+  const txtText = readTrim(txtSrc);
+  if (srtText && srtText.trim() && (!txtText || !txtText.trim())) {
+    const derived = srtText.split(/\r?\n/)
+      .filter(l => l.trim() && !/^\d+$/.test(l.trim()) && !l.includes('-->'))
+      .join('\n') + '\n';
+    if (derived.trim()) { try { fs.writeFileSync(txtSrc, derived); } catch (e) {} }
+  }
+  const plan = [];
+  for (const ext of ['.txt', '.srt']) {
+    const src = tmpBase + ext, dest = base + ext;
+    const text = readTrim(src);
+    if (!text || !text.trim()) { try { fs.unlinkSync(src); } catch (e) {} continue; }   // 空产物绝不覆盖已有文件
+    plan.push({ ext, src, dest, tmpDest: dest + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 8), bak: null, hadDest: fs.existsSync(dest), installed: false });
+  }
   const backups = [];
   const installed = {};
   const stamp = new Date().toISOString().replace(/[-:T]/g, '').slice(0, 14);
-  // .txt 先装、.srt（主产物）后装：中途失败时好字幕仍在原位
-  for (const ext of ['.txt', '.srt']) {
-    const src = tmpBase + ext, dest = base + ext;
-    if (!fs.existsSync(src)) continue;
-    // 空产物绝不覆盖已有文件（校验层之外的第二道闸）
-    try { if (!fs.readFileSync(src, 'utf-8').trim()) { try { fs.unlinkSync(src); } catch (e) {} continue; } } catch (e) { continue; }
-    if (fs.existsSync(dest)) {
-      let same = false;
-      try { same = fs.readFileSync(dest).equals(fs.readFileSync(src)); } catch (e) {}
-      if (!same) {
-        let bak = dest + '.bak-' + stamp, i = 1;
-        while (fs.existsSync(bak)) bak = dest + '.bak-' + stamp + '-' + (++i);
-        fs.copyFileSync(dest, bak);
-        backups.push(bak);
+  try {
+    // staging + 备份：此阶段失败目标文件原样不动
+    for (const it of plan) {
+      fs.copyFileSync(it.src, it.tmpDest);
+      if (it.hadDest) {
+        let same = false;
+        try { same = fs.readFileSync(it.dest).equals(fs.readFileSync(it.src)); } catch (e) {}
+        if (!same) {
+          let bak = it.dest + '.bak-' + stamp, i = 1;
+          while (fs.existsSync(bak)) bak = it.dest + '.bak-' + stamp + '-' + (++i);
+          fs.copyFileSync(it.dest, bak);
+          it.bak = bak; backups.push(bak);
+        }
       }
     }
-    // P2（第五批）：原子安装——先拷到目标同目录临时文件再 rename，崩溃/断电
-    // 不会把已有好字幕截成半截（旧 copyFileSync 直写目标）
-    const tmpDest = dest + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 8);
-    try {
-      fs.copyFileSync(src, tmpDest);
-      fs.renameSync(tmpDest, dest);
-    } catch (e) {
-      try { fs.unlinkSync(tmpDest); } catch (e2) {}
-      throw e;
+    // 成对 rename：srt（主产物）先装、txt 后装；失败回滚已装件
+    for (const it of [...plan].sort((a, b) => (a.ext === '.srt' ? -1 : 1))) {
+      fs.renameSync(it.tmpDest, it.dest);
+      it.installed = true;
+      installed[it.ext.slice(1)] = it.dest;
     }
-    installed[ext.slice(1)] = dest;
-    try { fs.unlinkSync(src); } catch (e) {}
+  } catch (e) {
+    for (const it of plan) {
+      try { if (fs.existsSync(it.tmpDest)) fs.unlinkSync(it.tmpDest); } catch (e2) {}
+      if (!it.installed) continue;
+      try {
+        if (it.bak) fs.copyFileSync(it.bak, it.dest);        // 恢复旧件，成对回到转写前
+        else if (!it.hadDest) fs.unlinkSync(it.dest);        // 原本没有：移除新件不留半对
+      } catch (e2) {}
+    }
+    throw e;
+  }
+  for (const it of plan) { try { fs.unlinkSync(it.src); } catch (e) {} }
+  // P3 .bak-<ts> 永不清理：每 dest 只留最近 3 份字幕备份，更旧的删
+  // （范围严格限定同目录同 dest 前缀，不碰用户其他文件）
+  for (const ext of ['.srt', '.txt']) {
+    try {
+      const dest = base + ext, dir = path.dirname(dest), prefix = path.basename(dest) + '.bak-';
+      const olds = fs.readdirSync(dir).filter(f => f.startsWith(prefix))
+        .map(f => ({ f, t: fs.statSync(path.join(dir, f)).mtimeMs })).sort((a, b) => b.t - a.t);
+      for (const o of olds.slice(3)) { try { fs.unlinkSync(path.join(dir, o.f)); } catch (e) {} }
+    } catch (e) {}
   }
   backups.installed = installed;   // 调用方据此报真实产物，不拿存量文件冒充本轮产出
   return backups;
@@ -403,8 +479,11 @@ function installTranscribeOutputs(tmpBase, base) {
 // 转写：媒体文件 → 16k wav → whisper-cli → 同目录 SRT + TXT
 // onProgress(pct) 来自 whisper-cli 的 -pp 进度输出
 function transcribe(mediaPath, opts = {}) {
+  const _pinId = opts.modelId || anyModel();
+  if (_pinId) _modelInUse.set(_pinId, (_modelInUse.get(_pinId) || 0) + 1);
+  const _unpin = () => { if (_pinId) _modelInUse.set(_pinId, Math.max(0, (_modelInUse.get(_pinId) || 1) - 1)); };
   return new Promise((resolve, reject) => {
-    const modelId = opts.modelId || anyModel();
+    const modelId = _pinId;
     if (!modelId) return reject(new Error('尚未下载任何转写模型（去设置页选一个）'));
     const mp = modelPath(modelId);
     const wav = path.join(MODELS_DIR, 'tmp-' + Date.now() + '.wav');
@@ -489,7 +568,7 @@ function transcribe(mediaPath, opts = {}) {
         });
       });
     });
-  });
+  }).finally(_unpin);
 }
 
-module.exports = { configure, MODELS, MIRRORS, setMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, validateTranscribeOutputs };
+module.exports = { configure, MODELS, verifyModelFile, MIRRORS, setMirror, getMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, validateTranscribeOutputs };
