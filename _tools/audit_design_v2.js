@@ -73,6 +73,7 @@ const lightTokens = {
   ...parseTokenBlock(block(/:root(?!\s*,)/)),
   ...parseTokenBlock(block(/body\.platform-win/)),
   ...parseTokenBlock(block(/:root\s*,\s*html\[data-theme="light"\]/)),
+  ...parseTokenBlock(block(/:root\s*,\s*html\[data-accent="brand"\]/)),
 };
 const darkTokens = { ...lightTokens, ...parseTokenBlock(block(/html\[data-theme="dark"\](?!\[)/)) };
 
@@ -102,14 +103,16 @@ function checkContrast(themeName, T) {
     else { fail(`contrast/${themeName}/${fgK}`, `${label}(${fgK} on ${bgK}): ${c.toFixed(2)}:1 < ${min}:1（需调整 ${fgK}）`); bad++; }
   }
   // 主按钮白字-on-强调底（13px 文字严格需 4.5；品牌色调整属主理人拍板项 → 记录豁免+候选）
-  const acc = parseColor(resolveColor(T['--acc'], T));
-  const cBtn = contrast({ r: 255, g: 255, b: 255, a: 1 }, acc);
-  if (cBtn >= 4.5) pass(`contrast/${themeName}/btn`, `主按钮白字 on --acc: ${cBtn.toFixed(2)}:1 ≥ 4.5`);
-  else waive(`contrast/${themeName}/btn`, `主按钮白字 on --acc: ${cBtn.toFixed(2)}:1 < 4.5（品牌蓝不改；候选：--acc 提暗至 --acc2 色阶，主理人拍板后收口）`);
+  const accSolid = parseColor(resolveColor(T['--acc-solid'], T));
+  const accSolidText = parseColor(resolveColor(T['--acc-solid-text'], T));
+  const cBtn = contrast(accSolidText, accSolid);
+  if (cBtn >= 4.5) pass(`contrast/${themeName}/btn`, `主按钮实底配对 --acc-solid-text on --acc-solid: ${cBtn.toFixed(2)}:1 ≥ 4.5（图形档 --acc 不承载文字）`);
+  else fail(`contrast/${themeName}/btn`, `主按钮实底配对 ${cBtn.toFixed(2)}:1 < 4.5`);
   // 控件边界 hairline（--line-strong 1.3~1.5:1）：组件识别另有填充/阴影/hover 边框/焦点环四重意符 → 豁免
-  const ls = blend(parseColor(resolveColor(T['--line-strong'], T)), bgPanel);
+  const ls = blend(parseColor(resolveColor(T['--control-border'], T)), bgPanel);
   const cLs = contrast(ls, bgPanel);
-  waive(`contrast/${themeName}/line-strong`, `hairline 边界 ${cLs.toFixed(2)}:1 < 3:1（豁免：非唯一识别意符——组件另有实底填充+shadow 环+hover 变色+焦点环；全量提边界到 3:1 需重设视觉，属改版项非修补项）`);
+  if (cLs >= 3) pass(`contrast/${themeName}/control-border`, `控件边界 --control-border: ${cLs.toFixed(2)}:1 ≥ 3（装饰 hairline 不作控件唯一边界）`);
+  else fail(`contrast/${themeName}/control-border`, `控件边界 ${cLs.toFixed(2)}:1 < 3:1`);
   return bad;
 }
 const badLight = checkContrast('light', lightTokens);
@@ -236,14 +239,7 @@ else fail('type/fontstack', '字体栈顺序异常：' + fontStack.slice(0, 80))
 // 承载文字的实底控件应走 --acc-solid/--acc-solid-text 配对；其余实底规则逐条验 ≥4.5:1。
 // 存量违规登记 WAIVED（渲染层配合修复后逐条移除），新增违规直接 FAIL 进 CI。
 {
-  const WAIVED_SOLID = new Set([
-    // 存量：--acc 实底白字约 4.0:1，未迁 --acc-solid*（index.html 配合项，见 3.6 报告）
-    '.rv-btn--primary', '.rv-chip[aria-pressed="true"]', '.dh-btn.pri',
-    '.tb2 .chip[aria-pressed="true"]', '.tb2 .chip.on', '.pick.on .box',
-    '.lpill.origin.manual', '.sc-thumb .eng', '.sg-info:hover', '.lcard-info:hover',
-    'html[data-theme="dark"] .tb-brand .gem', 'html[data-theme="dark"] .logo .gem',
-    'html[data-theme="dark"] .rv-media__kind', '.badge-del',
-  ]);
+  const WAIVED_SOLID = new Set([]); // 终稿 v1.0：存量实底配对已全迁 --acc-solid*，新增违规直接 FAIL
   const css = src.replace(/\/\*[\s\S]*?\*\//g, '');
   const ruleRe = /([^{}]+)\{([^{}]*)\}/g;
   let m, checkedPairs = 0; const badPairs = [], waivedPairs = [];
@@ -283,6 +279,19 @@ else fail('type/fontstack', '字体栈顺序异常：' + fontStack.slice(0, 80))
   if (waivedPairs.length) waive('solid-pair/legacy', `存量实底配对 <4.5（待迁 --acc-solid*）: ${waivedPairs.join('; ')}`);
   if (!badPairs.length) pass('solid-pair/contrast', '新增实底控件配对全部 ≥4.5:1 且 --acc-solid 配对纪律成立 ✓');
   else fail('solid-pair/contrast', `实底配对违规: ${badPairs.join('; ')}`);
+}
+
+// ---------- H. 终稿 v1.0：作者识别色 + accent 文字档 ----------
+{
+  const m = /const SUB_COLORS = \[([^\]]+)\]/.exec(src);
+  const cols = m ? [...m[1].matchAll(/#[0-9A-Fa-f]{6}/g)].map(x => x[0]) : [];
+  const white = { r: 255, g: 255, b: 255, a: 1 };
+  const bad = cols.filter(c => contrast(white, parseColor(c)) < 4.5);
+  if (cols.length === 6 && !bad.length) pass('author/colors', `作者识别色六色低饱和、白字全部 ≥4.5:1（${cols.map(c => contrast(white, parseColor(c)).toFixed(2)).join('/')})`);
+  else fail('author/colors', `作者色 ${cols.length} 色，白字不过闸: ${bad.join(',')}`);
+  const shallow = (src.match(/color:var\(--acc\)|color:var\(--accent\)/g) || []).length;
+  if (!shallow) pass('accent/text-tier', '无 color:var(--acc/--accent) 浅档文字（小字全走 --acc2 深档）✓');
+  else fail('accent/text-tier', `${shallow} 处浅档 accent 作文字色`);
 }
 
 // ---------- 输出 ----------
