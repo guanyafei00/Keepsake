@@ -1705,7 +1705,8 @@
   #rvQueueRows { background:var(--bg-surface); border:1px solid var(--border-hairline); border-radius:var(--r-lg); padding:6px 16px; margin-bottom:14px; }
   .task-sec { display:flex; align-items:center; gap:8px; min-height:40px; border-top:1px solid var(--border-hairline); }
   .task-sec:first-child { border-top:none; }
-  .taskrow { display:flex; align-items:center; gap:12px; min-height:56px; padding:8px 0 8px 26px; border-top:1px solid var(--border-hairline); }
+  .taskrow { display:flex; align-items:center; gap:12px; min-height:56px; padding:8px 0 8px 26px; border-top:1px solid var(--border-hairline); cursor:pointer; }
+  .taskrow:hover { background:var(--bg-hover); }
   .task-check { width:16px; height:16px; flex:none; cursor:pointer; }
   .task-main { flex:1; min-width:0; }
   .task-title { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
@@ -1779,6 +1780,10 @@
   .qp-media { background:#111; display:flex; align-items:center; justify-content:center; min-height:300px; }
   .qp-media video, .qp-media img { max-width:100%; max-height:62vh; display:block; }
   .qp-foot { display:flex; align-items:center; gap:10px; padding:12px 16px; }
+  .qp-thumbs { display:flex; gap:8px; overflow-x:auto; padding:10px 14px 2px; max-width:82vw; }
+  .qp-thumb { width:72px; height:46px; flex:none; border-radius:var(--r); overflow:hidden; border:2px solid transparent; background:var(--bg-recessed); color:var(--text-secondary); font-size:11px; cursor:pointer; padding:0; }
+  .qp-thumb img { width:100%; height:100%; object-fit:cover; display:block; }
+  .qp-thumb.on { border-color:var(--acc2); }
 
   .drawer-top { display:flex; gap:12px; align-items:flex-start; }
   .drawer-cover { position:relative; width:72px; height:48px; border-radius:var(--r); overflow:hidden; flex:none; }
@@ -2023,6 +2028,7 @@
     </div>
     <div class="kpi-line" id="subKpi" style="display:none" hidden></div>
     <div class="rv-chiprow" id="rvLibFilters" style="display:none" role="group" aria-label="档案过滤">
+      <span class="libseg" id="libKindSeg2" role="tablist" aria-label="按类型筛选"><button type="button" class="libseg-item active" data-kind="all" role="tab" aria-selected="true">全部</button><button type="button" class="libseg-item" data-kind="video" role="tab" aria-selected="false">视频</button><button type="button" class="libseg-item" data-kind="image" role="tab" aria-selected="false">图文</button></span>
       <button class="rv-chip" id="rvManualChip" aria-pressed="false" onclick="toggleManualOnly()">✓ 仅看手动</button>
       <label class="filter-pill">作者 <select id="rvLibAuthor" aria-label="按作者筛选" onchange="libFacetSet('author',this.value)"><option value="">全部作者</option></select></label>
       <label class="filter-pill">归档时间 <select id="rvLibTime" aria-label="按归档时间筛选" onchange="libFacetSet('time',this.value)"><option value="all">全部时间</option><option value="7">近 7 天</option><option value="30">近 30 天</option></select></label>
@@ -2073,12 +2079,12 @@
         <div id="transList"><div class="rv-skeleton"><div class="rv-skeleton__line"></div><div class="rv-skeleton__line"></div><div class="rv-skeleton__line"></div></div></div>
       </div>
       <div>
-        <section class="card dash-card"><div class="chead"><h2 class="sec">Whisper 模型</h2><span class="sp"></span><button type="button" class="btn-ghost" onclick="checkTransModel()">下载源与镜像 ›</button></div>
+        <section class="card dash-card"><div class="chead"><h2 class="sec">Whisper 模型</h2><span class="sp"></span><label class="meta">下载源 <select id="transMirror" aria-label="模型下载源" onchange="switchTransMirror(this.value)" style="max-width:180px"></select></label></div>
           <div class="meta" style="margin-bottom:6px">官方 HuggingFace 可切换 · 下载后 SHA-256 校验 · 删除释放空间</div>
           <div id="transModels"><div class="meta">模型状态加载中…</div></div></section>
         <section class="card dash-card">
           <div class="setline"><div><b>自动字幕</b><div class="meta">新视频先抓官方字幕，无字幕时本地转写兜底</div></div><span class="sp"></span><button type="button" class="ks-switch" id="transAutoSubSw" aria-label="自动字幕开关" onclick="toggleTransAuto('sub')"></button></div>
-          <div class="setline"><div><b>双语字幕保留</b><div class="meta">生成双语后保留哪些文件</div></div><span class="sp"></span><button type="button" class="ks-btn sm" onclick="checkTransModel()">去设置 ›</button></div>
+          <div class="setline"><div><b>双语字幕保留</b><div class="meta">生成双语后保留哪些文件</div></div><span class="sp"></span><select id="transSrtKeep" aria-label="双语字幕保留" onchange="saveSrtKeep(this.value)" style="max-width:200px"><option value="all">全部保留</option><option value="bilingual">只留双语版</option><option value="zh">只留中文版</option><option value="original">只留原文</option></select></div>
           <div class="setline"><div><b>自动成册</b><div class="meta">图站任务完成后自动打包 .cbz 漫画册</div></div><span class="sp"></span><button type="button" class="ks-switch" id="transAutoCbzSw" aria-label="自动成册开关" onclick="toggleTransAuto('cbz')"></button></div>
           <div class="setline" style="border-top:none"><div><b>订阅自动转写</b><div class="meta">按作者在订阅设置里单独开启</div></div><span class="sp"></span><button type="button" class="btn-ghost" onclick="libViewGo('subs')">去订阅设置 ›</button></div>
         </section>
@@ -3199,6 +3205,7 @@ async function bulkTasks(action) {
   } finally { _bulkBusy = false; doneIds.forEach(id => selectedTaskIds.delete(id)); try { items = await window.keepsake.snapshot(); } catch(e) {} render(); }
   toast(`批量${action==='retry'?'重新排队':'取消'}：成功 ${success} 项${failures?`，失败 ${failures} 项`:''}${skipped?`，${skipped} 项已取消勾选未执行`:''}`);
 }
+document.addEventListener('click', e => { const row = e.target.closest && e.target.closest('.taskrow[data-task-id]'); if (!row || e.target.closest('button,input,a')) return; window._taskFocusId = row.dataset.taskId; renderTaskDetail(); const d = document.querySelector('.task-detail-card'); if (d) d.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); });
 document.addEventListener('change', e=>{const box=e.target.closest('[data-task-check]');if(!box)return;box.checked?selectedTaskIds.add(box.dataset.taskCheck):selectedTaskIds.delete(box.dataset.taskCheck);syncTaskSelection();});
 // 展开的分组（key = 区分视图前缀 + 组名），点箭头切换
 const _openGroups = new Set();
@@ -3352,7 +3359,7 @@ window.keepsake.onAsrError(d => {
 // 任务详情（参考图06）：五步时间线 + 错误说明人话行 + 已忽略名单
 function renderTaskDetail() {
   const host = $('taskDetail'); if (!host) return;
-  const focus = items.find(t => t.status === 'downloading') || items.find(t => t.status === 'error') || items[0];
+  const focus = items.find(t => t.id === window._taskFocusId) || items.find(t => t.status === 'downloading') || items.find(t => t.status === 'error') || items[0];   // 出现方式：任务页队列下方常驻；点任务行切换焦点，默认下载中>失败>第一条
   const failed = items.filter(t => t.error || t.status === 'error');
   const ignored = items.filter(t => t.status === 'ignored');
   if (!focus && !failed.length && !ignored.length) { host.innerHTML = ''; return; }
@@ -3361,7 +3368,7 @@ function renderTaskDetail() {
     focus.status === 'downloading' ? Math.round(focus.progress || 0) + '%' : focus.status === 'done' ? '已完成' : '等待中',
     '写入作者归档目录', '抓字幕 · 本地转写'] : [];
   const tlState = focus ? (() => { const h = taskTimeline(focus); return [...h.matchAll(/tl-s (\w+)/g)].map(m => m[1]); })() : [];
-  const tl = focus ? `<section class="card dash-card task-detail-card"><div class="chead"><h2 class="sec">任务详情 · ${esc(prettyTaskTitle(focus))}</h2><span class="tag ${focus.status==='done'?'ok':focus.status==='error'?'err':'run'}">${esc(stName[focus.status] || focus.status)}${focus.status==='downloading' ? ' ' + Math.round(focus.progress||0) + '%' : ''}</span><span class="meta">重试 ${focus.retryCount || 0}/${focus.maxRetries != null ? focus.maxRetries : '—'}${focus._subs ? ' · 带字幕' : ''}${focus._transcribe ? ' · 转写' : ''}</span></div>
+  const tl = focus ? `<section class="card dash-card task-detail-card"><div class="chead"><h2 class="sec">任务详情 · ${esc(prettyTaskTitle(focus))}</h2><span class="tag ${focus.status==='done'?'ok':focus.status==='error'?'err':'run'}">${esc(stName[focus.status] || focus.status)}${focus.status==='downloading' ? ' ' + Math.round(focus.progress||0) + '%' : ''}</span><span class="meta">重试 ${focus.retryCount || 0}/${focus.maxRetries != null ? focus.maxRetries : '—'}${focus._subs ? ' · 带字幕' : ''}${focus._audio ? ' · 仅音频' : ''}${focus._transcribe ? ' · 转写' : ''} · 点上方任务行切换详情</span></div>
     <div class="tl5">${steps.map((lb, i) => `<div class="tl5-step ${tlState[i] || 'wait'}"><span class="tl5-dot">${tlState[i] === 'done' ? '✓' : i + 1}</span><b>${lb}</b><span class="meta">${esc(subs[i] || '')}</span></div>`).join('')}</div></section>` : '';
   const errRows = failed.slice(0, 10).map(t => {
     const e = t.errCode && ERR_UI[t.errCode];
@@ -3824,6 +3831,8 @@ function renderTransModels() {
   const sw1=$('transAutoSubSw'),sw2=$('transAutoCbzSw');
   if(sw1)sw1.classList.toggle('on',!!($('autoSubtitleChk')&&$('autoSubtitleChk').checked));
   if(sw2)sw2.classList.toggle('on',!!($('autoCbzChk')&&$('autoCbzChk').checked));
+  const tm=$('transMirror'); if(tm&&r&&Array.isArray(r.mirrors)){ if(tm.options.length!==r.mirrors.length){tm.innerHTML='';for(const m of r.mirrors){const o=document.createElement('option');o.value=m.id;o.textContent=m.label;tm.appendChild(o);}} if(r.mirror)tm.value=r.mirror; }
+  const tk=$('transSrtKeep'), sk=$('srtKeepSel'); if(tk&&sk&&document.activeElement!==tk)tk.value=sk.value;
   if(!r||!Array.isArray(r.models)){host.innerHTML='<div class="meta">模型状态加载中…</div>';return;}
   host.innerHTML=r.models.map(m=>{
     const prog=window._asrProg&&window._asrProg[m.id]!==undefined&&window._asrProg[m.id]<100;
@@ -3835,6 +3844,13 @@ function renderTransModels() {
       :`<button type="button" class="btn-ghost" onclick="dlModel('${escAttr(m.id)}')">下载</button>`;
     return `<div class="modelrow"><div class="tt"><b>${esc(m.label)}</b>${m.rec?' · 推荐':''} <span class="meta">${esc(m.size||'')}</span>${prog?`<div class="task-prog"><i style="width:${window._asrProg[m.id]}%"></i></div>`:''}</div>${st}${act}</div>`;
   }).join('');
+}
+async function switchTransMirror(id) {
+  const r = await saveCall(window.keepsake.asrSetMirror(id));
+  if (!r || r.ok === false) { toast((r && r.reason) || '模型下载源切换失败'); renderTransModels(); return; }
+  if (window._asrData) window._asrData.mirror = r.mirror;
+  const sel = $('asrMirror'); if (sel) sel.value = r.mirror;
+  toast('已切换模型下载源');
 }
 function toggleTransAuto(kind) {
   const chk=$(kind==='sub'?'autoSubtitleChk':'autoCbzChk');
@@ -4637,6 +4653,8 @@ async function saveSrtKeep(keep) {
   const r = await saveCall(window.keepsake.settingsSetSrtKeep(keep));
   if (saveFailed(r)) return;
   const names = { all: '全部保留', bilingual: '只留双语版', zh: '只留中文版', original: '只留原文' };
+  if ($('srtKeepSel')) $('srtKeepSel').value = r.srtKeep;
+  if ($('transSrtKeep')) $('transSrtKeep').value = r.srtKeep;
   toast('双语字幕保留已设为：' + (names[r.srtKeep] || r.srtKeep) + ' ✓');
 }
 // 归档后自动 AI 总结（默认关）：有文本源才跑，产物 .ai.md
@@ -7426,11 +7444,13 @@ function renderQuickPreview() {
     ? `<audio src="${escAttr(src)}" controls style="width:min(60vw,420px)"></audio>`
     : `<img src="${escAttr(src)}" alt="" style="max-width:78vw;max-height:68vh;object-fit:contain;border-radius:var(--r-lg)" onerror="this.style.display='none'">`;
   ov.innerHTML = `<div class="qp-card">
-    <div class="qp-head"><b>QuickLook 预览</b><span class="meta">${_qpIdx + 1} / ${_qpList.length}</span><span class="qp-name" title="${escHtmlAttr(it.f.path)}">${esc(it.f.name)}</span><span class="sp"></span><span class="meta">空格 / Esc 关闭</span><button type="button" class="btn-ghost" onclick="closeQuickPreview()" aria-label="关闭预览">✕</button></div>
+    <div class="qp-head"><b>QuickLook 预览</b><span class="meta">${_qpIdx + 1} / ${_qpList.length}</span><span class="qp-name" title="${escHtmlAttr(it.f.path)}">${esc(it.f.name)}</span><span class="meta">${esc(it.g ? it.g.uploader : '')} · 发帖 ${esc(postTimeTxt(it.f))}</span><span class="sp"></span><span class="meta">空格 / Esc 关闭</span><button type="button" class="btn-ghost" onclick="closeQuickPreview()" aria-label="关闭预览">✕</button></div>
     <div class="qp-media">${media}</div>
-    <div class="qp-foot"><button type="button" class="ks-btn sm" onclick="qpNav(-1)">‹ 上一个</button><button type="button" class="ks-btn sm" onclick="qpNav(1)">下一个 ›</button><span class="meta">← / → 循环切换 · 多选集优先</span><span class="sp"></span><span class="meta">图 / 视频 / 音频</span></div>
+    <div class="qp-thumbs" role="listbox" aria-label="预览条目">${_qpList.map((x, i) => { const c = x.f.kind === 'image' ? x.f.path : (x.f.src && x.f.src.snap && /\.(jpe?g|png|webp|gif|bmp)$/i.test(x.f.src.snap.cover || '') ? x.f.src.snap.cover : null); return `<button type="button" class="qp-thumb${i === _qpIdx ? ' on' : ''}" data-qp-i="${i}" onclick="qpJump(this)" title="${escHtmlAttr(x.f.name)}" aria-selected="${i === _qpIdx}">${c ? `<img alt="" src="${localImgUrl(c)}" onerror="this.remove()">` : `<span>${esc(kindZh(x.f.kind))}</span>`}</button>`; }).join('')}</div>
+    <div class="qp-foot"><button type="button" class="ks-btn sm" onclick="qpNav(-1)">‹ 上一个</button><button type="button" class="ks-btn sm" onclick="qpNav(1)">下一个 ›</button><span class="meta">← / → 循环切换 · 点缩略图跳转 · 多选集优先</span><span class="sp"></span><span class="meta">图 / 视频 / 音频</span></div>
   </div>`;
 }
+function qpJump(btn) { const i = Number(btn && btn.dataset.qpI); if (Number.isFinite(i) && _qpList[i]) { _qpIdx = i; renderQuickPreview(); } }
 function qpNav(d) { if (!_qpList.length) return; _qpIdx = (_qpIdx + d + _qpList.length) % _qpList.length; renderQuickPreview(); }
 function closeQuickPreview() {
   _qpList = []; _qpIdx = 0;
@@ -7467,6 +7487,14 @@ function dFileOps(f) {
 
 // 单文件详情抽屉（2026-11-25 反馈：进文件夹后点内容卡 ℹ，要出这条内容自己的详情，不是整组的）
 let _lastLibClick = null;   // 空格键预览（Eagle 式 QuickLook）：记住最后点开详情的那一条
+// 发帖时间：源站快照日期优先，其次文章发布时间；都没有显形「未记录」不拿归档时间冒充
+function postTimeTxt(f) {
+  const raw = (f.src && f.src.snap && (f.src.snap.date || f.src.snap.uploadDate)) || (f.article && f.article.publishTime) || null;
+  if (!raw) return '未记录（源站未提供）';
+  const d = new Date(typeof raw === 'number' && raw < 1e12 ? raw * 1000 : raw);
+  if (isNaN(d)) return String(raw).slice(0, 16);
+  return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
 function openFileDrawer(gKey, p) {
   _lastLibClick = p;
   const g = ((typeof libData !== 'undefined' && libData && Array.isArray(libData.groups)) ? libData.groups : []).find(x => x.key === gKey);
@@ -7502,6 +7530,7 @@ function openFileDrawer(gKey, p) {
       <div class="d-rows">
         <div class="d-row"><span class="k">类型</span><span class="v">${kindZh(f.kind)}${f.name.includes('.') ? ' ' + esc(f.name.split('.').pop().toUpperCase()) : ''}</span></div>
         <div class="d-row"><span class="k">大小</span><span class="v">${esc(f.sizeText || '—')}</span></div>
+        <div class="d-row"><span class="k">发帖时间</span><span class="v rv-num">${esc(postTimeTxt(f))}</span></div>
         <div class="d-row"><span class="k">归档</span><span class="v rv-num">${date}${f.mtime ? '（' + esc(timeAgo(f.mtime)) + '）' : ''}</span></div>
         <div class="d-row"><span class="k">文件夹</span><span class="v" title="${escHtmlAttr(dir)}">${esc(dir.split(/[\\/]/).pop() || dir)}/</span></div>
       </div>
@@ -7761,11 +7790,12 @@ function moveLibSegThumb() {
   th.style.transform = 'translateX(' + (act.offsetLeft - 3) + 'px)';
 }
 function syncKindSeg() {
-  document.querySelectorAll('#libKindSeg .libseg-item').forEach(x => { const on = x.dataset.kind === libKind; x.classList.toggle('active', on); x.setAttribute('aria-selected', on); });
+  document.querySelectorAll('#libKindSeg .libseg-item, #libKindSeg2 .libseg-item').forEach(x => { const on = x.dataset.kind === libKind; x.classList.toggle('active', on); x.setAttribute('aria-selected', on); });
   moveLibSegThumb();
 }
 $('rvSubFilters').addEventListener('click', e => { const chip = e.target.closest('[data-sub-filter]'); if (!chip) return; subStatusFilter = chip.dataset.subFilter; renderSubsGallery(); });
 $('rvSubFilters').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ') { const chip = e.target.closest('[data-sub-filter]'); if (chip) { e.preventDefault(); subStatusFilter = chip.dataset.subFilter; renderSubsGallery(); } } });
+$('libKindSeg2').addEventListener('click', e => { const b = e.target.closest('[data-kind]'); if (!b) return; libKind = b.dataset.kind; syncKindSeg(); renderLibrary(); });
 $('libKindSeg').addEventListener('click', e => {
   const b = e.target.closest('.libseg-item');
   if (!b) return;
