@@ -229,7 +229,9 @@ jobs:
             node _tools/check_asar.js "$APP/Contents/Resources/app.asar"
             BIN="$APP/Contents/MacOS/Keepsake"
             test -x "$BIN" || { echo "FAIL: $DMG 内 Keepsake 可执行文件缺失"; hdiutil detach "$MNT" -force; exit 1; }
-            file "$BIN" | grep -q "$arch" || { echo "FAIL: $DMG 可执行架构不符: $(file "$BIN")"; hdiutil detach "$MNT" -force; exit 1; }
+            # file 输出架构名 x86_64/arm64，与 dmg 后缀 x64/arm64 不一致，须映射（v0.4.6 实锤：grep x64 永不命中）
+            FILEARCH=$arch; [ "$arch" = "x64" ] && FILEARCH=x86_64
+            file "$BIN" | grep -q "$FILEARCH" || { echo "FAIL: $DMG 可执行架构不符: $(file "$BIN")"; hdiutil detach "$MNT" -force; exit 1; }
             hdiutil detach "$MNT" -force >/dev/null
             echo "DMG PASS: $DMG ($arch)"
           done
