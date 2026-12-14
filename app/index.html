@@ -319,11 +319,6 @@
   #optsHost { flex:0 0 auto; display:none; padding:8px 26px 10px; width:100%; max-width:1332px; margin:0 auto; }
   #optsHost .opts { margin:0; }
   /* 任务页粘贴投递台：收在 4 个状态卡下方（2026-11-23 拍板） */
-  .kpi-paste { display:flex; align-items:center; gap:10px; padding:10px 14px; margin-top:18px; max-width:720px; background:var(--bg-surface); border:0.5px solid var(--border-subtle); border-radius:var(--r-lg); transition:border-color .18s ease; }   /* 2026-12-07 统一两处粘贴框：720px 定宽 + 54px 高 + preview hairline 壳 */
-  .kpi-paste:focus-within { border-color:var(--acc2); box-shadow:0 0 0 3px var(--accbg); }
-  .kpi-paste > span { font-size:16px; flex:none; }
-  .kpi-paste textarea { flex:1; min-width:0; min-height:32px; line-height:20px; padding:6px 0; border:none; outline:none; background:transparent; font:inherit; font-size:13px; color:var(--text-primary); resize:none; overflow-y:auto; white-space:pre; }   /* 10*2 + 32 + 2 = 54px 与订阅页 rv-addbar 同高 */
-  .kpi-paste textarea::placeholder { color:var(--txt3); }   /* 按钮不吃 override，用全局 .btn-dl 原尺寸（12px 24px），与订阅主页一致 */
   .kpi2 { display:flex; background:var(--panel); border:1px solid var(--line); border-radius:var(--r); overflow:hidden; }   /* v4：整条压成一行细条，不做大卡（§2.2 密度定稿） */
   .kpi2 .kc { flex:1; min-width:0; padding:8px 18px; background:none; border:0; border-radius:0; box-shadow:none; position:relative; }
   .kpi2 .kc + .kc { border-left:1px solid var(--line); }
@@ -1698,7 +1693,6 @@
 
   /* ===== 参考图复刻：任务队列/详情 ===== */
   .strategy-bar { display:flex; align-items:center; gap:10px; min-height:46px; padding:8px 16px; }
-  .kpi-paste { display:none !important; }
   #p2TaskBar { display:flex; align-items:center; gap:8px; margin-bottom:12px; flex-wrap:wrap; }
   .seg { display:inline-flex; background:var(--bg-recessed); border-radius:var(--r); padding:2px; gap:2px; }
   .seg button { height:24px; padding:0 12px; border-radius:var(--r-sm); font-size:12px; color:var(--text-secondary); }
@@ -2045,7 +2039,7 @@
       <div class="omni-wrap" id="tbPasteWrap">
         <div class="ks-field-shell">
           <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" style="color:var(--text-tertiary)"><path d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71"/><path d="M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"/></svg>
-          <input id="tbUrl" data-testid="task-url-input" placeholder="＋ 粘贴主页或作品链接…" autocomplete="off" spellcheck="false" onkeydown="if(event.key==='Enter'){const v=this.value.trim();if(v&&!/^https?:\\/\\//i.test(v)&&!/^www\\./i.test(v)){openCmdk(v);}else{addUrls('tb');}}" oninput="omniHint(this.value)">
+          <input id="tbUrl" data-testid="task-url-input" placeholder="＋ 粘贴链接下载…" aria-label="粘贴链接下载" autocomplete="off" spellcheck="false" onkeydown="if(event.key==='Enter'){const v=this.value.trim();if(v&&!/^https?:\\/\\//i.test(v)&&!/^www\\./i.test(v)){openCmdk(v);}else{addUrls('tb');}}" oninput="omniHint(this.value)">
           <kbd class="tb-kbd" id="tbCmdk" onclick="openCmdk()" title="命令面板：搜索媒体与指令" style="cursor:pointer">Ctrl K</kbd>
         </div>
         <div class="omni-card" id="omniCard"></div>
@@ -2092,7 +2086,7 @@
     </div>
     <div id="rvSubTools">
       <div class="rv-addbar">
-        <span><svg class="ico" style="width:15px;height:15px" aria-hidden="true"><use href="#i-link"></use></svg></span><input id="rvSubUrl" aria-label="订阅或内容链接" aria-describedby="rvSubError" autocomplete="off" spellcheck="false" placeholder="粘贴订阅主页或单帖链接，新内容自动归档到本地" onkeydown="if(event.key==='Enter')addUrls('subPage')">
+        <span><svg class="ico" style="width:15px;height:15px" aria-hidden="true"><use href="#i-link"></use></svg></span><input id="rvSubUrl" aria-label="粘贴主页链接订阅" aria-describedby="rvSubError" autocomplete="off" spellcheck="false" placeholder="粘贴主页链接订阅，新内容自动归档到本地" onkeydown="if(event.key==='Enter')addUrls('subPage')">
         <button class="rv-btn rv-btn--primary" id="rvSubAddBtn" type="button" onclick="addUrls('subPage')">识别并添加</button>
       </div>
       <div id="rvSubError" class="rv-inline-error" role="alert" hidden></div>
@@ -2722,7 +2716,7 @@
   <div role="dialog" aria-modal="true" aria-labelledby="modalTitle" style="background:var(--panel);color:var(--txt);border-radius:var(--r);padding:18px;width:560px;max-width:92vw;max-height:82vh;overflow:auto;box-shadow:var(--shadow-lg)">
     <div id="modalTitle" style="font-weight:700;margin-bottom:10px;font-size:14px"></div>
     <div id="modalBody"></div>
-    <div style="text-align:right;margin-top:12px"><button class="btn-mini" onclick="closeModal()">关闭</button></div>
+    <div id="modalCloseRow" style="text-align:right;margin-top:12px"><button class="btn-mini" onclick="closeModal()">关闭</button></div>
   </div>
 </div>
 
@@ -2930,11 +2924,11 @@ function taskTimeline(t) {
       st[0] = 'fail';
     }
   } else {
-    if (t.engine) st[0] = 'done';
+    if (t.engine || t.status === 'downloading' || prog > 0) st[0] = 'done';   // 已在下载=识别必然完成，engine 字段缺失不回灰
     else if (t.status === 'queued') st[0] = 'now';
     if (st[0] === 'done') {
       if (t._probing && prog <= 0) st[1] = 'now';
-      else if (prog > 0 || t._probing === false) st[1] = 'done';
+      else if (prog > 0 || t.status === 'downloading' || t._probing === false) st[1] = 'done';
     }
     if (st[1] === 'done') {
       if (prog >= 100) st[2] = 'done';
@@ -2995,7 +2989,7 @@ let _probeSeq = 0, _probeTimer = null;
 function probeUrls() {
   const strip = $('probeStrip');
   const seq = ++_probeSeq;
-  const urls = $('urls').value.split('\n').map(s => s.trim()).filter(Boolean);
+  const urls = ($('tbUrl') ? $('tbUrl').value : '').split('\n').map(s => s.trim()).filter(Boolean);
   clearTimeout(_probeTimer);
   if (!urls.length || !/^https?:\/\//i.test(urls[0])) { strip.style.display = 'none'; return; }
   _probeTimer = setTimeout(async () => {
@@ -3055,7 +3049,7 @@ document.addEventListener('click', (e) => {
 
 async function addUrls(fromId) {
   if (_adding) return;
-  const srcId = fromId === 'tb' ? 'tbUrl' : fromId === 'subPage' ? 'rvSubUrl' : 'urls';
+  const srcId = fromId === 'subPage' ? 'rvSubUrl' : 'tbUrl';
   const srcEl = $(srcId);
   // 多链接拆分（借鉴 Hitomi Downloader，clean-room）：换行 / 逗号 / 分号 / 空白皆可分隔，
   // 一轮解析后逐条入队；URL 本身不含这些分隔符，误拆风险可忽略
@@ -3117,7 +3111,7 @@ function renderConfirmCard(card) {
     : (card.mode === 'gdl' ? '<div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-top:10px">图站归档由 gallery-dl 引擎处理（无 yt-dlp 元数据可探测），已按域名识别</div>' : '');
   const opts = (_confirm && _confirm.opts) || {};
   const pill = (on, label, key) => `<button type="button" class="opt-pill${on ? ' on' : ''}" aria-pressed="${!!on}" data-opt-key="${key}" onclick="toggleConfirmOpt(this.dataset.optKey,this)" title="点选切换，选中带颜色、未选白底黑字">${label}</button>`;
-  const optsRow = `<div class="confirm-opts" style="margin-top:12px">${pill(opts.subs, '带字幕', 'subs')}${pill(opts.audio, '仅音频', 'audio')}${pill(opts.trans, '转写', 'trans')}</div>`;
+  const optsRow = `<div class="confirm-opts" style="margin-top:12px">${pill(opts.subs, '带字幕', 'subs')}${pill(opts.audio, '仅音频', 'audio')}${pill(opts.trans, '转写', 'trans')}<span class="meta">下载后在任务队列查看进度</span></div>`;
   const btns = card.mode === 'fail'
     ? '<button class="btn-mini" style="color:var(--acc2)" onclick="doConfirmAdd()">仍要添加</button>'
     : '<button class="btn-dl" style="padding:8px 18px" onclick="doConfirmAdd()">开始下载</button>';
@@ -3130,10 +3124,11 @@ function renderConfirmCard(card) {
         <div style="font-size:12px;line-height:1.6;color:var(--txt2);word-break:break-all;margin-top:8px">${esc(url || '')}</div>
       </div>
     </div>${_plPickerHTML(card)}${optsRow}${note}
-    <div style="text-align:right;margin-top:14px;display:flex;gap:8px;justify-content:flex-end">
+    <div style="margin-top:14px;display:flex;gap:8px;align-items:center;justify-content:flex-end">
+      <span class="meta" style="margin-right:auto">取消后链接会回到输入框，不会丢失</span>
       ${btns}
       <button class="btn-mini" onclick="cancelConfirm()">取消</button>
-    </div>`);
+    </div>`, { hideClose: true });
 }
 // 功能⑨ 分P挑选：确认卡在合集/多P时插入勾选列表（默认全选，可反选/只选前10）；
 // 不勾任何项=整个合集不下（按钮提示）；_plSel 存勾选的序号集合，doConfirmAdd 组装 --playlist-items
@@ -3504,7 +3499,7 @@ window.keepsake.onAsrError(d => {
 function renderTaskDetail() {
   const host = $('taskDetail'); if (!host) return;
   const focus = items.find(t => t.id === window._taskFocusId) || items.find(t => t.status === 'downloading') || items.find(t => t.status === 'error') || items[0];   // 出现方式：任务页队列下方常驻；点任务行切换焦点，默认下载中>失败>第一条
-  const failed = items.filter(t => t.error || t.status === 'error');
+  const failed = items.filter(t => t.status === 'error');   // 冷却/部分成功带 error 说明文本但不是失败，不进错误说明
   const ignored = items.filter(t => t.status === 'ignored');
   if (!focus && !failed.length && !ignored.length) { host.innerHTML = ''; return; }
   const steps = ['识别','探测','下载','落盘','后处理'];
@@ -4059,7 +4054,7 @@ const P2_META = {
   strategy: null,
   settings: null
 };
-function p2FocusUrls() { const el = $('urls'); if (el) { el.focus(); el.scrollIntoView({block:'center',behavior:'smooth'}); } }
+function p2FocusUrls() { const el = $('tbUrl'); if (el) { el.focus(); el.scrollIntoView({block:'center',behavior:'smooth'}); } }
 // 顶栏与 KPI 图标（内联 SVG，沿用 Phosphor 线性风格）
 const P2_ICO = {
   down:'<svg viewBox="0 0 256 256" fill="currentColor"><path d="M208,160v40a8,8,0,0,1-8,8H56a8,8,0,0,1-8-8V160a8,8,0,0,1,16,0v32H192V160a8,8,0,0,1,16,0ZM120,168a8,8,0,0,0,11.32,0l40-40a8,8,0,0,0-11.32-11.32L136,140.69V32a8,8,0,0,0-16,0v108.69L96.34,116.34A8,8,0,0,0,85,127.66Z"/></svg>',
@@ -4143,35 +4138,14 @@ function renderP2() {
     refreshEngineState();
     const engTxt = !_engState ? '引擎状态检测中…'
       : _engState.ready ? '引擎就绪' : `<span style="color:var(--sem-warn);font-weight:600" role="button" tabindex="0" onclick="_gotoSettingsCard('set-engines')" title="点击去引擎设置">引擎缺失：${esc((_engState.missing || []).join(' / '))}</span>`;
-    // 1:1 preview taskInterrupted 崩溃恢复条（真实数据驱动：interrupted 状态任务 > 0 时出现，忽略后本次会话不再打扰）
-    const interruptedN = items.filter(i => i.status === 'interrupted').length;
-    const intBanner = (interruptedN > 0 && !window._intBannerHidden)
-      ? `<div class="banner-strip warn" id="taskInterrupted" style="margin-bottom:10px"><div style="display:flex;align-items:center;gap:8px;"><span class="tag warn">崩溃恢复</span><span>上次异常退出前有 ${interruptedN} 个未完成任务</span></div><div style="display:flex;gap:6px;"><button type="button" class="ks-btn pri" onclick="retryFailedAll()">全部恢复排队</button><button type="button" class="ks-btn" onclick="window._intBannerHidden=true;const b=document.getElementById('taskInterrupted');if(b)b.remove()">忽略</button></div></div>`
-      : '';
-    html = intBanner + `<div class="card strategy-bar"><b>队列策略</b><span class="meta">最大并发 ${_queueConcurrency == null ? '—' : _queueConcurrency} · 回溯并发 1 · ${engTxt}${fail.length ? ' · 失败 ' + fail.length : ''} · ${_gracefulStop ? '已暂停接新' : '未暂停接新'}</span><span class="sp"></span><button type="button" class="btn-ghost" onclick="_gotoSettingsCard('set-conc')">调整并发策略 ›</button></div>` +
-      `<div class="kpi-paste"><span>${ico('link',15)}</span><textarea id="urls" rows="1" placeholder="粘贴视频 / 图片 / 文章链接（每行一个），自动识别并加入下载队列" autocomplete="off"></textarea>` +
-      `<button class="btn-dl" id="btnAdd" data-testid="task-add-btn" onclick="addUrls()">＋ 加入队列</button></div>`;
+    // 崩溃恢复横幅只在任务详情区出现一处（renderTaskDetail），此处不再重复
+    html = `<div class="card strategy-bar"><b>队列策略</b><span class="meta">最大并发 ${_queueConcurrency == null ? '—' : _queueConcurrency} · 回溯并发 1 · ${engTxt}${fail.length ? ' · 失败 ' + fail.length : ''} · ${_gracefulStop ? '已暂停接新' : '未暂停接新'}</span><span class="sp"></span><button type="button" class="btn-ghost" onclick="_gotoSettingsCard('set-conc')">调整并发策略 ›</button></div>` +
+      '';   // 任务页不设粘贴框：全局入口在顶栏「粘贴链接下载」，订阅入口在订阅页
   }
   // lib 页不渲染 KPI 卡组：已收藏数/占用已在页内工具行（l-sum），重复信息只添乱（设计图主视图也无 KPI）
   // P2：html diff 守卫——内容未变不重建（15s 定时器/队列推送曾周期重建粘贴框丢焦点选区）；
   // 内容真变时重建并恢复粘贴内容+焦点+选区
-  if (host.dataset.kpihtml !== html) {
-    const prevEl = $('urls');
-    const prevUrls = (prevEl || {}).value || '';
-    const hadFocus = !!prevEl && document.activeElement === prevEl;
-    const selStart = hadFocus ? prevEl.selectionStart : null;
-    const selEnd = hadFocus ? prevEl.selectionEnd : null;
-    host.innerHTML = html;
-    host.dataset.kpihtml = html;
-    if (prevUrls || hadFocus) {
-      const u = $('urls');
-      if (u) {
-        if (prevUrls) u.value = prevUrls;
-        if (hadFocus) { u.focus(); try { u.setSelectionRange(selStart, selEnd); } catch (e) {} }
-      }
-    }
-  }
-  if (page === 'tasks') bindUrlsProbe();   // textarea 在 kpiHost 内重建后重挂探测
+  if (host.dataset.kpihtml !== html) { host.innerHTML = html; host.dataset.kpihtml = html; }
   // 媒体库轻量表格化（斑马纹，保留展开逻辑）
   const ll = $('libList'); if (ll) ll.classList.add('listify');
   // 任务页 toolbar：1:1 preview——左侧 seg 三态筛选 + 右侧操作组（重试全部失败 / 全部取消 / 按作者分组 / 清除已完成 / 全选）
@@ -4646,7 +4620,7 @@ window.keepsake.onToast(d => toast(d.msg));
 // ★★#5 剪贴板监听回填：主进程检测到新链接 → 填进输入框（绝不自动入队，入队必须点按钮）
 window.keepsake.onClipboardUrl(({ url }) => {
   // v4 双粘贴框：优先当前页可见的顶栏框（tbUrl），任务页填批量粘贴台（urls）
-  const box = $('tbUrl') && $('tbUrl').offsetParent !== null ? $('tbUrl') : $('urls');
+  const box = $('tbUrl');
   if (!box || box.value.includes(url)) return;   // 已在输入框里，不重复填
   // 夜审计⑥：顶栏框是单行 <input>，旧实现无条件以 '\n' 拼接旧内容——
   // 换行被 input 吞掉，两条链接粘连成一条坏 URL。单行框已有内容时不填、
@@ -4661,7 +4635,7 @@ window.keepsake.onClipboardUrl(({ url }) => {
 });
 // ★★#6 输入框探测：停止输入 600ms 后识别首条链接亮预览
 function bindUrlsProbe() {
-  const u = $('urls'); if (!u || u.dataset.probeBound) return;
+  const u = $('tbUrl'); if (!u || u.dataset.probeBound) return;
   u.dataset.probeBound = '1';
   u.addEventListener('input', probeUrls);
 }
@@ -5472,13 +5446,14 @@ function stopModalMedia() {
     try { v.removeAttribute('src'); v.load(); } catch (e) {}
   });
 }
-function openModal(title, bodyHtml) {
+function openModal(title, bodyHtml, opts) {
   stopModalMedia();   // 夜审计⑧：替换内容前停掉上一模态的媒体
   const m = $('modal');
   // A4 无障碍（审计 P0-5）：role/aria-modal/焦点进入/关闭回焦——键盘与读屏用户不再丢焦点
   _modalReturnFocus = document.activeElement;
   m.setAttribute('aria-label', title); document.querySelectorAll('body > *:not(#modal):not(script)').forEach(el=>{try{el.inert=true}catch(e){}});
   $('modalTitle').textContent = title;
+  const _cr = $('modalCloseRow'); if (_cr) _cr.style.display = (opts && opts.hideClose) ? 'none' : '';   // 自带取消钮的模态（如确认下载）不再叠通用关闭钮
   $('modalBody').innerHTML = bodyHtml;
   m.style.display = 'flex';
   setTimeout(() => { const btns=[...m.querySelectorAll('button')]; const safe=btns.find(b=>/取消|等待|关闭/.test(b.textContent)) || m.querySelector('input,select,textarea') || btns[0]; if (safe) { try { safe.focus(); } catch (e) {} } }, 30);
@@ -5488,7 +5463,7 @@ function closeModal() {
   // 关闭后链接无处找回。只要确认卡仍挂起（未点开始下载，doConfirmAdd 会先
   // 清 _confirm）就把链接恢复回来源输入框（框内已有新输入则不覆盖）。
   if (typeof _confirm !== 'undefined' && _confirm && _confirm.url) {
-    const srcId = _confirm.fromId === 'tb' ? 'tbUrl' : _confirm.fromId === 'subPage' ? 'rvSubUrl' : 'urls';
+    const srcId = _confirm.fromId === 'subPage' ? 'rvSubUrl' : 'tbUrl';
     const el = $(srcId);
     if (el && !el.value) el.value = _confirm.url;
     _confirm = null;
@@ -6114,7 +6089,7 @@ const EMPTY_QUEUE_CTA = `<div class="empty">队列空空如也
   </div></div>`;
 // 空任务页「粘贴一条链接」：聚焦顶栏粘贴框（任务页时顶栏就是粘贴识别；兜底批量粘贴台）
 function focusPasteBox() {
-  const i = document.getElementById('tbUrl') || document.getElementById('urls');
+  const i = document.getElementById('tbUrl');
   if (!i) return;
   i.focus(); i.scrollIntoView({ block: 'center', behavior: 'smooth' });
 }
@@ -7517,7 +7492,7 @@ const CK_ACTIONS = [
   { ic: 'strategy', label: '限流策略',     hint: '查看限流与学习状态',        run: () => { closeCmdk(); switchPage('strategy'); } },
   { ic: 'settings', label: '设置',         hint: '打开设置页',                run: () => { closeCmdk(); switchPage('settings'); } },
   { ic: 'gear',     label: '高级设置',     hint: '引擎/代理/凭据/本地 AI/维护', run: () => { closeCmdk(); switchPage('adv'); } },
-  { ic: 'paste',    label: '粘贴链接下载', hint: '到任务队列页粘贴，自动识别入队', run: () => { closeCmdk(); switchPage('tasks'); setTimeout(() => { const i = document.getElementById('urls'); if (i) i.focus(); }, 150); } },
+  { ic: 'paste',    label: '粘贴链接下载', hint: '在顶栏粘贴，自动识别入队', run: () => { closeCmdk(); setTimeout(() => { const i = document.getElementById('tbUrl'); if (i) i.focus(); }, 150); } },
   { ic: 'sub',      label: '添加订阅',     hint: '到订阅源页粘贴主页地址',   run: () => { closeCmdk(); libViewGo('subs'); setTimeout(() => { const i = document.getElementById('rvSubUrl'); if (i) i.focus(); }, 200); } },
   { ic: 'sun',      label: '切浅色',       hint: '外观 · 浅色主题',           run: () => { closeCmdk(); setUiTheme('light'); } },
   { ic: 'moon',     label: '切深色',       hint: '外观 · 深色主题',           run: () => { closeCmdk(); setUiTheme('dark'); } },
