@@ -134,6 +134,7 @@ async function walk(dir, base, out, ctx) {
       continue;
     }
     if (ent.isDirectory()) {
+      if (ent.name === '.keepsake') continue;   // 封面缓存目录（.keepsake/covers）：不是归档内容，不进媒体库计数
       // 文章归档目录：整目录一个条目，不再深入（assets 图不拆散）
       const art = await readArticleEntry(full, path.relative(base, full));
       if (art && !art.broken) { out.push(art); ctx.files++; continue; }

@@ -244,6 +244,26 @@ function isTempOutputFile(p) {
 function producedFiles(files) {
   return (Array.isArray(files) ? files : []).filter(f => f && !isTempOutputFile(f));
 }
+// 视频原封面随下载落地（2026-12-14 用户指令）：yt-dlp --write-thumbnail 把源站封面
+// 写进下载目录下 .keepsake/covers/（隐藏目录，library 扫描跳过，不污染归档结构/
+// 文件命名/清单计数）；不用 --embed-thumbnail（只嵌进 mp4、UI 无从引用且改文件本体）。
+// 封面文件名 <extractor>-<id>.<ext>，与视频文件名尾部 [id] 对账后写 snap.cover；
+// 拿不到原封面时 main 侧回退 ffmpeg 抽帧。封面文件不是产出：不进 _files/记账。
+function coverArgs(outDir) {
+  return ['--write-thumbnail', '-o', 'thumbnail:' + path.join(outDir, '.keepsake', 'covers', '%(extractor_key)s-%(id)s.%(ext)s')];
+}
+function isCoverFilePath(p) {
+  return /[\\/]\.keepsake[\\/]covers[\\/][^\\/]+\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(String(p || ''));
+}
+function matchCoverForFile(videoPath, coverFiles) {
+  const m = /\[([^\[\]]+)\]\.[^.]+$/.exec(String(videoPath || '').replace(/\\/g, '/').split('/').pop() || '');
+  if (!m) return null;
+  const id = m[1];
+  return (coverFiles || []).find(c => {
+    const base = String(c).replace(/\\/g, '/').split('/').pop() || '';
+    return base.replace(/\.[^.]+$/, '').endsWith('-' + id) || base.replace(/\.[^.]+$/, '') === id;
+  }) || null;
+}
 // P1-5 gdl range 漂移对账（纯函数）：range 是位置序号，检查到执行间作者发新帖会整体错位，
 // 下载到的实物与入队时记的 knownIds（simulate 文件名）对不上。落账前按文件名核对，
 // 只把真下到的 id 记 known，未命中的下轮检查仍是 fresh、按新序号重入队自愈。
@@ -503,6 +523,9 @@ class DownloadQueue {
         _producedIds: Array.isArray(meta._producedIds) ? [...meta._producedIds] : [],
         _outputMap: (meta._outputMap && typeof meta._outputMap === 'object') ? { ...meta._outputMap } : {},
         outputFiles: Array.isArray(meta.outputFiles) ? [...meta.outputFiles] : [],
+        coverPath: meta.coverPath || null,   // 入队时已落地的封面文件（任务行显示；无则占位）
+        coverUrl: meta.thumbnail || (meta._directPayload && meta._directPayload.coverUrl) || null,
+        _coverFiles: [],
         _files: [],
       };
       this.items.set(id, item);
@@ -564,6 +587,9 @@ class DownloadQueue {
       _producedIds: Array.isArray(meta._producedIds) ? [...meta._producedIds] : [],   // gdl 产出↔条目映射（对账记 known 的据，随快照落盘）
       _outputMap: (meta._outputMap && typeof meta._outputMap === 'object') ? { ...meta._outputMap } : {},
       outputFiles: Array.isArray(meta.outputFiles) ? [...meta.outputFiles] : [],
+      coverPath: meta.coverPath || null,
+      coverUrl: meta.thumbnail || (meta._directPayload && meta._directPayload.coverUrl) || null,
+      _coverFiles: [],
       _files: [],
     };
     // 入队即检查熔断：该站冷却中直接挂起
@@ -753,7 +779,7 @@ class DownloadQueue {
       // _runSeq 是 run 序号（内部幂等标记），_directPayload 是内嵌归档载荷（含媒体直链/UA，不外泄渲染层）；
       // _directReq 是下载中挂着的 http.ClientRequest（含 TLSSocket 循环引用）：不剔除会导致
       // JSON.stringify 抛 circular structure（store 落盘全断）+ IPC 结构化克隆失败（UI 停更）——均不得泄漏
-      const { _child, _wasActive, _files, _diskTimer, _diskHeld, _runSeq, _articleCtl, _directPayload, _directPayloadAt, _directReq, _removed, _lineBufs, _infoJson, _infoPlaylist, ...rest } = this.items.get(id);   // 夜审计④ _infoJson 是带时效的捕获文件，落盘重启复用必过期——不入快照，恢复后重新捕获
+      const { _child, _wasActive, _files, _diskTimer, _diskHeld, _runSeq, _articleCtl, _directPayload, _directPayloadAt, _directReq, _removed, _lineBufs, _infoJson, _infoPlaylist, _coverFiles, ...rest } = this.items.get(id);   // 夜审计④ _infoJson 是带时效的捕获文件，落盘重启复用必过期——不入快照，恢复后重新捕获
       // 3.5 产出文件增量持久化：_files 本体不入快照，但 outputFiles 随 tasks.json 落盘，
       // 启动对账（collectOutputs）据此补 source/manifest
       rest.outputFiles = producedFiles([...new Set([...(Array.isArray(_files) ? _files : []), ...(Array.isArray(rest.outputFiles) ? rest.outputFiles : [])])]);   // P1① 临时分片名不落盘记账
@@ -1068,6 +1094,7 @@ class DownloadQueue {
             '--merge-output-format', 'mp4']),
           ...(hasFfmpeg && !it._infoPlaylist ? ['--ffmpeg-location', pick(exe('ffmpeg'))] : []),
           '-o', outTpl,
+          ...(it._infoPlaylist ? [] : coverArgs(OUTDIR)),
           '--newline', '--windows-filenames',
           '--no-playlist',   // info JSON 单帖语义；playlist 的逐图下截不靠 --playlist-items
           '--encoding', 'utf-8',
@@ -1085,6 +1112,7 @@ class DownloadQueue {
         '--merge-output-format', 'mp4',
         ...(hasFfmpeg ? ['--ffmpeg-location', pick(exe('ffmpeg'))] : []),
         '-o', outTpl,
+        ...coverArgs(OUTDIR),
         '--newline', '--windows-filenames',
         // 功能⑨ 分P挑选：指定项时必须去掉 --no-playlist（否则只下第一项）；未指定保持单帖语义
         ...(it._playlistItems ? ['--playlist-items', String(it._playlistItems)] : ['--no-playlist']),
@@ -1632,7 +1660,16 @@ class DownloadQueue {
       const line = rawLine.trim();
       if (!line) continue;
       if (it.engine === 'yt-dlp') {
-        if (!line.startsWith('[') && (/^[A-Za-z]:\\/.test(line) || line.startsWith('/'))) { if (!isTempOutputFile(line)) { it.filePath = line; if (!it._files.includes(line)) it._files.push(line); } continue; }
+        // 原封面落地行：只登记 _coverFiles 供 snap 对账，绝不进产出记账/标题回填
+        const covM = line.match(/Writing video thumbnail.*to:\s*(.+)$/i) || line.match(/^\[download\]\s+Destination:\s*(.+)$/i);
+        if (covM && isCoverFilePath(covM[1].trim().replace(/^["']|["']$/g, ''))) {
+          const cp = covM[1].trim().replace(/^["']|["']$/g, '');
+          if (!it._coverFiles) it._coverFiles = [];
+          if (!it._coverFiles.includes(cp)) it._coverFiles.push(cp);
+          if (!it.coverPath) it.coverPath = cp;
+          continue;
+        }
+        if (!line.startsWith('[') && (/^[A-Za-z]:\\/.test(line) || line.startsWith('/'))) { if (isCoverFilePath(line)) { if (!it._coverFiles) it._coverFiles = []; if (!it._coverFiles.includes(line)) it._coverFiles.push(line); if (!it.coverPath) it.coverPath = line; continue; } if (!isTempOutputFile(line)) { it.filePath = line; if (!it._files.includes(line)) it._files.push(line); } continue; }
         // Destination/Merger 行 = 真实文件名（粘贴入队的任务标题还是 URL，下载半天不知道在下什么——
         // 拿到文件名就回填：_destPath 供「打开文件夹」用，URL 标题换成文件名）
         const dm = line.match(/^\[download\]\s+Destination:\s*(.+)$/i) || line.match(/^\[Merger\]\s+Merging formats into\s+"(.+)"$/i);
@@ -1709,4 +1746,4 @@ function engineState() {
   return { ready: missing.length === 0, missing };
 }
 
-module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, knownIdsToMark, failedIdsToRecord, isTempOutputFile, producedFiles, taskIdentity, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash };   // isRateLimitError：#46③ 词边界单测用
+module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, knownIdsToMark, failedIdsToRecord, isTempOutputFile, producedFiles, taskIdentity, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash, coverArgs, isCoverFilePath, matchCoverForFile };   // isRateLimitError：#46③ 词边界单测用
