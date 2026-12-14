@@ -123,7 +123,15 @@ function probe(url, timeoutMs = 30000) {
     const dec = new TolerantDecoder();   // yt-dlp 已强制 --encoding utf-8；GBK 回退保险（#46⑤）
     const child = procreg.register(spawn(_resolver.pick(process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp'), args, { windowsHide: true }));
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
-    child.stdout.on('data', d => { out += dec.decode(d, { stream: true }); });
+    // P3 stdout 上限：--dump-single-json 合集可达数 MB，32MB 封顶防异常
+    // 输出撑爆内存；超限杀进程按解析失败处理。stderr 持续排空防管道堵死。
+    let outBytes = 0, outOverflow = false;
+    child.stdout.on('data', d => {
+      outBytes += d.length;
+      if (outBytes > 32 * 1024 * 1024) { if (!outOverflow) { outOverflow = true; try { child.kill('SIGKILL'); } catch (e) {} } return; }
+      out += dec.decode(d, { stream: true });
+    });
+    if (child.stderr) child.stderr.on('data', () => {});
     child.on('error', e => { clearTimeout(timer); resolve({ engine: 'yt-dlp', ok: false, reason: String(e) }); });
     child.on('close', code => {
       clearTimeout(timer);

@@ -394,7 +394,8 @@ function fetchRemoteRules(url, timeoutMs = 10000) {
         clearTimeout(timer);
         if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
         let d = '';
-        res.on('data', c => d += c);
+        // P3 响应上限：规则文件是小 JSON，2MB 封顶防被劫持源灌爆内存
+        res.on('data', c => { d += c; if (d.length > 2 * 1024 * 1024) { try { req.destroy(); } catch (e) {} reject(new Error('规则文件过大（>2MB），已拒绝')); } });
         res.on('end', () => {
           try {
             const j = JSON.parse(d);
@@ -414,7 +415,11 @@ function fetchRemoteRules(url, timeoutMs = 10000) {
 function snapshot() { return { defaults: DEFAULTS, learned: state._hosts }; }
 
 // ===== R1.5 远程规则验签（Ed25519）：rules.json 顶层可选 sig 字段 =====
-// 签名对象 = { version, rules } 的规范化序列化（JSON.stringify 固定字段顺序）。
+// 签名对象 v2 = { version, rules, issuedAt, expiresAt }（bug hunt P3：旧
+// 签名只覆盖 version+rules，issuedAt/expiresAt 未入签——拿到旧签名规则
+// 的人可任意延长 expiresAt 让过期规则永生）。迁移口径：带日期字段的文
+// 件必须 v2 签名覆盖日期才认；无日期字段的存量文件仍认旧签名（无日期
+// 可篡改），但签名工具重签时自动补 issuedAt/expiresAt 切 v2。
 // 无 sig → 拒绝（2026-12-02 收紧：签名版已在线上 rules.json 生效，老用户本地缓存的无 sig 旧规则
 //          会验签失败自动回落内置策略，下次拉取即更新为签名版，无断供风险）。
 // 有 sig 但验签失败 → 整体拒绝：规则源被劫持/挂马时改 sleep/breaker 参数就是改请求行为，
@@ -425,20 +430,44 @@ function rulesPubkey() {
   if (!_rulesPubkey) _rulesPubkey = crypto.createPublicKey({ key: Buffer.from(RULES_PUBKEY_SPKI_DER_HEX, 'hex'), format: 'der', type: 'spki' });
   return _rulesPubkey;
 }
+const RULES_MAX_VALIDITY_MS = 366 * 24 * 3600 * 1000;   // 有效期跨度封顶（误签超长不永生）
+function rulesSigPayload(j) {
+  return Buffer.from(JSON.stringify({
+    version: j.version, rules: j.rules,
+    issuedAt: j.issuedAt != null ? j.issuedAt : null,
+    expiresAt: j.expiresAt != null ? j.expiresAt : null,
+  }), 'utf8');
+}
 function verifyRulesSig(j, pubDerHex) {
   if (!j || typeof j !== 'object' || Array.isArray(j)) return { ok: false, reason: '规则文件不是对象' };
   if (j.sig === undefined) return { ok: false, reason: '规则文件未签名（签名版已上线，无 sig 一律拒绝）' };
   if (typeof j.sig !== 'string' || !j.sig.length) return { ok: false, reason: 'sig 字段非法' };
+  const hasDates = j.issuedAt != null || j.expiresAt != null;
+  if (hasDates) {
+    // 日期必须成对、合法、跨度封顶、签发不超前（时钟偏移容忍 7 天）
+    const issued = Number(j.issuedAt), expires = Number(j.expiresAt);
+    if (!Number.isFinite(issued) || !Number.isFinite(expires) || expires <= issued
+      || expires - issued > RULES_MAX_VALIDITY_MS || issued > Date.now() + 7 * 24 * 3600 * 1000) {
+      return { ok: false, reason: '规则 issuedAt/expiresAt 不合法（须成对、跨度≤366天），已拒绝' };
+    }
+  }
   try {
     const pub = pubDerHex
       ? crypto.createPublicKey({ key: Buffer.from(pubDerHex, 'hex'), format: 'der', type: 'spki' })
       : rulesPubkey();
-    const payload = Buffer.from(JSON.stringify({ version: j.version, rules: j.rules }), 'utf8');
-    const ok = crypto.verify(null, payload, pub, Buffer.from(j.sig, 'base64'));
-    return ok ? { ok: true } : { ok: false, reason: 'Ed25519 验签失败：规则文件被篡改或签名不匹配' };
+    const sig = Buffer.from(j.sig, 'base64');
+    if (crypto.verify(null, rulesSigPayload(j), pub, sig)) return { ok: true };
+    // 存量兼容：无日期字段才认旧签名对象；带日期而 v2 验不过 = 日期未入签/被篡改，拒
+    if (!hasDates) {
+      const legacy = Buffer.from(JSON.stringify({ version: j.version, rules: j.rules }), 'utf8');
+      if (crypto.verify(null, legacy, pub, sig)) return { ok: true, legacy: true };
+    }
+    return { ok: false, reason: hasDates
+      ? 'Ed25519 验签失败：有效期未被签名覆盖或被篡改（须用新版签名工具重签）'
+      : 'Ed25519 验签失败：规则文件被篡改或签名不匹配' };
   } catch (e) {
     return { ok: false, reason: '验签异常: ' + e.message };
   }
 }
 
-module.exports = { configure, forUrl, isBreakered, breakerRemainMs, reportFailure, reportSuccess, applyRemoteRules, loadPersistedRemote, fetchRemoteRules, snapshot, verifyRulesSig, siteCheckAt, setSiteCheckAt, riskTierOf, recordCheck, recordFailType, budgetExceeded, budgetUsed, auditLog, getAudit, isDayCooled, clearDayCool, accountSummary, hostKeyOf, dayCoolUntilOf, approveRecovery, reportCheckFailure, save, onSaveError, lastSaveError, compareRulesVersion };
+module.exports = { configure, forUrl, isBreakered, breakerRemainMs, reportFailure, reportSuccess, applyRemoteRules, loadPersistedRemote, fetchRemoteRules, snapshot, verifyRulesSig, rulesSigPayload, RULES_MAX_VALIDITY_MS, siteCheckAt, setSiteCheckAt, riskTierOf, recordCheck, recordFailType, budgetExceeded, budgetUsed, auditLog, getAudit, isDayCooled, clearDayCool, accountSummary, hostKeyOf, dayCoolUntilOf, approveRecovery, reportCheckFailure, save, onSaveError, lastSaveError, compareRulesVersion };

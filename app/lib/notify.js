@@ -7,6 +7,7 @@
 'use strict';
 
 const crypto = require('crypto');
+const netguard = require('./netguard');   // bug hunt P3：重定向带 body/响应上限
 const THROTTLE_MS = 60 * 1000;
 const THROTTLE_MAX = 500;
 const _lastPush = new Map();   // key=event+title+bodyHash → ts（同事件同标题同正文 60s 内去重）
@@ -84,8 +85,16 @@ async function pushEvent(event, title, body, deps) {
   const ctl = new AbortController();
   const timer = setTimeout(() => ctl.abort(), 10000);
   try {
-    const res = await fetch(req.url, { ...req.opts, signal: ctl.signal });
-    const text = await res.text().catch(() => '');
+    // P3：手动重定向只跟同源——跨域 307/308 曾把 body（pushplus token 在
+    // body 内、Server酱 token 在 URL 路径）原样带到跳转目标。跨域 3xx
+    // 按失败处理并显形。响应正文 64KB 限读（旧 res.text() 无上限）。
+    const res = await netguard.fetchManualRedirect(fetch, req.url,
+      { ...req.opts, signal: ctl.signal }, { sameOriginOnly: true });
+    const { text } = await netguard.readBodyCapped(res, 64 * 1024).catch(() => ({ text: '' }));
+    if (res.status >= 300 && res.status < 400) {
+      if (log) log.warn('notify', `远程推送失败(${channel}): 跨域重定向已拒绝（http=${res.status}），凭据不随跳转外发`);
+      return { ok: false, reason: `${channel} 返回跨域重定向（http=${res.status}），已拒绝跟随` };
+    }
     // 各渠道成功判定：Server酱 {code:0}；pushplus {code:200}；webhook 只看 2xx
     let okFlag = res.ok;
     try {

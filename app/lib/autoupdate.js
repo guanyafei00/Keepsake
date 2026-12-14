@@ -9,6 +9,7 @@ const crypto = require('crypto');
 const manifestPin = require('./manifest_pin');   // P1② 清单 pin 锚（签名优先、未签名必须与随包 pin 一致）
 const { withEngineLock } = require('./engine_lock');   // P2 per-engine 互斥（与首启下载/手动导入共用）
 const { runSpawn } = require('./spawn_timeout');   // 夜审计⑧ spawn 超时+排空管道
+const netguard = require('./netguard');   // bug hunt P2 安全①：引擎/更新每跳 SSRF 校验+钉 IP
 
 let BIN = null;          // 可写引擎目录（userData/engines）：更新落这里（装到 Program Files 时 resources/bin 只读）
 let FALLBACK_BIN = null; // 随包目录（resources/bin）：本地版本探测的回退位
@@ -64,23 +65,39 @@ function urlCandidates(url) {
 // 通用超时 GET（GitHub 半开连接不再让检查永久挂死）
 // P2 全阶段超时：socket 空闲超时之外再加绝对期限——响应头不来、handler 等正文
 // 挂死、细水长流 trickle 都在期限内 reject，不再锁死引擎更新锁。
-function getWithTimeout(url, headers, handler, timeoutMs = 15000) {
+function getWithTimeout(url, headers, handler, timeoutMs = 15000, opts = {}) {
   return new Promise((resolve, reject) => {
-    let settled = false;
+    let settled = false, req = null;
     const done = (fn, v) => { if (!settled) { settled = true; clearTimeout(deadline); fn(v); } };
-    const req = https.get(url, { headers }, res => {
-      try { handler(res, v => done(resolve, v), e => done(reject, e)); } catch (e) { done(reject, e); }
-    });
-    const deadline = setTimeout(() => { try { req.destroy(new Error('timeout')); } catch (e) {} done(reject, new Error('timeout')); }, timeoutMs);
-    req.on('error', e => done(reject, e));
-    req.setTimeout(timeoutMs, () => req.destroy(new Error('timeout')));
+    const deadline = setTimeout(() => { try { if (req) req.destroy(new Error('timeout')); } catch (e) {} done(reject, new Error('timeout')); }, timeoutMs);
+    // P2 安全①：首跳也过 SSRF 闸（https/无 userinfo/非内网/DNS 公网+钉 IP）；
+    // 注入假 transport 的单测只跳 DNS，字面量校验照做。
+    netguard.guardHttpsHop(url, { skipDns: !!opts.transport, lookupImpl: opts.lookupImpl })
+      .then(g => {
+        if (settled) return;
+        const transport = opts.transport || https.get;
+        const reqOpts = { headers };
+        if (g.addrs) reqOpts.lookup = netguard.pinnedLookup(g.addrs);
+        req = transport(g.url, reqOpts, res => {
+          try { handler(res, v => done(resolve, v), e => done(reject, e)); } catch (e) { done(reject, e); }
+        });
+        if (req.on) req.on('error', e => done(reject, e));
+        if (req.setTimeout) req.setTimeout(timeoutMs, () => req.destroy && req.destroy(new Error('timeout')));
+      })
+      .catch(e => done(reject, e));
   });
 }
-function getRedirect(url) {
+function getRedirect(url, opts = {}) {
   return getWithTimeout(url, { 'User-Agent': 'Mozilla/5.0' }, (res, resolve, reject) => {
-    if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) resolve(res.headers.location);
-    else { res.resume(); reject(new Error('no redirect: ' + res.statusCode)); }
-  });
+    if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
+      // P2 安全①：返回的跳转目标同样校验——调用方虽只取 tag，也不当 SSRF 跳板传下去
+      let next = null;
+      try { next = new URL(res.headers.location, url).href; } catch (e) {}
+      if (!next) { res.resume(); return reject(new Error('bad redirect')); }
+      netguard.guardHttpsHop(next, { skipDns: !!opts.transport, lookupImpl: opts.lookupImpl })
+        .then(g => resolve(g.url), reject);
+    } else { res.resume(); reject(new Error('no redirect: ' + res.statusCode)); }
+  }, 15000, opts);
 }
 // 3.3 getJson 硬化：跟重定向（上限/相对路径/https-only 不降级）+ 状态码 + 响应上限 + 超时
 function getJson(url, opts = {}) {
@@ -88,7 +105,6 @@ function getJson(url, opts = {}) {
   const maxBytes = opts.maxBytes || 2 * 1024 * 1024;
   const transport = opts.transport || https.get;
   const attempt = (u, redirects) => new Promise((resolve, reject) => {
-    if (!/^https:\/\//i.test(String(u))) return reject(new Error('getJson 只许 https: ' + String(u).slice(0, 80)));
     if (redirects > maxRedirects) return reject(new Error('too many redirects'));
     let req, settled = false;
     const timeoutMs = opts.timeoutMs || 15000;
@@ -100,8 +116,13 @@ function getJson(url, opts = {}) {
       reject(new Error('timeout'));
     }, timeoutMs);
     const finish = (fn, v) => { if (!settled) { settled = true; clearTimeout(deadline); fn(v); } };
-    try {
-      req = transport(u, { headers: { 'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json' } }, res => {
+    // P2 安全①：每跳（含重定向目标）guardHttpsHop 后才发请求，连接钉已校验 IP
+    netguard.guardHttpsHop(u, { skipDns: !!opts.transport, lookupImpl: opts.lookupImpl }).then(g => {
+      if (settled) return;
+      const reqOpts = { headers: { 'User-Agent': 'Mozilla/5.0', 'Accept': 'application/json' } };
+      if (g.addrs) reqOpts.lookup = netguard.pinnedLookup(g.addrs);
+      try {
+        req = transport(g.url, reqOpts, res => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           if (res.resume) res.resume();
           let next = null;
@@ -114,10 +135,11 @@ function getJson(url, opts = {}) {
         res.on('data', c => { size += c.length; if (size > maxBytes) { finish(reject, new Error('响应超过上限 ' + maxBytes)); if (req.destroy) req.destroy(); return; } chunks.push(c); });
         res.on('error', e => finish(reject, e));
         res.on('end', () => { try { finish(resolve, JSON.parse(Buffer.concat(chunks).toString('utf8'))); } catch (e) { finish(reject, e); } });
-      });
-    } catch (e) { return finish(reject, e); }
-    if (req.on) req.on('error', e => finish(reject, e));
-    if (req.setTimeout) req.setTimeout(timeoutMs, () => req.destroy && req.destroy(new Error('timeout')));
+        });
+      } catch (e) { return finish(reject, e); }
+      if (req.on) req.on('error', e => finish(reject, e));
+      if (req.setTimeout) req.setTimeout(timeoutMs, () => req.destroy && req.destroy(new Error('timeout')));
+    }).catch(e => finish(reject, e));
   });
   return attempt(url, 0);
 }
@@ -137,24 +159,30 @@ function getText(url, redirects = 0, opts = {}) {
       reject(new Error('timeout'));
     }, timeoutMs);
     const finish = (fn, v) => { if (!settled) { settled = true; clearTimeout(deadline); fn(v); } };
-    try {
-      req = transport(url, { headers: { 'User-Agent': 'Mozilla/5.0' } }, res => {
+    // P2 安全①：每跳 guardHttpsHop 后才发请求（重定向目标在递归里同样过闸）
+    netguard.guardHttpsHop(url, { skipDns: !!opts.transport, lookupImpl: opts.lookupImpl }).then(g => {
+      if (settled) return;
+      const reqOpts = { headers: { 'User-Agent': 'Mozilla/5.0' } };
+      if (g.addrs) reqOpts.lookup = netguard.pinnedLookup(g.addrs);
+      try {
+        req = transport(g.url, reqOpts, res => {
         if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
           res.resume();
           let next = null;
           try { next = new URL(res.headers.location, url).toString(); } catch (e) {}
-          if (!next || !/^https:\/\//i.test(next)) return finish(reject, new Error('bad redirect: ' + res.headers.location));
+          if (!next) return finish(reject, new Error('bad redirect: ' + res.headers.location));
           return finish(resolve, getText(next, redirects + 1, opts));
         }
         if (res.statusCode !== 200) { res.resume(); return finish(reject, new Error('HTTP ' + res.statusCode)); }
         const chunks = []; let size = 0;
         res.on('data', c => { size += c.length; if (size > 5 * 1024 * 1024) { finish(reject, new Error('响应超过上限')); res.destroy(new Error('响应超过上限')); return; } chunks.push(c); });
         res.on('error', e => finish(reject, e));
-        res.on('end', () => finish(resolve, Buffer.concat(chunks).toString('utf8')));
-      });
-    } catch (e) { return finish(reject, e); }
-    if (req.on) req.on('error', e => finish(reject, e));
-    if (req.setTimeout) req.setTimeout(timeoutMs, () => req.destroy && req.destroy(new Error('timeout')));
+          res.on('end', () => finish(resolve, Buffer.concat(chunks).toString('utf8')));
+        });
+      } catch (e) { return finish(reject, e); }
+      if (req.on) req.on('error', e => finish(reject, e));
+      if (req.setTimeout) req.setTimeout(timeoutMs, () => req.destroy && req.destroy(new Error('timeout')));
+    }).catch(e => finish(reject, e));
   });
 }
 // P1③ 上游 SUMS 直连拉取（两轮重试抗瞬时抖动，绝不走镜像）：直连
@@ -197,8 +225,13 @@ function download(url, dest, onProgress, opts = {}) {
       if (redirects > 5) return fail(new Error('too many redirects'));
       const headerTimer = setTimeout(() => fail(new Error('连接/响应头超时（' + Math.round(headerTimeoutMs / 1000) + ' 秒无响应）')), headerTimeoutMs);
       timers.push(headerTimer);
-      try {
-        req = transport(uu, { headers: { 'User-Agent': 'Mozilla/5.0' } }, r => {
+      // P2 安全①：每跳 guardHttpsHop 后才发请求，连接钉已校验 IP
+      netguard.guardHttpsHop(uu, { skipDns: !!opts.transport, lookupImpl: opts.lookupImpl }).then(g => {
+        if (settled) { clearTimeout(headerTimer); return; }
+        const reqOpts = { headers: { 'User-Agent': 'Mozilla/5.0' } };
+        if (g.addrs) reqOpts.lookup = netguard.pinnedLookup(g.addrs);
+        try {
+          req = transport(g.url, reqOpts, r => {
           clearTimeout(headerTimer);
           res = r;
           res.on('error', fail);   // 网络半途断开不再变未捕获异常
@@ -207,8 +240,7 @@ function download(url, dest, onProgress, opts = {}) {
             // new URL 解析成绝对再跟进；解析失败 reject 而不是让同步抛错击穿（ERR_INVALID_URL 实锤）
             try {
               const next = new URL(res.headers.location, uu).toString();
-              if (!/^https:\/\//i.test(next)) return fail(new Error('bad redirect (non-https): ' + res.headers.location));
-              if (res.resume) res.resume();
+              if (res.resume) res.resume();   // 下一跳 get() 内 guardHttpsHop 校验（含内网/降级拒）
               return get(next, redirects + 1);
             } catch (e) { return fail(new Error('bad redirect: ' + res.headers.location)); }
           }
@@ -235,10 +267,11 @@ function download(url, dest, onProgress, opts = {}) {
             try { const fd = fs.openSync(part, 'r'); fs.fsyncSync(fd); fs.closeSync(fd); fs.renameSync(part, dest); succeed(dest); }
             catch (e) { try { fs.unlinkSync(part); } catch (e2) {} fail(e); }
           }));
-          file.on('error', e => { try { fs.unlinkSync(part); } catch (e2) {} fail(e); });
-        });
-      } catch (e) { clearTimeout(headerTimer); return fail(e); }
-      if (req && req.on) req.on('error', fail);
+            file.on('error', e => { try { fs.unlinkSync(part); } catch (e2) {} fail(e); });
+          });
+        } catch (e) { clearTimeout(headerTimer); return fail(e); }
+        if (req && req.on) req.on('error', fail);
+      }).catch(e => { clearTimeout(headerTimer); fail(e); });
     };
     get(u);
   });

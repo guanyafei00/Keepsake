@@ -160,6 +160,118 @@ function pinnedLookup(addrs) {
   };
 }
 
+// 引擎/更新/ASR 下载每跳闸（bug hunt P2 安全①③）：初始 URL 在 allowlist/
+// pin 清单里不等于重定向安全——镜像/CDN 302 到内网（169.254.169.254、
+// 127.0.0.1 管理口）旧实现直接跟随发 GET。现每跳（含首跳）严格校验：
+// https-only（不做 http 升格，引擎源本就全 https）、拒 userinfo、拒内网/
+// 本地字面量与本地名、DNS 全地址公网；返回 addrs 供 https.get 连接钉 IP。
+// opts.skipDns：仅供注入了假 transport/fetchImpl 的单测（字面量校验仍全
+// 做，DNS 跳过——假传输层根本不连网）；生产路径永不传。opts.lookupImpl
+// 注入时照常做 DNS 判定（单测可验 DNS 解析到内网被拒）。
+async function guardHttpsHop(url, opts = {}) {
+  let u;
+  try { u = new URL(String(url || '')); } catch (e) { throw new Error('地址无效，已拒绝: ' + String(url || '').slice(0, 120)); }
+  if (u.protocol !== 'https:') throw new Error('只许 https 地址，已拒绝: ' + String(url || '').slice(0, 120));
+  if (u.username || u.password) throw new Error('地址带 userinfo，已拒绝: ' + u.origin);
+  if (isPrivateHost(u.hostname)) throw new Error('地址为内网/本地，已拒绝: ' + u.hostname);
+  if (opts.skipDns && !opts.lookupImpl) return { url: u.href, addrs: null };
+  const addrs = await resolvePublicHost(u.hostname, opts.lookupImpl,
+    opts.timeoutMs ? { timeoutMs: opts.timeoutMs } : {});
+  return { url: u.href, addrs };
+}
+
+// fetch 手动重定向（bug hunt P2 安全① / P3 Notify·AI 重定向带 body）：
+// 全局 fetch 默认自动跟随——引擎下载 302 到内网照跟；POST 的 body 与
+// Authorization 在 307/308 下被原样带到跳转目标（pushplus token 在 body、
+// AI 请求体含用户文稿）。现统一 manual 逐跳：
+// - opts.guard=true（引擎/清单下载）：每跳 guardHttpsHop 全校验（DNS 除
+//   非注入假 fetchImpl 时跳过，见 guardHttpsHop）；跨域跳转放行（GitHub
+//   →objects.githubusercontent.com 是正常形态），但跨域剥 Authorization/
+//   Cookie 头。
+// - opts.sameOriginOnly=true（Notify/AI，用户自配端点可为 localhost
+//   http，不做公网闸）：只跟同源跳转，跨域 3xx 原样返回由调用方判失败，
+//   body/token 绝不离源。303（及 POST 的 301/302）按 fetch 语义转 GET
+//   并丢 body。
+// 返回最终 Response；跳转超限抛错。
+async function fetchManualRedirect(fetchImpl, url, init = {}, opts = {}) {
+  const maxRedirects = opts.maxRedirects != null ? opts.maxRedirects : 5;
+  let current = String(url || '');
+  let curInit = { ...init, redirect: 'manual' };
+  for (let hop = 0; ; hop++) {
+    if (opts.guard) {
+      const g = await guardHttpsHop(current, {
+        skipDns: !!opts.skipDns, lookupImpl: opts.lookupImpl, timeoutMs: opts.dnsTimeoutMs,
+      });
+      current = g.url;
+    }
+    const res = await fetchImpl(current, curInit);
+    const status = res && res.status;
+    const loc = res && res.headers && typeof res.headers.get === 'function'
+      ? res.headers.get('location') : null;
+    if (![301, 302, 303, 307, 308].includes(status) || !loc) return res;
+    let next;
+    try { next = new URL(loc, current); } catch (e) { return res; }
+    if (hop >= maxRedirects) {
+      try { if (res.body && res.body.cancel) res.body.cancel().catch(() => {}); } catch (e) {}
+      throw new Error('重定向次数过多（>' + maxRedirects + '）');
+    }
+    if (opts.sameOriginOnly && next.origin !== new URL(current).origin) return res;
+    try { if (res.body && res.body.cancel) res.body.cancel().catch(() => {}); } catch (e) {}
+    const headers = { ...(curInit.headers || {}) };
+    if (next.origin !== new URL(current).origin) {
+      for (const k of Object.keys(headers)) {
+        if (/^(authorization|cookie)$/i.test(k)) delete headers[k];
+      }
+    }
+    const method = String(curInit.method || 'GET').toUpperCase();
+    if (status === 303 || ((status === 301 || status === 302) && method === 'POST')) {
+      curInit = { ...curInit, method: 'GET', headers };
+      delete curInit.body;
+      for (const k of Object.keys(headers)) {
+        if (/^content-(type|length)$/i.test(k)) delete headers[k];
+      }
+    } else {
+      curInit = { ...curInit, headers };
+    }
+    current = next.href;
+  }
+}
+
+// 响应正文限读（bug hunt P3 多处响应无大小上限）：流式计数超限即掐断，
+// 返回 { text, truncated }；无流式 body 的假 Response 回落 text() 后按
+// 字节复核截断。调用方按 truncated 判失败或降级，绝不整包入内存。
+async function readBodyCapped(res, maxBytes) {
+  const cap = maxBytes > 0 ? maxBytes : 1024 * 1024;
+  if (res && res.body && typeof res.body.getReader === 'function') {
+    const reader = res.body.getReader();
+    const chunks = [];
+    let size = 0, truncated = false;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const buf = Buffer.isBuffer(value) ? value : Buffer.from(value);
+      size += buf.length;
+      if (size > cap) {
+        truncated = true;
+        chunks.push(buf.subarray(0, buf.length - (size - cap)));
+        try { await reader.cancel(); } catch (e) {}
+        break;
+      }
+      chunks.push(buf);
+    }
+    return { text: Buffer.concat(chunks).toString('utf8'), truncated };
+  }
+  let text = res && typeof res.text === 'function' ? await res.text() : '';
+  if (!text && res && typeof res.json === 'function') {
+    // 无流式 body 的假 Response 兼容（真实 Response 有 body reader 走上方）
+    try { text = JSON.stringify(await res.json()) || ''; } catch (e) { text = ''; }
+  }
+  if (Buffer.byteLength(text, 'utf8') > cap) {
+    return { text: Buffer.from(text, 'utf8').subarray(0, cap).toString('utf8'), truncated: true };
+  }
+  return { text, truncated: false };
+}
+
 // 直链下载每跳闸（复审 P1）：与封面同款逐跳校验下沉到下载本身——
 // normalizeMediaUrl（https-only/http 公网升 https/userinfo 拒/内网字面量拒）
 // + resolvePublicHost（DNS 全地址公网）+ 连接钉住已校验 IP。重定向由调用方
@@ -323,4 +435,4 @@ async function fetchPublicImageDataUrl(url, opts = {}, redirects = 0) {
   });
 }
 
-module.exports = { isPrivateIPv4, isPrivateIPv6, expandIPv6, isPrivateHost, normalizeMediaUrl, resolvePublicHost, fetchPublicImageDataUrl, guardedMediaGet, pinnedLookup, assertPublicHttpsUrl, guardedFetchBuffer, DNS_TIMEOUT_MS };
+module.exports = { isPrivateIPv4, isPrivateIPv6, expandIPv6, isPrivateHost, normalizeMediaUrl, resolvePublicHost, fetchPublicImageDataUrl, guardedMediaGet, pinnedLookup, assertPublicHttpsUrl, guardedFetchBuffer, guardHttpsHop, fetchManualRedirect, readBodyCapped, DNS_TIMEOUT_MS };

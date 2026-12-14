@@ -89,7 +89,7 @@ function configure({ binDir, cookiePath, outDir, userDataDir, proxy, minFreeMB, 
   if (binDir) BIN = binDir;
   _resolver.configure({ bundledDir: BIN, enginesDir: enginesDir || ENGINES });
   if (cookiePath) COOKIE = cookiePath;
-  if (outDir) OUTDIR = outDir;
+  if (outDir) { OUTDIR = outDir; pruneCovers(OUTDIR); }
   if (userDataDir) USERDATA_DIR = userDataDir;
   if (proxy !== undefined) PROXY = proxy || null;   // 空串清除
   if (minFreeMB !== undefined) MIN_FREE_MB = Math.max(0, Number(minFreeMB) || 0);
@@ -258,6 +258,20 @@ function producedFiles(files) {
 function coverArgs(outDir) {
   return ['--write-thumbnail', '-o', 'thumbnail:' + path.join(outDir, '.keepsake', 'covers', '%(extractor_key)s-%(id)s.%(ext)s')];
 }
+// 封面目录有界：只增不减会无限膨胀。保留最新 maxFiles 张（UI 缺图回退抽帧），
+// configure 时修剪一次；纯函数可测。删除失败静默（占用中等下次）。
+function pruneCovers(outDir, maxFiles = 3000) {
+  try {
+    const dir = path.join(outDir, '.keepsake', 'covers');
+    const names = fs.readdirSync(dir).filter(n => isCoverFilePath(path.join(dir, n)));
+    if (names.length <= maxFiles) return 0;
+    const stat = names.map(n => { const f = path.join(dir, n); let m = 0; try { m = fs.statSync(f).mtimeMs; } catch (e) {} return { f, m }; })
+      .sort((a, b) => b.m - a.m);
+    let removed = 0;
+    for (const x of stat.slice(maxFiles)) { try { fs.unlinkSync(x.f); removed++; } catch (e) {} }
+    return removed;
+  } catch (e) { return 0; }
+}
 function isCoverFilePath(p) {
   return /[\\/]\.keepsake[\\/]covers[\\/][^\\/]+\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(String(p || ''));
 }
@@ -285,7 +299,8 @@ function matchCoverForFile(videoPath, coverFiles) {
     const hit = (coverFiles || []).find(c => {
       const base = String(c).replace(/\\/g, '/').split('/').pop() || '';
       const stem = base.replace(/\.[^.]+$/, '').replace(/\.info$/i, '');
-      return stem.endsWith('-' + id) || stem === id;
+      const dash = stem.indexOf('-');
+      return stem === id || (dash > 0 && stem.slice(dash + 1) === id);   // 后缀误配防串图：id 须为 extractor- 后的完整余段
     });
     if (hit) return hit;
   }
@@ -987,10 +1002,10 @@ class DownloadQueue {
       if (status === 'done' && AUTO_CBZ) {   // partial 不打包漫画册（不完整图集，补齐后重试成功时触发）
         this._maybeCbz(it).catch(e => console.warn('[queue] cbz fail:', e.message));   // 异步打包，不阻塞队列补位
       }
-      if (status === 'done' && MEDIA_LIB) {   // 批次⑥ sidecar：失败只告警，绝不影响下载本体/记账
+      if (isOk && MEDIA_LIB) {   // 批次⑥ sidecar（partial 已产出视频同样写，sidecar 已存在不覆盖，补齐重试安全）：失败只告警，绝不影响下载本体/记账
         try { this._maybeMediaLib(it); } catch (e) { console.warn('[queue] medialib fail:', e.message); }
       }
-      if (status === 'done' && DANMAKU) {   // 批次⑦ 弹幕 ASS：异步拉取，失败只告警不影响下载
+      if (isOk && DANMAKU) {   // 批次⑦ 弹幕 ASS（partial 同样拉，删帖后不可补采）：异步拉取，失败只告警不影响下载
         this._maybeDanmaku(it).catch(e => console.warn('[queue] danmaku fail:', e.message));
       }
       this.active = Math.max(0, this.active - 1);
@@ -1100,7 +1115,7 @@ class DownloadQueue {
         writer: it.uploader || null,      // uploader 可得则写进 ComicInfo（Writer 字段）
         web: it.url || null,              // 来源 URL（ComicInfo Web 字段）
         date: it.addedAt || Date.now(),   // Year/Month 取任务入队时间
-      });
+      }, { forbidDirs: [OUTDIR] });   // P3：产出直落下载根时不把整根打包
       if (r.ok && r.cbz) {
         it.cbz = r.cbz;
         if (!r.skipped && this.onCbz) { try { this.onCbz(it, r.cbz); } catch (e) {} }   // 幂等命中的已存在册子不重复播报
@@ -1842,4 +1857,4 @@ function engineState() {
   return { ready: missing.length === 0, missing };
 }
 
-module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setMediaLibMode, setDanmaku, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, knownIdsToMark, failedIdsToRecord, isTempOutputFile, producedFiles, taskIdentity, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash, coverArgs, isCoverFilePath, matchCoverForFile, infoJsonArgs, isInfoFilePath, matchInfoForFile };   // isRateLimitError：#46③ 词边界单测用
+module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setMediaLibMode, setDanmaku, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, knownIdsToMark, failedIdsToRecord, isTempOutputFile, producedFiles, taskIdentity, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash, coverArgs, pruneCovers, isCoverFilePath, matchCoverForFile, infoJsonArgs, isInfoFilePath, matchInfoForFile };   // isRateLimitError：#46③ 词边界单测用

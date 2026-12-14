@@ -319,7 +319,8 @@ async function rawGet(url) {
       },
     }, res => {
       let d = '';
-      res.on('data', c => d += c);
+      // P3 响应上限：读书接口 JSON 4MB 封顶，超限掐断按网络失败显形
+      res.on('data', c => { d += c; if (d.length > 4 * 1024 * 1024) res.destroy(new Error('读书接口响应过大（>4MB）')); });
       res.on('end', () => {
         if (isExpiredSignal(res.statusCode, d)) {
           const reason = EXPIRED_REASON + diagSuffix(res.statusCode, d, url);
@@ -599,9 +600,16 @@ function fetchArticlePageHtml(articleUrl, redirects = 0) {
           return resolve(fetchArticlePageHtml(next, redirects + 1));
         }
         const chunks = [];
-        let size = 0;
-        res.on('data', c => { if (size < 4 * 1024 * 1024) { chunks.push(c); size += c.length; } });
-        res.on('end', () => resolve(decodeArticleBody(chunks, res.headers['content-encoding'])));
+        let size = 0, received = 0, done = false;
+        const finish = () => { if (!done) { done = true; resolve(decodeArticleBody(chunks, res.headers['content-encoding'])); } };
+        res.on('data', c => {
+          received += c.length;
+          if (size < 4 * 1024 * 1024) { chunks.push(c); size += c.length; }
+          // P3：正文封顶后仍无限 drain 曾被异常大响应拖满超时；总接收
+          // 超 16MB 直接掐断，用已收的 4MB 解析（正常页 ~3.5MB 不受影响）
+          if (received > 16 * 1024 * 1024) { try { res.destroy(); } catch (e) {} finish(); }
+        });
+        res.on('end', finish);
         res.on('error', () => resolve(null));
       }).on('error', () => resolve(null))
         .setTimeout(ARTICLE_PAGE_TIMEOUT_MS, function () { this.destroy(new Error('文章页超时')); });
