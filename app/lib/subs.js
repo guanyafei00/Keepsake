@@ -944,17 +944,29 @@ function matchGdlSite(u, segs) {
   if ((hostIs(host, 'weibo.com') || hostIs(host, 'weibo.cn'))
       && ((a === 'u' && /^\d+$/.test(b || '')) || (a === 'n' && !!b)))
     return S('微博用户');
-  if (host === 'danbooru.donmai.us' && !(a === 'posts' && /^\d+$/.test(b || ''))) return S('Danbooru');
-  if (hostIs(host, 'gelbooru.com')) return S('Gelbooru');
-  if (hostIs(host, 'yande.re') && !(a === 'post' && b === 'show')) return S('yande.re');
-  if ((hostIs(host, 'konachan.com') || hostIs(host, 'konachan.net')) && !(a === 'post' && b === 'show')) return S('Konachan');
+  // P3 booru 形态误认：登录/注册/单帖页不是订阅——danbooru 只认 /posts 搜索与
+  // /pools、/artists 等列表形态，gelbooru 只认 index.php?page=post&s=list 搜索，
+  // yande/konachan 只认 /post 列表与 /pool（单帖 post/show、user/login 拒）。
+  if (host === 'danbooru.donmai.us') {
+    if (a === 'posts' && !b) return S('Danbooru');
+    if (['pools', 'artists', 'tags'].includes(a) && b) return S('Danbooru');
+    return null;
+  }
+  if (hostIs(host, 'gelbooru.com')) {
+    if ((a === 'index.php' || !a) && u.searchParams.get('page') === 'post' && u.searchParams.get('s') === 'list') return S('Gelbooru');
+    return null;
+  }
+  if (hostIs(host, 'yande.re') || hostIs(host, 'konachan.com') || hostIs(host, 'konachan.net')) {
+    if ((a === 'post' && (!b || b === 'index')) || (a === 'pool' && b)) return S(hostIs(host, 'yande.re') ? 'yande.re' : 'Konachan');
+    return null;
+  }
   if (hostIs(host, 'artstation.com') && segs.length === 1 && /^[\w-]+$/.test(a)
       && !['artwork', 'projects', 'search', 'marketplace', 'learning', 'jobs', 'blogs'].includes(a.toLowerCase()))
     return S('ArtStation 用户');
   if (hostIs(host, 'deviantart.com') && segs.length === 1 && /^[\w-]+$/.test(a)
       && !['art', 'tag', 'search', 'daily-deviations', 'topic'].includes(a.toLowerCase()))
     return S('DeviantArt 用户');
-  if (hostIs(host, 'imgur.com') && a === 'user' && b) return S('Imgur 用户');
+  if (hostIs(host, 'imgur.com') && a === 'user' && b && segs.length <= 3) return S('Imgur 用户');
   if (hostIs(host, 'flickr.com') && a === 'photos' && b && !(segs.length >= 3 && /^\d+$/.test(c || '')))
     return S('Flickr 相册');
   if (PINTEREST_HOST.test(host) && segs.length === 2 && PIN_BOARD_RESERVED.has((b || '').toLowerCase())
@@ -963,7 +975,7 @@ function matchGdlSite(u, segs) {
   if (PINTEREST_HOST.test(host) && segs.length === 1 && /^[\w.-]+$/.test(a)
       && !PIN_RESERVED.has(a.toLowerCase()))
     return S('Pinterest 用户');
-  if (hostIs(host, 'tumblr.com') && a === 'blog' && b) return S('Tumblr 博客');
+  if (hostIs(host, 'tumblr.com') && a === 'blog' && b && segs.length === 2) return S('Tumblr 博客');   // P3 /blog/<name>/<postId> 单帖不是订阅
   if (/^[\w-]+\.tumblr\.com$/.test(host) && host !== 'www.tumblr.com' && segs.length === 0)
     return S('Tumblr 博客');
   if (hostIs(host, 'reddit.com')) {

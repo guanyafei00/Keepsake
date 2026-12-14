@@ -391,18 +391,31 @@ async function guardedFetchBuffer(url, opts = {}) {
 }
 
 // 封面拉取转 dataURL：逐跳校验（协议/host/DNS）+ 连接钉住已校验 IP（custom lookup），
-// 5s 超时 + 2MB 上限 + 重定向 ≤6 + 只收 image/*。失败抛错，调用方降级无图。
+// 总超时（P2：跨重定向/DNS/读体的单一 deadline，旧实现每跳重置 5s socket 超时，
+// 6 跳慢重定向可拖 35s+）+ 2MB 上限 + 重定向 ≤6 + 只收 image/*。失败抛错，调用方降级无图。
 async function fetchPublicImageDataUrl(url, opts = {}, redirects = 0) {
   if (redirects > 6) throw new Error('封面重定向次数过多');
+  const timeoutMs = opts.timeoutMs > 0 ? opts.timeoutMs : 10000;
+  const deadline = opts._deadline || (Date.now() + timeoutMs);
+  const remain = () => deadline - Date.now();
+  if (remain() <= 0) { const e = new Error('封面拉取总超时'); e.code = 'TIMEOUT'; throw e; }
   const u = new URL(String(url));
   if (u.protocol !== 'http:' && u.protocol !== 'https:') throw new Error('封面协议非法');
   if (u.username || u.password) throw new Error('封面地址带 userinfo，已拒绝');
-  const addrs = await resolvePublicHost(u.hostname, opts.lookupImpl);
+  const addrs = await resolvePublicHost(u.hostname, opts.lookupImpl,
+    { timeoutMs: Math.max(1, Math.min(DNS_TIMEOUT_MS, remain())) });
+  if (remain() <= 0) { const e = new Error('封面拉取总超时'); e.code = 'TIMEOUT'; throw e; }
   const mod = u.protocol === 'https:' ? require('https') : require('http');
   const getImpl = opts.getImpl || mod.get.bind(mod);
   return new Promise((resolve, reject) => {
     const lookup = pinnedLookup(addrs);
-    let req;
+    let req, settled = false;
+    const done = (fn, v) => { if (!settled) { settled = true; clearTimeout(timer); fn(v); } };
+    const timer = setTimeout(() => {
+      const e = new Error('封面拉取总超时'); e.code = 'TIMEOUT';
+      try { req && req.destroy(e); } catch (_) {}
+      done(reject, e);
+    }, Math.max(1, remain()));
     try {
       req = getImpl(u.href, {
         headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0.0.0 Safari/537.36' },
@@ -411,27 +424,29 @@ async function fetchPublicImageDataUrl(url, opts = {}, redirects = 0) {
         if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
           res.resume();
           const next = new URL(res.headers.location, u.href).href;
-          fetchPublicImageDataUrl(next, opts, redirects + 1).then(resolve, reject);   // 每跳重新全校验
+          // 每跳重新全校验，且共用同一总 deadline（不重置时钟）
+          fetchPublicImageDataUrl(next, { ...opts, _deadline: deadline }, redirects + 1)
+            .then(v => done(resolve, v), e => done(reject, e));
           return;
         }
-        if (res.statusCode !== 200) { res.resume(); return reject(new Error('HTTP ' + res.statusCode)); }
+        if (res.statusCode !== 200) { res.resume(); return done(reject, new Error('HTTP ' + res.statusCode)); }
         const chunks = [];
         let size = 0;
         res.on('data', c => {
           size += c.length;
-          if (size > 2 * 1024 * 1024) { req.destroy(new Error('封面过大')); return; }
+          if (size > 2 * 1024 * 1024) { try { req.destroy(new Error('封面过大')); } catch (_) {} done(reject, new Error('封面过大')); return; }
           chunks.push(c);
         });
-        res.on('error', reject);
+        res.on('error', e => done(reject, e));
         res.on('end', () => {
           const ct = String(res.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
-          if (ct && !/^image\//i.test(ct)) return reject(new Error('封面响应非图片: ' + ct));
-          resolve('data:' + (ct || 'image/jpeg') + ';base64,' + Buffer.concat(chunks).toString('base64'));
+          if (ct && !/^image\//i.test(ct)) return done(reject, new Error('封面响应非图片: ' + ct));
+          done(resolve, 'data:' + (ct || 'image/jpeg') + ';base64,' + Buffer.concat(chunks).toString('base64'));
         });
       });
-    } catch (e) { return reject(e); }
-    req.on('error', reject);
-    if (req.setTimeout) req.setTimeout(5000, () => req.destroy(new Error('封面拉取超时')));
+    } catch (e) { return done(reject, e); }
+    req.on('error', e => done(reject, e));
+    if (req.setTimeout) req.setTimeout(Math.max(1, remain()), () => req.destroy(new Error('封面拉取总超时')));
   });
 }
 
