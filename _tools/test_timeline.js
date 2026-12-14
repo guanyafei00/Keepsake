@@ -23,8 +23,11 @@ const STUB = {
 ${code}
 module.exports = { taskTimeline, STUB };
 `;
-fs.writeFileSync(path.join(__dirname, '_tl_sandbox.js'), sandbox);
-const { taskTimeline, STUB } = require('./_tl_sandbox.js');
+// P3 沙箱写系统临时目录：旧实现写回仓库 _tools/_tl_sandbox.js，跑一次测试脏一次工作树
+const _tlDir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'keepsake-tl-'));
+const _tlFile = path.join(_tlDir, '_tl_sandbox.js');
+fs.writeFileSync(_tlFile, sandbox);
+const { taskTimeline, STUB } = require(_tlFile);
 
 const CLS = s => s.className.split(' ')[1];   // tl-s 后的第一个类
 

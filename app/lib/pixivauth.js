@@ -75,7 +75,8 @@ function exchangeToken(code, verifier) {
       },
     }, res => {
       let d = '';
-      res.on('data', c => d += c);
+      // P3 响应上限：token 响应是小 JSON，1MB 封顶
+      res.on('data', c => { d += c; if (d.length > 1024 * 1024) req.destroy(new Error('Pixiv 授权响应过大（>1MB）')); });
       res.on('end', () => {
         try {
           const j = JSON.parse(d);

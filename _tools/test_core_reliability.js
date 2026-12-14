@@ -291,11 +291,11 @@ test('3.3 rules 安全地板：backoff 0 / cooldown 0 拒绝', () => {
 test('3.3 rules 签名缓存持久化/恢复/过期/版本单调', () => {
   const kp = crypto.generateKeyPairSync('ed25519');
   const pubDerHex = kp.publicKey.export({ format: 'der', type: 'spki' }).toString('hex');
-  const sign = obj => crypto.sign(null, Buffer.from(JSON.stringify({ version: obj.version, rules: obj.rules })), kp.privateKey).toString('base64');
+  const sign = obj => crypto.sign(null, Buffer.from(JSON.stringify({ version: obj.version, rules: obj.rules, issuedAt: obj.issuedAt != null ? obj.issuedAt : null, expiresAt: obj.expiresAt != null ? obj.expiresAt : null })), kp.privateKey).toString('base64');   // v2 签名对象含有效期（bug hunt P3）
   const { f } = freshStrategy('st5', { rulesPubkeyDerHex: pubDerHex });
   const rules = [{ host: 'bilibili.com', sleep: 7 }];
   const meta = { version: '2026-12-10', issuedAt: Date.now(), expiresAt: Date.now() + H };
-  meta.sig = sign({ version: meta.version, rules });
+  meta.sig = sign({ version: meta.version, rules, issuedAt: meta.issuedAt, expiresAt: meta.expiresAt });
   assert.strictEqual(strategy.applyRemoteRules(rules, meta).applied, 1);
   const persisted = JSON.parse(fs.readFileSync(path.join(path.dirname(f), 'remote-rules.json'), 'utf8'));
   assert.strictEqual(persisted.sig, meta.sig, '原始签名对象落盘');
@@ -303,7 +303,7 @@ test('3.3 rules 签名缓存持久化/恢复/过期/版本单调', () => {
   strategy.configure({ stateFile: f, rulesPubkeyDerHex: pubDerHex });
   assert.strictEqual(strategy.forUrl('https://bilibili.com').sleep, 7, '重启验签恢复');
   const old = { version: '2026-12-01', issuedAt: Date.now(), expiresAt: Date.now() + H };
-  old.sig = sign({ version: old.version, rules: [{ host: 'bilibili.com', sleep: 9 }] });
+  old.sig = sign({ version: old.version, rules: [{ host: 'bilibili.com', sleep: 9 }], issuedAt: old.issuedAt, expiresAt: old.expiresAt });
   assert.strictEqual(strategy.applyRemoteRules([{ host: 'bilibili.com', sleep: 9 }], old).applied, 0, '旧版本拒绝');
   // 过期缓存不恢复
   const exp = { version: '2026-12-11', rules: [{ host: 'bilibili.com', sleep: 11 }], issuedAt: Date.now() - 2 * H, expiresAt: Date.now() - H };

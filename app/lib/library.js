@@ -77,6 +77,7 @@ async function readArticleEntry(dir, rel) {
         imagesFailed: meta.imagesFailed || 0,
         status: meta.status || 'ok',
         editedAt: meta.editedAt || null,
+        textLength: meta.textLength || null,
         lastCheckedAt: meta.lastCheckedAt || null,
       },
     };
@@ -134,6 +135,7 @@ async function walk(dir, base, out, ctx) {
       continue;
     }
     if (ent.isDirectory()) {
+      if (ent.name === '.keepsake') continue;   // 封面缓存目录（.keepsake/covers）：不是归档内容，不进媒体库计数
       // 文章归档目录：整目录一个条目，不再深入（assets 图不拆散）
       const art = await readArticleEntry(full, path.relative(base, full));
       if (art && !art.broken) { out.push(art); ctx.files++; continue; }
@@ -165,7 +167,7 @@ async function walk(dir, base, out, ctx) {
           const stem = ent.name.replace(/\.[^.]+$/, '');
           // 官方字幕带语言后缀（.zh-Hans.srt/.en.srt）同样算文本源，与 subtitles 统一判定
           return textNames.has('note.md') || textNames.has(stem.toLowerCase() + '.txt') || textNames.has(stem.toLowerCase() + '.md')
-            || [...textNames].some(n => subtitles.classifySubtitleName(stem, n));
+            || [...textNames].some(n => { const c = subtitles.classifySubtitleName(stem, n); return c && c.kind !== 'danmaku' && c.kind !== 'ass'; });   // 弹幕 ASS 不是文本源（批次⑦）
         })()
       });
     }

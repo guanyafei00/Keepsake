@@ -2,7 +2,9 @@
 // 用法：node _tools/sign_rules.js <rules.json 路径或 https URL> [输出路径]
 //   默认输出：评审材料/rules-signed.json
 // 私钥：评审材料/规则站签名密钥/rules-signing-private.pem（与 app 内嵌公钥 RULES_PUBKEY_SPKI_DER_HEX 同链，已验证匹配）
-// 签名对象 = JSON.stringify({version, rules})（与 strategy.js verifyRulesSig 约定一致）
+// 签名对象 v2 = JSON.stringify({version, rules, issuedAt, expiresAt})（与 strategy.js
+// verifyRulesSig 约定一致；有效期入签防篡改延长。无日期时自动补 issuedAt=now、
+// expiresAt=now+180 天——到期前须重签部署，否则客户端回落内置策略）
 // 部署：产出文件覆盖 fetchie-rules 仓库的 rules.json → push → Pages 生效（push 等主人拍板）
 //       线上签名版生效后，再把 strategy.js 的「无 sig 容忍」收紧为强制验签
 'use strict';
@@ -31,7 +33,13 @@ async function main() {
   const raw = src.startsWith('http') ? await fetchText(src) : fs.readFileSync(src, 'utf-8');
   const j = JSON.parse(raw);
   if (!j.version || !j.rules) throw new Error('rules.json 缺 version/rules 字段');
-  const payload = Buffer.from(JSON.stringify({ version: j.version, rules: j.rules }), 'utf8');
+  if (j.issuedAt == null || j.expiresAt == null) {
+    j.issuedAt = Date.now();
+    j.expiresAt = j.issuedAt + 180 * 24 * 3600 * 1000;
+  }
+  const payload = Buffer.from(JSON.stringify({
+    version: j.version, rules: j.rules, issuedAt: j.issuedAt, expiresAt: j.expiresAt,
+  }), 'utf8');
   const sig = crypto.sign(null, payload, crypto.createPrivateKey(fs.readFileSync(PRIV)));
   const signed = { ...j, sig: sig.toString('base64') };
 

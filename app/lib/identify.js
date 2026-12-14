@@ -18,19 +18,21 @@ function setProxy(p) { PROXY = p || null; }
 
 // 已知图片/图文站 → gallery-dl（命中即信任，不做网络探测）
 const GALLERY_PATTERNS = [
-  /space\.bilibili\.com\/\d+/i,        // B站 UP 主页（动态图片流）
-  /bilibili\.com\/opus\/\d+/i,         // B站图文动态
-  /pixiv\.net/i,
-  /twitter\.com\//i, /(?:^|\.|\/\/)x\.com\//i,   // X/Twitter（裸域 https://x.com/... 也要命中，域边界含 //）
-  /instagram\.com/i,
-  /weibo\.com/i, /weibo\.cn/i,
-  /huashi6\.com/i, /artstation\.com/i,
-  /danbooru\.donmai\.us/i, /gelbooru\.com/i, /yande\.re/i, /konachan\.com/i,
-  /imgur\.com/i, /flickr\.com/i,
-  /(?:^|\.|\/\/)(?:reddit\.com|redd\.it)\//i,   // Reddit 帖子/用户/版面（裸域 redd.it 短链，域边界含 // 仿 xhslink 先例）
+  // P3 形态误认：域名一律锚定 host 边界（(?:^|\.|//)域(?:[/:?#]|$)），
+  // evilpixiv.net、pixiv.net.evil.com、路径里带 pixiv.net 字样不再误认图站。
+  /(?:^|\.|\/\/)space\.bilibili\.com\/\d+/i,        // B站 UP 主页（动态图片流）
+  /(?:^|\.|\/\/)bilibili\.com\/opus\/\d+/i,         // B站图文动态
+  /(?:^|\.|\/\/)pixiv\.net(?:[/:?#]|$)/i,
+  /(?:^|\.|\/\/)(?:twitter\.com|x\.com)(?:[/:?#]|$)/i,   // X/Twitter
+  /(?:^|\.|\/\/)instagram\.com(?:[/:?#]|$)/i,
+  /(?:^|\.|\/\/)weibo\.(?:com|cn)(?:[/:?#]|$)/i,
+  /(?:^|\.|\/\/)(?:huashi6\.com|artstation\.com)(?:[/:?#]|$)/i,
+  /(?:^|\.|\/\/)(?:danbooru\.donmai\.us|gelbooru\.com|yande\.re|konachan\.com)(?:[/:?#]|$)/i,
+  /(?:^|\.|\/\/)(?:imgur\.com|flickr\.com)(?:[/:?#]|$)/i,
+  /(?:^|\.|\/\/)(?:reddit\.com|redd\.it)(?:[/:?#]|$)/i,   // Reddit 帖子/用户/版面
   /(?:^|\.|\/\/)pinterest\.[a-z.]+\//i, /(?:^|\.|\/\/)pin\.it\//i,   // Pinterest（含 pin.it 短链与地区域）
-  /(?:^|\.|\/\/)tumblr\.com\//i,             // Tumblr 博客/帖子
-  /(?:^|\.|\/\/)lofter\.com\//i,             // Lofter（BLOG.lofter.com / i.lofter.com 等子域）
+  /(?:^|\.|\/\/)tumblr\.com(?:[/:?#]|$)/i,             // Tumblr 博客/帖子
+  /(?:^|\.|\/\/)lofter\.com(?:[/:?#]|$)/i,             // Lofter（BLOG.lofter.com / i.lofter.com 等子域）
 ];
 
 // 直连探测站：yt-dlp 已无法解析（抖音 a_bogus JSVMP 签名 / 快手 GraphQL+cookie），
@@ -123,7 +125,15 @@ function probe(url, timeoutMs = 30000) {
     const dec = new TolerantDecoder();   // yt-dlp 已强制 --encoding utf-8；GBK 回退保险（#46⑤）
     const child = procreg.register(spawn(_resolver.pick(process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp'), args, { windowsHide: true }));
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
-    child.stdout.on('data', d => { out += dec.decode(d, { stream: true }); });
+    // P3 stdout 上限：--dump-single-json 合集可达数 MB，32MB 封顶防异常
+    // 输出撑爆内存；超限杀进程按解析失败处理。stderr 持续排空防管道堵死。
+    let outBytes = 0, outOverflow = false;
+    child.stdout.on('data', d => {
+      outBytes += d.length;
+      if (outBytes > 32 * 1024 * 1024) { if (!outOverflow) { outOverflow = true; try { child.kill('SIGKILL'); } catch (e) {} } return; }
+      out += dec.decode(d, { stream: true });
+    });
+    if (child.stderr) child.stderr.on('data', () => {});
     child.on('error', e => { clearTimeout(timer); resolve({ engine: 'yt-dlp', ok: false, reason: String(e) }); });
     child.on('close', code => {
       clearTimeout(timer);

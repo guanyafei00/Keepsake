@@ -105,8 +105,9 @@ test('远程规则持久化后可恢复（3.3 签名对象落盘，configure 验
   const pub8 = kp8.publicKey.export({ format: 'der', type: 'spki' }).toString('hex');
   strategy.configure({ stateFile: f, rulesPubkeyDerHex: pub8 });
   const rules8 = [{ host: 'bilibili.com', sleep: 7 }];
-  const sig8 = require('crypto').sign(null, Buffer.from(JSON.stringify({ version: '2026-12-10', rules: rules8 })), kp8.privateKey).toString('base64');
-  strategy.applyRemoteRules(rules8, { version: '2026-12-10', sig: sig8, expiresAt: Date.now() + 3600000 });
+  const issued8 = Date.now(), expires8 = issued8 + 3600000;
+  const sig8 = require('crypto').sign(null, Buffer.from(JSON.stringify({ version: '2026-12-10', rules: rules8, issuedAt: issued8, expiresAt: expires8 })), kp8.privateKey).toString('base64');   // v2 签名含有效期
+  strategy.applyRemoteRules(rules8, { version: '2026-12-10', sig: sig8, issuedAt: issued8, expiresAt: expires8 });
   const persisted = JSON.parse(fs.readFileSync(path.join(path.dirname(f), 'remote-rules.json'), 'utf-8'));
   assert.ok(Array.isArray(persisted.rules) && persisted.rules.length === 1);
   assert.strictEqual(persisted.sig, sig8, '原始签名对象落盘');

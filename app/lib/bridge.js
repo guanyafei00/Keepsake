@@ -17,6 +17,15 @@ const DEFAULT_PORT = 7357;
 const PORT_TRIES = 20;
 const MAX_BODY = 64 * 1024;
 const PAIR_TOKEN_TTL = 10 * 60 * 1000;   // 一次性配对码有效期 10 分钟
+const DEVICE_KEY_TTL = 180 * 24 * 3600 * 1000;   // bug hunt P3：deviceKey 绝对有效期 180 天（旧实现永不过期，泄漏即永久通行证）
+// 设备到期时刻：显式 expiresAt 优先，存量设备按 createdAt+TTL 推导；
+// 两者皆无的畸形记录视为已过期（须重新配对）
+function deviceExpiresAt(d) {
+  if (d && Number(d.expiresAt) > 0) return Number(d.expiresAt);
+  if (d && Number(d.createdAt) > 0) return Number(d.createdAt) + DEVICE_KEY_TTL;
+  return 0;
+}
+function deviceExpired(d, now = Date.now()) { return now > deviceExpiresAt(d); }
 
 let _cfg = null;   // { getSettings, setSettings, onAdd, statusFn, userData, log, secretCodec? }
 // 3.1 加密存储：deviceKey 只存 secure.encryptSecret 密文（safeStorage）；测试可注入 secretCodec
@@ -34,7 +43,13 @@ function pairRateLimited(key) {
   _pairFails.set(key, arr);
   return arr.length >= 5;
 }
-function pairFail(key) { const arr = _pairFails.get(key) || []; arr.push(Date.now()); _pairFails.set(key, arr); }
+function pairFail(key) {
+  const arr = _pairFails.get(key) || []; arr.push(Date.now()); _pairFails.set(key, arr);
+  if (_pairFails.size > 1000) {   // 防键无界增长（旧键含可伪造 origin 时尤其）
+    const now = Date.now();
+    for (const [k, v] of _pairFails) if (!v.some(t => now - t < 10 * 60 * 1000)) _pairFails.delete(k);
+  }
+}
 // 多设备表：settings.bridgeDevices=[{id,origin,keyEnc,createdAt,lastSeenAt}]；旧 bridgeDeviceKey/bridgeOrigins 迁移
 function devices() {
   const st = _cfg.getSettings();
@@ -129,6 +144,7 @@ function deviceForKey(key, origin) {
     try { plain = codec().decrypt(d.keyEnc); } catch (e) { continue; }
     if (plain && safeEq(key, plain)) {
       if (!d.origin || !origin || d.origin !== origin) return { device: d, originMismatch: true };   // null-origin 旧设备不再复活，须重新配对
+      if (deviceExpired(d)) return { device: d, expired: true };   // P3：deviceKey 到期，须重新配对
       return { device: d };
     }
   }
@@ -152,14 +168,14 @@ async function handle(req, res) {
   // ---- POST /identity：无凭据身份挑战（扩展端口自愈先验明正身，绝不先发 deviceKey）----
   // 服务端用各设备 key 对 nonce 做 HMAC，扩展本地算期望值比对；proof 不泄露 key。
   if (req.method === 'POST' && urlPath === '/identity') {
-    const idKey = 'identity|' + (origin || '') + '|' + (req.socket && req.socket.remoteAddress || '');
+    const idKey = 'identity|' + (req.socket && req.socket.remoteAddress || '');   // P3：限速键不含可伪造的 Origin 头（轮换 origin 曾绕过限速）
     if (pairRateLimited(idKey)) return done(429, { ok: false, error: '请求过频' });
     const body = await readBody(req);
     const nonce = body && String(body.nonce || '');
     if (!/^[0-9a-f]{16,128}$/i.test(nonce)) { pairFail(idKey); return done(400, { ok: false, error: 'nonce 格式错误' }); }
     migrateLegacy();
     const proofs = [];
-    for (const d of devices().filter(x => x.origin && origin && x.origin === origin)) {
+    for (const d of devices().filter(x => x.origin && origin && x.origin === origin && !deviceExpired(x))) {
       try {
         const plain = codec().decrypt(d.keyEnc);
         if (plain) proofs.push({ deviceId: d.id, proof: crypto.createHmac('sha256', plain).update('keepsake-bridge-v2:' + _port + ':' + (origin || '') + ':' + nonce).digest('hex') });
@@ -171,7 +187,7 @@ async function handle(req, res) {
 
   // ---- POST /pair：一次性配对码 → deviceKey ----
   if (req.method === 'POST' && urlPath === '/pair') {
-    const rateKey = (origin || '') + '|' + (req.socket && req.socket.remoteAddress || '');
+    const rateKey = 'pair|' + (req.socket && req.socket.remoteAddress || '');   // P3：同上，Origin 可任意伪造轮换
     if (pairRateLimited(rateKey)) {
       audit({ ep: '/pair', origin, status: 'rate-limited', ms: Date.now() - t0 });
       return reply(res, 429, { ok: false, error: '配对失败次数过多，请 10 分钟后再试' }, origin);
@@ -194,7 +210,7 @@ async function handle(req, res) {
     }
     _pairFails.delete(rateKey);
     const deviceKey = crypto.randomBytes(32).toString('hex');
-    const device = { id: crypto.randomBytes(8).toString('hex'), origin, keyEnc: codec().encrypt(deviceKey), createdAt: Date.now(), lastSeenAt: Date.now() };
+    const device = { id: crypto.randomBytes(8).toString('hex'), origin, keyEnc: codec().encrypt(deviceKey), createdAt: Date.now(), expiresAt: Date.now() + DEVICE_KEY_TTL, lastSeenAt: Date.now() };
     // 多设备：新配对追加设备表，不顶掉其他浏览器；同 origin 旧设备替换
     const list = devices().filter(d => d.origin !== origin).concat([device]);
     const origins = Array.from(new Set(list.map(d => d.origin).filter(Boolean)));
@@ -207,6 +223,7 @@ async function handle(req, res) {
   const key = bearerOf(req);
   const auth = key ? deviceForKey(key, origin) : null;
   if (!auth) return done(401, { ok: false, error: '未配对或凭据失效——打开 Keepsake 设置页重新配对' });
+  if (auth.expired) return done(401, { ok: false, error: '浏览器插件凭据已过期（180 天有效期）——打开 Keepsake 设置页重新配对' });
   if (auth.originMismatch || !originAllowed(origin, _cfg.getSettings().bridgeOrigins)) return done(403, { ok: false, error: '来源未登记——浏览器插件需重新配对' });
 
   if (req.method === 'POST' && urlPath === '/add') {
@@ -298,7 +315,7 @@ function state() {
     running: !!_srv,
     port: _port || Number(s.bridgePort) || DEFAULT_PORT,
     paired: list.length > 0,
-    devices: list.map(d => ({ id: d.id, origin: d.origin, createdAt: d.createdAt || 0, lastSeenAt: d.lastSeenAt || 0 })),
+    devices: list.map(d => ({ id: d.id, origin: d.origin, createdAt: d.createdAt || 0, expiresAt: deviceExpiresAt(d), expired: deviceExpired(d), lastSeenAt: d.lastSeenAt || 0 })),
     origins: s.bridgeOrigins || [],
     hasPairToken: !!s.bridgePairToken && (Date.now() - s.bridgePairToken.at <= PAIR_TOKEN_TTL),
   };
@@ -330,4 +347,4 @@ function revoke(deviceId) {
 
 function configure(cfg) { _cfg = cfg; }
 
-module.exports = { configure, start, stop, state, newPairToken, revoke, DEFAULT_PORT };
+module.exports = { configure, start, stop, state, newPairToken, revoke, DEFAULT_PORT, DEVICE_KEY_TTL, _deviceExpiresAt: deviceExpiresAt, _deviceExpired: deviceExpired };

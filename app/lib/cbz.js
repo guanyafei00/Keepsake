@@ -233,7 +233,25 @@ function isValidCbzFile(p) {
 // 打包核心：dir 内容平铺进 zip 根（图片在册子第一层，标准 CBZ 布局）+ staging 里的 ComicInfo.xml。
 // opts.existsFn / opts.tarFn 供单测注入（不真跑 bsdtar / 不真查磁盘）；默认走真实实现。
 // 返回 { ok:true, cbz, skipped } 或 { ok:false, reason }——打包失败抛给调用方按需静默。
+// 根目录打包防护（bug hunt P3）：dir 为文件系统根（/、C:\\)时旧实现会
+// 把整盘内容 tar 进 cbz 且输出写到根下；调用方另传 opts.forbidDirs（下载
+// 目录根/引擎目录根等应用根）一并拒——成册对象必须是某个具体作品目录。
+function isForbiddenCbzDir(dir, forbidDirs) {
+  const resolved = path.resolve(String(dir || ''));
+  if (!path.basename(resolved) || path.parse(resolved).root === resolved) return true;
+  const norm = p => {
+    let r = path.resolve(String(p));
+    try { r = fs.realpathSync(r); } catch (e) {}
+    return process.platform === 'win32' || process.platform === 'darwin' ? r.toLowerCase() : r;
+  };
+  const mine = norm(resolved);
+  return (forbidDirs || []).filter(Boolean).some(d => norm(d) === mine);
+}
+
 async function makeCbzFromDir(dir, meta = {}, opts = {}) {
+  if (isForbiddenCbzDir(dir, opts.forbidDirs)) {
+    return { ok: false, reason: '拒绝打包根目录（请选择具体的作品/图集目录成册）' };
+  }
   const existsFn = typeof opts.existsFn === 'function'
     ? opts.existsFn
     : (p => { try { return fs.existsSync(p); } catch (e) { return false; } });
@@ -269,7 +287,7 @@ async function makeCbzFromDir(dir, meta = {}, opts = {}) {
         const watchdog = setTimeout(() => { try { child.kill(); } catch (e) {} reject(new Error('cbz 打包超时')); }, 10 * 60000);
         watchdog.unref();
         const settle = (fn, arg) => { clearTimeout(watchdog); fn(arg); };
-        child.stderr.on('data', d => { err += d; });
+        child.stderr.on('data', d => { err = (err + d).slice(-65536); });   // P3 stderr 上限（留尾）
         child.on('error', e => settle(reject, e));
         child.on('close', code => code === 0
           ? settle(resolve)
@@ -289,4 +307,4 @@ async function makeCbzFromDir(dir, meta = {}, opts = {}) {
   }
 }
 
-module.exports = { CBZ_MIN_IMAGES, CBZ_IMG_RE, pickImageDir, countImagesInDir, cbzOutPath, xmlEsc, buildComicInfoXml, makeCbzFromDir, isValidCbzFile };
+module.exports = { CBZ_MIN_IMAGES, CBZ_IMG_RE, pickImageDir, countImagesInDir, cbzOutPath, xmlEsc, buildComicInfoXml, makeCbzFromDir, isValidCbzFile, isForbiddenCbzDir };

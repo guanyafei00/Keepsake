@@ -14,8 +14,8 @@ function runEngine(binDir, bundledDir) {
     try { child = spawn(file, args, { windowsHide: true }); }
     catch (e) { return resolve({ ok: false, error: String(e) }); }
     const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs);
-    child.stdout.on('data', d => out += d);
-    child.stderr.on('data', d => err += d);
+    child.stdout.on('data', d => { if (out.length < 65536) out += d; });   // P3 stdout 上限
+    child.stderr.on('data', d => { if (err.length < 65536) err += d; });
     child.on('error', e => { clearTimeout(timer); resolve({ ok: false, error: String(e) }); });
     child.on('close', code => {
       clearTimeout(timer);
