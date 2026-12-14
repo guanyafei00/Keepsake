@@ -79,6 +79,9 @@ if (!/permissions:\s*\n\s*contents:\s*read/.test(macSeg))
 if (!/check_release_assets\.js/.test(pubSeg))
   fails.push('release.yml: publish 建 draft 前未跑资产全集断言 check_release_assets.js');
 if (!/check_release\.js/.test(rel)) fails.push('release.yml: 未跑发布预检脚本 check_release.js');
+// v0.5.0 首跑 build-win 红：release 打包冒烟漏 flip inspect（test.yml 有、
+// release.yml 无），生产 fuse 吞 Playwright --inspect 必超时。两处都要有。
+if (!/flip_inspect_fuse\.js/.test(rel)) fails.push('release.yml: 打包冒烟前缺 flip_inspect_fuse（生产 fuse 吞 --inspect 必红）');
 // P2 安全组⑧ pin 链回归断言：双 build job 打包前必须跑 gen_manifest_pins
 // （删 gen 步骤 CI 曾全绿、随包 pin 是仓库占位 null/旧摘要，出货即砖）。
 // 逐 job 断言：gen 出现、且在 electron-builder 打包命令之前、且 PREV
