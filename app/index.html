@@ -3084,7 +3084,7 @@ async function addUrls(fromId) {
 // UI v4 §4：主页/频道地址白名单（精确匹配 URL 形态，单帖内容链接不误判）
 function isProfileUrl(u) {
   // YouTube 与 subs.classify 同口径：频道形态（@handle/channel/c/user，可带 tab 后缀），单视频不算主页
-  return /https?:\/\/(?:space\.bilibili\.com\/\d+\/?(?:[?#].*)?$|(?:www\.|m\.)?youtube\.com\/(?:@[\w.-]+|channel\/[\w-]+|c\/[\w.-]+|user\/[\w.-]+)(?:\/(?:videos|shorts|streams|playlists|community|about|featured))?\/?(?:[?#].*)?$|x\.com\/(?!i\/)[\w]{1,15}\/?$|www\.instagram\.com\/[\w.]+\/?$|weibo\.com\/u\/\d+\/?$|www\.xiaohongshu\.com\/user\/profile\/\w+)/i.test(u);
+  return /https?:\/\/(?:space\.bilibili\.com\/\d+(?:\/(?:favlist\?[^#]*fid=\d+|lists\/\d+))?\/?(?:[?#].*)?$|(?:www\.|m\.)?youtube\.com\/(?:@[\w.-]+|channel\/[\w-]+|c\/[\w.-]+|user\/[\w.-]+)(?:\/(?:videos|shorts|streams|playlists|community|about|featured))?\/?(?:[?#].*)?$|x\.com\/(?!i\/)[\w]{1,15}\/?$|www\.instagram\.com\/[\w.]+\/?$|weibo\.com\/u\/\d+\/?$|www\.xiaohongshu\.com\/user\/profile\/\w+)/i.test(u);
 }
 function confirmCoverFail(img) { const d = document.createElement('div'); d.className = 'confirm-cover-ph a1'; d.setAttribute('role','img'); d.setAttribute('aria-label','暂无封面'); d.innerHTML = ico('video', 26); img.replaceWith(d); }
 // 确认卡片：封面（dataURL）+ 标题 + 作者 + 时长 + 引擎标识 + 域名；fail 态给「仍要添加」兜底
@@ -5106,7 +5106,9 @@ function editSubOpts(id) {
       <div>
         <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:5px">${s.kind === 'weread' ? '检查频率（公众号追更下限 30 分钟，间隔越长越稳）' : '检查频率（间隔越长越省请求，也更稳）'}</div>
         <select id="soInterval" style="width:100%;padding:8px 11px;font:inherit;background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:var(--r-md);outline:none">
-          ${s.kind === 'weread'
+          ${s.listSemantics === 'collection'
+            ? '<option value="30" ' + (s.intervalMin === 30 ? 'selected' : '') + '>每 30 分钟</option><option value="60" ' + (s.intervalMin === 60 ? 'selected' : '') + '>每 60 分钟（清单默认）</option><option value="-1" ' + (s.intervalMin === -1 ? 'selected' : '') + '>仅手动同步</option>'
+            : s.kind === 'weread'
             ? '<option value="30" ' + (s.intervalMin === 30 ? 'selected' : '') + '>每 30 分钟</option><option value="60" ' + (s.intervalMin === 60 ? 'selected' : '') + '>每 60 分钟</option>'
             : `<option value="0" ${!s.intervalMin ? 'selected' : ''}>跟随全局（10 分钟）</option>
           <option value="10" ${s.intervalMin === 10 ? 'selected' : ''}>每 10 分钟</option>
@@ -5626,7 +5628,28 @@ async function addSubFromUrl(url, maxBackfill) {
   const head = checkErr
     ? `订阅「${subName}」已添加，但首检失败：${checkErr}\n${countTxt}，可能不完整——可稍后在订阅卡点「同步」重试。`
     : `订阅「${subName}」完成，${countTxt}。`;
-  if (confirm(`${head}\n\n要把 TA 已发布的内容现在就全部下载吗？`)) await backfillSub(r.sub.id);
+  if (r.sub && r.sub.listSemantics === 'collection' && !checkErr) {
+    // 清单语义首次三选一（批次②）：条数预检=首检 knownCount，大清单全部下载二次确认
+    const total = info.knownCount == null ? null : info.knownCount;
+    const big = total != null && total > 500;
+    window._collFirstChoice = async (key) => {
+      closeModal();
+      if (key === 'newOnly') return toast('只追踪今后新增；存量想下时点订阅卡回溯');
+      if (key === 'all' && big && !confirm(`清单共 ${total} 条，全部下载会入队 ${total} 个任务（按限流慢慢下）。确定全部下载？`)) return toast('已取消全部下载，可改选最近 50 条或稍后回溯');
+      try { await window.keepsake.subsUpdate(r.sub.id, { maxBackfill: key === 'recent' ? 50 : 0 }); } catch (e) {}
+      await backfillSub(r.sub.id, { skipConfirm: true });
+    };
+    openModal('清单订阅 · 存量怎么处理', `
+      <div style="font-size:13px;line-height:1.8;color:var(--txt2)">
+        「${esc(subName)}」已添加，清单共 <b style="color:var(--txt1)">${total == null ? '未知' : total}</b> 条。
+        移出清单的内容不会删本地文件；之后新增自动下载。
+      </div>
+      <div style="display:flex;flex-direction:column;gap:8px;margin-top:14px">
+        <button type="button" class="ks-btn pri" onclick="_collFirstChoice('all')">下载现有全部${total == null ? '' : '（' + total + ' 条）'}${big ? ' · 大清单需确认' : ''}</button>
+        <button type="button" class="ks-btn" onclick="_collFirstChoice('recent')">只下载最近 50 条</button>
+        <button type="button" class="ks-btn" onclick="_collFirstChoice('newOnly')">只追踪今后新增</button>
+      </div>`, { hideClose: true });
+  } else if (confirm(`${head}\n\n要把 TA 已发布的内容现在就全部下载吗？`)) await backfillSub(r.sub.id);
   else toast('之后 TA 有更新会自动下载；存量想下时点订阅卡「查看」里的「全部加入下载队列」');
   return { ok:true, mode:'sub', sub:r.sub };
 }
@@ -5829,8 +5852,8 @@ async function resumeSub(id) {
   if (r && r.ok === false) { rollback(); return toast((r.reason || '恢复失败') + '——已恢复原状态'); }
   toast('已恢复检查');
 }
-async function backfillSub(id) {
-  if (!confirm('把这个订阅已发布的全部内容（视频+图文，含历史）加入下载队列？\n内容多时清单要拉一会儿，入队后按限流策略自动限速慢慢下。')) return;
+async function backfillSub(id, opts) {
+  if (!(opts && opts.skipConfirm) && !confirm('把这个订阅已发布的全部内容（视频+图文，含历史）加入下载队列？\n内容多时清单要拉一会儿，入队后按限流策略自动限速慢慢下。')) return;
   toast('正在拉取内容清单…');
   try {
     const r = await window.keepsake.subsBackfill(id);
@@ -6084,9 +6107,9 @@ const platColor = s2 => PLAT_COLOR[String(s2).toLowerCase()] || '#8E8E93';
 const SITE_LABEL = { bilibili: 'B站', xhs: '小红书', xiaohongshu: '小红书', youtube: 'YouTube', weread: '公众号', weixin: '公众号', rss: 'RSS', pixiv: 'Pixiv', x: 'X', twitter: 'X' };
 const siteLabel = s2 => SITE_LABEL[String(s2).toLowerCase()] || s2;
 // 订阅主页视图：kind → 平台标签/色点映射（与订阅页 kindLabel 同口径）
-const SUB_KIND_LABEL = { bilibili: 'B站', 'bili-collection': '合集', 'bili-articles': 'B站专栏', x: 'X', youtube: 'YouTube', rss: 'RSS', weread: '公众号', 'xhs-user': '小红书', 'kuaishou-user': '快手', 'zhihu-user': '知乎', gdl: '图站' };
+const SUB_KIND_LABEL = { bilibili: 'B站', 'bili-collection': '合集', 'bili-favorites': 'B站收藏夹', 'bili-articles': 'B站专栏', x: 'X', youtube: 'YouTube', rss: 'RSS', weread: '公众号', 'xhs-user': '小红书', 'kuaishou-user': '快手', 'zhihu-user': '知乎', gdl: '图站' };
 const subKindLabel = k => SUB_KIND_LABEL[String(k).toLowerCase()] || '订阅';
-const subKindPlat = k => ({ 'xhs-user': 'xiaohongshu', 'kuaishou-user': 'kuaishou', 'zhihu-user': 'zhihu', 'bili-collection': 'bilibili', weread: 'weread' })[k] || k;
+const subKindPlat = k => ({ 'xhs-user': 'xiaohongshu', 'kuaishou-user': 'kuaishou', 'zhihu-user': 'zhihu', 'bili-collection': 'bilibili', 'bili-favorites': 'bilibili', weread: 'weread' })[k] || k;
 const SUB_SUBBOX = '';   // UI v4 §6：添加订阅走顶栏粘贴识别，订阅主页不再放页内粘贴框（回溯条数上限在订阅抽屉设置里）
 
 // ===== C3 空状态直接可试入口（2026-12-01）：空订阅页示例卡片 + 空任务页双入口 =====
@@ -6279,7 +6302,7 @@ function renderSubsGallery() {
     const sGrp = findGroupForSub(s);
     const week7 = Date.now() - 7 * 864e5;
     const sWeek = sGrp && Array.isArray(sGrp.files) ? sGrp.files.filter(f => (f.mtime || 0) > week7).length : 0;
-    const meta = `${esc(subKindLabel(s.kind))} · 已归档 ${s.knownCount == null ? '–' : s.knownCount} 件${sWeek ? ' · 近 7 天新增 ' + sWeek : ''}${bf ? ' · 回溯 ' + bf.pct + '%' : ''} · ${s.lastCheck ? esc(timeAgo(s.lastCheck)) + '同步' : (ui.recentFail ? '首检失败，登录态已过期' : '尚未检查')}${delN ? ' · 检测到 ' + delN + ' 件源站已删，本地副本已保留' : ''}`;
+    const meta = `${esc(subKindLabel(s.kind))} · 已归档 ${s.knownCount == null ? '–' : s.knownCount} 件${sWeek ? ' · 近 7 天新增 ' + sWeek : ''}${bf ? ' · 回溯 ' + bf.pct + '%' : ''} · ${s.lastCheck ? esc(timeAgo(s.lastCheck)) + '同步' : (ui.recentFail ? '首检失败，登录态已过期' : '尚未检查')}${delN ? ' · 检测到 ' + delN + ' 件源站已删，本地副本已保留' : ''}${s.removedCount ? ' · ' + s.removedCount + ' 条已移出清单，本地保留' : ''}${s.ownerMismatch ? ' · 登录账号不一致，同步已暂停' : ''}`;
     const bar = bf ? `<div class="row-progress"><i style="transform:scaleX(${Math.max(0.02, bf.pct / 100)});background:var(--sem-warn)"></i></div>` : '';
     const healthBadge = `<span class="tag ${toneCls(ui.tone)}">${esc(ui.label)}${delN && /源站已删/.test(ui.label) ? ' ' + delN : ''}</span>`;
     const extraBadges = [gap, gapTag, bfTag, failTag].join('');
