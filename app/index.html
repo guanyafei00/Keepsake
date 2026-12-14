@@ -1831,6 +1831,11 @@
   .rv-set .setCard > summary:hover { color:var(--acc2); }
   .rv-set__state { grid-column:1/-1; display:flex; align-items:center; gap:8px; background:var(--bg-surface); border:1px solid var(--border-hairline); border-radius:var(--r-lg); padding:12px 16px; flex-wrap:wrap; }
   .rv-set .rv-meta { grid-column:1/-1; }
+  #set-engines, #set-strategy { grid-column:1/-1; }
+  .plat-row { display:flex; align-items:center; gap:8px; padding:7px 0; border-bottom:1px solid var(--panel2); font-size:13px; }
+  .plat-row:last-of-type { border-bottom:0; }
+  .plat-row .plat-name { width:52px; flex:none; font-weight:600; }
+  .plat-row .sp { flex:1; }
   #set-strategy, #set-engines { grid-column:1/-1; }
   #page-settings .row { display:flex; align-items:center; gap:12px; padding:9px 0; border-top:1px solid var(--border-hairline); flex-wrap:wrap; }
   #page-settings .row:first-of-type { border-top:none; }
@@ -2302,34 +2307,17 @@
     </div>
 
     <div class="card">
-      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-window"></use></svg> 本土平台受控浏览 <span class="rec">小红书</span></h3>
-      <div class="desc">在本地受控浏览器窗口里正常浏览官方页面（登录态仅存本机，长期免重登）。刷到想保存的内容后，点窗口内 <b>归档当前内容</b> 按钮即可加入下载队列——小红书图文/视频笔记均可。任务会按「站点 / 作者」归档到下载目录。</div>
-      <div class="row">
-        <label>受控浏览器</label>
-        <div style="flex:1;display:flex;gap:8px;flex-wrap:wrap">
-          <button class="btn-mini" onclick="openXhsWin()">打开小红书</button>
-          <button class="btn-mini" onclick="openDouyinWin()">打开抖音</button>
-          <button class="btn-mini" onclick="openKuaishouWin()">打开快手</button>
-          <button class="btn-mini" onclick="openZhihuWin()">打开知乎</button>
-        </div>
-      </div>
-      <div class="row" id="xhsStateRow"><label>小红书会话</label><span style="flex:1;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="rv-pill rv-pill--warn">状态未知</span><button type="button" class="btn-mini" onclick="loadXhsState()">刷新状态</button><span class="note">浏览笔记 → 点窗口内「归档」→ 在任务队列查看，登录态仅存本机</span></span></div>
-      <div class="note">抖音窗口内登录一次后，粘贴框添加的抖音视频/分享短链会自动用登录态在后台捕获全量清晰度（未登录时自动回落备用通道，成功率会下降）。</div>
-    <!-- 视频号分享链接归档暂时下架（2026-11-19 拍板）：分享短链网页端不播放是微信设计，入口撤下，IPC 保留 -->
-    <!-- <div class="row">
-      <label>分享链接归档</label>
-      <div style="flex:1;display:flex;gap:8px">
-        <input id="sphShareUrl" placeholder="粘贴视频号页面链接（须为窗口内可实际播放的页面）" style="flex:1;background:var(--bg2,#f5f5f5);border:1px solid var(--line,#ddd);border-radius:var(--r-xs);padding:5px 8px;font-size:12px;color:inherit">
-        <button class="btn-mini" onclick="openChannelsWin(document.getElementById('sphShareUrl').value.trim())">打开</button>
-      </div>
-    </div>
-    <div class="note">实测结论（2026-11-19）：视频号公开分享短链（weixin.qq.com/sph/…）打开后微信限制网页端播放，只显示「扫码前往微信观看」兜底页——平台有意为之，无法合规绕过。此入口对窗口内<b>可实际播放</b>的页面有效（后台自有作品预览、直播回放页等）；别人视频号内容只能在手机微信里观看，网页端没有公开入口。</div> -->
-      <div class="row" style="margin-bottom:0">
-        <label>登录会话</label>
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-window"></use></svg> 受控浏览窗口 <span class="rec">登录态只存本机</span></h3>
+      <div class="desc">登录态保留在本机分区 · 窗内点「归档」入队 · 已开窗会复用。刷到想保存的内容，点窗口内浮条即可加入下载队列，任务按「站点 / 作者」归档。</div>
+      <div class="plat-row" id="xhsStateRow"><span class="plat-name">小红书</span><span class="rv-pill rv-pill--warn">状态未知</span><span class="sp"></span><button type="button" class="btn-mini" onclick="loadXhsState()">刷新状态</button><button type="button" class="btn-ghost" onclick="openXhsWin()">打开受控窗</button></div>
+      <div class="plat-row"><span class="plat-name">抖音</span><span class="note">窗内登录一次后，粘贴短链自动用登录态捕获全量清晰度</span><span class="sp"></span><button type="button" class="btn-ghost" onclick="openDouyinWin()">打开受控窗</button></div>
+      <div class="plat-row"><span class="plat-name">快手</span><span class="sp"></span><button type="button" class="btn-ghost" onclick="openKuaishouWin()">打开受控窗</button></div>
+      <div class="plat-row"><span class="plat-name">知乎</span><span class="sp"></span><button type="button" class="btn-ghost" onclick="openZhihuWin()">打开受控窗</button></div>
+      <div class="row" style="margin:10px 0 0">
         <div style="flex:1;display:flex;gap:8px;flex-wrap:wrap;align-items:center">
           <button class="btn-mini" onclick="clearNativeSession('xhs')">清理小红书会话</button>
           <button class="btn-mini" onclick="clearNativeSession('douyin')">清理抖音会话</button>
-          <span class="note">换号/登出时使用；清理后需重新登录</span>
+          <span class="note">清理后需重新扫码登录</span>
         </div>
       </div>
     </div>
@@ -2381,16 +2369,6 @@
         </div>
       </div>
       <div class="note" style="margin:6px 0 0">Pixiv 下载不走 cookie（官方接口只认 OAuth refresh-token，实测带 cookie 照样被拒）。点上面按钮弹出 Pixiv 官方登录窗，登录成功即自动完成授权——之后 Pixiv 订阅和下载全部可用。token 只存本机。</div>
-    </div>
-
-    <div class="card">
-      <h3>本地文件安装引擎 <span class="rec">手动安装</span></h3>
-      <div class="desc">选已下载的引擎文件手动安装（哈希校验不变）；首启缺失引擎会自动下载，进度显示在各引擎行内。</div>
-      <div class="row" style="margin-bottom:0">
-        <label>选择引擎</label>
-        <select id="localEngineSel" aria-label="本地安装的引擎" style="max-width:170px"><option value="yt-dlp">yt-dlp</option><option value="gallery-dl">gallery-dl</option><option value="ffmpeg">ffmpeg</option><option value="bili-probe">bili-probe</option><option value="whisper">whisper</option></select>
-        <button class="btn-mini" onclick="pickLocalEngine()">从本地文件安装</button>
-      </div>
     </div>
 
     <div class="card">
@@ -2635,13 +2613,19 @@
     </div>
 
     <div class="card">
-      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-wrench"></use></svg> 下载引擎 <span class="cnt" style="font-size:12px">yt-dlp · gallery-dl</span></h3>
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-wrench"></use></svg> 下载引擎 <span class="cnt" style="font-size:12px">yt-dlp · gallery-dl · FFmpeg · bili-probe · whisper</span></h3>
       <div class="desc">上游社区每天都在更新站点适配规则，引擎保持最新 = 下载成功率最高。默认<b>每天自动更新</b>（仅在下载队列空闲时进行）。手动更新随时可点：<b>下载不占用任务队列名额</b>，只有下发替换时若引擎正被下载任务调用，会等当前任务跑完再换（几秒到几分钟）。</div>
       <div id="engineList"><div class="empty">检查中…</div></div>
       <div class="row">
         <label>下载源</label>
         <select class="dlSourceSel" aria-label="下载源" onchange="saveDownloadSource(this.value)" style="max-width:230px"><option value="auto">自动（直连优先，镜像兜底）</option><option value="mirror">国内镜像优先</option><option value="direct">只直连官方</option></select>
         <span class="note">引擎下载与软件更新共用；镜像只供二进制，哈希校验不变。首启缺失引擎自动下载，进度显示在各引擎行与左下角，不单独占卡。</span>
+      </div>
+      <div class="row">
+        <label>本地文件安装</label>
+        <select id="localEngineSel" aria-label="本地安装的引擎" style="max-width:170px"><option value="yt-dlp">yt-dlp</option><option value="gallery-dl">gallery-dl</option><option value="ffmpeg">ffmpeg</option><option value="bili-probe">bili-probe</option><option value="whisper">whisper</option></select>
+        <button class="btn-mini" onclick="pickLocalEngine()">从本地文件安装引擎</button>
+        <span class="note">选已下载的 .exe / .zip 手动装，哈希校验不变；首启缺失引擎自动下载，进度在各引擎行内显示，不单独占卡。</span>
       </div>
       <div class="row" style="margin-bottom:0">
         <label>自动更新</label>
@@ -3421,7 +3405,7 @@ async function loadXhsState() {
   const row=$('xhsStateRow');if(!row)return;   // 小红书不单独一行：状态并入受控浏览卡内（同 B站登录态卡口径）
   let s=null;try{s=await window.keepsake.xhsState();}catch(e){}
   const tone=s?(s.isOpen?'ok':''):'warn';
-  row.innerHTML=`<label>小红书会话</label><span style="flex:1;display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="rv-pill rv-pill--${tone}">${s?(s.isOpen?'窗口已打开':'窗口未打开'):'状态未知'}</span><span class="rv-pill ${s?.hasCaptured?'rv-pill--ok':''}">${s?.hasCaptured?'已捕获内容':'未捕获内容'}</span><button type="button" class="btn-mini" onclick="loadXhsState()">刷新状态</button><button type="button" class="btn-mini" onclick="switchPage('tasks')">查看任务队列</button><span class="note">浏览笔记 → 点窗口内「归档」→ 任务队列查看，登录态仅存本机</span></span>`;
+  row.innerHTML=`<span class="plat-name">小红书</span><span class="rv-pill rv-pill--${tone}">${s?(s.isOpen?'窗口已打开':'窗口未打开'):'状态未知'}</span><span class="rv-pill ${s?.hasCaptured?'rv-pill--ok':''}">${s?.hasCaptured?'登录态已捕获':'未捕获内容'}</span><span class="sp"></span><button type="button" class="btn-mini" onclick="loadXhsState()">刷新状态</button><button type="button" class="btn-mini" onclick="switchPage('tasks')">查看任务队列</button><button type="button" class="btn-ghost" onclick="openXhsWin()">打开受控窗</button>`;
 }
 if (window.keepsake && typeof window.keepsake.onXhsEvent === 'function') window.keepsake.onXhsEvent(()=>loadXhsState());
 async function openDouyinWin() {
@@ -7182,7 +7166,7 @@ const SET_GROUPS = [   // 设置页（六视图改版 2026-12-06：单页制，�
   { name: '账号与登录', hint: '各站点登录态与受控浏览', items: [
     ['set-cookies', 'key', 'Cookie 管理', '登录态'],
     ['set-bili', 'window', 'B站登录态', '扫码登录'],
-    ['set-native', 'window', '本土平台受控浏览', '受控窗口'],
+    ['set-native', 'window', '受控浏览窗口', '小红书 抖音 快手 知乎 受控窗口'],
     ['set-weread', 'doc', '公众号追更', '登录状态'],
   ]},
   { name: '本地 AI', hint: '离线转写与自备 Key 的文稿助理', items: [
@@ -7255,9 +7239,9 @@ const RV_SET_GROUPS = [
   // 12 并发左上、本地安装右上、引擎通栏表（下载目录卡移存储段）；10/13 同段双排版（AI 与 MCP / 转写与 AI 两入口）；
   // 14 左外观→数据目录→删帖账本，右通知→更新→关于细条，限流/远程/自适应沉底通栏
   {name:'站点通行证',hint:'登录态、Cookie 与公众号 · 设置即时保存，保存失败自动回滚并提示',items:['set-bili','set-native','set-cookies','set-direct','set-pixiv','set-proxy','set-weread']},
-  {name:'下载与引擎',hint:'并发、本地安装与引擎 · 设置即时保存，保存失败自动回滚并提示',items:['set-conc','set-localeng','set-engines']},
+  {name:'下载与引擎',hint:'并发与引擎（本地安装在引擎卡内） · 设置即时保存，保存失败自动回滚并提示',items:['set-conc','set-engines']},
   {name:'转写与 AI',hint:'Whisper、字幕自动化、AI 与 MCP · 设置即时保存，保存失败自动回滚并提示',items:['set-asr','set-automation','set-ai','set-mcp','set-mcplog','set-bridge']},
-  {name:'存储与同步',hint:'外观与通知即时生效 · 失败回滚',items:['set-appearance','set-notify','set-downloads','set-update','set-subs','set-about','set-data','set-strategy']},
+  {name:'存储与同步',hint:'外观与通知即时生效 · 失败回滚',items:['set-appearance','set-notify','set-downloads','set-update','set-subs','set-data','set-about','set-strategy']},
 ];
 function _setPanel(group, primary) {
   // 2026-12-06 主人截图反馈「扩展卡只剩标题+大片空白」：根因是 ext 卡用 <details> 默认收起，
