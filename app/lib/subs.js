@@ -666,6 +666,14 @@ function classify(url) {
   if (bz) return { kind: 'bili-articles', uid: bz[1], url: 'https://space.bilibili.com/' + bz[1] + '/read' };
   const m = url.match(/space\.bilibili\.com\/(\d+)/i);
   if (m) return { kind: 'bilibili', uid: m[1] };
+  // X 书签/喜欢/列表（批次⑤风险门控）：纯登录态清单，默认仅手动同步（封号实证，保号保守）。
+  // 必须排在 X 用户主页通用分支之前（/i/bookmarks 的 i 不是 handle）。
+  if (/^(?:https?:\/\/)?(?:www\.)?(?:twitter|x)\.com\/i\/bookmarks\/?(?:[?#].*)?$/i.test(url.trim()))
+    return { kind: 'x', url: 'https://x.com/i/bookmarks', gdlForm: 'x-bookmarks', manualOnly: true, nameHint: 'X 书签' };
+  const xList = url.match(/^(?:https?:\/\/)?(?:www\.)?(?:twitter|x)\.com\/i\/lists\/(\d+)\/?(?:[?#].*)?$/i);
+  if (xList) return { kind: 'x', url: 'https://x.com/i/lists/' + xList[1], gdlForm: 'x-list', manualOnly: true, nameHint: 'X 列表 · ' + xList[1] };
+  const xLikes = url.match(/^(?:https?:\/\/)?(?:www\.)?(?:twitter|x)\.com\/@?([A-Za-z0-9_]{1,15})\/likes\/?(?:[?#].*)?$/i);
+  if (xLikes) return { kind: 'x', handle: xLikes[1], url: 'https://x.com/' + xLikes[1] + '/likes', gdlForm: 'x-likes', manualOnly: true, nameHint: 'X 喜欢 · @' + xLikes[1] };
   // X/Twitter 用户主页（不含单条推文 status 链接——那是任务队列的事）
   const x = url.match(/^(?:https?:\/\/)?(?:www\.)?(?:twitter|x)\.com\/@?([A-Za-z0-9_]{1,15})\/?(\?.*)?$/i);
   if (x) return { kind: 'x', handle: x[1], url: 'https://x.com/' + x[1] };
@@ -705,13 +713,34 @@ function classify(url) {
   // RSS/Atom feed → 'rss' 订阅：HTTP 直拉 XML 追更（公开内容，不需要浏览器窗口/cookie/引擎进程）。
   // 放在平台规则之后：B站/YouTube 等自家 URL 若撞上不会误判；判定在 gdl 通用规则之前（feed 不是图站用户页）
   if (isFeedUrl(url)) return { kind: 'rss', url: url.trim() };
-  // gallery-dl 通用订阅：用户/收藏/标签页 → simulate 清单做增量（机制对 gallery-dl 的 387 站通用）
-  if (GDL_SITES.some(s => s.re.test(url))) return { kind: 'gdl', url: url.trim() };
+  // gallery-dl 通用订阅：用户/收藏/标签页 → simulate 清单做增量（机制对 gallery-dl 的 387 站通用）。
+  // 收藏形态（批次⑤）带 gdlForm/命名/风险门控标记；窗口型 simulate 不是全量 diff，
+  // 不套 collection 移除语义（窗口外条目缺席≠移出），只给清单间隔待遇。
+  const gdlSite = GDL_SITES.find(s => s.re.test(url));
+  if (gdlSite) return { kind: 'gdl', url: url.trim(), gdlForm: gdlSite.form || null,
+    manualOnly: !!gdlSite.manualOnly,
+    nameHint: gdlSite.nameOf ? gdlSite.nameOf(url.trim()) : null };
   return null;
 }
 
 // gallery-dl 型订阅支持的站点（节选主流；其余贴链接走任务队列全量下）
 const GDL_SITES = [
+  // ---- 收藏形态（批次⑤放行，逐个 classify 单测；引擎 simulate 输出形态待真机验证）----
+  { re: /pixiv\.net\/users\/(\d+)\/bookmarks/i, name: 'Pixiv 收藏', form: 'pixiv-bookmarks',
+    nameOf: u => { const m = u.match(/pixiv\.net\/users\/(\d+)\/bookmarks/i); return m ? 'Pixiv 收藏 · ' + m[1] : null; } },
+  { re: /pinterest\.[\w.]+\/(?!pin\/|search\/|settings\/|ideas\/)([\w.-]+)\/([\w.-]+)(?:\/([\w.-]+))?\/?(?:[?#].*)?$/i, name: 'Pinterest 画板', form: 'pinterest-board',
+    nameOf: u => { const m = u.match(/pinterest\.[\w.]+\/([\w.-]+)\/([\w.-]+)/i); return m ? 'Pinterest 画板 · ' + decodeURIComponent(m[2]) : null; } },
+  { re: /deviantart\.com\/([\w-]+)\/(?:favourites|collections)(?:\/[\w-]+(?:\/[\w-]+)?)?\/?(?:[?#].*)?$/i, name: 'DeviantArt 收藏', form: 'deviantart-favourites',
+    nameOf: u => { const m = u.match(/deviantart\.com\/([\w-]+)\//i); return m ? 'DeviantArt 收藏 · ' + m[1] : null; } },
+  { re: /flickr\.com\/photos\/([\w@.-]+)\/favorites\/?(?:[?#].*)?$/i, name: 'Flickr 收藏', form: 'flickr-favorites',
+    nameOf: u => { const m = u.match(/flickr\.com\/photos\/([\w@.-]+)\//i); return m ? 'Flickr 收藏 · ' + m[1] : null; } },
+  { re: /flickr\.com\/photos\/([\w@.-]+)\/(?:albums|sets)\/(\d+)/i, name: 'Flickr 相册', form: 'flickr-album',
+    nameOf: u => { const m = u.match(/flickr\.com\/photos\/([\w@.-]+)\//i); return m ? 'Flickr 相册 · ' + m[1] : null; } },
+  { re: /tumblr\.com\/liked\/by\/([\w-]+)/i, name: 'Tumblr 喜欢', form: 'tumblr-likes',
+    nameOf: u => { const m = u.match(/tumblr\.com\/liked\/by\/([\w-]+)/i); return m ? 'Tumblr 喜欢 · ' + m[1] : null; } },
+  // Instagram 已保存/收藏集：high 档风险门控，默认仅手动同步（批次⑤）
+  { re: /instagram\.com\/([A-Za-z0-9_.]+)\/saved(?:\/[\w.-]+)?\/?(?:[?#].*)?$/i, name: 'Instagram 已保存', form: 'instagram-saved', manualOnly: true,
+    nameOf: u => { const m = u.match(/instagram\.com\/([A-Za-z0-9_.]+)\/saved/i); return m ? 'Instagram 已保存 · ' + m[1] : null; } },
   { re: /pixiv\.net\/users?\//i, name: 'Pixiv 用户' },
   { re: /weibo\.(com|cn)\/[uUn]/i, name: '微博用户' },
   { re: /danbooru\.donmai\.us/i, name: 'Danbooru' },
@@ -883,11 +912,12 @@ function add(url, name, maxBackfill) {
     reason: '这个链接同时带单个视频和播放列表，请选择只下这个视频还是订阅整列表' };
   if (c && findByUrl(c.url || url.trim())) return { ok: false, reason: '已在订阅中，未重复添加' };
   if (!c) return { ok: false, reason: '支持 B站UP主/合集/收藏夹/稍后再看/专栏、知乎用户、YouTube频道/播放列表、X用户、快手主页、Pixiv/微博/Reddit/Instagram/Danbooru 等用户页（部分站点需先导入 cookie）' };
-  const auto = name ? null : fallbackName(c.url, c.kind, c.handle);   // 用户没起名 → URL 兜底名（_auto 可被真名替换）
+  const auto = name ? null : (c.nameHint || fallbackName(c.url, c.kind, c.handle));   // 用户没起名 → 形态命名/URL 兜底名（_auto 可被真名替换）
   const sub = {
     id: newSubId(), url: c.url || url.trim(),
     kind: c.kind, uid: c.uid || null, handle: c.handle || null,
     fid: c.fid || null, subtype: c.subtype || null, listId: c.listId || null,
+    gdlForm: c.gdlForm || null, manualOnly: !!c.manualOnly,   // gallery-dl 收藏形态/风险门控（批次⑤）
     listSemantics: COLLECTION_KINDS.has(c.kind) ? 'collection' : 'author',
     ownerId: COLLECTION_KINDS.has(c.kind) ? (c.uid || (c.kind === 'bili-watchlater' ? biliCookieUid() : null)) : null,   // 私有清单绑 owner，换号暂停（批次②③：稍后再看绑登录 uid）
     name: sanitizeSubName(name) || auto || ('订阅 ' + (subs.length + 1)),
@@ -895,7 +925,8 @@ function add(url, name, maxBackfill) {
     lastCheck: 0, lastNew: 0, known: [], checked: 0, baselined: false,
     autoBackfill: false,   // 是否回溯历史由添加后的确认弹窗决定（用户拒绝必须生效，不许 10 分钟后偷跑）
     group: '',             // #70②：分组名（空=未分组）
-    intervalMin: COLLECTION_KINDS.has(c.kind) ? COLLECTION_DEFAULT_INTERVAL_MIN
+    intervalMin: c.manualOnly ? -1   // X 书签/IG 已保存默认仅手动同步（保号，批次⑤）
+      : (COLLECTION_KINDS.has(c.kind) || c.gdlForm) ? COLLECTION_DEFAULT_INTERVAL_MIN
       : (c.kind === 'xhs-user' || c.kind === 'kuaishou-user' || c.kind === 'zhihu-user') ? 30 : 0,   // #70②：检查频率档位（0=跟随全局 10 分钟；可选 10/30/60）。小红书/快手/知乎强制 30 起步：检查走隐藏窗加载页面，高频风控风险高
     userPaused: false,     // #70②：用户手动暂停（与连续失败自动暂停 paused 区分）
     autoTranscribe: false, // #70④：新下载自动转写出字幕（本地 whisper）
@@ -918,6 +949,8 @@ function add(url, name, maxBackfill) {
       warning = '该站点需要登录 Cookie 才能检查更新：设置 → Cookie 管理，导入该站点的 cookies.txt 后再点订阅卡片的 ⟳';
     }
   }
+  if (c.manualOnly) warning = (warning ? warning + '；' : '')
+    + '该清单属高风险登录态（' + (c.nameHint || '收藏清单') + '），默认仅手动同步不自动轮询；想开自动请在订阅设置改间隔（最低 60 分钟）';
   // B 站：异步拿真实 UP 主昵称（card 公开接口）；x/gdl：猜主页名（oEmbed / -K 元数据）——拿到就替换占位名
   // B站清单登录态提示（批次③）：私密收藏夹/稍后再看无登录态拉不到，添加时就说清，
   // 不等检查失败三连。公开收藏夹游客可看，故收藏夹只提醒、稍后再看强提醒。
@@ -935,8 +968,8 @@ function add(url, name, maxBackfill) {
   }
   if ((c.kind === 'bilibili' || c.kind === 'bili-articles') && c.uid && !name) {
     biliName(c.uid).then(n => adoptName(sub.id, n)).catch(() => {});
-  } else if ((c.kind === 'gdl' || c.kind === 'x') && !name) {
-    guessName(sub.id);
+  } else if ((c.kind === 'gdl' || c.kind === 'x') && !name && !c.gdlForm) {
+    guessName(sub.id);   // 收藏形态已有形态命名，不猜作者名覆盖（批次⑤）
   }
   return { ok: true, sub: { ...sub, known: undefined }, warning };
 }
@@ -1064,7 +1097,10 @@ function update(id, patch) {
       if (n !== s.name) { s.name = n; s._auto = false; renamed = n; }   // 用户起名后自动认领永不再覆盖
     }
     else if (k === 'intervalMin') {
-      if (isCollectionSub(s)) {
+      if (s.manualOnly) {
+        // 风险门控清单（X 书签/IG 已保存）：只许手动或 ≥60 分钟显式开启（批次⑤）
+        s[k] = [-1, 60].includes(Number(patch[k])) ? Number(patch[k]) : s[k];
+      } else if (isCollectionSub(s) || s.gdlForm) {
         // 清单默认 60 分钟，可调 30/60/手动（-1=只手动同步，intervalDue 永不到期）
         s[k] = [30, 60, -1].includes(Number(patch[k])) ? Number(patch[k]) : s[k];
       } else if (s.kind === 'weread' || s.kind === 'xhs-user' || s.kind === 'kuaishou-user' || s.kind === 'zhihu-user') {
@@ -1425,7 +1461,7 @@ function refreshName(id) {
   if (!s) return null;
   if (!(s.name || '').startsWith('订阅 ') && !s._auto) return null;
   if (s.kind === 'bilibili' || s.kind === 'bili-articles') { if (s.uid) return biliName(s.uid).then(n => adoptName(id, n)).catch(() => {}); }
-  if (s.kind === 'gdl' || s.kind === 'x') return guessName(id);
+  if ((s.kind === 'gdl' || s.kind === 'x') && !s.gdlForm) return guessName(id);
   return null;
 }
 
@@ -1720,7 +1756,7 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
     if (sub.kind === 'rss' && items.feedTitle) { const _n = sanitizeSubName(items.feedTitle); if (_n) { sub.name = _n; sub._auto = false; } }   // RSS：feed 频道标题认领订阅名（剥分隔符防穿越）
     else if (collection && items.playlistTitle) { const _n = sanitizeSubName(String(items.playlistTitle).replace(/^合集·/, '')); if (_n) { sub.name = _n; sub._auto = false; } }
     else if (items.channel) { const _n = sanitizeSubName(items.channel); if (_n) { sub.name = _n; sub._auto = false; } }
-    else if (sub.kind === 'gdl' || sub.kind === 'x') guessName(sub.id);   // 加订阅时没名字的（如当时缺 cookie），检查通了再补一次
+    else if ((sub.kind === 'gdl' || sub.kind === 'x') && !sub.gdlForm) guessName(sub.id);   // 加订阅时没名字的（如当时缺 cookie），检查通了再补一次；收藏形态名不覆盖
   } else {
     const r = await enqueueFresh(fresh);
     sub.known = [...known];   // 3.5 known 持久集合不截断（500 截断会让老条目复活成 fresh 重复入队）
