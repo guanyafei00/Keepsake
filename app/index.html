@@ -2384,12 +2384,17 @@
     </div>
 
     <div class="card">
-      <h3>字幕与文稿自动化 <span class="rec">自动字幕 · 双语保留 · AI 自动总结 · 漫画册</span></h3>
+      <h3>字幕与文稿自动化 <span class="rec">自动字幕 · 双语保留 · AI 自动总结 · 漫画册 · 媒体库出口</span></h3>
       <div class="desc">新归档内容的自动后处理开关，改完即时保存。AI 自动总结需先在下方配好 AI 接口，未配时静默跳过。</div>
       <div class="row" style="margin:12px 0 0">
         <label>漫画册打包</label>
         <input type="checkbox" id="autoCbzChk" data-testid="setting-auto-cbz" onchange="saveAutoCbz(this.checked)">
         <span class="note">图站（Pixiv/微博/Booru 等）任务完成后，把图片目录自动打包成 .cbz 漫画册（媒体库/阅读器可直接看）</span>
+      </div>
+      <div class="row" style="margin:12px 0 0">
+        <label>媒体库兼容模式</label>
+        <input type="checkbox" id="mediaLibChk" data-testid="setting-media-lib" onchange="saveMediaLib(this.checked)">
+        <span class="note">开启后，视频下载完成在同目录生成 .nfo（标题/简介/UP主/发布时间/标签）+ -poster/-fanart 海报，Emby/Jellyfin 免刮削直接入库。默认关闭、不污染现有目录；已存在的同名文件不覆盖，只对新下载生效</span>
       </div>
       <div class="row" style="margin:12px 0 0">
         <label>自动字幕</label>
@@ -4318,6 +4323,7 @@ async function loadSettings() {
   $('biliLineSel').value = s.biliLine || '';
   $('backfillParallelSel').value = String(Math.min(6, Math.max(1, s.backfillParallel || 3)));
   $('autoCbzChk').checked = !!s.autoCbz;
+  if ($('mediaLibChk')) $('mediaLibChk').checked = !!s.mediaLibMode;
   $('autoSubtitleChk').checked = !!s.autoSubtitle;
   if ($('srtKeepSel')) $('srtKeepSel').value = ['all','bilingual','zh','original'].includes(s.srtKeep) ? s.srtKeep : 'all';
   $('autoSummaryChk').checked = !!s.autoSummary;
@@ -4765,6 +4771,12 @@ async function saveAutoCbz(on) {
   const r = await saveCall(window.keepsake.settingsSetCbz(on));
   if (saveFailed(r)) return;
   toast(on ? '已开启：图站下载完成自动打包 .cbz 漫画册 ✓' : '已关闭漫画册自动打包');
+}
+// 媒体库兼容模式：视频完成写 nfo/poster/fanart sidecar（默认关）
+async function saveMediaLib(on) {
+  const r = await saveCall(window.keepsake.settingsSetMediaLib(on));
+  if (saveFailed(r)) return;
+  toast(on ? '已开启：新视频完成自动生成 nfo + 海报（Emby/Jellyfin 免刮削）✓' : '已关闭媒体库兼容模式');
 }
 // 自动字幕总开关：抓官方字幕 + 无字幕兜底本地转写
 async function saveAutoSubtitle(on) {
