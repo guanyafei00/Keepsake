@@ -166,7 +166,7 @@ async function walk(dir, base, out, ctx) {
           const stem = ent.name.replace(/\.[^.]+$/, '');
           // 官方字幕带语言后缀（.zh-Hans.srt/.en.srt）同样算文本源，与 subtitles 统一判定
           return textNames.has('note.md') || textNames.has(stem.toLowerCase() + '.txt') || textNames.has(stem.toLowerCase() + '.md')
-            || [...textNames].some(n => subtitles.classifySubtitleName(stem, n));
+            || [...textNames].some(n => { const c = subtitles.classifySubtitleName(stem, n); return c && c.kind !== 'danmaku' && c.kind !== 'ass'; });   // 弹幕 ASS 不是文本源（批次⑦）
         })()
       });
     }

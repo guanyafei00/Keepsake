@@ -32,8 +32,10 @@ let COOKIE_BROWSER = '';   // 浏览器登录态来源（''=用 cookies.txt 文�
 let BILI_LINE = '';   // B站 CDN/线路手动选线（''=自动；baidu/tencent/aliyun/wscloud/huawei=国内 CDN 线路枚举，经 --extractor-args "bilibili:cdn=<值>" 透传）
 let AUTO_CBZ = false;   // gallery-dl/direct 图组任务完成后自动把图片目录打包 CBZ（#37）
 let MEDIA_LIB = false;  // 媒体库兼容模式（批次⑥）：开→yt-dlp 额外落 info-json + 完成后写 nfo/poster/fanart；默认关零污染
+let DANMAKU = true;     // B站弹幕转 ASS（批次⑦）：默认开——弹幕删帖后不可补采；关则不拉不写
 const cbz = require('./cbz');   // #37 CBZ 打包核心：目录选取/阈值/ComicInfo/bsdtar 全在 lib/cbz.js（与媒体库手动成册共用）
 const medialib = require('./medialib');   // 批次⑥ nfo/poster/fanart sidecar
+const danmaku = require('./danmaku');     // 批次⑦ B站弹幕拉取+ASS 布局
 
 // ===== 忽略名单（借鉴 Tube Archivist 队列 Ignore，clean-room）=====
 // 用户对某条任务点「忽略」= 从队列移除语义 + URL 进黑名单：订阅追新再扫到同链永不重推。
@@ -116,6 +118,7 @@ function setCookieBrowser(b) { COOKIE_BROWSER = ['', 'chrome', 'edge', 'firefox'
 function setBiliLine(l) { BILI_LINE = ['', 'baidu', 'tencent', 'aliyun', 'wscloud', 'huawei'].includes(l) ? l : ''; }
 function setAutoCbz(on) { AUTO_CBZ = !!on; }
 function setMediaLibMode(on) { MEDIA_LIB = !!on; }
+function setDanmaku(on) { DANMAKU = !!on; }
 
 // cookie 来源参数：浏览器直读优先（免导出），回落 cookies.txt。两引擎同款参数（各自原生支持）
 function cookieArgs() {
@@ -977,6 +980,9 @@ class DownloadQueue {
       if (status === 'done' && MEDIA_LIB) {   // 批次⑥ sidecar：失败只告警，绝不影响下载本体/记账
         try { this._maybeMediaLib(it); } catch (e) { console.warn('[queue] medialib fail:', e.message); }
       }
+      if (status === 'done' && DANMAKU) {   // 批次⑦ 弹幕 ASS：异步拉取，失败只告警不影响下载
+        this._maybeDanmaku(it).catch(e => console.warn('[queue] danmaku fail:', e.message));
+      }
       this.active = Math.max(0, this.active - 1);
       it._wasActive = false;
       this.tick();
@@ -1112,6 +1118,26 @@ class DownloadQueue {
       const cover = matchCoverForFile(v, it._coverFiles) || (videos.length === 1 ? it.coverPath : null);
       const r = medialib.writeSidecars({ videoPath: v, meta, coverPath: cover && fs.existsSync(cover) ? cover : null });
       if (r.written.length) console.log('[queue] medialib sidecars:', r.written.map(f => path.basename(f)).join(', '));
+    }
+  }
+
+  // 批次⑦ B站弹幕 → {视频文件名}.zh-CN.default.ass（播放器/Emby 字幕轨自动加载）。
+  // 仅 bilibili 视频任务；bvid 从 URL 或文件名 [BV..] 取，分P 从文件名 _pN / URL ?p= 取。
+  // 已有 .ass 不覆盖（用户可能自备）；拉取失败静默告警，下载结果不受影响。
+  async _maybeDanmaku(it) {
+    if (it._audio) return;
+    if (!/bilibili\.com/i.test(it.url || '') && !/BV[0-9A-Za-z]{10}/.test((it._files || []).join(' '))) return;
+    const videos = medialib.pickVideoFiles(producedFiles(it._files));
+    for (const v of videos) {
+      const bvid = danmaku.bvidOf(it.url) || danmaku.bvidOf(path.basename(v));
+      if (!bvid) continue;
+      const dest = danmaku.assPathFor(v);
+      if (fs.existsSync(dest)) continue;
+      const page = danmaku.pageOf(path.basename(v)) || danmaku.pageOf(it.url) || 1;
+      const r = await danmaku.fetchDanmakuAss({ bvid, page, cookiePath: COOKIE });
+      if (!r || !r.ass) { console.warn('[queue] danmaku skip:', bvid, 'p' + page, (r && r.reason) || ''); continue; }
+      fs.writeFileSync(dest, r.ass, 'utf-8');
+      console.log('[queue] danmaku ass:', path.basename(dest), r.count + '条', r.dropped ? ('轨道满丢弃' + r.dropped) : '');
     }
   }
 
@@ -1797,4 +1823,4 @@ function engineState() {
   return { ready: missing.length === 0, missing };
 }
 
-module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setMediaLibMode, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, knownIdsToMark, failedIdsToRecord, isTempOutputFile, producedFiles, taskIdentity, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash, coverArgs, isCoverFilePath, matchCoverForFile, infoJsonArgs, isInfoFilePath, matchInfoForFile };   // isRateLimitError：#46③ 词边界单测用
+module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setMediaLibMode, setDanmaku, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, knownIdsToMark, failedIdsToRecord, isTempOutputFile, producedFiles, taskIdentity, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash, coverArgs, isCoverFilePath, matchCoverForFile, infoJsonArgs, isInfoFilePath, matchInfoForFile };   // isRateLimitError：#46③ 词边界单测用

@@ -482,10 +482,11 @@ app.whenReady().then(() => {
   subs.setKsFetcher(sub => kuaishou.fetchProfile(sub.uid));   // 快手主页订阅清单抓取（persist:kuaishou 隐藏窗，与受控浏览器共享登录态）
   subs.setZhihuFetcher(sub => zhihu.fetchProfile(sub.uid));   // 知乎用户订阅清单抓取（persist:zhihu 隐藏窗真实渲染，与受控浏览器共享登录态）
   // 浏览器登录态与 CBZ 开关：settings.json 单一来源，引擎参数层即时生效
-  const { setCookieBrowser, setAutoCbz, setMediaLibMode } = require('./lib/queue');
+  const { setCookieBrowser, setAutoCbz, setMediaLibMode, setDanmaku } = require('./lib/queue');
   setCookieBrowser(settings.get().cookieBrowser);
   setAutoCbz(settings.get().autoCbz);
   setMediaLibMode(settings.get().mediaLibMode);
+  setDanmaku(settings.get().biliDanmaku);
   subs.setCookieBrowser(settings.get().cookieBrowser);
   setBiliLine(settings.get().biliLine);
   subs.setBiliLine(settings.get().biliLine);
@@ -1593,6 +1594,12 @@ app.whenReady().then(() => {
     setMediaLibMode(r.mediaLibMode);
     return settingsSaveResult(r, { mediaLibMode: r.mediaLibMode });
   });
+  // B站弹幕转 ASS（批次⑦，默认开：弹幕不可补采）
+  ipcMain.handle('settings:setDanmaku', (e, { on }) => {
+    const r = settings.set({ biliDanmaku: !!on });
+    setDanmaku(r.biliDanmaku);
+    return settingsSaveResult(r, { biliDanmaku: r.biliDanmaku });
+  });
   // 自动字幕总开关（S2）：开→新下载默认抓官方字幕，下载后无字幕则本地转写兜底
   ipcMain.handle('settings:setAutoSubtitle', (e, { on }) => {
     const r = settings.set({ autoSubtitle: !!on });
@@ -1733,6 +1740,7 @@ app.whenReady().then(() => {
           if (p.biliLine !== undefined) { setBiliLine(cur.biliLine); subs.setBiliLine(cur.biliLine); }
           if (p.autoCbz !== undefined) setAutoCbz(cur.autoCbz);
           if (p.mediaLibMode !== undefined) setMediaLibMode(cur.mediaLibMode);
+          if (p.biliDanmaku !== undefined) setDanmaku(cur.biliDanmaku);
           if (p.clipboardWatch !== undefined) applyClipboardWatch(!!cur.clipboardWatch);
           if (p.asrMirror !== undefined) asr.setMirror(cur.asrMirror);
           if (p.autoStart !== undefined) {
