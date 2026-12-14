@@ -37,7 +37,14 @@ function premieredOf(v) {
   } else if (typeof v === 'string') {
     const s = v.trim();
     const m = /^(\d{4})(\d{2})(\d{2})$/.exec(s);
-    if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+    if (m) {
+      // upload_date 形态但日期不存在（20251340/20250230）不写进 nfo——
+      // 媒体库按 premiered 排序/刮削会整条解析失败，宁可省略不编造
+      const y = +m[1], mo = +m[2], d = +m[3];
+      const dt = new Date(Date.UTC(y, mo - 1, d));
+      if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+      return `${m[1]}-${m[2]}-${m[3]}`;
+    }
     const t = Date.parse(s);
     if (Number.isFinite(t)) d = new Date(t);
   }

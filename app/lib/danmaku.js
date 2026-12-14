@@ -53,7 +53,11 @@ function biliCookieHeader(text) {
 function decodeXmlEntities(s) {
   return String(s || '')
     .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"')
-    .replace(/&apos;/g, "'").replace(/&#(\d+);/g, (m, n) => {
+    .replace(/&apos;/g, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (m, n) => {
+      const c = parseInt(n, 16);
+      return c > 0 && c < 0x110000 ? String.fromCodePoint(c) : '';
+    }).replace(/&#(\d+);/g, (m, n) => {
       const c = parseInt(n, 10);
       return c > 0 && c < 0x110000 ? String.fromCodePoint(c) : '';
     }).replace(/&amp;/g, '&');

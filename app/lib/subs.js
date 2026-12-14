@@ -178,11 +178,16 @@ function judgeCollection(sub, items, nowMs, opts = {}) {
   const removedNow = new Set(deriveRemovedState({ removedEvents: sub.removedEvents || [] }));
   // 失效条目（源头已删/转私有，清单里留占位）：算可见（不判移出）、不入队重试下载，
   // 单独报 invalid 显形——与「用户移出清单」是两种事，不混账（批次③④）
-  const invalid = items.filter(it => it.unavailable).map(it => it.id);
-  const fresh = items.filter(it => !it.unavailable && (!known.has(it.id) || (removedNow.has(it.id) && !done.has(it.id))));
+  const invalid = [...new Set(items.filter(it => it.unavailable).map(it => it.id))];
+  const freshSeen = new Set();
+  const fresh = items.filter(it => !it.unavailable && (!known.has(it.id) || (removedNow.has(it.id) && !done.has(it.id)))
+    && !freshSeen.has(it.id) && freshSeen.add(it.id));
   const readded = [...removedNow].filter(id => visible.has(id));
-  const total = Number(items.totalCount);
-  const partial = !!items.partial || (Number.isFinite(total) && total > items.length);
+  // partial 只信解析层标记：totalCount 是源站条数（含重复条目/失效占位），
+  // 与去重后 items.length 比会把「同一视频在 PL 里出现两次」的完整清单
+  // 永久误判截断、移除判定永远冻结。截断判定在 parseYtDlpPlaylist 用
+  // raw entries 数完成。
+  const partial = !!items.partial;
   const emptyFreeze = items.length === 0 && known.size > 0;   // 空清单+此前非空=强 partial 信号（登录失效）
   const rs = {};
   for (const id of Object.keys(sub.removedSeen || {})) rs[id] = { ...sub.removedSeen[id] };
@@ -1356,6 +1361,10 @@ function normalizeYtDlpItems(entries) {
     // 供「最近 50 条」排序与显形；拿不到不编造（待真机验证字段形态）
     const favTime = Number(e.fav_time || e.favorite_time || e.added_at || e.timestamp || e.release_timestamp) || 0;
     if (favTime > 0) item.favTime = favTime;
+    // 同 id 重复条目（YouTube PL 同一视频可加两次）：只留一条防 fresh 双入队；
+    // 一条失效占位一条正常时以正常为准（位置保留首次出现处）
+    const prevIdx = out.findIndex(x => x.id === id);
+    if (prevIdx >= 0) { if (out[prevIdx].unavailable && !item.unavailable) out[prevIdx] = item; continue; }
     out.push(item);
   }
   return out;
@@ -1405,10 +1414,45 @@ function parseYtDlpPlaylist(j, maxItems = 0) {
   if (Number.isFinite(total) && total >= 0) items.totalCount = total;
   const owner = j && (j.uploader_id || j.channel_id);
   if (owner != null && String(owner).trim()) items.ownerId = String(owner).trim();
-  if (!(maxItems > 0) && items.totalCount != null && entries.length < items.totalCount) {
+  // 被丢弃的条目（null/无 id 无 URL 的占位形态）：身份不可知，若恰是 known
+  // 条目变失效占位，静默丢弃会让它被判「移出清单」——全量拉取时标 partial
+  // 冻结移除判定（fresh 照常），宁可不判不可误判
+  const dropped = entries.filter(e => !e || typeof e !== 'object'
+    || !((e.id !== undefined && e.id !== null && String(e.id).trim()) || (typeof e.url === 'string' && /^https?:\/\//i.test(e.url.trim())))).length;
+  if (!(maxItems > 0) && ((items.totalCount != null && entries.length < items.totalCount) || dropped > 0)) {
     items.partial = true;
-    items.partialReason = `清单不完整：应有 ${items.totalCount} 条、只拿到 ${entries.length} 条（可能登录态失效或分页中断），本轮不判移出`;
+    items.partialReason = dropped > 0 && !(items.totalCount != null && entries.length < items.totalCount)
+      ? `清单有 ${dropped} 条无法识别的占位条目，本轮不判移出`
+      : `清单不完整：应有 ${items.totalCount} 条、只拿到 ${entries.length} 条（可能登录态失效或分页中断），本轮不判移出`;
   }
+  return items;
+}
+
+// gallery-dl --simulate 输出解析（纯函数，录制样本 evals 用）：`# 文件名` 行
+// 顺序=页面枚举顺序，seq 为原始位置（range 对账用，重复文件名跳过但不重排
+// 后续 seq——同名文件只记一条 known，重复入队只会下同一文件）。
+// 无内容+报错/非零退出 = 拉取失败抛错，绝不当「空清单」把存量全判删帖；
+// 有内容但退出码非 0 = 残缺清单标 partial（judgeGone 冻结删帖判定）。
+function parseGdlSimulate(out, code, err) {
+  const items = [];
+  const seen = new Set();
+  let seq = 0;
+  for (const raw of String(out || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line.startsWith('#')) continue;
+    const fname = line.slice(1).trim();
+    if (!fname) continue;
+    seq++;
+    if (seen.has(fname)) continue;
+    seen.add(fname);
+    items.push({ id: fname, type: 'gdl', seq, text: fname });
+  }
+  if (!items.length) {
+    const em = (String(err || '').split('\n').find(l => /error/i.test(l)) || '').trim();
+    if (em) throw new Error(em.slice(0, 120));
+    if (code !== 0) throw new Error('gallery-dl 退出码 ' + code + '（网络波动或 cookie 失效，下轮重试）');
+  }
+  if (code !== 0) items.partial = true;
   return items;
 }
 
@@ -1428,27 +1472,8 @@ function fetchViaGdl(url, maxItems = 20) {
     child.on('error', e => { clearTimeout(timer); reject(e); });
     child.on('close', (code) => {
       clearTimeout(timer);
-      const out = dec.decode(buf);
-      const items = [];
-      let seq = 0;
-      for (const raw of out.split(/\r?\n/)) {
-        const line = raw.trim();
-        if (!line.startsWith('#')) continue;
-        const fname = line.slice(1).trim();
-        if (!fname) continue;
-        seq++;
-        items.push({ id: fname, type: 'gdl', seq, text: fname });
-      }
-      if (!items.length) {
-        const em = (err.split('\n').find(l => /error/i.test(l)) || '').trim();
-        if (em) return reject(new Error(em.slice(0, 120)));
-        // 退出码非 0 且无内容 = 拉取失败，绝不能当「空清单」把存量全判成删帖
-        if (code !== 0) return reject(new Error('gallery-dl 退出码 ' + code + '（网络波动或 cookie 失效，下轮重试）'));
-      }
-      // P2：有内容但退出码非 0 = 部分失败残缺清单——标 partial，judgeGone 冻结删帖判定
-      // （fresh 仍可入队下载，缺失条目不累加 gone 证据、不覆盖 lastSeen 基线）
-      if (code !== 0) items.partial = true;
-      resolve(items);
+      try { resolve(parseGdlSimulate(dec.decode(buf), code, err)); }
+      catch (e) { reject(e); }
     });
   });
 }
@@ -1972,4 +1997,4 @@ function itemUrl(sub, it) {
   return null;
 }
 
-module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordBackfillOutcome, BACKFILL_FAIL_MAX, intervalDue, detectWindowGap, GAP_BACKFILL_KINDS, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, judgeCollection, deriveRemovedState, listSemanticsOf, isCollectionSub, COLLECTION_KINDS, COLLECTION_DEFAULT_INTERVAL_MIN, REMOVED_CONFIRM_ROUNDS, collectionFirstPlan, parseYtDlpPlaylist, ownerGate, parseBiliCookieUid, detectListSwap, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl, normalizeYtDlpItems, beginBatch, endBatch, inBatch };
+module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordBackfillOutcome, BACKFILL_FAIL_MAX, intervalDue, detectWindowGap, GAP_BACKFILL_KINDS, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, judgeCollection, deriveRemovedState, listSemanticsOf, isCollectionSub, COLLECTION_KINDS, COLLECTION_DEFAULT_INTERVAL_MIN, REMOVED_CONFIRM_ROUNDS, collectionFirstPlan, parseYtDlpPlaylist, ownerGate, parseBiliCookieUid, detectListSwap, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl, parseGdlSimulate, normalizeYtDlpItems, beginBatch, endBatch, inBatch };

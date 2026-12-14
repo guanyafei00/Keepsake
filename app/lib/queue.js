@@ -276,11 +276,20 @@ function matchInfoForFile(videoPath, infoFiles) {
 function matchCoverForFile(videoPath, coverFiles) {
   const m = /\[([^\[\]]+)\]\.[^.]+$/.exec(String(videoPath || '').replace(/\\/g, '/').split('/').pop() || '');
   if (!m) return null;
-  const id = m[1];
-  return (coverFiles || []).find(c => {
-    const base = String(c).replace(/\\/g, '/').split('/').pop() || '';
-    return base.replace(/\.[^.]+$/, '').endsWith('-' + id) || base.replace(/\.[^.]+$/, '') === id;
-  }) || null;
+  // 分P 文件名 [BV.._p2]：封面/info 按裸 id 落地（<extractor>-<id>），
+  // 先精确匹配、再剥 _pN 分P尾缀匹配，否则分P视频封面与 nfo poster 全对不上
+  const ids = [m[1]];
+  const bare = m[1].replace(/_p\d+$/i, '');
+  if (bare !== m[1]) ids.push(bare);
+  for (const id of ids) {
+    const hit = (coverFiles || []).find(c => {
+      const base = String(c).replace(/\\/g, '/').split('/').pop() || '';
+      const stem = base.replace(/\.[^.]+$/, '').replace(/\.info$/i, '');
+      return stem.endsWith('-' + id) || stem === id;
+    });
+    if (hit) return hit;
+  }
+  return null;
 }
 // P1-5 gdl range 漂移对账（纯函数）：range 是位置序号，检查到执行间作者发新帖会整体错位，
 // 下载到的实物与入队时记的 knownIds（simulate 文件名）对不上。落账前按文件名核对，
@@ -1770,7 +1779,10 @@ class DownloadQueue {
         if (m) { it.progress = Math.max(it.progress, parseFloat(m[1])); it._probing = false;
           const sp = line.match(/\bat\s+([\d.]+\s*[KMGT]?i?B\/s)/i);   // yt-dlp 进度行速度透出（06 详情/05 行 meta）
           if (sp) it.speed = sp[1].replace(/\s+/g, '');
-          const eta = line.match(/\bETA\s+([\d:]+)/i); if (eta) it.eta = eta[1];
+          else if (/\bat\s+Unknown\s+B\/s/i.test(line)) it.speed = null;   // Unknown 不留上一行旧速度冒充实时值
+          const eta = line.match(/\bETA\s+([\d:]+)/i);
+          if (eta) it.eta = eta[1];
+          else if (/\bETA\s+Unknown/i.test(line)) it.eta = null;
         }
         if (line.startsWith('ERROR')) it.error = line;
       } else if (it.engine === 'gallery-dl') {
