@@ -735,6 +735,7 @@ class DownloadQueue {
     if (!it || it.status === 'ignored') return false;
     if (!FINISHED_STATUSES.includes(it.status) && it.status !== 'interrupted') this.cancel(id);
     it.status = 'ignored';
+    it.ignoredAt = Date.now();
     it.progress = 0;
     if (isContainerTask(it)) {
       it.error = '已忽略本批内容（订阅后续更新不受影响）';
@@ -799,7 +800,7 @@ class DownloadQueue {
       // _runSeq 是 run 序号（内部幂等标记），_directPayload 是内嵌归档载荷（含媒体直链/UA，不外泄渲染层）；
       // _directReq 是下载中挂着的 http.ClientRequest（含 TLSSocket 循环引用）：不剔除会导致
       // JSON.stringify 抛 circular structure（store 落盘全断）+ IPC 结构化克隆失败（UI 停更）——均不得泄漏
-      const { _child, _wasActive, _files, _diskTimer, _diskHeld, _runSeq, _articleCtl, _directPayload, _directPayloadAt, _directReq, _removed, _lineBufs, _infoJson, _infoPlaylist, _coverFiles, _infoFiles, ...rest } = this.items.get(id);   // 夜审计④ _infoJson 是带时效的捕获文件，落盘重启复用必过期——不入快照，恢复后重新捕获
+      const { _child, _wasActive, _files, _diskTimer, _diskHeld, _runSeq, _articleCtl, _directPayload, _directPayloadAt, _directReq, _removed, _lineBufs, _infoJson, _infoPlaylist, _coverFiles, _infoFiles, _spdT, _spdB, ...rest } = this.items.get(id);   // 夜审计④ _infoJson 是带时效的捕获文件，落盘重启复用必过期——不入快照，恢复后重新捕获
       // 3.5 产出文件增量持久化：_files 本体不入快照，但 outputFiles 随 tasks.json 落盘，
       // 启动对账（collectOutputs）据此补 source/manifest
       rest.outputFiles = producedFiles([...new Set([...(Array.isArray(_files) ? _files : []), ...(Array.isArray(rest.outputFiles) ? rest.outputFiles : [])])]);   // P1① 临时分片名不落盘记账
@@ -1527,6 +1528,8 @@ class DownloadQueue {
           if (seq !== it._runSeq || it.status === 'canceled' || it.status === 'ignored') { req.destroy(); return; }
           got += c.length;
           it._lastOutput = Date.now();   // 看门狗：收到数据 = 活着
+          { const nowMs = Date.now();   // 直连速度：1s 窗口差分
+            if (!it._spdT || nowMs - it._spdT >= 1000) { if (it._spdT) it.speed = ((got - (it._spdB || 0)) / ((nowMs - it._spdT) / 1000) / 1048576).toFixed(2) + 'MiB/s'; it._spdT = nowMs; it._spdB = got; } }
           if (total) it.progress = Math.min(99, Math.floor(got / total * 100));
           // 下载限速：每秒配额用完后暂停数据流，1 秒后恢复（1s 粒度对限速足够，不追求平滑）
           if (RATE_LIMIT > 0) {
@@ -1764,7 +1767,11 @@ class DownloadQueue {
           }
         }
         const m = line.match(/\[download\]\s+([\d.]+)%/);
-        if (m) { it.progress = Math.max(it.progress, parseFloat(m[1])); it._probing = false; }
+        if (m) { it.progress = Math.max(it.progress, parseFloat(m[1])); it._probing = false;
+          const sp = line.match(/\bat\s+([\d.]+\s*[KMGT]?i?B\/s)/i);   // yt-dlp 进度行速度透出（06 详情/05 行 meta）
+          if (sp) it.speed = sp[1].replace(/\s+/g, '');
+          const eta = line.match(/\bETA\s+([\d:]+)/i); if (eta) it.eta = eta[1];
+        }
         if (line.startsWith('ERROR')) it.error = line;
       } else if (it.engine === 'gallery-dl') {
         // 实测输出格式："# D:\Downloads\...\1.jpg"（# 前缀=已存在跳过）；旧版本是 "./相对路径"；

@@ -301,7 +301,8 @@ function createTranscribeQueue(run, onChange, opts = {}) {
     paused,
     pendingCount: pending.length,
     pending: pending.map(i => ({ id: i.id, mediaPath: i.mediaPath, name: path.basename(i.mediaPath), source: i.source })),
-    current: current ? { id: current.id, mediaPath: current.mediaPath, name: path.basename(current.mediaPath), source: current.source, pct: current.pct, phase: current.phase } : null,
+    current: current ? { id: current.id, mediaPath: current.mediaPath, name: path.basename(current.mediaPath), source: current.source, pct: current.pct, phase: current.phase, startedAt: current.startedAt || null,
+      etaSec: (current.startedAt && current.pct > 2 && current.pct < 100) ? Math.round((Date.now() - current.startedAt) / current.pct * (100 - current.pct) / 1000) : null } : null,
   });
   const emit = () => { if (onChange) /* persist 不挂 emit：进度回调高频，写盘只在队列结构变化时 */ { try { onChange(snapshot()); } catch (e) {} } };
   async function pump() {
@@ -311,6 +312,7 @@ function createTranscribeQueue(run, onChange, opts = {}) {
       while (!paused && pending.length) {
         current = pending.shift();
         current.status = 'running';
+        current.startedAt = Date.now();
         persist();   // current 也落盘：重启后这条重新入队
         emit();
         try {

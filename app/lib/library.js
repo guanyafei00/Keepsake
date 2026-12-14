@@ -77,6 +77,7 @@ async function readArticleEntry(dir, rel) {
         imagesFailed: meta.imagesFailed || 0,
         status: meta.status || 'ok',
         editedAt: meta.editedAt || null,
+        textLength: meta.textLength || null,
         lastCheckedAt: meta.lastCheckedAt || null,
       },
     };
