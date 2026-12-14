@@ -59,6 +59,7 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/test_gates_contract.js` | contract | 否 | 否 | 无（跑门禁脚本） | 全平台 | 秒级 | 是 |
 | `_tools/test_gone_states.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_collection_semantics.js` | unit | 否 | 否 | 无 | 全平台 | 秒级 | 是 |
+| `_tools/test_bili_lists.js` | unit | 否 | 否 | 无 | 全平台 | 秒级 | 是 |
 | `_tools/test_kuaishou_sub.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_mcp.js` | unit | 否 | 否 | 临时 userData | 全平台 | 秒级 | 是 |
 | `_tools/test_mech_upgrade.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |

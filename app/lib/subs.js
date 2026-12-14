@@ -150,7 +150,7 @@ const GONE_OBSERVE_MS = 30 * 60 * 1000;
 // 绝不能套 goneEvents「源头已删」账本。collection 语义下消失只记独立的
 // removedEvents「已移出清单」（中性文案、永不删本地文件）；空清单/partial
 // 冻结移除判定（cookie 失效拉空 ≠ 整夹移除）；私有清单绑 owner 换号暂停。
-const COLLECTION_KINDS = new Set(['bili-collection', 'bili-favorites']);
+const COLLECTION_KINDS = new Set(['bili-collection', 'bili-favorites', 'bili-watchlater', 'youtube-playlist']);
 const COLLECTION_DEFAULT_INTERVAL_MIN = 60;   // 清单只在用户动手时变，60 分钟默认（可调 30/60/手动=-1）
 const REMOVED_CONFIRM_ROUNDS = 2;             // 完整清单连续 2 轮缺席才落账（防一次残缺返回误报）
 function listSemanticsOf(sub) {
@@ -176,7 +176,10 @@ function judgeCollection(sub, items, nowMs, opts = {}) {
   const done = new Set(sub.doneIds || []);
   const visible = new Set(items.map(it => it.id));
   const removedNow = new Set(deriveRemovedState({ removedEvents: sub.removedEvents || [] }));
-  const fresh = items.filter(it => !known.has(it.id) || (removedNow.has(it.id) && !done.has(it.id)));
+  // 失效条目（源头已删/转私有，清单里留占位）：算可见（不判移出）、不入队重试下载，
+  // 单独报 invalid 显形——与「用户移出清单」是两种事，不混账（批次③④）
+  const invalid = items.filter(it => it.unavailable).map(it => it.id);
+  const fresh = items.filter(it => !it.unavailable && (!known.has(it.id) || (removedNow.has(it.id) && !done.has(it.id))));
   const readded = [...removedNow].filter(id => visible.has(id));
   const total = Number(items.totalCount);
   const partial = !!items.partial || (Number.isFinite(total) && total > items.length);
@@ -184,7 +187,7 @@ function judgeCollection(sub, items, nowMs, opts = {}) {
   const rs = {};
   for (const id of Object.keys(sub.removedSeen || {})) rs[id] = { ...sub.removedSeen[id] };
   if (partial || emptyFreeze) {
-    return { fresh, removed: [], readded, suspected: rs, rs, blocked: true,
+    return { fresh, removed: [], readded, invalid, suspected: rs, rs, blocked: true,
       blockReason: emptyFreeze ? 'empty' : 'partial' };
   }
   const confirmRounds = opts.confirmRounds || REMOVED_CONFIRM_ROUNDS;
@@ -196,7 +199,7 @@ function judgeCollection(sub, items, nowMs, opts = {}) {
     if (rs[id].n >= confirmRounds) { removed.push(id); delete rs[id]; }
   }
   for (const id of Object.keys(rs)) if (!known.has(id)) delete rs[id];
-  return { fresh, removed, readded, suspected: rs, rs, blocked: false };
+  return { fresh, removed, readded, invalid, suspected: rs, rs, blocked: false };
 }
 // 首次添加三选一计划（条数预检后给 UI）：全部/最近N/只追新增。
 // 大清单（>500）全部下载需二次确认标记，防一键入队几千任务打爆队列/风控。
@@ -643,6 +646,10 @@ function classify(url) {
   // 必须排在通用分支之前（同合集/专栏先例）；fid 是夹子 id，uid 是 owner 绑定基准。
   const fav = url.match(/space\.bilibili\.com\/(\d+)\/favlist\?[^#]*?fid=(\d+)/i);
   if (fav) return { kind: 'bili-favorites', uid: fav[1], fid: fav[2], url: 'https://space.bilibili.com/' + fav[1] + '/favlist?fid=' + fav[2] };
+  // B站稍后再看（批次③）：无 uid 的「我的清单」，yt-dlp BilibiliWatchlater 只读拉取；
+  // owner 绑登录 uid（cookie DedeUserID / 清单 owner），换号暂停。绝不调 toview 写接口。
+  if (/^(?:https?:\/\/)?(?:www\.)?bilibili\.com\/(?:watchlater|list\/watchlater)\/?(?:[?#].*)?$/i.test(url.trim()))
+    return { kind: 'bili-watchlater', url: 'https://www.bilibili.com/watchlater' };
   const bz = url.match(/space\.bilibili\.com\/(\d+)\/(?:read|posts)/i);
   if (bz) return { kind: 'bili-articles', uid: bz[1], url: 'https://space.bilibili.com/' + bz[1] + '/read' };
   const m = url.match(/space\.bilibili\.com\/(\d+)/i);
@@ -715,6 +722,23 @@ function cookieDomains() {
   return set;
 }
 function resetCookieCache() { _cookieDomainsCache = null; }
+// B站登录 uid（cookies.txt 里 DedeUserID）：稍后再看这类无 uid 的「我的清单」
+// owner 绑定基准（批次③）。纯解析可单测；浏览器直读模式拿不到则返回 null，
+// 靠清单 ownerId/空清单冻结兜底。只读 cookie 文件，不发任何请求。
+function parseBiliCookieUid(text) {
+  for (const line of String(text || '').split('\n')) {
+    const t = line.trim();
+    if (!t || (t.startsWith('#') && !t.startsWith('#HttpOnly_'))) continue;
+    const parts = (t.startsWith('#HttpOnly_') ? t.slice('#HttpOnly_'.length) : t).split('\t');
+    if (parts.length >= 7 && /bilibili\.com$/i.test(parts[0].replace(/^\./, '')) && parts[5] === 'DedeUserID' && /^\d+$/.test(parts[6].trim()))
+      return parts[6].trim();
+  }
+  return null;
+}
+function biliCookieUid() {
+  try { return (COOKIE && fs.existsSync(COOKIE)) ? parseBiliCookieUid(fs.readFileSync(COOKIE, 'utf-8')) : null; }
+  catch (e) { return null; }
+}
 
 // URL 推导兜底名（添加时即刻命名，不等网络回合）：
 //   instagram.com/nasa → Instagram · nasa；x.com/foo → @foo；pixiv.net/users/6373294 → Pixiv · 6373294
@@ -741,6 +765,7 @@ function fallbackName(url, kind, handle) {
     return null;
   }
   if (kind === 'bili-favorites') return 'B站收藏夹 · ' + (u.searchParams.get('fid') || '');
+  if (kind === 'bili-watchlater') return 'B站稍后再看';
   if (kind === 'bili-collection') return 'B站合集';
   if (kind !== 'gdl') return null;
   const gdlSite = GDL_SITES.find(s => s.re.test(url));
@@ -814,14 +839,14 @@ function addWeread({ mpId, biz, url, name } = {}) {
 function add(url, name, maxBackfill) {
   const c = classify(url.trim());
   if (c && findByUrl(c.url || url.trim())) return { ok: false, reason: '已在订阅中，未重复添加' };
-  if (!c) return { ok: false, reason: '支持 B站UP主/合集/收藏夹/专栏、知乎用户、YouTube频道、X用户、快手主页、Pixiv/微博/Reddit/Instagram/Danbooru 等用户页（部分站点需先导入 cookie）' };
+  if (!c) return { ok: false, reason: '支持 B站UP主/合集/收藏夹/稍后再看/专栏、知乎用户、YouTube频道/播放列表、X用户、快手主页、Pixiv/微博/Reddit/Instagram/Danbooru 等用户页（部分站点需先导入 cookie）' };
   const auto = name ? null : fallbackName(c.url, c.kind, c.handle);   // 用户没起名 → URL 兜底名（_auto 可被真名替换）
   const sub = {
     id: newSubId(), url: c.url || url.trim(),
     kind: c.kind, uid: c.uid || null, handle: c.handle || null,
     fid: c.fid || null,
     listSemantics: COLLECTION_KINDS.has(c.kind) ? 'collection' : 'author',
-    ownerId: COLLECTION_KINDS.has(c.kind) ? (c.uid || null) : null,   // 私有清单绑 owner，换号暂停（批次②）
+    ownerId: COLLECTION_KINDS.has(c.kind) ? (c.uid || (c.kind === 'bili-watchlater' ? biliCookieUid() : null)) : null,   // 私有清单绑 owner，换号暂停（批次②③：稍后再看绑登录 uid）
     name: sanitizeSubName(name) || auto || ('订阅 ' + (subs.length + 1)),
     _auto: !!auto,                    // 自动兜底名标记：adoptName 见到就替换（区别于用户手起的名）
     lastCheck: 0, lastNew: 0, known: [], checked: 0, baselined: false,
@@ -851,6 +876,13 @@ function add(url, name, maxBackfill) {
     }
   }
   // B 站：异步拿真实 UP 主昵称（card 公开接口）；x/gdl：猜主页名（oEmbed / -K 元数据）——拿到就替换占位名
+  // B站清单登录态提示（批次③）：私密收藏夹/稍后再看无登录态拉不到，添加时就说清，
+  // 不等检查失败三连。公开收藏夹游客可看，故收藏夹只提醒、稍后再看强提醒。
+  const biliLoggedIn = !!COOKIE_BROWSER || cookieDomains().some(d => d.includes('bilibili.com'));
+  if (c.kind === 'bili-watchlater' && !biliLoggedIn)
+    warning = '稍后再看必须登录 B站 才能同步：设置 → Cookie 管理扫码登录 B站（或选已登录的浏览器）后再点订阅卡同步';
+  else if (c.kind === 'bili-favorites' && !biliLoggedIn)
+    warning = '未检测到 B站登录态：公开收藏夹可直接同步，私密收藏夹需先在设置 → Cookie 管理扫码登录 B站';
   if (c.kind === 'zhihu-user') {
     // 知乎游客态实测被拦（2026-12-03 headless/headed Chrome 均跳 unhuman 风控页）——登录态存 persist:zhihu 分区（app 内受控窗），不读 cookies.txt
     warning = '知乎订阅建议先在受控浏览器登录一次（游客态可能被风控拦截）：设置 → 本土平台受控浏览 → 打开知乎';
@@ -1221,7 +1253,19 @@ function normalizeYtDlpItems(entries) {
       id = m ? m[1] : 'url:' + url;
     }
     if (!id || id === 'undefined' || id === 'null') continue;
-    out.push({ id, type: 'video', text: e.title || '', url });
+    // 失效占位识别（批次③④）：标题占位（已失效视频/Deleted video/Private video 等）
+    // 或 availability 明示 private/unavailable——标 unavailable，清单层标死不反复重试。
+    // 形态待真机验证（yt-dlp flat 对失效条目的呈现各提取器不一），识别不到时按普通条目走失败退避兜底。
+    const title = String(e.title || '');
+    const unavailable = /^(已失效视频|失效视频|已删除视频|\[已删除\]|Deleted video|Private video|\[Private video\]|\[Deleted video\])$/i.test(title.trim())
+      || /^(private|unavailable|needs_auth)$/i.test(String(e.availability || ''));
+    const item = { id, type: 'video', text: title, url };
+    if (unavailable) item.unavailable = true;
+    // fav_time 若可得则保留（批次③）：收藏时间/加入时间字段各提取器命名不一，有哪个留哪个，
+    // 供「最近 50 条」排序与显形；拿不到不编造（待真机验证字段形态）
+    const favTime = Number(e.fav_time || e.favorite_time || e.added_at || e.timestamp || e.release_timestamp) || 0;
+    if (favTime > 0) item.favTime = favTime;
+    out.push(item);
   }
   return out;
 }
@@ -1414,7 +1458,7 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
   else if (sub.kind === 'bili-articles') items = await fetchBiliArticles(sub.uid, 2);
   // 合集订阅：flat-playlist 全量秒回（实测 119 项几秒），必须拉全量——合集按时间正序追加，
   // 只看前 N 条永远看不到新集（新内容在尾部）；known 集合本身有去重，全量不炸
-  else if (sub.kind === 'bili-collection' || sub.kind === 'bili-favorites') items = await fetchViaYtDlp(sub.url, 0);   // 清单全量 diff（任意排序/中间插入不漏）
+  else if (sub.kind === 'bili-collection' || sub.kind === 'bili-favorites' || sub.kind === 'bili-watchlater') items = await fetchViaYtDlp(sub.url, 0);   // 清单全量 diff（任意排序/中间插入不漏）；稍后再看只读拉取，绝不调写接口
   if (!items) return { ok: false, reason: '未知订阅类型' };
   // M-A5：fetchForSub 把 cover 拿到的公众号真名挂在 items.mpName 上（数组契约不变）。
   // 只在自动兜底名/占位名时认领，用户手起的名不动（adoptName 内部判 _auto）。
@@ -1435,6 +1479,8 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
   //   由账本派生，不再随轮整体替换（外部审计 P0-1：连续 2 轮只是降误报，不是证据分级）
   const collection = isCollectionSub(sub);
   if (collection) {
+    // 稍后再看清单未必带 owner：用登录 cookie 的 uid 补（换号时 cookie uid 变 → mismatch 暂停）
+    if (sub.kind === 'bili-watchlater' && !items.ownerId) { const cu = biliCookieUid(); if (cu) items.ownerId = cu; }
     // owner 绑定：首次拿到 owner 即绑定；之后对不上 = cookie 换号，整轮暂停
     // （绝不把整夹差异当增删执行）。无 owner 可取的清单靠空清单/partial 冻结兜底。
     const gate = ownerGate(sub, items);
@@ -1452,7 +1498,7 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
   const judgment = collection
     ? (() => { const j = judgeCollection(sub, items, Date.now());
         return { fresh: j.fresh, gone: [], goneAtNew: {}, rounds: {}, suspected: {}, gs: {},
-          blocked: j.blocked, revived: [], removed: j.removed, readded: j.readded, rs: j.rs, blockReason: j.blockReason }; })()
+          blocked: j.blocked, revived: [], removed: j.removed, readded: j.readded, invalid: j.invalid || [], rs: j.rs, blockReason: j.blockReason }; })()
     : judgeGone(sub, items, Date.now());
   const fresh = judgment.fresh;
   const gone = judgment.gone;
@@ -1466,6 +1512,7 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
     for (const id of judgment.readded) if (latestType(id) === 'removed') ev.push({ id, at: Date.now(), type: 'readded' });
     if (ev.length > 5000) sub.removedEvents = ev.slice(-5000);
     deriveRemovedState(sub);   // 移出≠删帖：只记 removedEvents，goneEvents/sourceDeleted 不动、永不删本地
+    sub.invalidIds = (judgment.invalid || []).slice(0, 500);   // 源头失效占位显形（不入队、不判移出）
   }
   sub.evidenceBlocked = (judgment.blocked || !!items.partial || judgment.shrinkFrozen > 0) || undefined;   // shrinkFrozen：窗口收缩尾部证据冻结（夜审计③）   // 本轮证据不可用（部分返回，含公众号 cover-only 降级），UI 可显形「暂时无法判断」
   {
@@ -1625,7 +1672,8 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
   const gapWarn = sub.gapPending ? (GAP_BACKFILL_KINDS.has(sub.kind)
     ? '疑似增量断档：本轮窗口与已知内容零重叠，中间可能有漏下条目，已安排补回溯'
     : '疑似增量断档：本轮窗口与已知内容零重叠，中间可能有漏下条目（该平台回溯窗口与检查相同，无法自动补齐，可手动回溯确认）') : null;
-  const removedWarn = collection && judgment.removed && judgment.removed.length
+  // 稍后再看移除静默（批次③）：看完移出是常态，只记 removedEvents 账本不弹提示骚扰
+  const removedWarn = collection && sub.kind !== 'bili-watchlater' && judgment.removed && judgment.removed.length
     ? `${judgment.removed.length} 条已不在清单中（移出清单≠源头删帖），本地文件保留` : null;
   const emptyWarn = collection && judgment.blockReason === 'empty'
     ? '本轮清单为空但此前非空，疑似登录态失效，已冻结移出判定（不误报整夹移除）' : null;
@@ -1718,7 +1766,7 @@ async function backfill(id, onItem, opts = {}) {   // opts.force：手动回溯�
   // 回溯拉全量：B站一直翻到没有更多动态；YouTube 拉频道全部视频；X 时间线拉最近 200 条媒体推文
   // （X 全量易触发限流且混入大量转推，200 条是速度与覆盖的平衡点）
   if (sub.kind === 'bilibili') items = await fetchBiliDynamic(sub.uid, 'all');
-  else if (sub.kind === 'bili-collection' || sub.kind === 'bili-favorites') items = await fetchViaYtDlp(sub.url, 0);   // 清单回溯=全量清单（flat 秒回）
+  else if (sub.kind === 'bili-collection' || sub.kind === 'bili-favorites' || sub.kind === 'bili-watchlater') items = await fetchViaYtDlp(sub.url, 0);   // 清单回溯=全量清单（flat 秒回）
   else if (sub.kind === 'x') items = [];   // X 回溯由 main.js 的一个 gdl range 任务完成（yt-dlp 无时间线提取器，见 checkSub 注释）
   else if (sub.kind === 'youtube') items = await fetchViaYtDlp(sub.url, 0);
   else if (sub.kind === 'gdl') items = await fetchViaGdl(sub.url, 200);   // gallery-dl 型回溯：最近 200 项清单
@@ -1776,7 +1824,7 @@ async function backfill(id, onItem, opts = {}) {   // opts.force：手动回溯�
     if (idx >= 0) { anchorFound = true; scoped = items.slice(0, idx); }
     else { items.partial = true; items.partialReason = items.partialReason || '断档锚点未在回溯清单中出现（可能已删或超出回溯深度），中间篇未证补齐'; }
   }
-  const media = scoped.filter(it => it.type !== 'text');
+  const media = scoped.filter(it => it.type !== 'text' && !it.unavailable);   // 失效占位不回溯入队（批次③④）
   // #42 回溯上限：从最新往回数 N 条，超出部分跳过（后续追新增量不受该限制影响——
   // 增量走 checkSub 的 fresh 通道与 known 记录，与本截取无关）
   const cut = latestCut(media, sub.maxBackfill, sub.kind === 'bili-collection');
@@ -1807,11 +1855,11 @@ function itemUrl(sub, it) {
   if (sub.kind === 'bilibili') return hasId ? (it.type === 'video'
     ? `https://www.bilibili.com/video/${encodeURIComponent(id)}`
     : `https://www.bilibili.com/opus/${encodeURIComponent(id)}`) : (it.url || null);
-  if (sub.kind === 'bili-collection' || sub.kind === 'bili-favorites') return it.url || (hasId ? `https://www.bilibili.com/video/${encodeURIComponent(id)}` : null);
+  if (sub.kind === 'bili-collection' || sub.kind === 'bili-favorites' || sub.kind === 'bili-watchlater') return it.url || (hasId ? `https://www.bilibili.com/video/${encodeURIComponent(id)}` : null);
   if (sub.kind === 'x') return it.url || (hasId ? `https://x.com/i/web/status/${encodeURIComponent(id)}` : null);
   if (sub.kind === 'youtube') return hasId ? `https://www.youtube.com/watch?v=${encodeURIComponent(id)}` : (it.url || null);
   if (sub.kind === 'rss') return it.url || null;   // feed 条目自带文章链接
   return null;
 }
 
-module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordBackfillOutcome, BACKFILL_FAIL_MAX, intervalDue, detectWindowGap, GAP_BACKFILL_KINDS, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, judgeCollection, deriveRemovedState, listSemanticsOf, isCollectionSub, COLLECTION_KINDS, COLLECTION_DEFAULT_INTERVAL_MIN, REMOVED_CONFIRM_ROUNDS, collectionFirstPlan, parseYtDlpPlaylist, ownerGate, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl, normalizeYtDlpItems, beginBatch, endBatch, inBatch };
+module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordBackfillOutcome, BACKFILL_FAIL_MAX, intervalDue, detectWindowGap, GAP_BACKFILL_KINDS, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, judgeCollection, deriveRemovedState, listSemanticsOf, isCollectionSub, COLLECTION_KINDS, COLLECTION_DEFAULT_INTERVAL_MIN, REMOVED_CONFIRM_ROUNDS, collectionFirstPlan, parseYtDlpPlaylist, ownerGate, parseBiliCookieUid, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl, normalizeYtDlpItems, beginBatch, endBatch, inBatch };
