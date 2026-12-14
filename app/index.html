@@ -3085,7 +3085,7 @@ async function addUrls(fromId) {
 // UI v4 §4：主页/频道地址白名单（精确匹配 URL 形态，单帖内容链接不误判）
 function isProfileUrl(u) {
   // YouTube 与 subs.classify 同口径：频道形态（@handle/channel/c/user，可带 tab 后缀），单视频不算主页
-  return /https?:\/\/(?:space\.bilibili\.com\/\d+(?:\/(?:favlist\?[^#]*fid=\d+|lists\/\d+))?\/?(?:[?#].*)?$|(?:www\.)?bilibili\.com\/(?:watchlater|list\/watchlater)\/?(?:[?#].*)?$|(?:www\.|m\.)?youtube\.com\/(?:@[\w.-]+|channel\/[\w-]+|c\/[\w.-]+|user\/[\w.-]+)(?:\/(?:videos|shorts|streams|playlists|community|about|featured))?\/?(?:[?#].*)?$|x\.com\/(?!i\/)[\w]{1,15}\/?$|www\.instagram\.com\/[\w.]+\/?$|weibo\.com\/u\/\d+\/?$|www\.xiaohongshu\.com\/user\/profile\/\w+)/i.test(u);
+  return /https?:\/\/(?:space\.bilibili\.com\/\d+(?:\/(?:favlist\?[^#]*fid=\d+|lists\/\d+))?\/?(?:[?#].*)?$|(?:www\.)?bilibili\.com\/(?:watchlater|list\/watchlater)\/?(?:[?#].*)?$|(?:www\.|m\.)?youtube\.com\/(?:@[\w.-]+|channel\/[\w-]+|c\/[\w.-]+|user\/[\w.-]+)(?:\/(?:videos|shorts|streams|playlists|community|about|featured))?\/?(?:[?#].*)?$|(?:www\.|m\.)?youtube\.com\/playlist\?[^#]*list=[\w-]+|(?:www\.|m\.)?youtube\.com\/watch\?[^#]*\bv=[\w-]+[^#]*&list=[\w-]+|(?:www\.|m\.)?youtube\.com\/watch\?[^#]*\blist=[\w-]+[^#]*&v=[\w-]+|x\.com\/(?!i\/)[\w]{1,15}\/?$|www\.instagram\.com\/[\w.]+\/?$|weibo\.com\/u\/\d+\/?$|www\.xiaohongshu\.com\/user\/profile\/\w+)/i.test(u);
 }
 function confirmCoverFail(img) { const d = document.createElement('div'); d.className = 'confirm-cover-ph a1'; d.setAttribute('role','img'); d.setAttribute('aria-label','暂无封面'); d.innerHTML = ico('video', 26); img.replaceWith(d); }
 // 确认卡片：封面（dataURL）+ 标题 + 作者 + 时长 + 引擎标识 + 域名；fail 态给「仍要添加」兜底
@@ -5092,6 +5092,7 @@ function editSubOpts(id) {
         <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:5px">订阅名称（最多 40 字；改名后队列里的历史任务标题同步更新）</div>
         <input id="soName" value="${escHtmlAttr(s.name || '')}" placeholder="如：徐珺大哥" style="width:100%;box-sizing:border-box;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
       </div>
+      ${s.swapSuspect ? '<div style="font-size:12px;line-height:1.6;color:var(--txt2)">清单与已知内容零重叠且条数剧变，疑似登录账号已更换，同步已暂停。<button type="button" class="btn-mini" onclick="acceptSwapSub(\'' + escAttr(id) + '\')">确认换号，接受新清单</button>（旧记录作废重建基线，本地文件保留）</div>' : ''}
       <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soPaused" ${s.userPaused ? 'checked' : ''}> ⏸ 暂停此订阅（不自动检查、不自动下载，已下载文件保留）</label>
       <div>
         <label style="display:flex;align-items:center;gap:8px;cursor:pointer"><input type="checkbox" id="soTranscribe" ${s.autoTranscribe ? 'checked' : ''} onchange="refreshSubTranscribeHint()"> 新下载自动转写（下载完成即后台转写出字幕和文稿）</label>
@@ -5589,6 +5590,12 @@ async function openSubFolder(id) {
   try { r = await window.keepsake.subsOpenFolder(id); } catch (e) { return toast('打开文件夹失败：' + translateError(e && e.message)); }
   if (r && r.ok === false) toast('打开文件夹失败：' + (r.reason || '未知原因'));
 }
+async function acceptSwapSub(id) {
+  try { const r = await window.keepsake.subsUpdate(id, { acceptSwap: true });
+    if (r && r.ok === false) return toast('操作失败：' + (r.reason || '未知原因'));
+    closeModal(); toast('已接受新清单，下轮同步重建基线（只记不下，存量可手动回溯）'); await loadSubs(); renderLibrary();
+  } catch (e) { toast('操作失败：' + translateError(e && e.message || e)); }
+}
 // UI v4：从 URL 直接建订阅的核心（顶栏粘贴识别/订阅页粘贴框共用）
 // 订阅添加处三选项（自动获取字幕/仅音频/转写）：状态存 localStorage，添加成功后写入新订阅
 let _subAddOpts = { subs:true, audio:false, trans:false };   // 默认选中「自动获取字幕」带颜色
@@ -5601,6 +5608,25 @@ async function addSubFromUrl(url, maxBackfill) {
   let r;
   try { r = await window.keepsake.subsAdd(url, null, Number(maxBackfill) || 0); }
   catch (e) { const reason = translateError(e && e.message || e); toast(reason); return { ok:false, mode:'fail', reason }; }
+  if (r && r.needChoice === 'youtube-watch-list') {
+    // watch?v=&list= 让用户选（批次④）：单视频走下载入队，整列表以无歧义链接建清单订阅
+    return await new Promise(resolve => {
+      window._ytWatchListChoice = async (key) => {
+        closeModal();
+        if (key === 'video') {
+          try { const t = await window.keepsake.addTasks([r.videoUrl], currentOpts()); toast('已加入队列 ' + ((t && t.added && t.added.length) || 0) + ' 个任务'); }
+          catch (e) { toast('入队失败：' + translateError(e && e.message || e)); }
+          resolve({ ok:true, mode:'task' });
+        } else resolve(await addSubFromUrl(r.playlistUrl, maxBackfill));
+      };
+      openModal('单个视频还是整列表？', `
+        <div style="font-size:13px;line-height:1.8;color:var(--txt2)">这个链接同时带一个视频和一个播放列表。订阅整列表后，列表新增会自动下载、移出不删本地文件。</div>
+        <div style="display:flex;flex-direction:column;gap:8px;margin-top:14px">
+          <button type="button" class="ks-btn pri" onclick="_ytWatchListChoice('playlist')">订阅整列表</button>
+          <button type="button" class="ks-btn" onclick="_ytWatchListChoice('video')">只下这个视频</button>
+        </div>`, { hideClose: true });
+    });
+  }
   if (!r || !r.ok) { const reason = friendlySubFail(r && r.reason || '添加订阅失败'); toast(reason); return { ok:false, mode:'fail', reason }; }
   // 添加处三选项写入新订阅（自动字幕/仅音频/转写）；写失败显形不静默
   if (r.sub && r.sub.id && (_subAddOpts.subs || _subAddOpts.audio || _subAddOpts.trans)) {
@@ -6108,7 +6134,7 @@ const platColor = s2 => PLAT_COLOR[String(s2).toLowerCase()] || '#8E8E93';
 const SITE_LABEL = { bilibili: 'B站', xhs: '小红书', xiaohongshu: '小红书', youtube: 'YouTube', weread: '公众号', weixin: '公众号', rss: 'RSS', pixiv: 'Pixiv', x: 'X', twitter: 'X' };
 const siteLabel = s2 => SITE_LABEL[String(s2).toLowerCase()] || s2;
 // 订阅主页视图：kind → 平台标签/色点映射（与订阅页 kindLabel 同口径）
-const SUB_KIND_LABEL = { bilibili: 'B站', 'bili-collection': '合集', 'bili-favorites': 'B站收藏夹', 'bili-watchlater': 'B站稍后再看', 'bili-articles': 'B站专栏', x: 'X', youtube: 'YouTube', rss: 'RSS', weread: '公众号', 'xhs-user': '小红书', 'kuaishou-user': '快手', 'zhihu-user': '知乎', gdl: '图站' };
+const SUB_KIND_LABEL = { bilibili: 'B站', 'bili-collection': '合集', 'bili-favorites': 'B站收藏夹', 'bili-watchlater': 'B站稍后再看', 'youtube-playlist': 'YouTube 播放列表', 'bili-articles': 'B站专栏', x: 'X', youtube: 'YouTube', rss: 'RSS', weread: '公众号', 'xhs-user': '小红书', 'kuaishou-user': '快手', 'zhihu-user': '知乎', gdl: '图站' };
 const subKindLabel = k => SUB_KIND_LABEL[String(k).toLowerCase()] || '订阅';
 const subKindPlat = k => ({ 'xhs-user': 'xiaohongshu', 'kuaishou-user': 'kuaishou', 'zhihu-user': 'zhihu', 'bili-collection': 'bilibili', 'bili-favorites': 'bilibili', 'bili-watchlater': 'bilibili', weread: 'weread' })[k] || k;
 const SUB_SUBBOX = '';   // UI v4 §6：添加订阅走顶栏粘贴识别，订阅主页不再放页内粘贴框（回溯条数上限在订阅抽屉设置里）
@@ -6149,7 +6175,7 @@ function subGroupIndex() {
 // 订阅站点键：kind 映射 + 主页 URL host 推导 → 归档组 site 目录名别名集
 function subSiteKeys(s) {
   const byKind = { bilibili: ['bilibili'], 'bili-collection': ['bilibili'], 'bili-favorites': ['bilibili'], 'bili-watchlater': ['bilibili'], 'bili-articles': ['bilibili'],
-    x: ['x', 'twitter'], youtube: ['youtube'], weread: ['weread', 'weixin', '公众号'],
+    x: ['x', 'twitter'], youtube: ['youtube'], 'youtube-playlist': ['youtube'], weread: ['weread', 'weixin', '公众号'],
     'xhs-user': ['xiaohongshu', 'xhs', '小红书'], 'kuaishou-user': ['kuaishou', '快手'],
     'zhihu-user': ['zhihu', '知乎'], rss: ['rss'] };
   const keys = new Set(byKind[s && s.kind] || []);
@@ -6303,7 +6329,7 @@ function renderSubsGallery() {
     const sGrp = findGroupForSub(s);
     const week7 = Date.now() - 7 * 864e5;
     const sWeek = sGrp && Array.isArray(sGrp.files) ? sGrp.files.filter(f => (f.mtime || 0) > week7).length : 0;
-    const meta = `${esc(subKindLabel(s.kind))} · 已归档 ${s.knownCount == null ? '–' : s.knownCount} 件${sWeek ? ' · 近 7 天新增 ' + sWeek : ''}${bf ? ' · 回溯 ' + bf.pct + '%' : ''} · ${s.lastCheck ? esc(timeAgo(s.lastCheck)) + '同步' : (ui.recentFail ? '首检失败，登录态已过期' : '尚未检查')}${delN ? ' · 检测到 ' + delN + ' 件源站已删，本地副本已保留' : ''}${s.removedCount && s.kind !== 'bili-watchlater' ? ' · ' + s.removedCount + ' 条已移出清单，本地保留' : ''}${s.ownerMismatch ? ' · 登录账号不一致，同步已暂停' : ''}`;
+    const meta = `${esc(subKindLabel(s.kind))} · 已归档 ${s.knownCount == null ? '–' : s.knownCount} 件${sWeek ? ' · 近 7 天新增 ' + sWeek : ''}${bf ? ' · 回溯 ' + bf.pct + '%' : ''} · ${s.lastCheck ? esc(timeAgo(s.lastCheck)) + '同步' : (ui.recentFail ? '首检失败，登录态已过期' : '尚未检查')}${delN ? ' · 检测到 ' + delN + ' 件源站已删，本地副本已保留' : ''}${s.removedCount && s.kind !== 'bili-watchlater' ? ' · ' + s.removedCount + ' 条已移出清单，本地保留' : ''}${s.ownerMismatch ? ' · 登录账号不一致，同步已暂停' : ''}${s.swapSuspect ? ' · 疑似换号，同步已暂停（订阅设置里确认）' : ''}`;
     const bar = bf ? `<div class="row-progress"><i style="transform:scaleX(${Math.max(0.02, bf.pct / 100)});background:var(--sem-warn)"></i></div>` : '';
     const healthBadge = `<span class="tag ${toneCls(ui.tone)}">${esc(ui.label)}${delN && /源站已删/.test(ui.label) ? ' ' + delN : ''}</span>`;
     const extraBadges = [gap, gapTag, bfTag, failTag].join('');
