@@ -173,6 +173,9 @@ function configure({ file, defaultOutDir }) {
   // 媒体库兼容模式（批次⑥）：开→视频完成写 nfo/poster/fanart sidecar（Emby/Jellyfin 免刮削）；
   // 默认关——不污染现有目录结构，用户喂媒体库时再开
   if (data.mediaLibMode === undefined) data.mediaLibMode = false; else data.mediaLibMode = !!data.mediaLibMode;
+  // B站弹幕转 ASS（批次⑦）：默认开——弹幕删帖后不可补采，归档完整性优先；
+  // 每视频多 2 个只读请求、产物为可选字幕轨，不想要可在设置关
+  if (data.biliDanmaku === undefined) data.biliDanmaku = true; else data.biliDanmaku = !!data.biliDanmaku;
   // 远程推送配置（2026-12-04 通知渠道增强）：notifyRemote = { enable, channel, token(密文), webhookUrl, events }
   // token 存的是 secure.encryptSecret 密文（DPAPI，同 aiKey），坏值归一化在此、解密在使用处（lib/notify.js）
   if (!data.notifyRemote || typeof data.notifyRemote !== 'object') data.notifyRemote = {};
@@ -236,6 +239,7 @@ function set(patch) {
   }
   if (p.autoCbz !== undefined) p.autoCbz = !!p.autoCbz;
   if (p.mediaLibMode !== undefined) p.mediaLibMode = !!p.mediaLibMode;
+  if (p.biliDanmaku !== undefined) p.biliDanmaku = !!p.biliDanmaku;
   if (p.mcpOn !== undefined) p.mcpOn = !!p.mcpOn;   // R1.7 MCP 总开关（默认关：AI 治理，开是用户主动行为）
   if (p.autoSubtitle !== undefined) p.autoSubtitle = !!p.autoSubtitle;
   if (p.srtKeep !== undefined && !['all', 'bilingual', 'zh', 'original'].includes(p.srtKeep)) p.srtKeep = 'all';
@@ -301,7 +305,7 @@ function validateDir(dir) {
 }
 
 // 3.1 渲染层 DTO：字段白名单，永不返回 bridgeDeviceKey/bridgeDevices/bridgePairToken/aiKey/notifyRemote.token
-const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'downloadSource', 'aiUrl', 'aiModel', 'updateUrl', 'proxy', 'autoStart', 'autoSummary'];
+const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'downloadSource', 'aiUrl', 'aiModel', 'updateUrl', 'proxy', 'autoStart', 'autoSummary'];
 function publicGet() {
   const out = {};
   for (const k of PUBLIC_KEYS) if (data[k] !== undefined) out[k] = data[k];

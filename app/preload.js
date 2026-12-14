@@ -111,6 +111,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   settingsSetBiliLine: (l) => ipcRenderer.invoke('settings:setBiliLine', { line: l }),
   settingsSetCbz: (on) => ipcRenderer.invoke('settings:setCbz', { on }),
   settingsSetMediaLib: (on) => ipcRenderer.invoke('settings:setMediaLib', { on }),   // 媒体库兼容模式（批次⑥）
+  settingsSetDanmaku: (on) => ipcRenderer.invoke('settings:setDanmaku', { on }),   // B站弹幕转 ASS（批次⑦）
   settingsSetNotifyRemote: (cfg) => ipcRenderer.invoke('settings:setNotifyRemote', cfg),   // 2026-12-04 通知渠道增强
   notifyTestPush: () => ipcRenderer.invoke('notify:testPush'),
   settingsSetAutoSubtitle: (on) => ipcRenderer.invoke('settings:setAutoSubtitle', { on }),   // 自动字幕总开关（S2）

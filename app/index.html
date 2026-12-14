@@ -2397,6 +2397,11 @@
         <span class="note">开启后，视频下载完成在同目录生成 .nfo（标题/简介/UP主/发布时间/标签）+ -poster/-fanart 海报，Emby/Jellyfin 免刮削直接入库。默认关闭、不污染现有目录；已存在的同名文件不覆盖，只对新下载生效</span>
       </div>
       <div class="row" style="margin:12px 0 0">
+        <label>B站弹幕转字幕</label>
+        <input type="checkbox" id="danmakuChk" data-testid="setting-danmaku" onchange="saveDanmaku(this.checked)">
+        <span class="note">B站视频下载完成后自动拉取弹幕转成 .zh-CN.default.ass 字幕轨（播放器/Emby 里开字幕即见弹幕）。默认开启——弹幕删帖后不可补采，归档时顺手留住；每视频多两个只读请求，失败不影响下载，已有同名 .ass 不覆盖</span>
+      </div>
+      <div class="row" style="margin:12px 0 0">
         <label>自动字幕</label>
         <input type="checkbox" id="autoSubtitleChk" onchange="saveAutoSubtitle(this.checked)">
         <span class="note">开启后，新下载的视频自动抓平台官方字幕；若没有字幕则本地转写出 .srt 兜底（whisper 串行、较吃 CPU，默认关闭）。媒体库文件操作里点转写图标即可单独转写</span>
@@ -4324,6 +4329,7 @@ async function loadSettings() {
   $('backfillParallelSel').value = String(Math.min(6, Math.max(1, s.backfillParallel || 3)));
   $('autoCbzChk').checked = !!s.autoCbz;
   if ($('mediaLibChk')) $('mediaLibChk').checked = !!s.mediaLibMode;
+  if ($('danmakuChk')) $('danmakuChk').checked = s.biliDanmaku !== false;
   $('autoSubtitleChk').checked = !!s.autoSubtitle;
   if ($('srtKeepSel')) $('srtKeepSel').value = ['all','bilingual','zh','original'].includes(s.srtKeep) ? s.srtKeep : 'all';
   $('autoSummaryChk').checked = !!s.autoSummary;
@@ -4777,6 +4783,12 @@ async function saveMediaLib(on) {
   const r = await saveCall(window.keepsake.settingsSetMediaLib(on));
   if (saveFailed(r)) return;
   toast(on ? '已开启：新视频完成自动生成 nfo + 海报（Emby/Jellyfin 免刮削）✓' : '已关闭媒体库兼容模式');
+}
+// B站弹幕转 ASS（默认开：弹幕不可补采）
+async function saveDanmaku(on) {
+  const r = await saveCall(window.keepsake.settingsSetDanmaku(on));
+  if (saveFailed(r)) return;
+  toast(on ? '已开启：B站视频完成自动生成弹幕 .ass 字幕轨 ✓' : '已关闭弹幕转字幕');
 }
 // 自动字幕总开关：抓官方字幕 + 无字幕兜底本地转写
 async function saveAutoSubtitle(on) {
