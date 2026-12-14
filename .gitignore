@@ -114,3 +114,8 @@ _tools/staging-sidebar2/lib/browsercookies.js
 
 # 4.4 生成输出不入库（article 引擎本地样本，已 git rm --cached 移出索引）
 app/tools/article-out/
+
+# Python 字节码与测试生成沙箱（P2/P3：不得入库，跑测试不脏工作树）
+__pycache__/
+*.pyc
+_tools/_tl_sandbox.js

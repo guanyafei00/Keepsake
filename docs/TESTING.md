@@ -76,6 +76,11 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/test_risk_tiers.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_subgroup_kind.js` | integration | 否 | 否 | 临时目录 | 需 Playwright | 分钟级 | 否 |
 | `_tools/test_timeline.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/evals_bughunt_security.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/evals_bughunt_frontend.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/evals_bughunt_backend.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/evals_bughunt_cross.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/evals_fullfix_20261214.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_unit.js` | manual | 否 | 否 | 无（运行器） | 全平台 | 随 unit 集 | 否 |
 | `_tools/test_urlnorm.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_zhihu_bili.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
