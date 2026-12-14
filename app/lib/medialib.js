@@ -46,6 +46,7 @@ function premieredOf(v) {
       const y = +m[1], mo = +m[2], d = +m[3];
       const dt = new Date(Date.UTC(y, mo - 1, d));
       if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) return null;
+      if (y < 1900 || y > 2100) return null;   // P3 年份闸与时间戳/ISO 路径同口径，YYYYMMDD 不得绕过
       return `${m[1]}-${m[2]}-${m[3]}`;
     }
     // P3 ISO 假日期：2025-02-30 / 2025-13-01 这类不存在日期 Date.parse
@@ -67,13 +68,13 @@ function premieredOf(v) {
 
 // P3 来源 URL 清洗：只收 http(s)，剥内嵌凭据与敏感 query（xsec_token/签名
 // 等时效令牌不该永久写进 nfo 随媒体库扩散）；非法 URL 省略不写。
-const SENSITIVE_Q = /^(?:.*(?:token|secret|apikey|password|signature)|sign|sig|auth|session|cookie|xsec_token)$/i;
+const SENSITIVE_Q = /(?:token|secret|apikey|password|passwd|signature|credential|session|cookie|auth|sign|sig|key)$|^(?:auth|sign|sig|key|token|session|cookie|xsec)/i;   // P2 auth_key/access_key 等复合令牌名（剥 -_. 后 authkey 以 auth 打头/key 结尾）一并剥
 function cleanSourceUrl(v) {
   if (typeof v !== 'string' || !v.trim() || v.length > 2048) return '';
   try {
     const u = new URL(v.trim());
     if (!['https:', 'http:'].includes(u.protocol)) return '';
-    u.username = ''; u.password = '';
+    u.username = ''; u.password = ''; u.hash = '';   // P2 fragment 常带 #access_token= 等令牌，整段剥除
     for (const k of [...u.searchParams.keys()])
       if (SENSITIVE_Q.test(k.replace(/[-_.]/g, ''))) u.searchParams.delete(k);
     return u.toString();

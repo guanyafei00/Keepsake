@@ -306,6 +306,35 @@ function matchCoverForFile(videoPath, coverFiles) {
   }
   return null;
 }
+// spec 08 发帖时间数据源：yt-dlp after_move 打印 id/upload_date/timestamp/duration，
+// 解析进 it._metaById 供 buildSnap 按 [id] 对账写入快照（不依赖 MEDIA_LIB 的 info-json）。
+// NA/空/非法值一律丢弃不编造；upload_date 只收 YYYYMMDD 真实日期形态。
+function metaPrintArgs() {
+  return ['--print', 'after_move:KEEPSAKE_META\t%(id)s\t%(upload_date)s\t%(timestamp)s\t%(duration)s'];
+}
+function parseMetaLine(line) {
+  const m = /^KEEPSAKE_META\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)$/.exec(String(line || ''));
+  if (!m || !m[1] || m[1] === 'NA') return null;
+  const meta = { id: m[1] };
+  if (/^\d{8}$/.test(m[2])) {
+    const y = +m[2].slice(0, 4), mo = +m[2].slice(4, 6), d = +m[2].slice(6, 8);
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    if (y >= 1900 && y <= 2100 && dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d)
+      meta.uploadDate = m[2];
+  }
+  const ts = Number(m[3]);
+  if (Number.isFinite(ts) && ts > 0) meta.timestamp = ts;
+  const dur = Number(m[4]);
+  if (Number.isFinite(dur) && dur > 0) meta.dur = Math.round(dur * 10) / 10;
+  return (meta.uploadDate || meta.timestamp || meta.dur) ? meta : null;
+}
+// 文件名 [id]（剥 _pN 分P尾缀）→ _metaById 对账（纯函数）
+function metaForFile(filePath, metaById) {
+  if (!metaById || typeof metaById !== 'object') return null;
+  const m = /\[([^\[\]]+)\]\.[^.]+$/.exec(String(filePath || '').replace(/\\/g, '/').split('/').pop() || '');
+  if (!m) return null;
+  return metaById[m[1]] || metaById[m[1].replace(/_p\d+$/i, '')] || null;
+}
 // P1-5 gdl range 漂移对账（纯函数）：range 是位置序号，检查到执行间作者发新帖会整体错位，
 // 下载到的实物与入队时记的 knownIds（simulate 文件名）对不上。落账前按文件名核对，
 // 只把真下到的 id 记 known，未命中的下轮检查仍是 fresh、按新序号重入队自愈。
@@ -824,7 +853,7 @@ class DownloadQueue {
       // _runSeq 是 run 序号（内部幂等标记），_directPayload 是内嵌归档载荷（含媒体直链/UA，不外泄渲染层）；
       // _directReq 是下载中挂着的 http.ClientRequest（含 TLSSocket 循环引用）：不剔除会导致
       // JSON.stringify 抛 circular structure（store 落盘全断）+ IPC 结构化克隆失败（UI 停更）——均不得泄漏
-      const { _child, _wasActive, _files, _diskTimer, _diskHeld, _runSeq, _articleCtl, _directPayload, _directPayloadAt, _directReq, _removed, _lineBufs, _infoJson, _infoPlaylist, _coverFiles, _infoFiles, _spdT, _spdB, ...rest } = this.items.get(id);   // 夜审计④ _infoJson 是带时效的捕获文件，落盘重启复用必过期——不入快照，恢复后重新捕获
+      const { _child, _wasActive, _files, _diskTimer, _diskHeld, _runSeq, _articleCtl, _directPayload, _directPayloadAt, _directReq, _removed, _lineBufs, _infoJson, _infoPlaylist, _coverFiles, _infoFiles, _metaById, _spdT, _spdB, ...rest } = this.items.get(id);   // 夜审计④ _infoJson 是带时效的捕获文件，落盘重启复用必过期——不入快照，恢复后重新捕获
       // 3.5 产出文件增量持久化：_files 本体不入快照，但 outputFiles 随 tasks.json 落盘，
       // 启动对账（collectOutputs）据此补 source/manifest
       rest.outputFiles = producedFiles([...new Set([...(Array.isArray(_files) ? _files : []), ...(Array.isArray(rest.outputFiles) ? rest.outputFiles : [])])]);   // P1① 临时分片名不落盘记账
@@ -1143,6 +1172,10 @@ class DownloadQueue {
       const cover = matchCoverForFile(v, it._coverFiles) || (videos.length === 1 ? it.coverPath : null);
       const r = medialib.writeSidecars({ videoPath: v, meta, coverPath: cover && fs.existsSync(cover) ? cover : null });
       if (r.written.length) console.log('[queue] medialib sidecars:', r.written.map(f => path.basename(f)).join(', '));
+      if (r.errors && r.errors.length) {   // P2 sidecar 写失败不得静默（任务 done 不等于 sidecar 齐）
+        it._mediaLibErrors = (it._mediaLibErrors || []).concat(r.errors);
+        console.warn('[queue] medialib sidecar 失败:', r.errors.map(e => path.basename(e.path) + ': ' + e.error).join('; '));
+      }
     }
   }
 
@@ -1160,8 +1193,13 @@ class DownloadQueue {
       if (fs.existsSync(dest)) continue;
       const page = danmaku.pageOf(path.basename(v)) || danmaku.pageOf(it.url) || 1;
       const r = await danmaku.fetchDanmakuAss({ bvid, page, cookiePath: COOKIE });
-      if (!r || !r.ass) { console.warn('[queue] danmaku skip:', bvid, 'p' + page, (r && r.reason) || ''); continue; }
-      fs.writeFileSync(dest, r.ass, 'utf-8');
+      if (!r || !r.ass) { console.warn('[queue] danmaku skip:', bvid, 'p' + page, (r && r.reason) || ''); it._danmakuErrors = (it._danmakuErrors || []).concat([{ bvid, page, error: (r && r.reason) || '弹幕拉取失败' }]); continue; }
+      try { fs.writeFileSync(dest, r.ass, 'utf-8'); }
+      catch (e) {   // P2 写盘失败逐文件隔离显形，不抛穿整批、不静默当成功
+        it._danmakuErrors = (it._danmakuErrors || []).concat([{ bvid, page, error: String((e && e.message) || e) }]);
+        console.warn('[queue] danmaku 写盘失败:', path.basename(dest), e.message);
+        continue;
+      }
       console.log('[queue] danmaku ass:', path.basename(dest), r.count + '条', r.dropped ? ('轨道满丢弃' + r.dropped) : '');
     }
   }
@@ -1194,6 +1232,7 @@ class DownloadQueue {
           '--encoding', 'utf-8',
           '--mtime',
           '--print', 'after_move:filepath',
+          ...metaPrintArgs(),
         ];
         argsIj.push(...ytDlpProxyArgs(PROXY, COOKIE ? path.dirname(COOKIE) : null));
         if (RATE_LIMIT > 0) argsIj.push('--limit-rate', Math.floor(RATE_LIMIT / (1024 * 1024)) + 'M');
@@ -1215,6 +1254,7 @@ class DownloadQueue {
         '--encoding', 'utf-8',   // 管道默认 ANSI(GBK)，韩文/emoji 等字符直接丢——强制 UTF-8 保住完整文件名
         '--mtime',   // 用 HTTP Last-Modified 设文件时间＝发帖时间，媒体库才能按帖子发布时间排序
         '--print', 'after_move:filepath',
+        ...metaPrintArgs(),
     ];
       // 仅音频模式（转写/听播客场景）：ffmpeg 抽轨转 mp3（无 ffmpeg 时降级下 bestaudio 原格式）
       if (it._audio && hasFfmpeg) args.push('-x', '--audio-format', 'mp3', '--audio-quality', '5');
@@ -1757,6 +1797,8 @@ class DownloadQueue {
       const line = rawLine.trim();
       if (!line) continue;
       if (it.engine === 'yt-dlp') {
+        const meta = parseMetaLine(line);
+        if (meta) { if (!it._metaById) it._metaById = {}; it._metaById[meta.id] = meta; continue; }
         // 原封面落地行：只登记 _coverFiles 供 snap 对账，绝不进产出记账/标题回填
         const infoM = line.match(/Writing video metadata as JSON to:\s*(.+)$/i);
         if (infoM && isInfoFilePath(infoM[1].trim().replace(/^[\"']|[\"']$/g, ''))) {
@@ -1857,4 +1899,4 @@ function engineState() {
   return { ready: missing.length === 0, missing };
 }
 
-module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setMediaLibMode, setDanmaku, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, knownIdsToMark, failedIdsToRecord, isTempOutputFile, producedFiles, taskIdentity, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash, coverArgs, pruneCovers, isCoverFilePath, matchCoverForFile, infoJsonArgs, isInfoFilePath, matchInfoForFile };   // isRateLimitError：#46③ 词边界单测用
+module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setMediaLibMode, setDanmaku, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, knownIdsToMark, failedIdsToRecord, isTempOutputFile, producedFiles, taskIdentity, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash, coverArgs, pruneCovers, isCoverFilePath, matchCoverForFile, infoJsonArgs, isInfoFilePath, matchInfoForFile, metaPrintArgs, parseMetaLine, metaForFile };   // isRateLimitError：#46③ 词边界单测用

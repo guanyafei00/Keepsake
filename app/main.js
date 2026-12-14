@@ -45,7 +45,7 @@ if (process.env.KEEPSAKE_CAPTURE) {
 
 const identify = require('./lib/identify');
 const { ClipWatcher, classifyNotifiable, withinDedupe, DEDUPE_WINDOW_MS } = require('./lib/clipwatch');
-const { DownloadQueue, configure, setBiliLine, engineState: queueEngine, knownIdsToMark, failedIdsToRecord, collectOutputs, matchCoverForFile } = require('./lib/queue');
+const { DownloadQueue, configure, setBiliLine, engineState: queueEngine, knownIdsToMark, failedIdsToRecord, collectOutputs, matchCoverForFile, metaForFile, matchInfoForFile } = require('./lib/queue');
 const { EmbedBrowserManager } = require('./lib/embed_browser');   // #32 视频号/小红书受控内嵌浏览器
 const strategy = require('./lib/strategy');
 const observability = require('./lib/observability');
@@ -856,11 +856,16 @@ app.whenReady().then(() => {
         const tdir = path.join(app.getPath('userData'), 'thumbnails');
         fs.mkdirSync(tdir, { recursive: true });
         const out = path.join(tdir, require('crypto').createHash('md5').update(file).digest('hex').slice(0, 16) + '.jpg');
-        if (fs.existsSync(out)) return resolve(out);   // 幂等：同文件重复归档不重抽
+        const thumbOk = () => {   // P3 残图永不重抽修复：被 kill 的 ffmpeg 留 0 字节/截断图，exists 即复用会永久坏图
+          try { const fd = fs.openSync(out, 'r'); const b = Buffer.alloc(3); const n = fs.readSync(fd, b, 0, 3, 0); fs.closeSync(fd);
+            return n === 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff && fs.statSync(out).size > 512; }
+          catch (e) { return false; }
+        };
+        if (thumbOk()) return resolve(out);   // 幂等：同文件重复归档不重抽（仅完整 JPEG）
         const { spawn } = require('child_process');
         const p = procreg.register(spawn(snapFfmpeg(), ['-y', '-ss', '1', '-i', file, '-frames:v', '1', '-q:v', '4', out], { windowsHide: true }));
         let done = false;
-        const fin = () => { if (!done) { done = true; resolve(fs.existsSync(out) ? out : null); } };
+        const fin = () => { if (!done) { done = true; const ok = thumbOk(); if (!ok) { try { fs.unlinkSync(out); } catch (e) {} } resolve(ok ? out : null); } };   // 坏残图删掉，下次补封面重抽
         p.on('close', fin);
         p.on('error', fin);
         setTimeout(() => { try { p.kill(); } catch (e) {} fin(); }, 15000);
@@ -885,7 +890,8 @@ app.whenReady().then(() => {
       fs.mkdirSync(tdir, { recursive: true });
       const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
       const out = path.join(tdir, 'cover-' + require('crypto').createHash('md5').update(url).digest('hex').slice(0, 16) + '.' + ext);
-      if (!fs.existsSync(out)) fs.writeFileSync(out, Buffer.from(m[2], 'base64'));
+      let _sz = 0; try { _sz = fs.statSync(out).size; } catch (e) {}
+      if (!_sz) fs.writeFileSync(out, Buffer.from(m[2], 'base64'));   // P3 0 字节残图重写，不永久复用
       return out;
     } catch (e) { return null; }
   }
@@ -893,23 +899,9 @@ app.whenReady().then(() => {
     try {
       const vids = files.filter(f => /\.(mp4|mkv|webm|mov|avi|flv)$/i.test(f));
       const imgs = files.filter(f => /\.(jpe?g|png|webp|gif|bmp)$/i.test(f));
-      const snap = {};
-      if (imgs.length) { snap.count = imgs.length; snap.cover = imgs[0]; }
-      if (vids.length) {
-        const dur = await probeDuration(vids[0]);
-        if (dur) snap.dur = Math.round(dur * 10) / 10;
-        // 封面优先级：①随下载落地的源站原封面（yt-dlp .keepsake/covers，按 [id] 对账）
-        // ②入队时落地的封面文件 ③直连载荷封面 URL 现拉落地 ④ffmpeg 抽帧兜底
-        let cover = matchCoverForFile(vids[0], it._coverFiles || []);
-        if (cover && !fs.existsSync(cover)) cover = null;
-        if (!cover && it.coverPath && fs.existsSync(it.coverPath)) cover = it.coverPath;
-        if (!cover) cover = await saveRemoteCover(it.coverUrl || (it._directPayload && it._directPayload.coverUrl));
-        if (!cover) cover = await extractThumb(vids[0]);
-        if (cover) snap.cover = cover;
-      }
-      let total = 0;
-      for (const f of files) { try { total += fs.statSync(f).size; } catch (e) {} }
-      if (total) snap.size = total;
+      // 共享字段：note.md 原文案/日期（单帖语义）；其余 cover/dur/date/size 逐文件各自对账，
+      // 合集/分P 不再共用第一张封面与第一条时长（spec 半兑现②）。
+      const shared = {};
       const md = findNoteMd(files);
       if (md) {
         try {
@@ -918,13 +910,47 @@ app.whenReady().then(() => {
           if (fm) {
             txt = txt.slice(fm[0].length);
             const d = /(?:^|\n)date:\s*"([^"]*)"/.exec(fm[1]);
-            if (d && d[1]) snap.date = d[1];
+            if (d && d[1]) shared.date = d[1];
           }
           txt = txt.trim();
-          if (txt) snap.text = txt.slice(0, 4000);
+          if (txt) shared.text = txt.slice(0, 4000);
         } catch (e) {}
       }
-      if (Object.keys(snap).length) source.updateSnap(files, snap);
+      for (const f of files) {
+        const snap = { ...shared };
+        try { const sz = fs.statSync(f).size; if (sz) snap.size = sz; } catch (e) {}
+        // 发帖时间数据源（spec 08）：yt-dlp META 行 upload_date/timestamp 按 [id] 对账；
+        // MEDIA_LIB info-json 为兜底；都没有不写，抽屉显形「未记录」不拿归档时间冒充。
+        const meta = metaForFile(f, it._metaById);
+        if (meta) {
+          if (meta.uploadDate) snap.uploadDate = meta.uploadDate;
+          if (meta.timestamp) snap.date = new Date(meta.timestamp * 1000).toISOString();
+          if (meta.dur) snap.dur = meta.dur;
+        } else {
+          const infoPath = matchInfoForFile(f, it._infoFiles || []);
+          if (infoPath) {
+            try {
+              const info = JSON.parse(fs.readFileSync(infoPath, 'utf-8'));
+              if (/^\d{8}$/.test(String(info.upload_date || ''))) snap.uploadDate = String(info.upload_date);
+              if (Number(info.timestamp) > 0) snap.date = new Date(Number(info.timestamp) * 1000).toISOString();
+              if (Number(info.duration) > 0 && !snap.dur) snap.dur = Math.round(Number(info.duration) * 10) / 10;
+            } catch (e) {}
+          }
+        }
+        if (imgs.includes(f)) { snap.count = imgs.length; snap.cover = f; }   // 图集每张用自己作封面
+        if (vids.includes(f)) {
+          if (!snap.dur) { const dur = await probeDuration(f); if (dur) snap.dur = Math.round(dur * 10) / 10; }
+          // 封面优先级逐文件：①源站原封面按 [id] 对账 ②单视频任务的入队封面/远程封面
+          // （任务级封面只属于单帖，合集多文件共用即串图，禁止）③本文件 ffmpeg 抽帧
+          let cover = matchCoverForFile(f, it._coverFiles || []);
+          if (cover && !fs.existsSync(cover)) cover = null;
+          if (!cover && vids.length === 1 && it.coverPath && fs.existsSync(it.coverPath)) cover = it.coverPath;
+          if (!cover && vids.length === 1) cover = await saveRemoteCover(it.coverUrl || (it._directPayload && it._directPayload.coverUrl));
+          if (!cover) cover = await extractThumb(f);
+          if (cover) snap.cover = cover;
+        }
+        if (Object.keys(snap).length) source.updateSnap([f], snap);
+      }
     } catch (e) {
       log.warn('source', '归档快照补存失败（不影响主流程）: ' + (e.message || e));
     }
@@ -1018,7 +1044,7 @@ app.whenReady().then(() => {
       for (const g of r.groups) for (const f of g.files) {
         if (f.kind !== 'video') continue;
         const rec = source.get(f.path);
-        if (rec && rec.snap && rec.snap.cover && fs.existsSync(rec.snap.cover)) continue;
+        if (rec && rec.snap && rec.snap.cover && (() => { try { return fs.statSync(rec.snap.cover).size > 512; } catch (e) { return false; } })()) continue;   // P3 0 字节残图不算已有封面，待重抽
         if (!rec) continue;   // 来源索引建立前的最老文件无记录可回填（诚实局限，与来源徽标同界）
         jobs.push(f);
       }
@@ -1590,10 +1616,10 @@ app.whenReady().then(() => {
   // 浏览器登录态：设了浏览器 → 引擎 --cookies-from-browser 直读（免导出 cookies.txt）；清空回落 cookies.txt
   ipcMain.handle('settings:setCookieBrowser', (e, { b }) => {
     const r = settings.set({ cookieBrowser: String(b || '') });
+    if (r._saveOk === false) return settingsSaveResult(r);   // P2 落盘失败不热生效（运行时与磁盘保持一致）
     setCookieBrowser(r.cookieBrowser);
     subs.setCookieBrowser(r.cookieBrowser);
     // 选了未安装/正在运行的浏览器 → 立刻口头提醒（切完等下载才暴露就太晚了）
-    if (r._saveOk === false) return settingsSaveResult(r);
     const warning = r.cookieBrowser ? cookieBrowserWarning(r.cookieBrowser) : null;
     if (warning) toastMsg(warning);
     return { ok: true, cookieBrowser: r.cookieBrowser, warning: warning || undefined };
@@ -1601,6 +1627,7 @@ app.whenReady().then(() => {
   // B站 线路/CDN 手动选线（#15）：热更新进下载参数（前向兼容钩子，待 yt-dlp 支持 cdn extractor-arg 生效）
   ipcMain.handle('settings:setBiliLine', (e, { line }) => {
     const r = settings.set({ biliLine: String(line || '') });
+    if (r._saveOk === false) return settingsSaveResult(r);   // P2 落盘失败不热生效
     setBiliLine(r.biliLine);
     subs.setBiliLine(r.biliLine);
     return settingsSaveResult(r, { biliLine: r.biliLine });
@@ -1608,18 +1635,21 @@ app.whenReady().then(() => {
   // 图站任务完成后自动打包 CBZ（漫画归档）
   ipcMain.handle('settings:setCbz', (e, { on }) => {
     const r = settings.set({ autoCbz: !!on });
+    if (r._saveOk === false) return settingsSaveResult(r);   // P2 落盘失败不热生效
     setAutoCbz(r.autoCbz);
     return settingsSaveResult(r, { autoCbz: r.autoCbz });
   });
   // 媒体库兼容模式（批次⑥）：开→新下载带 info-json，完成后写 nfo/poster/fanart
   ipcMain.handle('settings:setMediaLib', (e, { on }) => {
     const r = settings.set({ mediaLibMode: !!on });
+    if (r._saveOk === false) return settingsSaveResult(r);   // P2 落盘失败不热生效
     setMediaLibMode(r.mediaLibMode);
     return settingsSaveResult(r, { mediaLibMode: r.mediaLibMode });
   });
   // B站弹幕转 ASS（批次⑦，默认开：弹幕不可补采）
   ipcMain.handle('settings:setDanmaku', (e, { on }) => {
     const r = settings.set({ biliDanmaku: !!on });
+    if (r._saveOk === false) return settingsSaveResult(r);   // P2 落盘失败不热生效
     setDanmaku(r.biliDanmaku);
     return settingsSaveResult(r, { biliDanmaku: r.biliDanmaku });
   });
@@ -1646,6 +1676,7 @@ app.whenReady().then(() => {
   // ★★#5 剪贴板监听开关（热启停：开=启动轮询，关=停止并丢弃实例）
   ipcMain.handle('settings:setClipboard', (e, { on }) => {
     const r = settings.set({ clipboardWatch: !!on });
+    if (r._saveOk === false) return settingsSaveResult(r);   // P2 落盘失败不热生效
     applyClipboardWatch(r.clipboardWatch);
     return settingsSaveResult(r, { clipboardWatch: r.clipboardWatch });
   });
@@ -2213,7 +2244,7 @@ app.whenReady().then(() => {
           txt = buf.toString('utf8');
           txt = txt.slice(txt.indexOf('\n') + 1);
         } else txt = fs.readFileSync(f, 'utf8');
-      } catch (e) { return { ok: true, calls: [] }; }   // 文件不存在 = AI 还没调用过
+      } catch (e) { if (e && e.code === 'ENOENT') return { ok: true, calls: [] }; return { ok: false, calls: [], reason: '调用记录读取失败：' + String((e && e.message) || e) }; }   // P2 仅文件不存在=还没调用过；权限/IO 失败不得谎报空记录
       const calls = txt.trim().split('\n').filter(Boolean).slice(-8)
         .map(l => { try { return JSON.parse(l); } catch (e) { return null; } })
         .filter(Boolean).reverse();   // 最新在前

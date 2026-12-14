@@ -383,7 +383,7 @@ function cleanSourceIndex(v, cap) {
     if (r.snap && typeof r.snap === 'object' && !Array.isArray(r.snap)) {
       const snap = {};
       if (typeof r.snap.cover === 'string') { const cv = cleanUrl(r.snap.cover); if (cv) snap.cover = cv; }
-      for (const sk of ['text', 'date']) if (typeof r.snap[sk] === 'string') snap[sk] = r.snap[sk].slice(0, sk === 'text' ? 4000 : 1024);
+      for (const sk of ['text', 'date', 'uploadDate']) if (typeof r.snap[sk] === 'string') snap[sk] = r.snap[sk].slice(0, sk === 'text' ? 4000 : 1024);
       for (const sk of ['dur', 'count', 'size']) if (Number.isFinite(Number(r.snap[sk]))) snap[sk] = Number(r.snap[sk]);
       if (Object.keys(snap).length) rec.snap = snap;
     }
