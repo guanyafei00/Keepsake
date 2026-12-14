@@ -1824,19 +1824,26 @@
   #rvSetNav .setNavItem { height:28px; padding:0 14px; border-radius:var(--r-sm); font-size:13px; color:var(--text-secondary); display:flex; align-items:center; }
   #rvSetNav .setNavItem:hover { color:var(--text-primary); }
   #rvSetNav .setNavItem.on { background:var(--bg-surface); color:var(--text-primary); font-weight:600; box-shadow:0 1px 3px rgba(0,0,0,.1); }
-  .rv-set > div:last-child { display:grid; grid-template-columns:1fr 1fr; gap:14px; align-items:start; }
+  /* 设置左右独立纵向列：矮卡下方直接接下一张，不再被 Grid 行高撑出空白；通栏卡单独整行 */
+  .rv-set > div:last-child { display:flex; flex-direction:column; gap:14px; align-items:stretch; }
+  .rv-set-cols { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px; align-items:start; }
+  .rv-set-cols[data-visible-cols="1"] { grid-template-columns:minmax(0,1fr); }
+  .rv-set-col { display:flex; flex-direction:column; gap:14px; min-width:0; }
+  .rv-set-col[hidden], .rv-set-cols[hidden], .rv-set-full[hidden], .rv-set-slot[hidden] { display:none !important; }
+  .rv-set-full { min-width:0; }
+  /* 12 并发卡通栏紧凑行：四项控制两列排布，说明通栏，不再独占左半栏留右上空白 */
+  #set-conc .setCardInner { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); column-gap:28px; }
+  #set-conc .setCardInner > .desc, #set-conc .setCardInner > .note { grid-column:1/-1; }
   .rv-set .setCard { background:var(--bg-surface); border:1px solid var(--border-hairline); border-radius:var(--r-lg); padding:14px 16px; margin:0; }
   .rv-set .setCard > summary { font-size:15px; font-weight:600; list-style:none; cursor:pointer; margin-bottom:8px; }
   .rv-set .setCard > summary::-webkit-details-marker { display:none; }
   .rv-set .setCard > summary:hover { color:var(--acc2); }
-  .rv-set__state { grid-column:1/-1; display:flex; align-items:center; gap:8px; background:var(--bg-surface); border:1px solid var(--border-hairline); border-radius:var(--r-lg); padding:12px 16px; flex-wrap:wrap; }
-  .rv-set .rv-meta { grid-column:1/-1; }
-  #set-engines, #set-strategy { grid-column:1/-1; }
+  .rv-set__state { display:flex; align-items:center; gap:8px; background:var(--bg-surface); border:1px solid var(--border-hairline); border-radius:var(--r-lg); padding:12px 16px; flex-wrap:wrap; }
+  .rv-set .rv-meta { }
   .plat-row { display:flex; align-items:center; gap:8px; padding:7px 0; border-bottom:1px solid var(--panel2); font-size:13px; }
   .plat-row:last-of-type { border-bottom:0; }
   .plat-row .plat-name { width:52px; flex:none; font-weight:600; }
   .plat-row .sp { flex:1; }
-  #set-strategy, #set-engines { grid-column:1/-1; }
   #page-settings .row { display:flex; align-items:center; gap:12px; padding:9px 0; border-top:1px solid var(--border-hairline); flex-wrap:wrap; }
   #page-settings .row:first-of-type { border-top:none; }
   #page-settings .row > label:first-child { min-width:110px; font-weight:500; }
@@ -1844,7 +1851,7 @@
   #page-settings textarea { height:auto; padding:8px 10px; }
   .btn-mini { height:28px; padding:0 12px; border:1px solid var(--border-subtle); border-radius:var(--r); background:var(--bg-surface); font-size:13px; display:inline-flex; align-items:center; gap:6px; }
   .btn-mini:hover { background:var(--bg-hover); }
-  @media (max-width:1100px){ .rv-set > div:last-child{grid-template-columns:1fr} .trans-grid{grid-template-columns:1fr} }
+  @media (max-width:1100px){ .rv-set-cols,.rv-set-col{display:contents} .rv-set-slot,.rv-set-full{order:var(--set-order,50)} .set-bottom-strip{order:99} #set-conc .setCardInner{grid-template-columns:minmax(0,1fr)} .trans-grid{grid-template-columns:1fr} }
 
   /* ===== 参考图复刻：引导/CmdK/状态集 ===== */
   .ob-card { width:560px; border-radius:var(--r-lg); padding:22px 24px; }
@@ -1944,7 +1951,7 @@
   /* ===== 纠错 v2 批3 设置 ===== */
   .rv-set > h2 { display:none; }
   .rv-set .rv-meta { font-size:12px; color:var(--text-secondary); }
-  .set-bottom-strip { grid-column:1/-1; display:flex; align-items:center; gap:10px; background:var(--bg-surface); border:1px solid var(--border-hairline); border-radius:var(--r-lg); padding:12px 16px; flex-wrap:wrap; font-size:12.5px; }
+  .set-bottom-strip { display:flex; align-items:center; gap:10px; background:var(--bg-surface); border:1px solid var(--border-hairline); border-radius:var(--r-lg); padding:12px 16px; flex-wrap:wrap; font-size:12.5px; }
   .set-bottom-strip b { font-size:13px; }
   #set-ai .row { flex-direction:column; align-items:stretch; gap:4px; }
   #set-ai .row > label:first-child { min-width:0; font-size:12px; color:var(--text-secondary); font-weight:500; }
@@ -1956,8 +1963,6 @@
   .eng-tbl th { text-align:left; font-size:11.5px; font-weight:500; color:var(--text-tertiary); padding:8px 10px 8px 0; border-bottom:1px solid var(--border-hairline); white-space:nowrap; }
   .eng-tbl td { padding:9px 10px 9px 0; border-bottom:1px solid var(--border-hairline); vertical-align:middle; white-space:nowrap; }
   .eng-tbl tr:last-child td { border-bottom:none; }
-  #set-engines, #set-strategy { grid-column:1/-1; }
-  .rv-set[data-ai-variant="10"] #set-bridge { grid-column:2; }
   .chk-hidden { display:none !important; }
   #page-settings .row > label:first-child { font-size:13px; }
   #cookieDomains { display:flex; flex-wrap:wrap; gap:6px; align-items:center; }
@@ -7219,6 +7224,7 @@ function switchSet(id, pageId, scroll=true) {
   const navName=(window._aiVariant==='10'&&groupName==='转写与 AI')?'AI 与 MCP':groupName;
   page.querySelectorAll('.setNavItem').forEach(d=>d.classList.toggle('on',!!group&&d.dataset.set==='rvgroup:'+navName));
   if(typeof syncSettingToggles==='function')syncSettingToggles();
+  if(typeof syncSettingsColumns==='function')syncSettingsColumns(page);
   try{localStorage.setItem('keepsake.setSection',id);}catch(e){}
   if(scroll&&targets.length)setTimeout(()=>targets[0].scrollIntoView({block:'center',behavior:'smooth'}),50);
 }
@@ -7228,20 +7234,24 @@ function filterSetNav(q,pageId){
   const s=String(q||'').trim().toLowerCase();let hit=0,first=null;
   page.querySelectorAll('.setCard[data-set-id]').forEach(c=>{const ok=!s||(c.dataset.kw||c.textContent||'').toLowerCase().includes(s);c.hidden=!ok;if(ok){hit++;if(!first)first=c.id;if(c.tagName==='DETAILS')c.open=true;let p=c.parentElement;while(p&&p!==page){if(p.tagName==='DETAILS')p.open=true;p=p.parentElement;}}});
   page.querySelectorAll('[data-set-panel]').forEach(p=>{p.hidden=!!s&&!p.querySelector('.setCard[data-set-id]:not([hidden])');});
+  page.querySelectorAll('.set-bottom-strip').forEach(d=>{d.style.display=s?'none':'';});
   page.querySelectorAll('.setNavSec').forEach(sec=>{let vis=0;sec.querySelectorAll('.setNavItem').forEach(d=>{if(d.dataset.set==='__all__')return;const ok=!s||(d.dataset.kw||d.textContent||'').toLowerCase().includes(s);d.style.display=ok?'':'none';if(ok){vis++;if(!first)first=d.dataset.set;}});sec.style.display=vis?'':'none';});
   const empty=page.querySelector('.setNavEmpty');if(empty)empty.style.display=hit?'none':'';
   const searchEmpty=$('rvSetEmpty');if(searchEmpty)searchEmpty.hidden=hit>0;
   const count=$('rvSetSearchCount');if(count)count.textContent=s?`匹配 ${hit} 项`:`${page.querySelectorAll('.setCard[data-set-id]').length} 项设置`;
+  if(typeof syncSettingsColumns==='function')syncSettingsColumns(page);
+  if(!s){const cur=page.querySelector('.setNavItem.on');if(cur&&cur.dataset.set)switchSet(cur.dataset.set,pageId,false);}
   return first;
 }
 const RV_SET_GROUPS = [
   // 2026-12-14 纠错：11 首屏 B站+受控打头（小红书并入受控卡），Cookie 瘦身，Pixiv/直读独立卡，公众号沉底，代理右列底；
   // 12 并发左上、本地安装右上、引擎通栏表（下载目录卡移存储段）；10/13 同段双排版（AI 与 MCP / 转写与 AI 两入口）；
   // 14 左外观→数据目录→删帖账本，右通知→更新→关于细条，限流/远程/自适应沉底通栏
-  {name:'站点通行证',hint:'登录态、Cookie 与公众号 · 设置即时保存，保存失败自动回滚并提示',items:['set-bili','set-native','set-cookies','set-direct','set-pixiv','set-proxy','set-weread']},
-  {name:'下载与引擎',hint:'并发与引擎（本地安装在引擎卡内） · 设置即时保存，保存失败自动回滚并提示',items:['set-conc','set-engines']},
-  {name:'转写与 AI',hint:'Whisper、字幕自动化、AI 与 MCP · 设置即时保存，保存失败自动回滚并提示',items:['set-asr','set-automation','set-ai','set-mcp','set-mcplog','set-bridge']},
-  {name:'存储与同步',hint:'外观与通知即时生效 · 失败回滚',items:['set-appearance','set-notify','set-downloads','set-update','set-subs','set-data','set-about','set-strategy']},
+  // columns=左右独立栈（矮卡下方直接接下一张）；fullBefore/fullAfter=通栏整行。items 仍是段内全集（切换/搜索/直达用）
+  {name:'站点通行证',hint:'登录态、Cookie 与公众号 · 设置即时保存，保存失败自动回滚并提示',items:['set-bili','set-native','set-cookies','set-direct','set-pixiv','set-proxy','set-weread'],columns:[['set-bili','set-cookies','set-pixiv','set-weread'],['set-native','set-direct','set-proxy']]},
+  {name:'下载与引擎',hint:'并发与引擎（本地安装在引擎卡内） · 设置即时保存，保存失败自动回滚并提示',items:['set-conc','set-engines'],fullBefore:['set-conc','set-engines']},
+  {name:'转写与 AI',hint:'Whisper、字幕自动化、AI 与 MCP · 设置即时保存，保存失败自动回滚并提示',items:['set-asr','set-automation','set-ai','set-mcp','set-mcplog','set-bridge'],columns:[['set-asr','set-ai','set-bridge'],['set-automation','set-mcp','set-mcplog']]},
+  {name:'存储与同步',hint:'外观与通知即时生效 · 失败回滚',items:['set-appearance','set-notify','set-downloads','set-update','set-subs','set-data','set-about','set-strategy'],columns:[['set-appearance','set-downloads','set-subs','set-about'],['set-notify','set-update','set-data']],fullAfter:['set-strategy']},
 ];
 function _setPanel(group, primary) {
   // 2026-12-06 主人截图反馈「扩展卡只剩标题+大片空白」：根因是 ext 卡用 <details> 默认收起，
@@ -7249,7 +7259,34 @@ function _setPanel(group, primary) {
   const panel=document.createElement('section');panel.className='rv-set';panel.dataset.setPanel=group.name;
   const h=document.createElement('h2');h.textContent=group.name;panel.appendChild(h);
   const p=document.createElement('div');p.className='rv-meta';p.textContent=group.hint;p.style.marginBottom='8px';panel.appendChild(p);
-  const content=document.createElement('div');panel.appendChild(content);return{panel,content};
+  const content=document.createElement('div');content.className='rv-set-content';panel.appendChild(content);
+  const slot=id=>{const d=document.createElement('div');d.className='rv-set-full';d.dataset.setSlot=id;d.style.setProperty('--set-order',group.items.indexOf(id));content.appendChild(d);};
+  (group.fullBefore||[]).forEach(slot);
+  if(group.columns&&group.columns.some(c=>c.length)){
+    const cols=document.createElement('div');cols.className='rv-set-cols';cols.dataset.visibleCols='2';
+    group.columns.forEach(ids=>{const col=document.createElement('div');col.className='rv-set-col';
+      ids.forEach(id=>{const d=document.createElement('div');d.className='rv-set-slot';d.dataset.setSlot=id;d.style.setProperty('--set-order',group.items.indexOf(id));col.appendChild(d);});
+      cols.appendChild(col);});
+    content.appendChild(cols);
+  }
+  (group.fullAfter||[]).forEach(slot);
+  return{panel,content};
+}
+// 搜索/排版变体隐藏卡片后：空列与空通栏槽收起，只剩一列时铺满整行，不留半屏空白
+function syncSettingsColumns(root){
+  (root||document).querySelectorAll('.rv-set-content').forEach(content=>{
+    const visible=el=>[...el.querySelectorAll(':scope > .setCard')].some(c=>!c.hidden&&c.style.display!=='none');
+    content.querySelectorAll(':scope > .rv-set-full').forEach(slot=>{slot.hidden=!visible(slot);});
+    content.querySelectorAll(':scope > .rv-set-cols').forEach(cols=>{
+      let n=0;
+      cols.querySelectorAll(':scope > .rv-set-col').forEach(col=>{
+        col.querySelectorAll(':scope > .rv-set-slot').forEach(slot=>{slot.hidden=!visible(slot);});
+        const has=[...col.querySelectorAll(':scope > .rv-set-slot')].some(visible);
+        col.hidden=!has;if(has)n++;
+      });
+      cols.dataset.visibleCols=String(n);cols.hidden=n===0;
+    });
+  });
 }
 function applyAiVariant(v) {
   window._aiVariant = v === '10' ? '10' : '13';
@@ -7260,9 +7297,8 @@ function applyAiVariant(v) {
   // 10/13 同段两种取景、同一逻辑顺序：Whisper → 字幕与文稿自动化（含 AI 自动总结）
   // → AI 接口 → MCP → AI 调用记录 → 插件桥。13 全显（调用记录收进 MCP 卡入口，隐藏独立卡）；
   // 10 从 AI 接口取景（Whisper/自动化隐藏，调用记录显形），不复制卡、不错位。
-  const order = ['set-asr','set-automation','set-ai','set-mcp','set-mcplog','set-bridge'];
   const strip = document.getElementById('aiBottomStrip');
-  for (const id of order) { const c = document.getElementById(id); if (c) content.appendChild(c); }
+  // 卡片固定在各自左右栈槽位（见 RV_SET_GROUPS.columns），变体只切换显隐，不再搬回 content 排成行网格
   const asr = document.getElementById('set-asr'), log = document.getElementById('set-mcplog'), auto = document.getElementById('set-automation');
   if (asr) asr.style.display = window._aiVariant === '10' ? 'none' : '';
   if (auto) auto.style.display = window._aiVariant === '10' ? 'none' : '';
@@ -7275,6 +7311,7 @@ function applyAiVariant(v) {
       strip.innerHTML = '<span class="tag run">转写队列</span><span>' + (cur ? '正在转写《' + esc(cur.name) + '》' + (cur.pct != null ? ' ' + cur.pct + '%' : '') + ' · 待转 ' + pend.length + ' 条' : '转写队列空闲 · 待转 ' + pend.length + ' 条') + '</span>' + (cur && cur.pct != null ? '<span class="task-prog" style="flex:1;max-width:220px;margin:0"><i style="width:' + cur.pct + '%"></i></span>' : '') + '<span class="sp"></span><button type="button" class="ks-btn sm" onclick="toggleAsrQueuePause(' + (st && st.paused ? 'false' : 'true') + ')">' + (st && st.paused ? '恢复转写' : '暂停转写') + '</button>';
     }
   }
+  syncSettingsColumns(panel);
 }
 // 设置 toggle 化：checkbox 保留为状态源（隐藏），旁置 44×24 蓝色 switch 同步
 function initSettingToggles() {
@@ -7316,7 +7353,9 @@ function initSettingsPages() {
       details.appendChild(summary);
       const inner=document.createElement('div');inner.className='setCardInner';
       for(const node of [...c.childNodes])if(node.tagName!=='H3')inner.appendChild(node);
-      details.appendChild(inner);content.appendChild(details);consumed.add(c);c.remove();
+      details.appendChild(inner);
+      const slotEl=content.querySelector('[data-set-slot="'+id+'"]');
+      (slotEl||content).appendChild(details);consumed.add(c);c.remove();
     }
     grid.appendChild(panel);
   }
@@ -7334,7 +7373,7 @@ function initSettingsPages() {
   if(passPanel&&!passPanel.querySelector('.set-bottom-strip')){const d=document.createElement('div');d.className='set-bottom-strip';d.innerHTML='<b>登录失效怎么办</b><span class="meta">巡检页会以徽章提醒重新登录，本地档案完整无损、不会被删除；其余作者不受影响。</span><span class="sp"></span><span class="meta">密钥解密失败会在此显形并提示重填，原密文保留</span>';passPanel.appendChild(d);}
   const aiPanel=page.querySelector('[data-set-panel="转写与 AI"]');
   if(aiPanel&&!aiPanel.querySelector('.set-bottom-strip')){const d=document.createElement('div');d.className='set-bottom-strip';d.id='aiBottomStrip';aiPanel.querySelector(':scope > div:last-child').appendChild(d);}
-  initSettingToggles(); applyAiVariant(window._aiVariant||'13');
+  initSettingToggles(); applyAiVariant(window._aiVariant||'13'); syncSettingsColumns(page);
   loadWereadSetState();loadXhsState();
 }
 function initSettingsPagesLegacy() {
