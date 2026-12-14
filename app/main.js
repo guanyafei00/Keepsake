@@ -167,6 +167,8 @@ let booted = false;   // #39：whenReady 初始化完成后置 true——before-
 let embed = null;   // #32 受控内嵌浏览器管理器（whenReady 里创建，before-quit 关窗）
 let credClean = null;   // R1.4b 凭据收编+清理（whenReady 注入，before-quit 调：密文为唯一持久态，临时明文退出即删）
 let tray = null;
+let _updateReady = null;   // {version,current} 已发现新版待用户确认安装（不预下载：安装须队列空闲+用户确认，见 app:applyUpdate 闸）
+let _refreshTray = null;   // createTray 注入：队列/更新状态变化时重建菜单+tooltip
 let quitting = false;   // 托盘模式：关窗≠退出，仅托盘菜单「退出」置位
 let minimizeNotices = 0;   // 关窗到托盘的提示只弹前 2 次
 
@@ -184,15 +186,24 @@ function createTray() {
   if (tray) return;
   try {
     tray = new Tray(trayIcon());
-    tray.setToolTip('Keepsake · 本地媒体归档 · 只存这台电脑');
+    const trayStatus = () => {
+      let run = 0, wait = 0, fail = 0;
+      try { for (const t of (queue ? queue.snapshot() : [])) { if (t.status === 'downloading') run++; else if (t.status === 'queued' || t.status === 'held') wait++; else if (t.status === 'error') fail++; } } catch (e) {}
+      const base = run ? `正在下载 ${run} 个${wait ? ' · 排队 ' + wait + ' 个' : ''}` : wait ? `排队 ${wait} 个任务` : '管道空闲';
+      return base + (fail ? ` · 失败 ${fail} 个` : '') + (queue && queue.stopNew ? ' · 已暂停接新' : '');
+    };
     const buildTrayMenu = () => Menu.buildFromTemplate([
+      { label: 'Keepsake · ' + trayStatus(), enabled: false },
+      ...(_updateReady ? [{ label: `新版本 ${_updateReady.version} 已就绪，点此安装`, click: () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); win.webContents.send('tray:gotoUpdate'); } } }] : []),
+      { type: 'separator' },
       { label: '全部同步', click: () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); win.webContents.send('tray:checkAll'); } } },
-      { label: (queue && queue.stopNew) ? '继续接新任务' : '暂停接新任务', sublabel: '已开始的跑完', click: () => { if (queue) queue.setGracefulStop(!queue.stopNew); tray.setContextMenu(buildTrayMenu()); } },
+      { label: (queue && queue.stopNew) ? '继续接新任务' : '暂停接新任务', sublabel: '已开始的跑完', click: () => { if (queue) queue.setGracefulStop(!queue.stopNew); _refreshTray(); } },
       { type: 'separator' },
       { label: '打开主界面', click: () => { if (win) { win.show(); win.focus(); } } },
       { label: '退出 Keepsake', sublabel: '停止后台追更', click: () => { quitting = true; app.quit(); } }
     ]);
-    tray.setContextMenu(buildTrayMenu());
+    _refreshTray = () => { if (!tray) return; try { tray.setToolTip('Keepsake · ' + trayStatus() + (_updateReady ? ` · 新版本 ${_updateReady.version} 已就绪` : '') + ' · 只存这台电脑'); tray.setContextMenu(buildTrayMenu()); } catch (e) {} };
+    _refreshTray();
     tray.on('double-click', () => { if (win) { win.show(); win.focus(); } });
   } catch (e) {
     console.error('[tray] create fail (主窗口不受影响):', e.message);
@@ -394,7 +405,7 @@ function createWindow() {
 // 截图实例会被误判重复启动 → requestSingleInstanceLock() 返回 false → 静默退出，截图必失败
 const gotLock = process.env.KEEPSAKE_CAPTURE || app.requestSingleInstanceLock();
 if (!gotLock) { app.quit(); } else {
-app.on('second-instance', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });   // 窗口可能已销毁，isDestroyed 守卫防 TypeError
+app.on('second-instance', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.send('toast:event', { msg: 'Keepsake 已在运行，已为你唤出主窗口（不会重复启动）' }); } });   // 窗口可能已销毁，isDestroyed 守卫防 TypeError
 
 app.whenReady().then(() => {
   const userData = app.getPath('userData');
@@ -732,6 +743,7 @@ app.whenReady().then(() => {
 
   queue = new DownloadQueue(snapshot => {
     if (win && !win.isDestroyed()) win.webContents.send('queue:snapshot', snapshot);
+    { const sig = snapshot.map(t => t.status).join(','); if (sig !== queue._traySig) { queue._traySig = sig; if (_refreshTray) _refreshTray(); } }
     store.save(snapshot);          // 每次状态变化持久化
     // 回溯补位兜底：回溯并发 3 路（不再等队列全空），有回溯结束即补位；
     // 队列每次状态变化都顺带判一次（代价仅是个 while 条件，绝大多数时候直接跳过）
@@ -1311,6 +1323,14 @@ app.whenReady().then(() => {
   // ===== 软件自身更新（手动检查 + 启动自动检查）=====
   function cmpVer(a,b){ return _cmpVer(a,b); }
   async function appCheckUpdate() {
+    const r = await appCheckUpdateInner().catch(e => ({ ok: false, reason: '检查失败：' + String((e && e.message) || e).slice(0, 120) }));
+    // 上次检查落盘（设置页更新卡常驻显示）+ 更新就绪态同步托盘；落盘失败不拖垮检查结论
+    try { settings.set({ appUpdateLastCheckAt: Date.now(), appUpdateLastResult: r.ok ? (r.hasUpdate ? '发现新版本 ' + r.version : '已是最新（' + r.current + '）') : ('检查失败：' + String(r.reason || '未知原因').slice(0, 80)) }); } catch (e) {}
+    _updateReady = (r.ok && r.hasUpdate) ? { version: r.version, current: r.current } : null;
+    if (_refreshTray) _refreshTray();
+    return { ...r, lastCheckAt: settings.get().appUpdateLastCheckAt || null };
+  }
+  async function appCheckUpdateInner() {
     let updateUrl = settings.get().updateUrl || UPDATE_URL_PRESET;
     // 双清单（2026-12-04）：mac 拉独立 update-mac.json（同私钥同 canonical 签名）——
     // update.json 的 url/sha256 指 exe，mac 直接用会下错包；mac 块若混进 update.json
@@ -1877,7 +1897,14 @@ app.whenReady().then(() => {
   setTimeout(async () => {
     if (settings.get().appAutoUpdate === false) return;
     const r = await appCheckUpdate().catch(() => null);
-    if (r && r.ok && r.hasUpdate) toastMsg(`发现新版本 Keepsake ${r.version}（当前 ${r.current}）— 设置页可一键更新`);
+    if (r && r.ok && r.hasUpdate) {
+      toastMsg(`发现新版本 Keepsake ${r.version}（当前 ${r.current}）— 设置页可一键更新`);
+      if (Notification.isSupported() && win && !win.isDestroyed() && (!win.isVisible() || win.isMinimized())) {
+        const n = new Notification({ title: `Keepsake 新版本 ${r.version} 已就绪`, body: `当前 ${r.current}。点此打开更新页，确认后下载安装（不会打断正在下载的任务）。`, silent: true });
+        n.on('click', () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); win.webContents.send('tray:gotoUpdate'); } });
+        n.show();
+      }
+    }
   }, 30 * 1000);
 
 
@@ -1980,6 +2007,10 @@ app.whenReady().then(() => {
   ipcMain.handle('douyin:state', () => embed.state('douyin'));
   ipcMain.handle('douyin:clearSession', () => embed.clearSession('douyin').then(ok => ({ ok })));
   // 统一会话清理入口：{ site: 'channels' | 'xhs' | 'douyin' | 'kuaishou' | 'zhihu' }
+  ipcMain.handle('nativeSession:state', (e, { site } = {}) => {
+    const key = ['xhs', 'channels', 'douyin', 'kuaishou', 'zhihu'].includes(site) ? site : null;
+    return key ? embed.state(key) : { isOpen: false, hasCaptured: false, currentTitle: null };
+  });
   ipcMain.handle('nativeSession:clear', (e, { site } = {}) => {
     const key = site === 'xhs' ? 'xhs' : site === 'channels' ? 'channels' : site === 'douyin' ? 'douyin' : site === 'kuaishou' ? 'kuaishou' : site === 'zhihu' ? 'zhihu' : null;
     if (!key) return Promise.resolve({ ok: false, reason: '未知会话: ' + site });
@@ -2157,11 +2188,11 @@ app.whenReady().then(() => {
 
   // ===== MCP 设置与配置片段（功能②）=====
   ipcMain.handle('settings:setMcp', (e, { on }) => settingsSaveResult(settings.set({ mcpOn: !!on }), { on: !!on }));
-  ipcMain.handle('settings:setMcpTool', (e, { tool, on }) => { const tools = { ...(settings.get().mcpTools || {}), [String(tool)]: !!on }; return settingsSaveResult(settings.set({ mcpTools: tools }), { mcpTools: tools }); });
+  ipcMain.handle('settings:setMcpTool', (e, { tool, on }) => { const name = String(tool || ''); if (!mcp.TOOLS.some(t => t.name === name)) return { ok: false, reason: '未知 MCP 工具：' + name }; const tools = { ...(settings.get().mcpTools || {}), [name]: !!on }; return settingsSaveResult(settings.set({ mcpTools: tools }), { mcpTools: tools }); });
   ipcMain.handle('mcp:conf', () => {
     const exePath = process.execPath;   // 打包态=Keepsake.exe；开发态=electron.exe（配置里带 env KEEPSAKE_MCP=1）
     const conf = JSON.stringify({ mcpServers: { keepsake: { command: exePath, args: [], env: { KEEPSAKE_MCP: '1' } } } }, null, 2);
-    return { conf, exePath, mcpOn: !!settings.get().mcpOn, triggerCheck: (settings.get().mcpTools || {}).trigger_check !== false };
+    return { conf, exePath, mcpOn: !!settings.get().mcpOn, mcpTools: settings.get().mcpTools || {}, triggerCheck: (settings.get().mcpTools || {}).trigger_check !== false };
   });
   // C6 降级版（2026-12-01 主理人拍板）：设置卡「最近调用」读审计日志尾部。
   // 页化等 AI 总结解锁（U1/U2/U3）落地、调用暴增再立项——现阶段几张行就够。
@@ -2815,7 +2846,7 @@ app.whenReady().then(() => {
             if (newly.length) {
               for (const id of newly) ever.add(id);
               _goneEverNotified.set(sub.id, ever);
-              notifyTray('删帖检测命中 · ' + sub.name, `发现 ${newly.length} 条内容已被作者删除（源站已不可见），你的本地存档不受影响，可在订阅卡片查看 / 导出删帖清单。`);
+              notifyTray('源站已删 · ' + sub.name, `发现 ${newly.length} 条内容已被作者删除（源站已不可见），你的本地存档不受影响，可在订阅卡片查看 / 导出删帖清单。`);
               pushEvent('gone', '删帖检测命中 · ' + sub.name, `发现 ${newly.length} 条内容已被作者删除（源站已不可见），你的本地存档不受影响。`);   // 通知渠道增强：人不在电脑前也能第一时间知道
             }
           }

@@ -26,7 +26,8 @@ const html = src('app/index.html');
   });
   T('⑰ toast 队列不覆盖（契约）', () => {
     assert.ok(html.includes('const _toastQ = []'));
-    assert.ok(html.includes('cur.isErr ? 4200 : 2600'));
+    assert.ok(html.includes('isErr ? 6000 : 3600'), '错误 toast 停留更久（白卡堆叠版）');
+    assert.ok(html.includes('toast-card'), 'toast 白卡堆叠不互盖');
     assert.ok(!html.includes("clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 2600);"));
   });
   T('⑱ 批量删除忙碌守卫+失败保留；文章目录可删且有标记闸（契约）', () => {

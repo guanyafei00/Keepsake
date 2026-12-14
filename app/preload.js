@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   // UI v4：Win 自绘标题栏窗口控制
   winCtrl: (act) => ipcRenderer.invoke('win:ctrl', act),
   onTrayCheckAll: (cb) => evBind('tray:checkAll', cb),
+  onTrayGotoUpdate: (cb) => evBind('tray:gotoUpdate', cb),
   probe: () => ipcRenderer.invoke('engine:probe'),
   checkUpdate: () => ipcRenderer.invoke('engine:checkUpdate'),
   aiPack: (filePath) => ipcRenderer.invoke('ai:pack', { filePath }),   // 功能⑤ 发给 AI：文字稿+关键帧进剪贴板
@@ -183,6 +184,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   douyinState: () => ipcRenderer.invoke('douyin:state'),
   clearDouyinSession: () => ipcRenderer.invoke('douyin:clearSession'),
   clearNativeSession: (site) => ipcRenderer.invoke('nativeSession:clear', { site }),  // 统一会话清理入口
+  nativeState: (site) => ipcRenderer.invoke('nativeSession:state', { site }),  // 受控窗状态（窗口开/关+已捕获）
   addDirect: (payload) => ipcRenderer.invoke('queue:addDirect', { payload }),         // 归档载荷免嗅探直落入队
   // ===== M-A5 公众号追更 =====
   wereadLogin: () => ipcRenderer.invoke('weread:login'),               // 打开扫码登录窗口（阻塞至成功/关闭/超时）
