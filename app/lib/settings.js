@@ -305,7 +305,7 @@ function validateDir(dir) {
 }
 
 // 3.1 渲染层 DTO：字段白名单，永不返回 bridgeDeviceKey/bridgeDevices/bridgePairToken/aiKey/notifyRemote.token
-const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'downloadSource', 'aiUrl', 'aiModel', 'updateUrl', 'proxy', 'autoStart', 'autoSummary'];
+const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'downloadSource', 'aiUrl', 'aiModel', 'updateUrl', 'proxy', 'autoStart', 'autoSummary', 'appUpdateLastCheckAt', 'appUpdateLastResult'];
 function publicGet() {
   const out = {};
   for (const k of PUBLIC_KEYS) if (data[k] !== undefined) out[k] = data[k];

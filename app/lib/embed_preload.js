@@ -168,7 +168,7 @@ function ensureToolbar() {
   bar.appendChild(mk('下载当前作品', '#fff', '#1D1D1F', 'archive'));
   wrap.appendChild(bar);
   const cap = document.createElement('div');
-  cap.textContent = '登录态只存本机 · 点浮条归档 → 任务队列查看进度';
+  cap.textContent = '登录态只存本机 · 域名锁定本站 · 站点权限默认拒绝 · 点浮条归档 → 任务队列查看进度';
   cap.style.cssText = 'font:500 11px/1.4 system-ui,sans-serif;color:#fff;background:rgba(29,29,31,.72);padding:3px 10px;border-radius:999px;pointer-events:none';
   wrap.appendChild(cap);
   shadow.appendChild(wrap);
