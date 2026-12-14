@@ -2921,6 +2921,25 @@ app.whenReady().then(() => {
     if (!m) return { ok: true, manifest: null };
     const v = source.verifyArchive(m.archiveId || m.url); return { ok: true, manifest: { url: m.url, via: m.via, capturedAt: m.capturedAt, expectedFiles: m.expectedFiles, expectedKnown: m.expectedKnown, actualFiles: v && v.actualFiles != null ? v.actualFiles : m.actualFiles, missingFiles: v ? v.missingFiles : [], files: m.files } };
   });
+  // 08 文稿页签正文：只读下载目录内同名文稿（txt/srt/note.md/md/文章 article.md），上限截断显形
+  ipcMain.handle('archive:readText', (e, { filePath }) => {
+    const p = insideOutDir(String(filePath || ''));
+    if (!p) return { ok: false, reason: '路径不在下载目录内' };
+    const _sub = asr.findSubtitle(p);
+    const cands = [path.join(p, 'article.md'), stripFileExt(p) + '.txt', ...(_sub ? [_sub.path] : []), path.join(path.dirname(p), 'note.md'), stripFileExt(p) + '.md'];
+    for (const cand of cands) {
+      try {
+        const st = fs.statSync(cand);
+        if (!st.isFile() || !st.size) continue;
+        const CAP = 200000;
+        const fd = fs.openSync(cand, 'r');
+        const buf = Buffer.alloc(Math.min(st.size, CAP));
+        fs.readSync(fd, buf, 0, buf.length, 0); fs.closeSync(fd);
+        return { ok: true, src: cand, text: buf.toString('utf-8'), truncated: st.size > CAP, bytes: st.size };
+      } catch (err) {}
+    }
+    return { ok: false, reason: '没有找到同名文稿文件' };
+  });
   ipcMain.handle('subs:add', (e, { url, name, maxBackfill }) => {
     const r = subs.add(url, name, maxBackfill);
     // 添加即检查：首检建基线 → 自动全量回溯立刻开跑（不等 10 分钟轮询）

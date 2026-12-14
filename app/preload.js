@@ -73,6 +73,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   openSubUrl: (id) => ipcRenderer.invoke('subs:openUrl', { id }),
   openLibSource: (filePath) => ipcRenderer.invoke('lib:openSource', { filePath }),
   archiveGetByPath: (filePath) => ipcRenderer.invoke('archive:getByPath', { filePath }),   // A2：归档清单五问
+  archiveReadText: (filePath) => ipcRenderer.invoke('archive:readText', { filePath }),   // 08 文稿页签正文（只读）
   subsCheckPreview: () => ipcRenderer.invoke('subs:checkPreview'),   // R2：全部同步预览
   riskSummary: () => ipcRenderer.invoke('risk:summary'),             // R4：账号风险摘要
   riskClearDayCool: (host) => ipcRenderer.invoke('risk:clearDayCool', { host }),
