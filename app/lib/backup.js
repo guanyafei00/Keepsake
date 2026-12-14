@@ -17,9 +17,9 @@ const BUNDLE_VERSION = 2;
 // notifyRemote（脱敏）对齐——旧白名单仅 10 键，apply 里的校验代码大半成死代码，换机大半设置回默认。
 // 仍不迁移：aiKey/notifyRemote.token（密文跨机不可解）、bridge 设备密钥/配对码（本机凭据）。
 const SETTINGS_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'aiUrl', 'aiModel', 'asrMirror', 'minFreeMB', 'maxConcurrent', 'rateLimitMB',
-  'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled',
-  'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'updateUrl', 'proxy', 'autoStart', 'autoSummary',
-  'closeAction', 'notifyRemote', 'appAutoUpdate', 'asrModel'];   // P3：appAutoUpdate/asrModel 曾不在白名单，换机丢更新开关与转写模型选择
+  'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled',
+  'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'downloadSource', 'updateUrl', 'proxy', 'autoStart', 'autoSummary',
+  'closeAction', 'notifyRemote', 'appAutoUpdate', 'asrModel', 'appUpdateLastCheckAt', 'appUpdateLastResult'];   // P3：appAutoUpdate/asrModel 曾不在白名单，换机丢更新开关与转写模型选择
 // A3：aiKey 永不随包（导出剔除 + 导入剔除双闸）。settings.json 里它是 safeStorage 密文，
 // 跨机器解不开——导出只会得到一串废密文，导入还会被当明文 key 配给 AI（换机 AI 必坏的根因）
 const NO_MIGRATE_KEYS = ['aiKey'];
@@ -119,8 +119,19 @@ function cleanSubsForBundle(subs) {
     if (typeof sub.handle === 'string') rec.handle = sub.handle.slice(0, 100);
     if (sub._auto === true) rec._auto = true;
     if (typeof sub.group === 'string') rec.group = sub.group.slice(0, 20);
-    for (const k of ['userPaused', 'autoTranscribe', 'autoSubs', 'observe', 'mpBackfillDone']) if (sub[k] !== undefined) rec[k] = !!sub[k];
-    for (const k of ['latestN', 'maxBackfill', 'intervalMin']) { const n = cleanInt(sub[k], 0, 100000); if (n !== undefined) rec[k] = n; }
+    // P1 迁移包丢字段补全：autoAudio（仅音频）曾不在白名单，换机后订阅
+    // 静默变回下视频；清单形态字段（fid/subtype/listId/gdlForm/manualOnly/
+    // listSemantics）不随包则导入靠 URL 重分类、manualOnly 风险门控可能丢。
+    for (const k of ['userPaused', 'autoTranscribe', 'autoSubs', 'autoAudio', 'observe', 'mpBackfillDone', 'manualOnly']) if (sub[k] !== undefined) rec[k] = !!sub[k];
+    if (typeof sub.fid === 'string' || typeof sub.fid === 'number') rec.fid = String(sub.fid).slice(0, 100);
+    if (['watchlater', 'liked', 'playlist'].includes(sub.subtype)) rec.subtype = sub.subtype;
+    if (typeof sub.listId === 'string' && /^[\w-]{1,100}$/.test(sub.listId)) rec.listId = sub.listId;
+    if (typeof sub.gdlForm === 'string' && /^[a-z0-9-]{1,60}$/i.test(sub.gdlForm)) rec.gdlForm = sub.gdlForm;
+    if (sub.listSemantics === 'collection' || sub.listSemantics === 'author') rec.listSemantics = sub.listSemantics;
+    for (const k of ['latestN', 'maxBackfill']) { const n = cleanInt(sub[k], 0, 100000); if (n !== undefined) rec[k] = n; }
+    // P1 manual 间隔丢失：intervalMin=-1（仅手动）旧 cleanInt 下限 0 把它
+    // 剔掉，换机后手动清单变自动轮询（X 书签/IG 已保存保号门控失效）。
+    { const n = cleanInt(sub.intervalMin, -1, 100000); if (n !== undefined) rec.intervalMin = n; }
     if (typeof sub.mpFakeid === 'string' && sub.mpFakeid.length <= 100) rec.mpFakeid = sub.mpFakeid;
     for (const k of ['mpBackfillBegin', 'mpBackfillTotal', 'mpBackfillAdded', 'mpBackfillScanned', 'mpBackfillPageOffset']) {
       const n = cleanInt(sub[k], 0, 1000000); if (n !== undefined) rec[k] = n;
@@ -280,6 +291,44 @@ function extractIncrement(sub) {
   if (floor !== undefined) inc.goneCountFloor = floor;
   const dropped = cleanInt(sub.goneEventsDropped, 0, 1000000);
   if (dropped !== undefined) inc.goneEventsDropped = dropped;
+  // P1 迁移包丢清单账本/owner：removedEvents（移出账）与 ownerId（换号闸
+  // 绑定）曾不随包——换机后移出条目被当新条目重下、owner 重新绑定当前
+  // 登录号（换号保护形同虚设）。removedSeen/invalidIds 同属清单状态一并走。
+  if (Array.isArray(sub.removedEvents)) {
+    const ev = [];
+    for (const e of sub.removedEvents.slice(-5000)) {
+      if (!e || typeof e !== 'object' || Array.isArray(e)) continue;
+      if (typeof e.id !== 'string' || !e.id.length || e.id.length > 300) continue;
+      if (e.type !== 'removed' && e.type !== 'readded') continue;
+      const at = Number(e.at);
+      ev.push({ id: e.id, at: Number.isFinite(at) && at > 0 ? at : 0, type: e.type });
+    }
+    if (ev.length) inc.removedEvents = ev;
+  }
+  if (sub.removedSeen && typeof sub.removedSeen === 'object' && !Array.isArray(sub.removedSeen)) {
+    const rs = {};
+    for (const k of Object.keys(sub.removedSeen).slice(0, 500)) {
+      const e = sub.removedSeen[k];
+      if (!e || typeof e !== 'object' || Array.isArray(e) || !k || k.length > 300) continue;
+      const n = cleanInt(e.n, 1, 9);
+      if (n === undefined) continue;
+      const entry = { n };
+      const fm = Number(e.firstMissingAt), lm = Number(e.lastMissingAt);
+      if (Number.isFinite(fm) && fm > 0) entry.firstMissingAt = fm;
+      if (Number.isFinite(lm) && lm > 0) entry.lastMissingAt = lm;
+      rs[k] = entry;
+    }
+    if (Object.keys(rs).length) inc.removedSeen = rs;
+  }
+  const rdropped = cleanInt(sub.removedEventsDropped, 0, 1000000);
+  if (rdropped !== undefined) inc.removedEventsDropped = rdropped;
+  if (typeof sub.ownerId === 'string' || typeof sub.ownerId === 'number') {
+    const oid = String(sub.ownerId).trim();
+    if (oid && oid.length <= 100) inc.ownerId = oid;
+  }
+  if (sub.listSemantics === 'collection' || sub.listSemantics === 'author') inc.listSemantics = sub.listSemantics;
+  const invalidIds = cleanIdList(sub.invalidIds, 500);
+  if (invalidIds && invalidIds.length) inc.invalidIds = invalidIds;
   return Object.keys(inc).length ? inc : null;
 }
 // 3.2 来源索引字段白名单+类型长度钳制；URL 只收 http(s) 并剥敏感/跟踪 query
@@ -334,7 +383,7 @@ function cleanSourceIndex(v, cap) {
     if (r.snap && typeof r.snap === 'object' && !Array.isArray(r.snap)) {
       const snap = {};
       if (typeof r.snap.cover === 'string') { const cv = cleanUrl(r.snap.cover); if (cv) snap.cover = cv; }
-      for (const sk of ['text', 'date']) if (typeof r.snap[sk] === 'string') snap[sk] = r.snap[sk].slice(0, sk === 'text' ? 4000 : 1024);
+      for (const sk of ['text', 'date', 'uploadDate']) if (typeof r.snap[sk] === 'string') snap[sk] = r.snap[sk].slice(0, sk === 'text' ? 4000 : 1024);
       for (const sk of ['dur', 'count', 'size']) if (Number.isFinite(Number(r.snap[sk]))) snap[sk] = Number(r.snap[sk]);
       if (Object.keys(snap).length) rec.snap = snap;
     }
@@ -520,12 +569,13 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
   }
   for (const k of ['notifyDone', 'autoCbz', 'autoSubtitle', 'clipboardWatch', 'wereadEnabled', 'autoStart', 'autoSummary', 'mcpOn', 'bridgeOn', 'engineAutoUpdate', 'appAutoUpdate']) if (patch[k] !== undefined) patch[k] = !!patch[k];
   if (patch.asrModel !== undefined) { if (typeof patch.asrModel === 'string' && patch.asrModel.length <= 100) patch.asrModel = patch.asrModel.trim(); else delete patch.asrModel; }
-  for (const k of ['cookieBrowser', 'biliLine', 'notifyMode', 'aiModel', 'updateUrl', 'asrMirror', 'srtKeep', 'closeAction']) if (patch[k] !== undefined && typeof patch[k] !== 'string') { delete patch[k]; out.errors.push(k + ': 类型非法，已跳过'); }
+  for (const k of ['cookieBrowser', 'biliLine', 'notifyMode', 'aiModel', 'updateUrl', 'asrMirror', 'downloadSource', 'srtKeep', 'closeAction']) if (patch[k] !== undefined && typeof patch[k] !== 'string') { delete patch[k]; out.errors.push(k + ': 类型非法，已跳过'); }
   // P2 扩白名单配套钳制：枚举/对象型设置逐个校验，坏值剔除不落盘
   if (patch.notifyMode !== undefined && !['each', 'batch'].includes(patch.notifyMode)) delete patch.notifyMode;
   if (patch.srtKeep !== undefined && !['all', 'bilingual', 'zh', 'original'].includes(patch.srtKeep)) delete patch.srtKeep;
   if (patch.closeAction !== undefined && !['minimize', 'exit'].includes(patch.closeAction)) delete patch.closeAction;
   if (patch.asrMirror !== undefined && !['mirror', 'hf'].includes(patch.asrMirror)) delete patch.asrMirror;
+  if (patch.downloadSource !== undefined && !['auto', 'direct', 'mirror'].includes(patch.downloadSource)) delete patch.downloadSource;
   if (patch.cookieBrowser !== undefined && !['', 'chrome', 'edge', 'firefox', 'brave'].includes(patch.cookieBrowser)) delete patch.cookieBrowser;
   if (patch.biliLine !== undefined && !['', 'baidu', 'tencent', 'aliyun', 'wscloud', 'huawei'].includes(patch.biliLine)) delete patch.biliLine;
   if (patch.ui !== undefined) {
@@ -625,11 +675,23 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
     const extra = {};
     if (sub.autoTranscribe !== undefined) extra.autoTranscribe = !!sub.autoTranscribe;
     if (sub.autoSubs !== undefined) extra.autoSubs = !!sub.autoSubs;
+    if (sub.autoAudio !== undefined) extra.autoAudio = !!sub.autoAudio;   // P1：仅音频随包恢复
     if (sub.observe !== undefined) extra.observe = !!sub.observe;
     if (sub.latestN !== undefined) { const n = cleanInt(sub.latestN, 0, 100); if (n !== undefined) extra.latestN = n; }
     if (sub.maxBackfill !== undefined && [0, 10, 20, 50, 100].includes(Number(sub.maxBackfill))) extra.maxBackfill = Number(sub.maxBackfill);
     if (typeof sub.group === 'string') extra.group = sub.group.slice(0, 20);
-    if (sub.intervalMin !== undefined && [0, 10, 30, 60].includes(Number(sub.intervalMin))) extra.intervalMin = Number(sub.intervalMin);
+    // P1 manual 间隔：-1 曾被 [0,10,30,60] 白名单剔除。按订阅形态给合法
+    // 档位（与 subs.update 同口径），非法档不下发（避免 update 整批拒绝
+    // 连带 group/autoAudio 等一起丢）。
+    if (sub.intervalMin !== undefined) {
+      const iv = Number(sub.intervalMin);
+      const collKinds = ['bili-collection', 'bili-favorites', 'bili-watchlater', 'youtube-playlist'];
+      const allowed = sub.manualOnly ? [-1, 60]
+        : (collKinds.includes(sub.kind) || sub.gdlForm || sub.listSemantics === 'collection') ? [30, 60, -1]
+        : ['weread', 'xhs-user', 'kuaishou-user', 'zhihu-user'].includes(sub.kind) ? [30, 60]
+        : [0, 10, 30, 60];
+      if (allowed.includes(iv)) extra.intervalMin = iv;
+    }
     if (sub.userPaused !== undefined) extra.userPaused = !!sub.userPaused;
     if (typeof sub.mpFakeid === 'string' && sub.mpFakeid.length <= 100) extra.mpFakeid = sub.mpFakeid;
     for (const k of ['mpBackfillBegin', 'mpBackfillTotal', 'mpBackfillAdded', 'mpBackfillSkipped', 'mpBackfillScanned', 'mpBackfillPageOffset']) {

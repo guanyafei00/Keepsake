@@ -69,7 +69,7 @@ function isSaneBarGeometry(btn, host, ev) {
 // inset/width/height 等同时钉死，抵消 popover UA 样式（margin:auto 居中等）。
 const imp = s => s.split(';').map(d => d.trim() + ' !important').join(';');
 const HOST_STYLE = {
-  bar: imp('position:fixed;inset:auto;left:12px;right:auto;top:auto;bottom:70px;width:auto;height:auto;max-width:none;max-height:none;overflow:visible;z-index:2147483647;display:block;opacity:1;visibility:visible;transform:none;translate:none;rotate:none;scale:none;filter:none;clip-path:none;margin:0;padding:0;border:none;background:transparent;color:inherit;pointer-events:auto'),
+  bar: imp('position:fixed;inset:auto;left:0;right:0;top:auto;bottom:16px;width:auto;height:auto;max-width:none;max-height:none;overflow:visible;z-index:2147483647;display:flex;justify-content:center;opacity:1;visibility:visible;transform:none;translate:none;rotate:none;scale:none;filter:none;clip-path:none;margin:0;padding:0;border:none;background:transparent;color:inherit;pointer-events:none'),
   trust: imp('position:fixed;inset:auto;top:0;left:0;right:0;bottom:auto;width:auto;height:auto;max-width:none;max-height:none;overflow:visible;z-index:2147483647;display:block;opacity:1;visibility:visible;transform:none;translate:none;rotate:none;scale:none;filter:none;clip-path:none;margin:0;padding:0;border:none;background:transparent;color:inherit;pointer-events:auto'),
 };
 // P3 画在上面劫持：pointer-events:none 的不透明覆盖层 elementFromPoint
@@ -90,7 +90,10 @@ function guardHost(host, kind) {
     if (restoring) return;
     restoring = true;
     try {
-      if (host.style.cssText !== HOST_STYLE[kind]) host.style.cssText = HOST_STYLE[kind];
+      // cssText 读回是浏览器归一化形态（inset 合并、border 展开…），与 HOST_STYLE
+      // 原文永不相等——直比会在每次 mutation 时重设样式自激死循环。比对归一化缓存
+      // （expando 在隔离世界，页面主世界不可见/不可伪造）。
+      if (host.style.cssText !== host.__ksStyle) { host.style.cssText = HOST_STYLE[kind]; host.__ksStyle = host.style.cssText; }
       // P2（第五批）：被页面挪进隐藏容器（filter/mask/clip 祖先）也要抢回 body 直挂，
       // 旧实现只在断开连接时重挂，挪窝不触发
       if (document.body && host.parentElement !== document.body) document.body.appendChild(host);
@@ -130,6 +133,7 @@ function makeHost(id, kind) {
   host.id = id;
   try { host.setAttribute('popover', 'manual'); } catch (e) {}
   host.style.cssText = HOST_STYLE[kind];
+  host.__ksStyle = host.style.cssText;
   const shadow = host.attachShadow({ mode: 'closed' });   // 页面不可达 shadow 内部
   guardHost(host, kind);
   return { host, shadow };
@@ -141,32 +145,33 @@ function ensureToolbar() {
   if (!document.body) return;
   const { host, shadow } = makeHost('keepsake-bar-host', 'bar');
   barHost = host;
+  // 参考图15：底部居中双钮（归档当前作者｜下载当前作品），浮条上下不加胶囊/提示条。
+  // 原生窗口标题栏/地址栏不自绘（风险高），地址与登录态以只读胶囊显形真实 hostname。
+  const wrap = document.createElement('div');
+  wrap.style.cssText = 'display:flex;flex-direction:column;align-items:center;gap:6px;font:600 13px/1.4 system-ui,sans-serif';
   const bar = document.createElement('div');
-  bar.style.cssText = 'display:flex;gap:8px;align-items:center;background:rgba(20,24,32,.92);color:#fff;padding:8px 12px;border-radius:10px;font:600 13px/1.4 system-ui,sans-serif;box-shadow:0 4px 14px rgba(0,0,0,.35)';
-  const btn = document.createElement('button');
-  btn.textContent = '📥 归档当前内容';
-  btn.style.cssText = 'border:none;background:#38bdf8;color:#04283a;font-weight:700;padding:6px 12px;border-radius:8px;cursor:pointer;font:inherit';
-  btn.addEventListener('click', (ev) => {
-    if (!ev.isTrusted || !isSaneBarGeometry(btn, host, ev)) return;
-    if (act('archive')) {
-      btn.textContent = '📥 处理中…';
-      setTimeout(() => { btn.textContent = '📥 归档当前内容'; }, 2500);
-    }
-  });
-  bar.appendChild(btn);
-  const cp = document.createElement('button');
-  cp.textContent = '🔗 复制链接';
-  cp.style.cssText = 'border:none;background:rgba(255,255,255,.14);color:#fff;font-weight:600;padding:6px 12px;border-radius:8px;cursor:pointer;font:inherit';
-  cp.addEventListener('click', (ev) => {
-    if (!ev.isTrusted || !isSaneBarGeometry(cp, host, ev)) return;
-    act('copy');
-  });
-  bar.appendChild(cp);
-  const tip = document.createElement('span');
-  tip.textContent = '播放后点此一键归档';
-  tip.style.cssText = 'font-size:11px;opacity:.75';
-  bar.appendChild(tip);
-  shadow.appendChild(bar);
+  bar.style.cssText = 'display:flex;gap:8px;align-items:center;background:rgba(29,29,31,.94);color:#fff;padding:8px 10px;border-radius:999px;box-shadow:0 8px 28px rgba(0,0,0,.35);pointer-events:auto';
+  const mk = (label, bg, color, type) => {
+    const b = document.createElement('button');
+    b.textContent = label;
+    b.style.cssText = 'border:none;background:' + bg + ';color:' + color + ';font-weight:600;padding:7px 16px;border-radius:999px;cursor:pointer;font:inherit;pointer-events:auto';
+    b.addEventListener('click', (ev) => {
+      if (!ev.isTrusted || !isSaneBarGeometry(b, host, ev)) return;
+      if (act(type)) {
+        const old = b.textContent; b.textContent = '处理中…';
+        setTimeout(() => { b.textContent = old; }, 2500);
+      }
+    });
+    return b;
+  };
+  bar.appendChild(mk('归档当前作者', '#0062CC', '#fff', 'author'));
+  bar.appendChild(mk('下载当前作品', '#fff', '#1D1D1F', 'archive'));
+  wrap.appendChild(bar);
+  const cap = document.createElement('div');
+  cap.textContent = '登录态只存本机 · 域名锁定本站 · 站点权限默认拒绝 · 点浮条归档 → 任务队列查看进度';
+  cap.style.cssText = 'font:500 11px/1.4 system-ui,sans-serif;color:#fff;background:rgba(29,29,31,.72);padding:3px 10px;border-radius:999px;pointer-events:none';
+  wrap.appendChild(cap);
+  shadow.appendChild(wrap);
   document.body.appendChild(host);
   raiseHost(host);
 }

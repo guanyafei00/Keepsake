@@ -25,6 +25,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   // UI v4：Win 自绘标题栏窗口控制
   winCtrl: (act) => ipcRenderer.invoke('win:ctrl', act),
   onTrayCheckAll: (cb) => evBind('tray:checkAll', cb),
+  onTrayGotoUpdate: (cb) => evBind('tray:gotoUpdate', cb),
   probe: () => ipcRenderer.invoke('engine:probe'),
   checkUpdate: () => ipcRenderer.invoke('engine:checkUpdate'),
   aiPack: (filePath) => ipcRenderer.invoke('ai:pack', { filePath }),   // 功能⑤ 发给 AI：文字稿+关键帧进剪贴板
@@ -73,6 +74,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   openSubUrl: (id) => ipcRenderer.invoke('subs:openUrl', { id }),
   openLibSource: (filePath) => ipcRenderer.invoke('lib:openSource', { filePath }),
   archiveGetByPath: (filePath) => ipcRenderer.invoke('archive:getByPath', { filePath }),   // A2：归档清单五问
+  archiveReadText: (filePath) => ipcRenderer.invoke('archive:readText', { filePath }),   // 08 文稿页签正文（只读）
   subsCheckPreview: () => ipcRenderer.invoke('subs:checkPreview'),   // R2：全部同步预览
   riskSummary: () => ipcRenderer.invoke('risk:summary'),             // R4：账号风险摘要
   riskClearDayCool: (host) => ipcRenderer.invoke('risk:clearDayCool', { host }),
@@ -110,6 +112,8 @@ contextBridge.exposeInMainWorld('keepsake', {
   settingsSetCookieBrowser: (b) => ipcRenderer.invoke('settings:setCookieBrowser', { b }),
   settingsSetBiliLine: (l) => ipcRenderer.invoke('settings:setBiliLine', { line: l }),
   settingsSetCbz: (on) => ipcRenderer.invoke('settings:setCbz', { on }),
+  settingsSetMediaLib: (on) => ipcRenderer.invoke('settings:setMediaLib', { on }),   // 媒体库兼容模式（批次⑥）
+  settingsSetDanmaku: (on) => ipcRenderer.invoke('settings:setDanmaku', { on }),   // B站弹幕转 ASS（批次⑦）
   settingsSetNotifyRemote: (cfg) => ipcRenderer.invoke('settings:setNotifyRemote', cfg),   // 2026-12-04 通知渠道增强
   notifyTestPush: () => ipcRenderer.invoke('notify:testPush'),
   settingsSetAutoSubtitle: (on) => ipcRenderer.invoke('settings:setAutoSubtitle', { on }),   // 自动字幕总开关（S2）
@@ -120,6 +124,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   appApplyUpdate: (url, sha256) => ipcRenderer.invoke('app:applyUpdate', { url, sha256 }),
   setUpdateUrl: (url) => ipcRenderer.invoke('settings:setUpdateUrl', { url }),
   setEngineAuto: (on) => ipcRenderer.invoke('settings:setEngineAuto', { on }),
+  setDownloadSource: (mode) => ipcRenderer.invoke('settings:setDownloadSource', { mode }),
   setAutoStart: (on) => ipcRenderer.invoke('settings:setAutoStart', { on }),
   setNotify: (o) => ipcRenderer.invoke('settings:setNotify', o),
   setClipboardWatch: (on) => ipcRenderer.invoke('settings:setClipboard', { on }),
@@ -179,6 +184,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   douyinState: () => ipcRenderer.invoke('douyin:state'),
   clearDouyinSession: () => ipcRenderer.invoke('douyin:clearSession'),
   clearNativeSession: (site) => ipcRenderer.invoke('nativeSession:clear', { site }),  // 统一会话清理入口
+  nativeState: (site) => ipcRenderer.invoke('nativeSession:state', { site }),  // 受控窗状态（窗口开/关+已捕获）
   addDirect: (payload) => ipcRenderer.invoke('queue:addDirect', { payload }),         // 归档载荷免嗅探直落入队
   // ===== M-A5 公众号追更 =====
   wereadLogin: () => ipcRenderer.invoke('weread:login'),               // 打开扫码登录窗口（阻塞至成功/关闭/超时）

@@ -109,7 +109,7 @@ const t = (name, cond) => { if (cond) { pass++; console.log('PASS ' + name); } e
     t('P1-6 基线后新内容增量入队', seen3.length === 1 && seen3[0] === 'art2');
 
     const up = subs.update('zhihu1', { intervalMin: 10 });
-    t('P2 知乎频率下限：10 分钟档被拒保持 30', up.ok && subs.get('zhihu1').intervalMin === 30);
+    t('P2 知乎频率下限：10 分钟档显形拒绝保持 30', up.ok === false && subs.get('zhihu1').intervalMin === 30);
     subs.update('zhihu1', { intervalMin: 60 });
     t('P2 知乎频率 60 档可设', subs.get('zhihu1').intervalMin === 60);
 

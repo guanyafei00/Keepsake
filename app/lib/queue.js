@@ -31,7 +31,11 @@ let PIXIV_CFG = null;   // gdl-pixiv.json：Pixiv OAuth refresh-token 配置（�
 let COOKIE_BROWSER = '';   // 浏览器登录态来源（''=用 cookies.txt 文件；chrome/edge/firefox/brave=引擎 --cookies-from-browser 直读）
 let BILI_LINE = '';   // B站 CDN/线路手动选线（''=自动；baidu/tencent/aliyun/wscloud/huawei=国内 CDN 线路枚举，经 --extractor-args "bilibili:cdn=<值>" 透传）
 let AUTO_CBZ = false;   // gallery-dl/direct 图组任务完成后自动把图片目录打包 CBZ（#37）
+let MEDIA_LIB = false;  // 媒体库兼容模式（批次⑥）：开→yt-dlp 额外落 info-json + 完成后写 nfo/poster/fanart；默认关零污染
+let DANMAKU = true;     // B站弹幕转 ASS（批次⑦）：默认开——弹幕删帖后不可补采；关则不拉不写
 const cbz = require('./cbz');   // #37 CBZ 打包核心：目录选取/阈值/ComicInfo/bsdtar 全在 lib/cbz.js（与媒体库手动成册共用）
+const medialib = require('./medialib');   // 批次⑥ nfo/poster/fanart sidecar
+const danmaku = require('./danmaku');     // 批次⑦ B站弹幕拉取+ASS 布局
 
 // ===== 忽略名单（借鉴 Tube Archivist 队列 Ignore，clean-room）=====
 // 用户对某条任务点「忽略」= 从队列移除语义 + URL 进黑名单：订阅追新再扫到同链永不重推。
@@ -85,7 +89,7 @@ function configure({ binDir, cookiePath, outDir, userDataDir, proxy, minFreeMB, 
   if (binDir) BIN = binDir;
   _resolver.configure({ bundledDir: BIN, enginesDir: enginesDir || ENGINES });
   if (cookiePath) COOKIE = cookiePath;
-  if (outDir) OUTDIR = outDir;
+  if (outDir) { OUTDIR = outDir; pruneCovers(OUTDIR); }
   if (userDataDir) USERDATA_DIR = userDataDir;
   if (proxy !== undefined) PROXY = proxy || null;   // 空串清除
   if (minFreeMB !== undefined) MIN_FREE_MB = Math.max(0, Number(minFreeMB) || 0);
@@ -113,6 +117,8 @@ function setCookieBrowser(b) { COOKIE_BROWSER = ['', 'chrome', 'edge', 'firefox'
 // B站 线路/CDN 手动选线（#15）：热更新；选中非自动时透传进 bilibili 下载的 yt-dlp 参数
 function setBiliLine(l) { BILI_LINE = ['', 'baidu', 'tencent', 'aliyun', 'wscloud', 'huawei'].includes(l) ? l : ''; }
 function setAutoCbz(on) { AUTO_CBZ = !!on; }
+function setMediaLibMode(on) { MEDIA_LIB = !!on; }
+function setDanmaku(on) { DANMAKU = !!on; }
 
 // cookie 来源参数：浏览器直读优先（免导出），回落 cookies.txt。两引擎同款参数（各自原生支持）
 function cookieArgs() {
@@ -243,6 +249,91 @@ function isTempOutputFile(p) {
 }
 function producedFiles(files) {
   return (Array.isArray(files) ? files : []).filter(f => f && !isTempOutputFile(f));
+}
+// 视频原封面随下载落地（2026-12-14 用户指令）：yt-dlp --write-thumbnail 把源站封面
+// 写进下载目录下 .keepsake/covers/（隐藏目录，library 扫描跳过，不污染归档结构/
+// 文件命名/清单计数）；不用 --embed-thumbnail（只嵌进 mp4、UI 无从引用且改文件本体）。
+// 封面文件名 <extractor>-<id>.<ext>，与视频文件名尾部 [id] 对账后写 snap.cover；
+// 拿不到原封面时 main 侧回退 ffmpeg 抽帧。封面文件不是产出：不进 _files/记账。
+function coverArgs(outDir) {
+  return ['--write-thumbnail', '-o', 'thumbnail:' + path.join(outDir, '.keepsake', 'covers', '%(extractor_key)s-%(id)s.%(ext)s')];
+}
+// 封面目录有界：只增不减会无限膨胀。保留最新 maxFiles 张（UI 缺图回退抽帧），
+// configure 时修剪一次；纯函数可测。删除失败静默（占用中等下次）。
+function pruneCovers(outDir, maxFiles = 3000) {
+  try {
+    const dir = path.join(outDir, '.keepsake', 'covers');
+    const names = fs.readdirSync(dir).filter(n => isCoverFilePath(path.join(dir, n)));
+    if (names.length <= maxFiles) return 0;
+    const stat = names.map(n => { const f = path.join(dir, n); let m = 0; try { m = fs.statSync(f).mtimeMs; } catch (e) {} return { f, m }; })
+      .sort((a, b) => b.m - a.m);
+    let removed = 0;
+    for (const x of stat.slice(maxFiles)) { try { fs.unlinkSync(x.f); removed++; } catch (e) {} }
+    return removed;
+  } catch (e) { return 0; }
+}
+function isCoverFilePath(p) {
+  return /[\\/]\.keepsake[\\/]covers[\\/][^\\/]+\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(String(p || ''));
+}
+// 媒体库模式的 info JSON 落 .keepsake/info/（同 covers 的隐藏目录口径，不污染归档）：
+// nfo 的简介/标签/发布时间只能从这里拿，任务侧只有标题/UP主。仅 MEDIA_LIB 开时拼参数。
+function infoJsonArgs(outDir) {
+  return ['--write-info-json', '-o', 'infojson:' + path.join(outDir, '.keepsake', 'info', '%(extractor_key)s-%(id)s.%(ext)s')];
+}
+function isInfoFilePath(p) {
+  return /[\\/]\.keepsake[\\/]info[\\/][^\\/]+\.json$/i.test(String(p || ''));
+}
+// info 文件与封面同命名口径（<extractor>-<id>），按视频文件名尾部 [id] 对账
+function matchInfoForFile(videoPath, infoFiles) {
+  return matchCoverForFile(videoPath, infoFiles);
+}
+function matchCoverForFile(videoPath, coverFiles) {
+  const m = /\[([^\[\]]+)\]\.[^.]+$/.exec(String(videoPath || '').replace(/\\/g, '/').split('/').pop() || '');
+  if (!m) return null;
+  // 分P 文件名 [BV.._p2]：封面/info 按裸 id 落地（<extractor>-<id>），
+  // 先精确匹配、再剥 _pN 分P尾缀匹配，否则分P视频封面与 nfo poster 全对不上
+  const ids = [m[1]];
+  const bare = m[1].replace(/_p\d+$/i, '');
+  if (bare !== m[1]) ids.push(bare);
+  for (const id of ids) {
+    const hit = (coverFiles || []).find(c => {
+      const base = String(c).replace(/\\/g, '/').split('/').pop() || '';
+      const stem = base.replace(/\.[^.]+$/, '').replace(/\.info$/i, '');
+      const dash = stem.indexOf('-');
+      return stem === id || (dash > 0 && stem.slice(dash + 1) === id);   // 后缀误配防串图：id 须为 extractor- 后的完整余段
+    });
+    if (hit) return hit;
+  }
+  return null;
+}
+// spec 08 发帖时间数据源：yt-dlp after_move 打印 id/upload_date/timestamp/duration，
+// 解析进 it._metaById 供 buildSnap 按 [id] 对账写入快照（不依赖 MEDIA_LIB 的 info-json）。
+// NA/空/非法值一律丢弃不编造；upload_date 只收 YYYYMMDD 真实日期形态。
+function metaPrintArgs() {
+  return ['--print', 'after_move:KEEPSAKE_META\t%(id)s\t%(upload_date)s\t%(timestamp)s\t%(duration)s'];
+}
+function parseMetaLine(line) {
+  const m = /^KEEPSAKE_META\t([^\t]*)\t([^\t]*)\t([^\t]*)\t([^\t]*)$/.exec(String(line || ''));
+  if (!m || !m[1] || m[1] === 'NA') return null;
+  const meta = { id: m[1] };
+  if (/^\d{8}$/.test(m[2])) {
+    const y = +m[2].slice(0, 4), mo = +m[2].slice(4, 6), d = +m[2].slice(6, 8);
+    const dt = new Date(Date.UTC(y, mo - 1, d));
+    if (y >= 1900 && y <= 2100 && dt.getUTCFullYear() === y && dt.getUTCMonth() === mo - 1 && dt.getUTCDate() === d)
+      meta.uploadDate = m[2];
+  }
+  const ts = Number(m[3]);
+  if (Number.isFinite(ts) && ts > 0) meta.timestamp = ts;
+  const dur = Number(m[4]);
+  if (Number.isFinite(dur) && dur > 0) meta.dur = Math.round(dur * 10) / 10;
+  return (meta.uploadDate || meta.timestamp || meta.dur) ? meta : null;
+}
+// 文件名 [id]（剥 _pN 分P尾缀）→ _metaById 对账（纯函数）
+function metaForFile(filePath, metaById) {
+  if (!metaById || typeof metaById !== 'object') return null;
+  const m = /\[([^\[\]]+)\]\.[^.]+$/.exec(String(filePath || '').replace(/\\/g, '/').split('/').pop() || '');
+  if (!m) return null;
+  return metaById[m[1]] || metaById[m[1].replace(/_p\d+$/i, '')] || null;
 }
 // P1-5 gdl range 漂移对账（纯函数）：range 是位置序号，检查到执行间作者发新帖会整体错位，
 // 下载到的实物与入队时记的 knownIds（simulate 文件名）对不上。落账前按文件名核对，
@@ -503,6 +594,10 @@ class DownloadQueue {
         _producedIds: Array.isArray(meta._producedIds) ? [...meta._producedIds] : [],
         _outputMap: (meta._outputMap && typeof meta._outputMap === 'object') ? { ...meta._outputMap } : {},
         outputFiles: Array.isArray(meta.outputFiles) ? [...meta.outputFiles] : [],
+        coverPath: meta.coverPath || null,   // 入队时已落地的封面文件（任务行显示；无则占位）
+        coverUrl: meta.thumbnail || (meta._directPayload && meta._directPayload.coverUrl) || null,
+        _coverFiles: [],
+        _infoFiles: [],
         _files: [],
       };
       this.items.set(id, item);
@@ -564,6 +659,10 @@ class DownloadQueue {
       _producedIds: Array.isArray(meta._producedIds) ? [...meta._producedIds] : [],   // gdl 产出↔条目映射（对账记 known 的据，随快照落盘）
       _outputMap: (meta._outputMap && typeof meta._outputMap === 'object') ? { ...meta._outputMap } : {},
       outputFiles: Array.isArray(meta.outputFiles) ? [...meta.outputFiles] : [],
+      coverPath: meta.coverPath || null,
+      coverUrl: meta.thumbnail || (meta._directPayload && meta._directPayload.coverUrl) || null,
+      _coverFiles: [],
+      _infoFiles: [],
       _files: [],
     };
     // 入队即检查熔断：该站冷却中直接挂起
@@ -689,6 +788,7 @@ class DownloadQueue {
     if (!it || it.status === 'ignored') return false;
     if (!FINISHED_STATUSES.includes(it.status) && it.status !== 'interrupted') this.cancel(id);
     it.status = 'ignored';
+    it.ignoredAt = Date.now();
     it.progress = 0;
     if (isContainerTask(it)) {
       it.error = '已忽略本批内容（订阅后续更新不受影响）';
@@ -753,7 +853,7 @@ class DownloadQueue {
       // _runSeq 是 run 序号（内部幂等标记），_directPayload 是内嵌归档载荷（含媒体直链/UA，不外泄渲染层）；
       // _directReq 是下载中挂着的 http.ClientRequest（含 TLSSocket 循环引用）：不剔除会导致
       // JSON.stringify 抛 circular structure（store 落盘全断）+ IPC 结构化克隆失败（UI 停更）——均不得泄漏
-      const { _child, _wasActive, _files, _diskTimer, _diskHeld, _runSeq, _articleCtl, _directPayload, _directPayloadAt, _directReq, _removed, _lineBufs, _infoJson, _infoPlaylist, ...rest } = this.items.get(id);   // 夜审计④ _infoJson 是带时效的捕获文件，落盘重启复用必过期——不入快照，恢复后重新捕获
+      const { _child, _wasActive, _files, _diskTimer, _diskHeld, _runSeq, _articleCtl, _directPayload, _directPayloadAt, _directReq, _removed, _lineBufs, _infoJson, _infoPlaylist, _coverFiles, _infoFiles, _metaById, _spdT, _spdB, ...rest } = this.items.get(id);   // 夜审计④ _infoJson 是带时效的捕获文件，落盘重启复用必过期——不入快照，恢复后重新捕获
       // 3.5 产出文件增量持久化：_files 本体不入快照，但 outputFiles 随 tasks.json 落盘，
       // 启动对账（collectOutputs）据此补 source/manifest
       rest.outputFiles = producedFiles([...new Set([...(Array.isArray(_files) ? _files : []), ...(Array.isArray(rest.outputFiles) ? rest.outputFiles : [])])]);   // P1① 临时分片名不落盘记账
@@ -931,6 +1031,12 @@ class DownloadQueue {
       if (status === 'done' && AUTO_CBZ) {   // partial 不打包漫画册（不完整图集，补齐后重试成功时触发）
         this._maybeCbz(it).catch(e => console.warn('[queue] cbz fail:', e.message));   // 异步打包，不阻塞队列补位
       }
+      if (isOk && MEDIA_LIB) {   // 批次⑥ sidecar（partial 已产出视频同样写，sidecar 已存在不覆盖，补齐重试安全）：失败只告警，绝不影响下载本体/记账
+        try { this._maybeMediaLib(it); } catch (e) { console.warn('[queue] medialib fail:', e.message); }
+      }
+      if (isOk && DANMAKU) {   // 批次⑦ 弹幕 ASS（partial 同样拉，删帖后不可补采）：异步拉取，失败只告警不影响下载
+        this._maybeDanmaku(it).catch(e => console.warn('[queue] danmaku fail:', e.message));
+      }
       this.active = Math.max(0, this.active - 1);
       it._wasActive = false;
       this.tick();
@@ -1038,13 +1144,64 @@ class DownloadQueue {
         writer: it.uploader || null,      // uploader 可得则写进 ComicInfo（Writer 字段）
         web: it.url || null,              // 来源 URL（ComicInfo Web 字段）
         date: it.addedAt || Date.now(),   // Year/Month 取任务入队时间
-      });
+      }, { forbidDirs: [OUTDIR] });   // P3：产出直落下载根时不把整根打包
       if (r.ok && r.cbz) {
         it.cbz = r.cbz;
         if (!r.skipped && this.onCbz) { try { this.onCbz(it, r.cbz); } catch (e) {} }   // 幂等命中的已存在册子不重复播报
         this.push();
       }
     } catch (e) { console.warn('[queue] cbz:', e.message); }
+  }
+
+  // 批次⑥ 媒体库 sidecar：每个产出视频写同名 .nfo + 封面复制 -poster/-fanart。
+  // meta 优先 info JSON（简介/标签/发布时间），缺失回落任务标题/UP主/URL；
+  // 封面按 [id] 对账 _coverFiles，单视频任务回落 coverPath。已存在 sidecar 不覆盖。
+  _maybeMediaLib(it) {
+    if (it._audio) return;   // 纯音频不写 movie nfo
+    const videos = medialib.pickVideoFiles(producedFiles(it._files));
+    for (const v of videos) {
+      let info = null;
+      const infoPath = matchInfoForFile(v, it._infoFiles);
+      if (infoPath) { try { info = JSON.parse(fs.readFileSync(infoPath, 'utf-8')); } catch (e) { info = null; } }
+      const meta = medialib.metaFromInfo(info, {
+        title: it.title && !/^https?:\/\//i.test(it.title) ? it.title : path.basename(v).replace(/\.[^.]+$/, ''),
+        uploader: it.uploader || '',
+        sourceUrl: it.url || '',
+        dateAdded: Date.now(),
+      });
+      const cover = matchCoverForFile(v, it._coverFiles) || (videos.length === 1 ? it.coverPath : null);
+      const r = medialib.writeSidecars({ videoPath: v, meta, coverPath: cover && fs.existsSync(cover) ? cover : null });
+      if (r.written.length) console.log('[queue] medialib sidecars:', r.written.map(f => path.basename(f)).join(', '));
+      if (r.errors && r.errors.length) {   // P2 sidecar 写失败不得静默（任务 done 不等于 sidecar 齐）
+        it._mediaLibErrors = (it._mediaLibErrors || []).concat(r.errors);
+        console.warn('[queue] medialib sidecar 失败:', r.errors.map(e => path.basename(e.path) + ': ' + e.error).join('; '));
+      }
+    }
+  }
+
+  // 批次⑦ B站弹幕 → {视频文件名}.zh-CN.default.ass（播放器/Emby 字幕轨自动加载）。
+  // 仅 bilibili 视频任务；bvid 从 URL 或文件名 [BV..] 取，分P 从文件名 _pN / URL ?p= 取。
+  // 已有 .ass 不覆盖（用户可能自备）；拉取失败静默告警，下载结果不受影响。
+  async _maybeDanmaku(it) {
+    if (it._audio) return;
+    if (!/bilibili\.com/i.test(it.url || '') && !/BV[0-9A-Za-z]{10}/.test((it._files || []).join(' '))) return;
+    const videos = medialib.pickVideoFiles(producedFiles(it._files));
+    for (const v of videos) {
+      const bvid = danmaku.bvidOf(it.url) || danmaku.bvidOf(path.basename(v));
+      if (!bvid) continue;
+      const dest = danmaku.assPathFor(v);
+      if (fs.existsSync(dest)) continue;
+      const page = danmaku.pageOf(path.basename(v)) || danmaku.pageOf(it.url) || 1;
+      const r = await danmaku.fetchDanmakuAss({ bvid, page, cookiePath: COOKIE });
+      if (!r || !r.ass) { console.warn('[queue] danmaku skip:', bvid, 'p' + page, (r && r.reason) || ''); it._danmakuErrors = (it._danmakuErrors || []).concat([{ bvid, page, error: (r && r.reason) || '弹幕拉取失败' }]); continue; }
+      try { fs.writeFileSync(dest, r.ass, 'utf-8'); }
+      catch (e) {   // P2 写盘失败逐文件隔离显形，不抛穿整批、不静默当成功
+        it._danmakuErrors = (it._danmakuErrors || []).concat([{ bvid, page, error: String((e && e.message) || e) }]);
+        console.warn('[queue] danmaku 写盘失败:', path.basename(dest), e.message);
+        continue;
+      }
+      console.log('[queue] danmaku ass:', path.basename(dest), r.count + '条', r.dropped ? ('轨道满丢弃' + r.dropped) : '');
+    }
   }
 
   buildArgs(it) {
@@ -1068,11 +1225,14 @@ class DownloadQueue {
             '--merge-output-format', 'mp4']),
           ...(hasFfmpeg && !it._infoPlaylist ? ['--ffmpeg-location', pick(exe('ffmpeg'))] : []),
           '-o', outTpl,
+          ...(it._infoPlaylist ? [] : coverArgs(OUTDIR)),
+          ...(MEDIA_LIB && !it._infoPlaylist ? infoJsonArgs(OUTDIR) : []),
           '--newline', '--windows-filenames',
           '--no-playlist',   // info JSON 单帖语义；playlist 的逐图下截不靠 --playlist-items
           '--encoding', 'utf-8',
           '--mtime',
           '--print', 'after_move:filepath',
+          ...metaPrintArgs(),
         ];
         argsIj.push(...ytDlpProxyArgs(PROXY, COOKIE ? path.dirname(COOKIE) : null));
         if (RATE_LIMIT > 0) argsIj.push('--limit-rate', Math.floor(RATE_LIMIT / (1024 * 1024)) + 'M');
@@ -1085,6 +1245,8 @@ class DownloadQueue {
         '--merge-output-format', 'mp4',
         ...(hasFfmpeg ? ['--ffmpeg-location', pick(exe('ffmpeg'))] : []),
         '-o', outTpl,
+        ...coverArgs(OUTDIR),
+        ...(MEDIA_LIB ? infoJsonArgs(OUTDIR) : []),
         '--newline', '--windows-filenames',
         // 功能⑨ 分P挑选：指定项时必须去掉 --no-playlist（否则只下第一项）；未指定保持单帖语义
         ...(it._playlistItems ? ['--playlist-items', String(it._playlistItems)] : ['--no-playlist']),
@@ -1092,6 +1254,7 @@ class DownloadQueue {
         '--encoding', 'utf-8',   // 管道默认 ANSI(GBK)，韩文/emoji 等字符直接丢——强制 UTF-8 保住完整文件名
         '--mtime',   // 用 HTTP Last-Modified 设文件时间＝发帖时间，媒体库才能按帖子发布时间排序
         '--print', 'after_move:filepath',
+        ...metaPrintArgs(),
     ];
       // 仅音频模式（转写/听播客场景）：ffmpeg 抽轨转 mp3（无 ffmpeg 时降级下 bestaudio 原格式）
       if (it._audio && hasFfmpeg) args.push('-x', '--audio-format', 'mp3', '--audio-quality', '5');
@@ -1429,6 +1592,8 @@ class DownloadQueue {
           if (seq !== it._runSeq || it.status === 'canceled' || it.status === 'ignored') { req.destroy(); return; }
           got += c.length;
           it._lastOutput = Date.now();   // 看门狗：收到数据 = 活着
+          { const nowMs = Date.now();   // 直连速度：1s 窗口差分
+            if (!it._spdT || nowMs - it._spdT >= 1000) { if (it._spdT) it.speed = ((got - (it._spdB || 0)) / ((nowMs - it._spdT) / 1000) / 1048576).toFixed(2) + 'MiB/s'; it._spdT = nowMs; it._spdB = got; } }
           if (total) it.progress = Math.min(99, Math.floor(got / total * 100));
           // 下载限速：每秒配额用完后暂停数据流，1 秒后恢复（1s 粒度对限速足够，不追求平滑）
           if (RATE_LIMIT > 0) {
@@ -1632,7 +1797,25 @@ class DownloadQueue {
       const line = rawLine.trim();
       if (!line) continue;
       if (it.engine === 'yt-dlp') {
-        if (!line.startsWith('[') && (/^[A-Za-z]:\\/.test(line) || line.startsWith('/'))) { if (!isTempOutputFile(line)) { it.filePath = line; if (!it._files.includes(line)) it._files.push(line); } continue; }
+        const meta = parseMetaLine(line);
+        if (meta) { if (!it._metaById) it._metaById = {}; it._metaById[meta.id] = meta; continue; }
+        // 原封面落地行：只登记 _coverFiles 供 snap 对账，绝不进产出记账/标题回填
+        const infoM = line.match(/Writing video metadata as JSON to:\s*(.+)$/i);
+        if (infoM && isInfoFilePath(infoM[1].trim().replace(/^[\"']|[\"']$/g, ''))) {
+          const ip = infoM[1].trim().replace(/^[\"']|[\"']$/g, '');
+          if (!it._infoFiles) it._infoFiles = [];
+          if (!it._infoFiles.includes(ip)) it._infoFiles.push(ip);
+          continue;
+        }
+        const covM = line.match(/Writing video thumbnail.*to:\s*(.+)$/i) || line.match(/^\[download\]\s+Destination:\s*(.+)$/i);
+        if (covM && isCoverFilePath(covM[1].trim().replace(/^["']|["']$/g, ''))) {
+          const cp = covM[1].trim().replace(/^["']|["']$/g, '');
+          if (!it._coverFiles) it._coverFiles = [];
+          if (!it._coverFiles.includes(cp)) it._coverFiles.push(cp);
+          if (!it.coverPath) it.coverPath = cp;
+          continue;
+        }
+        if (!line.startsWith('[') && (/^[A-Za-z]:\\/.test(line) || line.startsWith('/'))) { if (isCoverFilePath(line)) { if (!it._coverFiles) it._coverFiles = []; if (!it._coverFiles.includes(line)) it._coverFiles.push(line); if (!it.coverPath) it.coverPath = line; continue; } if (isInfoFilePath(line)) { if (!it._infoFiles) it._infoFiles = []; if (!it._infoFiles.includes(line)) it._infoFiles.push(line); continue; } if (!isTempOutputFile(line)) { it.filePath = line; if (!it._files.includes(line)) it._files.push(line); } continue; }
         // Destination/Merger 行 = 真实文件名（粘贴入队的任务标题还是 URL，下载半天不知道在下什么——
         // 拿到文件名就回填：_destPath 供「打开文件夹」用，URL 标题换成文件名）
         const dm = line.match(/^\[download\]\s+Destination:\s*(.+)$/i) || line.match(/^\[Merger\]\s+Merging formats into\s+"(.+)"$/i);
@@ -1650,7 +1833,14 @@ class DownloadQueue {
           }
         }
         const m = line.match(/\[download\]\s+([\d.]+)%/);
-        if (m) { it.progress = Math.max(it.progress, parseFloat(m[1])); it._probing = false; }
+        if (m) { it.progress = Math.max(it.progress, parseFloat(m[1])); it._probing = false;
+          const sp = line.match(/\bat\s+([\d.]+\s*[KMGT]?i?B\/s)/i);   // yt-dlp 进度行速度透出（06 详情/05 行 meta）
+          if (sp) it.speed = sp[1].replace(/\s+/g, '');
+          else if (/\bat\s+Unknown\s+B\/s/i.test(line)) it.speed = null;   // Unknown 不留上一行旧速度冒充实时值
+          const eta = line.match(/\bETA\s+([\d:]+)/i);
+          if (eta) it.eta = eta[1];
+          else if (/\bETA\s+Unknown/i.test(line)) it.eta = null;
+        }
         if (line.startsWith('ERROR')) it.error = line;
       } else if (it.engine === 'gallery-dl') {
         // 实测输出格式："# D:\Downloads\...\1.jpg"（# 前缀=已存在跳过）；旧版本是 "./相对路径"；
@@ -1709,4 +1899,4 @@ function engineState() {
   return { ready: missing.length === 0, missing };
 }
 
-module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, knownIdsToMark, failedIdsToRecord, isTempOutputFile, producedFiles, taskIdentity, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash };   // isRateLimitError：#46③ 词边界单测用
+module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setMediaLibMode, setDanmaku, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, knownIdsToMark, failedIdsToRecord, isTempOutputFile, producedFiles, taskIdentity, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash, coverArgs, pruneCovers, isCoverFilePath, matchCoverForFile, infoJsonArgs, isInfoFilePath, matchInfoForFile, metaPrintArgs, parseMetaLine, metaForFile };   // isRateLimitError：#46③ 词边界单测用

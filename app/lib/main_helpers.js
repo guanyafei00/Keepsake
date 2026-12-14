@@ -14,6 +14,8 @@ function settingsDto(all) {
   const c = { ...(all || {}) };
   for (const k of ['bridgeDeviceKey', 'bridgePairToken', 'aiKey']) delete c[k];
   if (c.notifyRemote) c.notifyRemote = { ...c.notifyRemote, token: c.notifyRemote.token ? '***' : '', hasToken: !!c.notifyRemote.token };
+  // P3：代理凭据不回渲染层（仅用户名 token 式凭据同样剥；与 settings.publicGet 同口径）
+  if (c.proxy) { try { const u = new URL(c.proxy); if (u.username || u.password) { u.username = ''; u.password = ''; c.proxy = u.toString(); c.hasProxyAuth = true; } } catch (e) { c.proxy = ''; } }
   c.hasAiKey = !!(all && all.aiKey);
   return c;
 }

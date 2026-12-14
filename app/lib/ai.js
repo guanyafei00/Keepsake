@@ -1,5 +1,6 @@
 // AI 文稿后处理（BYOK）：任意 OpenAI 兼容接口——OpenAI/DeepSeek/硅基流动/Ollama/LM Studio 通吃
 // key 只存本地 settings.json，不经过任何第三方
+const netguard = require('./netguard');   // bug hunt P3：重定向带 body/响应上限
 const TASKS = {
   summary: {
     sys: '你是内容整理助理。把用户给的文本（视频转写稿、笔记正文或文章正文）总结成结构化内容，用简体中文 Markdown 输出：一级标题为主题，然后「核心要点」列表（每条一句话）、「关键人物/数字」列表（如有）、「一句话总结」。只输出结果，不要解释。',
@@ -53,7 +54,10 @@ async function fetchWithTimeout(url, opts, timeoutMs, fetchImpl, consume) {
     timer = setTimeout(() => { try { ctl.abort(); } catch (e) {} rej(timeoutErr()); }, timeoutMs);
   });
   const work = (async () => {
-    const res = await (fetchImpl || fetch)(url, { ...opts, signal: ctl.signal });
+    // P3：手动重定向只跟同源——跨域 307/308 曾把 Authorization 与请求体
+    // （用户文稿）带到跳转目标。跨域 3xx 原样返回，调用方按 !ok 判失败。
+    const res = await netguard.fetchManualRedirect(fetchImpl || fetch, url,
+      { ...opts, signal: ctl.signal }, { sameOriginOnly: true });
     return typeof consume === 'function' ? consume(res, ctl.signal) : res;
   })();
   work.catch(() => {});   // deadline 先赢时 work 的迟到拒绝不产生 unhandled rejection
@@ -86,8 +90,14 @@ async function run(taskId, text, opts = {}) {
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + CFG.key },
     body,
   }, opts.timeoutMs || 120000, opts.fetchImpl, async res => {
-    if (!res.ok) throw new Error('AI 接口 ' + res.status + ': ' + (await res.text()).slice(0, 200));
-    return res.json();
+    // P3 响应上限：错误体 64KB、成功体 8MB 限读（旧 res.text()/json() 无上限）
+    if (!res.ok) {
+      const { text } = await netguard.readBodyCapped(res, 64 * 1024).catch(() => ({ text: '' }));
+      throw new Error('AI 接口 ' + res.status + ': ' + text.slice(0, 200));
+    }
+    const { text, truncated } = await netguard.readBodyCapped(res, 8 * 1024 * 1024);
+    if (truncated) throw new Error('AI 接口响应过大（>8MB），已中止');
+    return JSON.parse(text);
   });
   const out = j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
   if (!out) throw new Error('AI 返回为空');
@@ -118,7 +128,10 @@ async function fetchModels(baseUrl, apiKey, opts = {}) {
           return { ok: false, status: res.status, json: null };
         }
         let json = null;
-        try { json = await res.json(); }
+        try {
+          const { text, truncated } = await netguard.readBodyCapped(res, 4 * 1024 * 1024);   // P3 响应上限
+          json = truncated ? null : JSON.parse(text);
+        }
         catch (e) { if (signal.aborted) throw e; json = null; }   // 超时中断不吞成结构错误
         return { ok: true, status: res.status, json };
       });

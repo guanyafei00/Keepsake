@@ -12,6 +12,7 @@ const https = require('https');
 const crypto = require('crypto');
 const urlMod = require('url');
 const subtitles = require('./subtitles');
+const netguard = require('./netguard');   // bug hunt P2 安全③：模型下载重定向逐跳校验
 const procreg = require('./procregistry');   // 退出只杀登记 PID（P2：whisper/ffmpeg 不再按名误杀）   // 注意：勿用变量名 url——downloadModel 里的下载地址字符串曾遮蔽此模块，302 重定向时 url.resolve 必炸
 
 let BIN = null;          // 随包 bin 目录（回退位）；P1-10 起解析统一走 resolver：userData/engines 优先
@@ -128,8 +129,14 @@ function verifyModelFile(id, file) {
   });
 }
 
+// 模型下载大小上限（bug hunt P2 安全③）：声明体积 ×1.2 + 16MB 余量。
+// 旧实现无上限——镜像/重定向目标可无限灌数据撑爆磁盘（哈希校验在下完
+// 后才判，救不了已写满的盘）。超限即掐断并删 .part。
+function modelMaxBytes(m) { return Math.ceil(m.sizeMB * 1024 * 1024 * 1.2) + 16 * 1024 * 1024; }
+
 // 下载模型（content-length + chunk 计数报进度，onProgress(0-100)）；支持中途取消（#21，见 cancelDownload）
-async function downloadModel(id, onProgress) {
+// opts.transport/lookupImpl/maxBytes 仅供单测注入（生产走 https.get+DNS 全校验）
+async function downloadModel(id, onProgress, opts = {}) {
   const m0 = MODELS.find(x => x.id === id);
   if (!m0) throw new Error('未知模型');
   if (downloaded(id)) {
@@ -150,8 +157,23 @@ async function downloadModel(id, onProgress) {
     const finish = fn => { if (settled) return; settled = true; delete activeDownloads[id]; fn(); };
     rec.reject = e => finish(() => reject(e));
     const resolve2 = v => finish(() => resolve(v));
+    const maxBytes = opts.maxBytes > 0 ? opts.maxBytes : modelMaxBytes(m);
+    const failCap = () => {
+      try { if (rec.req) rec.req.destroy(); } catch (e) {}
+      const out = rec.out;
+      try { if (out) out.destroy(); } catch (e) {}
+      const rmTmp = () => { try { fs.unlinkSync(tmp); } catch (e) {} };
+      if (out && !out.closed) out.once('close', rmTmp); else rmTmp();   // Windows 打开中删不掉，等关闭再删
+      rec.reject(new Error('模型下载超过大小上限（' + Math.round(maxBytes / 1048576) + 'MB），已中止——下载源异常，请切换下载源重试'));
+    };
     const go = (u, redirectLeft) => {
-      const req = https.get(u, res => {
+      // P2 安全③：每跳（含重定向）SSRF 校验+钉 IP，302 到内网不跟
+      netguard.guardHttpsHop(u, { skipDns: !!opts.transport, lookupImpl: opts.lookupImpl }).then(g => {
+        if (settled) return;
+        const transport = opts.transport || https.get;
+        const reqOpts = {};
+        if (g.addrs) reqOpts.lookup = netguard.pinnedLookup(g.addrs);
+        const req = transport(g.url, reqOpts, res => {
         if (settled) { res.resume(); return; }   // 取消与 response 到达竞态：取消后不再创建写出流/跟随重定向
         rec.req = req;
         res.on('error', e => rec.reject(e));   // 网络半途断开不再变未捕获异常
@@ -161,6 +183,7 @@ async function downloadModel(id, onProgress) {
         }
         if (res.statusCode !== 200) { res.resume(); return rec.reject(new Error('下载失败 HTTP ' + res.statusCode)); }
         const total = parseInt(res.headers['content-length'] || '0', 10);
+        if (total > maxBytes) { res.resume(); return failCap(); }   // 声明即超限，不等正文
         const out = fs.createWriteStream(tmp);
         rec.out = out;
         let got = 0, last = -1;
@@ -168,6 +191,7 @@ async function downloadModel(id, onProgress) {
         res.on('data', c => {
           if (settled) return;   // cancelDownload 已结算时忽略缓冲区里迟到的数据/进度
           got += c.length;
+          if (got > maxBytes) { failCap(); return; }   // 流式超限掐断（无 content-length 也挡）
           hash.update(c);
           if (total && onProgress) {
             const pct = Math.floor(got / total * 100);
@@ -195,9 +219,10 @@ async function downloadModel(id, onProgress) {
         });
         out.on('error', e => rec.reject(e));
       });
-      rec.req = req;
-      req.on('error', e => rec.reject(e));
-      req.setTimeout(60 * 1000, () => req.destroy(new Error('下载超时（网络不稳，可稍后重试或切换下载源）')));
+          rec.req = req;
+          req.on('error', e => rec.reject(e));
+          if (req.setTimeout) req.setTimeout(60 * 1000, () => req.destroy(new Error('下载超时（网络不稳，可稍后重试或切换下载源）')));
+        }).catch(e => rec.reject(e));
     };
     go(dlUrl, 5);
   });
@@ -263,8 +288,8 @@ function probeDurationSec(mediaPath) {
     let child;
     try { child = procreg.register(spawn(cmd, args, { windowsHide: true })); } catch (e) { return finish(null); }
     const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (e) {} finish(null); }, 15 * 1000);
-    child.stdout.on('data', d => { out += d; });
-    child.stderr.on('data', d => { out += d; });
+    child.stdout.on('data', d => { if (out.length < 65536) out += d; });   // P3 stdout 上限
+    child.stderr.on('data', d => { if (out.length < 65536) out += d; });
     child.on('error', () => { clearTimeout(timer); finish(null); });
     child.on('close', () => {
       clearTimeout(timer);
@@ -301,7 +326,8 @@ function createTranscribeQueue(run, onChange, opts = {}) {
     paused,
     pendingCount: pending.length,
     pending: pending.map(i => ({ id: i.id, mediaPath: i.mediaPath, name: path.basename(i.mediaPath), source: i.source })),
-    current: current ? { id: current.id, mediaPath: current.mediaPath, name: path.basename(current.mediaPath), source: current.source, pct: current.pct, phase: current.phase } : null,
+    current: current ? { id: current.id, mediaPath: current.mediaPath, name: path.basename(current.mediaPath), source: current.source, pct: current.pct, phase: current.phase, startedAt: current.startedAt || null,
+      etaSec: (current.startedAt && current.pct > 2 && current.pct < 100) ? Math.round((Date.now() - current.startedAt) / current.pct * (100 - current.pct) / 1000) : null } : null,
   });
   const emit = () => { if (onChange) /* persist 不挂 emit：进度回调高频，写盘只在队列结构变化时 */ { try { onChange(snapshot()); } catch (e) {} } };
   async function pump() {
@@ -311,6 +337,7 @@ function createTranscribeQueue(run, onChange, opts = {}) {
       while (!paused && pending.length) {
         current = pending.shift();
         current.status = 'running';
+        current.startedAt = Date.now();
         persist();   // current 也落盘：重启后这条重新入队
         emit();
         try {
@@ -502,7 +529,7 @@ function transcribe(mediaPath, opts = {}) {
     applyLowPriority(ff);
     let ffErr = '';
     const ffTimer = setTimeout(() => { try { ff.kill('SIGKILL'); } catch (e) {} }, 10 * 60 * 1000);   // 10 分钟足够提完几个小时的音轨
-    ff.stderr.on('data', d => ffErr += d);
+    ff.stderr.on('data', d => { ffErr = (ffErr + d).slice(-65536); });   // P3 stderr 上限（留尾，报错在尾部）
     ff.on('error', e => { clearTimeout(ffTimer); reject(e); });
     ff.on('close', async code => {
       clearTimeout(ffTimer);
@@ -543,11 +570,11 @@ function transcribe(mediaPath, opts = {}) {
         else stdoutProgressBuffer = buffer;
       };
       child.stdout.on('data', d => {
-        out += d;
+        out = (out + d).slice(-65536);   // P3 stdout 上限（正文走文件产物，stdout 只留尾部诊断）
         readProgress(d, 'stdout');
       });
       // whisper.cpp -pp writes carriage-return progress updates to stderr on bundled builds.
-      child.stderr.on('data', d => { err += d; readProgress(d, 'stderr'); });
+      child.stderr.on('data', d => { err = (err + d).slice(-262144); readProgress(d, 'stderr'); });   // P3 stderr 上限（留尾）
       child.on('error', () => { clearTimeout(wTimer); try { fs.unlinkSync(wav); } catch (e) {} cleanupPartialOutputs(tmpBase); reject(new Error('whisper-cli 启动失败')); });
       child.on('close', wcode => {
         clearTimeout(wTimer);
@@ -571,4 +598,4 @@ function transcribe(mediaPath, opts = {}) {
   }).finally(_unpin);
 }
 
-module.exports = { configure, MODELS, verifyModelFile, MIRRORS, setMirror, getMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, validateTranscribeOutputs };
+module.exports = { configure, MODELS, _modelMaxBytes: modelMaxBytes, verifyModelFile, MIRRORS, setMirror, getMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, validateTranscribeOutputs };

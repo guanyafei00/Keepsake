@@ -21,7 +21,9 @@ const { execFile, spawn } = require('child_process');
 const autoupdate = require('./autoupdate');   // 1.2 boot/update 共用 ENGINE_ALLOW
 const { withEngineLock } = require('./engine_lock');   // P2 per-engine 互斥（与更新/手动导入共用）
 const { runSpawn } = require('./spawn_timeout');   // 夜审计⑧ spawn 超时+排空管道
-const manifestPin = require('./manifest_pin');   // P1② 清单 pin 锚（签名优先、未签名必须与随包 pin 一致）
+const manifestPin = require('./manifest_pin');
+const downloadSource = require('./download_source');
+const netguard = require('./netguard');   // bug hunt P2 安全①：引擎下载每跳 SSRF 校验   // 下载源选择（auto/direct/mirror，用户规格12）   // P1② 清单 pin 锚（签名优先、未签名必须与随包 pin 一致）
 
 const HDRS = { headers: { 'User-Agent': 'Keepsake/0.1 (github release bootstrap)' } };
 
@@ -78,7 +80,11 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
   const t1 = setTimeout(() => ctrl.abort(), opts.connectTimeoutMs || 8000);
   let res;
   try {
-    res = await fetchImpl(url, { ...HDRS, signal: ctrl.signal });
+    // P2 安全①：手动逐跳重定向+每跳 SSRF 校验（旧 fetch 自动跟随，镜像
+    // 302 到内网照跟）。注入假 fetchImpl 的单测只跳 DNS，字面量校验照做。
+    res = await netguard.fetchManualRedirect(fetchImpl, url,
+      { ...HDRS, signal: ctrl.signal },
+      { guard: true, skipDns: !!opts.fetchImpl, lookupImpl: opts.lookupImpl });
   } catch (e) {
     throw new Error(/abort/i.test(String(e)) ? '连接超时' : String(e.message || e));
   } finally {
@@ -147,8 +153,7 @@ async function dl(urlOrList, dest, onProgress, opts = {}) {
   // P1③ 镜像只供二进制：github/codeberg 二进制都展开镜像候选，期望哈希
   // 必须来自锚定来源（直连 SUMS / pin 清单），镜像改二进制即哈希不符被拒。
   let list = Array.isArray(urlOrList) ? [...urlOrList]
-    : /^https:\/\/(github\.com|codeberg\.org)\//.test(urlOrList) ? MIRRORS.map(m => m + urlOrList)
-    : [urlOrList];
+    : downloadSource.candidates(urlOrList, MIRRORS);
   // P3 死源拖慢首启：本轮已失败的镜像前缀在后续引擎下载里排到队尾，
   // 不再每个引擎都先撞一遍死源（不删除候选，10 分钟后自动恢复顺序）。
   const now = Date.now();
@@ -181,8 +186,7 @@ function mirrorCandidates(url) {
   const u = String(url || '');
   const pages = /^https:\/\/guanyafei00\.github\.io\/fetchie-rules\/(.+)$/.exec(u);
   if (pages) return [u, 'https://cdn.jsdelivr.net/gh/guanyafei00/fetchie-rules@main/' + pages[1]];
-  if (/^https:\/\/(github\.com|codeberg\.org)\//.test(u)) return MIRRORS.map(m => m + u);
-  return [u];
+  return downloadSource.candidates(u, MIRRORS);
 }
 // 单候选拉取：连接/响应头/正文全阶段一个 AbortController 兜底超时（清单小，10s），
 // 挂死候选不再堵死整链，超时即换下一个源。
@@ -211,11 +215,14 @@ async function readCappedBody(r, ctrl, maxBytes) {
   if (Buffer.byteLength(txt, 'utf8') > maxBytes) throw new Error('响应过大（>' + Math.round(maxBytes / 1024 / 1024) + 'MB），已中止');
   return txt;
 }
-async function fetchCandidate(url, fetchImpl, kind, timeoutMs = 6000, maxBytes = FETCH_CANDIDATE_MAX_BYTES) {
+async function fetchCandidate(url, fetchImpl, kind, timeoutMs = 6000, maxBytes = FETCH_CANDIDATE_MAX_BYTES, opts = {}) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs || 6000);
   try {
-    const r = await (fetchImpl || fetch)(url, { ...HDRS, signal: ctrl.signal });
+    // P2 安全①：清单/SUMS 拉取同样逐跳校验重定向（镜像 302 内网不跟）
+    const r = await netguard.fetchManualRedirect(fetchImpl || fetch, url,
+      { ...HDRS, signal: ctrl.signal },
+      { guard: true, skipDns: !!fetchImpl, lookupImpl: opts.lookupImpl });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     const txt = await readCappedBody(r, ctrl, maxBytes);
     return kind === 'json' ? JSON.parse(txt) : txt;
@@ -339,6 +346,9 @@ async function resolveYtDlpBoot({ isWin, fetchImpl, pins } = {}) {
         { ...HDRS, redirect: 'manual', signal: ctrl.signal });
       loc = (locRes.headers && locRes.headers.get && locRes.headers.get('location')) || '';
     } finally { clearTimeout(timer); }
+    // P2 安全①：跳转目标只认 github.com 本域（tag 再拼回官方 URL，跳转
+    // 目标本身从不被请求；域校验防 tag 提取被站外跳转误导）
+    try { const lu = new URL(loc); if (lu.protocol !== 'https:' || lu.hostname !== 'github.com' || lu.username) loc = ''; } catch (e) { loc = ''; }
     const tag = (loc.match(/tag\/([^/?#]+)/) || [])[1] || null;
     if (!tag || !/^[\w.-]+$/.test(tag)) throw new Error('无法解析 yt-dlp 最新版本 tag（直连官方）');
     const sumsUrl = `https://github.com/yt-dlp/yt-dlp/releases/download/${tag}/SHA2-256SUMS`;
@@ -381,11 +391,88 @@ async function resolveGdlBoot({ fetchImpl, pins } = {}) {
   }
 }
 
+// Zip Slip 防护（bug hunt P2 安全④）：Expand-Archive 在不同 PowerShell/
+// .NET 版本上对 ../ 与绝对路径条目的防护不一致（待真机验证项），不把安
+// 全押在解压器行为上——解压前先解析 zip 中央目录逐条校验：拒绝对路径/
+// 盘符/.. 段/NUL/符号链接条目（unix 外部属性），任一命中整包拒绝。
+// 只 seek 读尾部+中央目录，不整包入内存（ffmpeg zip ~100MB）。
+function validateZipEntries(zipPath) {
+  let fd = null;
+  try {
+    const st = fs.statSync(zipPath);
+    if (!st.isFile() || st.size < 22) return { ok: false, reason: 'zip 文件无效（过小）' };
+    fd = fs.openSync(zipPath, 'r');
+    const readAt = (len, pos) => {
+      if (len < 0 || pos < 0 || pos + len > st.size) return null;
+      const buf = Buffer.alloc(len);
+      let got = 0;
+      while (got < len) {
+        const n = fs.readSync(fd, buf, got, len - got, pos + got);
+        if (!n) return null;
+        got += n;
+      }
+      return buf;
+    };
+    // EOCD：尾部 64KB+22 内从后往前找签名且注释长度严丝合缝
+    const tailLen = Math.min(st.size, 65557);
+    const tail = readAt(tailLen, st.size - tailLen);
+    if (!tail) return { ok: false, reason: 'zip 尾部读取失败' };
+    let eocd = -1;
+    for (let i = tailLen - 22; i >= 0; i--) {
+      if (tail.readUInt32LE(i) === 0x06054b50 && i + 22 + tail.readUInt16LE(i + 20) === tailLen) { eocd = i; break; }
+    }
+    if (eocd < 0) return { ok: false, reason: 'zip 中央目录定位失败（非有效 zip）' };
+    let count = tail.readUInt16LE(eocd + 10);
+    let cdSize = tail.readUInt32LE(eocd + 12);
+    let cdOffset = tail.readUInt32LE(eocd + 16);
+    if (count === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+      // ZIP64：EOCD 前 20 字节 locator → zip64 EOCD record
+      const locPos = st.size - tailLen + eocd - 20;
+      const loc = readAt(20, locPos);
+      if (!loc || loc.readUInt32LE(0) !== 0x07064b50) return { ok: false, reason: 'zip64 定位失败' };
+      const rec = readAt(56, Number(loc.readBigUInt64LE(8)));
+      if (!rec || rec.readUInt32LE(0) !== 0x06064b50) return { ok: false, reason: 'zip64 中央目录定位失败' };
+      count = Number(rec.readBigUInt64LE(32));
+      cdSize = Number(rec.readBigUInt64LE(40));
+      cdOffset = Number(rec.readBigUInt64LE(48));
+    }
+    if (!Number.isSafeInteger(count) || count < 0 || count > 20000) return { ok: false, reason: 'zip 条目数异常: ' + count };
+    if (cdSize > 64 * 1024 * 1024 || cdOffset + cdSize > st.size) return { ok: false, reason: 'zip 中央目录大小异常' };
+    const cd = readAt(cdSize, cdOffset);
+    if (!cd) return { ok: false, reason: 'zip 中央目录读取失败' };
+    let pos = 0, seen = 0;
+    while (pos + 46 <= cdSize) {
+      if (cd.readUInt32LE(pos) !== 0x02014b50) return { ok: false, reason: 'zip 中央目录结构损坏' };
+      const nameLen = cd.readUInt16LE(pos + 28);
+      const extraLen = cd.readUInt16LE(pos + 30);
+      const commentLen = cd.readUInt16LE(pos + 32);
+      const extAttr = cd.readUInt32LE(pos + 38);
+      const nameEnd = pos + 46 + nameLen;
+      if (nameEnd + extraLen + commentLen > cdSize) return { ok: false, reason: 'zip 中央目录结构损坏' };
+      const name = cd.subarray(pos + 46, nameEnd).toString('utf8');
+      const bad = !name || name.includes('\0')
+        || name.startsWith('/') || name.startsWith('\\') || /^[a-zA-Z]:/.test(name)
+        || name.split(/[/\\]/).includes('..')
+        || (((extAttr >>> 16) & 0o170000) === 0o120000);   // unix 符号链接条目
+      if (bad) return { ok: false, reason: 'zip 含越界条目（Zip Slip 防护），已拒绝解压: ' + name.slice(0, 120) };
+      seen++;
+      pos = nameEnd + extraLen + commentLen;
+    }
+    if (seen !== count) return { ok: false, reason: 'zip 条目数与中央目录不符' };
+    return { ok: true, entries: seen };
+  } catch (e) {
+    return { ok: false, reason: 'zip 校验失败: ' + String((e && e.message) || e) };
+  } finally { if (fd !== null) { try { fs.closeSync(fd); } catch (e) {} } }
+}
+
 // win 解压：PowerShell Expand-Archive（把 zip 内的 ffmpeg.exe 提到 destDir）
 // 路径里的单引号会截断 PS 字符串（甚至注入命令），PS 单引号串里 '' 才是一个字面单引号
 // v0.1.9 修复：解压出的 ffmpeg-*-essentials_build 目录（含 doc/ 约 500MB）此前从不清理，
 // 每次重下都往安装目录里堆一座垃圾山——复制出 ffmpeg.exe 后整个删掉
 function winExpand(zipPath, destDir, opts = {}) {
+  // P2 安全④：解压前 Zip Slip 条目校验（不押 Expand-Archive 版本行为）
+  const zv = validateZipEntries(zipPath);
+  if (!zv.ok) return Promise.reject(new Error(zv.reason));
   // 1.2：解压到 staging 目录 → exe 哈希校验 → .part 原子 rename，失败不覆盖现有 ffmpeg.exe
   const staging = path.join(destDir, '.ffmpeg-staging-' + process.pid);
   const part = path.join(destDir, 'ffmpeg.exe.part');
@@ -1304,4 +1391,4 @@ function manifestExpect(m, arch, prefix) {
   if (ent && ent.asset === prefix + arch && ent.sha256 && m.version) return { sha: ent.sha256, ver: m.version, asset: ent.asset };
   return null;
 }
-module.exports = { ensureEngines, updateManifestEngine, recordEngineVersion, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, MIGRATE_MARKER, _migrateFingerprint: migrateFingerprint, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce, _mirrorCandidates: mirrorCandidates, _fetchTextDirect: fetchTextDirect, _fetchCandidate: fetchCandidate, FETCH_CANDIDATE_MAX_BYTES, _backupEngineFiles: backupEngineFiles, _resolveYtDlpBoot: resolveYtDlpBoot, _resolveGdlBoot: resolveGdlBoot, _raceCandidates: raceCandidates, _pruneBadCopies: pruneBadCopies, _deadMirrors, _gdlTag: gdlTag, _gdlExpected: gdlExpected, _whisperSetOk: whisperSetOk, _writeWhisperBaseline: writeWhisperBaseline, _whisperDiskFiles: whisperDiskFiles, WHISPER_BASELINE };
+module.exports = { ensureEngines, updateManifestEngine, recordEngineVersion, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, MIGRATE_MARKER, _migrateFingerprint: migrateFingerprint, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce, _mirrorCandidates: mirrorCandidates, _fetchTextDirect: fetchTextDirect, _fetchCandidate: fetchCandidate, FETCH_CANDIDATE_MAX_BYTES, _backupEngineFiles: backupEngineFiles, _resolveYtDlpBoot: resolveYtDlpBoot, _resolveGdlBoot: resolveGdlBoot, _raceCandidates: raceCandidates, _pruneBadCopies: pruneBadCopies, _deadMirrors, _gdlTag: gdlTag, _gdlExpected: gdlExpected, _whisperSetOk: whisperSetOk, _writeWhisperBaseline: writeWhisperBaseline, _whisperDiskFiles: whisperDiskFiles, WHISPER_BASELINE, _validateZipEntries: validateZipEntries };

@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // 2.2 test:unit 运行器：按 docs/TESTING.md 登记表跑全部 unit+阻断测试（确定性、离线）。
+// P2 evals_* 已入登记表由本运行器统一驱动，不再硬编码绕过登记。
 // 任一失败即非零退出（发布流水线 test job 据此变红、不产安装包）。
 'use strict';
 const path = require('path');

@@ -6,6 +6,7 @@ const fs = require('fs');
 const path = require('path');
 const { atomicWrite, readJson } = require('./jsonfile');
 const subtitles = require('./subtitles');
+const { insideDir } = require('./main_helpers');   // bug hunt P2 安全②：文稿候选 realpath 闸
 
 let FILE = null;
 let READ_ONLY = false;   // P3 夜审计持久化⑤：MCP 只读工具以 readOnly 配置——不自愈落盘、不隔离损坏文件
@@ -90,6 +91,17 @@ function tokenize(text) {
 // 文章引擎接入（M-A3）：传 src = article.md 路径 + key = 文章目录路径——
 // key 用目录是为了渲染层按媒体条目 path 直接命中搜索徽标；docs 里记 src 供 snippet 读原文
 // 返回 { indexed, skipped, removed }
+// 文稿源越界闸（bug hunt P2 安全②）：候选路径（同名 .txt/.srt、note.md、
+// article.md）是下载目录内的符号链接/联接点时，stat/readFileSync 会跟随
+// 到界外任意文件并把内容索引进全文检索（snippet 还会回显原文）。源文件
+// realpath 必须落在条目媒体文件所在目录（文章条目为其目录本身）之内；
+// 下载目录本身是链接时 insideDir 双边 realpath 不误拒。
+function srcAllowed(src, anchorPath) {
+  if (!src || !anchorPath) return false;
+  const roots = [path.dirname(String(anchorPath)), String(anchorPath)];
+  return roots.some(r => insideDir(src, r));
+}
+
 function reindex(entries, opts = {}) {
   // P3：opts.prune=false（上游扫描不完整时）只增量更新、不做全量摘除——
   // 残缺 entries 会把没扫到但仍存在的文稿误摘；完整扫描时才 prune 清僵尸。
@@ -127,10 +139,16 @@ function reindex(entries, opts = {}) {
       else { const sub = subtitles.findSubtitle(e.path); src = sub ? sub.path : txt; }
     }
     const key = e.key || src;
+    // P2 安全②：候选源 realpath 越界（符号链接指向界外）→ 不读正文；
+    // 有文件名语料则退化语料 doc，无则摘除旧 doc（不留界外内容索引）
+    if (src && fs.existsSync(src) && !srcAllowed(src, e.path || key)) {
+      if (!e.nameCorpus) { if (data.docs[key]) { removeDoc(key); removed++; } continue; }
+      src = null;
+    }
     want.add(key);
     // 正文优先：同名 .txt/.srt/... 存在就用正文。都不存在时，S1 文件名语料兜底。
     let st = null, text = '', isName = false;
-    try { st = fs.statSync(src); } catch (e2) {
+    try { if (!src) throw new Error('no src'); st = fs.statSync(src); } catch (e2) {
       if (e.nameCorpus) { isName = true; text = e.nameCorpus; st = { mtimeMs: 0, size: 0 }; }
       else { want.delete(key); continue; }   // P2：正文已删——移出 want，下方清理摘除僵尸条目（key 为目录时 existsSync 挡不住）
     }
@@ -268,6 +286,7 @@ function search(q, limit = 30) {
     try {
       const d = data.docs[r.path] || {};
       const srcFile = d.src || r.path;   // 文章条目：key 是目录路径，正文实际在 article.md（docs.src 指路）
+      if (!srcAllowed(srcFile, r.path)) continue;   // P2 安全②：存量索引里的越界 src 不回显原文
       // openSync/readSync 只读前 256KB——转写文稿可达数百 KB，整篇同步读会拖慢 IPC；
       // 尾部截断最多损失一个多字节字符（解码替换），snippet 足够
       const fd = fs.openSync(srcFile, 'r');
@@ -290,4 +309,4 @@ function search(q, limit = 30) {
 
 function stats() { return { docs: Object.keys(data.docs).length, tokens: Object.keys(data.index).length }; }
 
-module.exports = { onSaveError, lastSaveError, savePending, flush, configure, reindex, search, stats };
+module.exports = { onSaveError, lastSaveError, savePending, flush, configure, reindex, search, stats, _srcAllowed: srcAllowed };

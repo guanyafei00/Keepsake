@@ -45,7 +45,7 @@ if (process.env.KEEPSAKE_CAPTURE) {
 
 const identify = require('./lib/identify');
 const { ClipWatcher, classifyNotifiable, withinDedupe, DEDUPE_WINDOW_MS } = require('./lib/clipwatch');
-const { DownloadQueue, configure, setBiliLine, engineState: queueEngine, knownIdsToMark, failedIdsToRecord, collectOutputs } = require('./lib/queue');
+const { DownloadQueue, configure, setBiliLine, engineState: queueEngine, knownIdsToMark, failedIdsToRecord, collectOutputs, matchCoverForFile, metaForFile, matchInfoForFile } = require('./lib/queue');
 const { EmbedBrowserManager } = require('./lib/embed_browser');   // #32 视频号/小红书受控内嵌浏览器
 const strategy = require('./lib/strategy');
 const observability = require('./lib/observability');
@@ -167,6 +167,8 @@ let booted = false;   // #39：whenReady 初始化完成后置 true——before-
 let embed = null;   // #32 受控内嵌浏览器管理器（whenReady 里创建，before-quit 关窗）
 let credClean = null;   // R1.4b 凭据收编+清理（whenReady 注入，before-quit 调：密文为唯一持久态，临时明文退出即删）
 let tray = null;
+let _updateReady = null;   // {version,current} 已发现新版待用户确认安装（不预下载：安装须队列空闲+用户确认，见 app:applyUpdate 闸）
+let _refreshTray = null;   // createTray 注入：队列/更新状态变化时重建菜单+tooltip
 let quitting = false;   // 托盘模式：关窗≠退出，仅托盘菜单「退出」置位
 let minimizeNotices = 0;   // 关窗到托盘的提示只弹前 2 次
 
@@ -184,15 +186,24 @@ function createTray() {
   if (tray) return;
   try {
     tray = new Tray(trayIcon());
-    tray.setToolTip('Keepsake — 媒体下载与订阅');
+    const trayStatus = () => {
+      let run = 0, wait = 0, fail = 0;
+      try { for (const t of (queue ? queue.snapshot() : [])) { if (t.status === 'downloading') run++; else if (t.status === 'queued' || t.status === 'held') wait++; else if (t.status === 'error') fail++; } } catch (e) {}
+      const base = run ? `正在下载 ${run} 个${wait ? ' · 排队 ' + wait + ' 个' : ''}` : wait ? `排队 ${wait} 个任务` : '管道空闲';
+      return base + (fail ? ` · 失败 ${fail} 个` : '') + (queue && queue.stopNew ? ' · 已暂停接新' : '');
+    };
     const buildTrayMenu = () => Menu.buildFromTemplate([
-      { label: '显示 Keepsake', click: () => { if (win) { win.show(); win.focus(); } } },
-      { label: '全部同步', click: () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); win.webContents.send('tray:checkAll'); } } },
-      { label: (queue && queue.stopNew) ? '继续接新任务' : '暂停接新任务', click: () => { if (queue) queue.setGracefulStop(!queue.stopNew); tray.setContextMenu(buildTrayMenu()); } },
+      { label: 'Keepsake · ' + trayStatus(), enabled: false },
+      ...(_updateReady ? [{ label: `新版本 ${_updateReady.version} 已就绪，点此安装`, click: () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); win.webContents.send('tray:gotoUpdate'); } } }] : []),
       { type: 'separator' },
-      { label: '退出 Keepsake', click: () => { quitting = true; app.quit(); } }
+      { label: '全部同步', click: () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); win.webContents.send('tray:checkAll'); } } },
+      { label: (queue && queue.stopNew) ? '继续接新任务' : '暂停接新任务', sublabel: '已开始的跑完', click: () => { if (queue) queue.setGracefulStop(!queue.stopNew); _refreshTray(); } },
+      { type: 'separator' },
+      { label: '打开主界面', click: () => { if (win) { win.show(); win.focus(); } } },
+      { label: '退出 Keepsake', sublabel: '停止后台追更', click: () => { quitting = true; app.quit(); } }
     ]);
-    tray.setContextMenu(buildTrayMenu());
+    _refreshTray = () => { if (!tray) return; try { tray.setToolTip('Keepsake · ' + trayStatus() + (_updateReady ? ` · 新版本 ${_updateReady.version} 已就绪` : '') + ' · 只存这台电脑'); tray.setContextMenu(buildTrayMenu()); } catch (e) {} };
+    _refreshTray();
     tray.on('double-click', () => { if (win) { win.show(); win.focus(); } });
   } catch (e) {
     console.error('[tray] create fail (主窗口不受影响):', e.message);
@@ -394,7 +405,7 @@ function createWindow() {
 // 截图实例会被误判重复启动 → requestSingleInstanceLock() 返回 false → 静默退出，截图必失败
 const gotLock = process.env.KEEPSAKE_CAPTURE || app.requestSingleInstanceLock();
 if (!gotLock) { app.quit(); } else {
-app.on('second-instance', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); } });   // 窗口可能已销毁，isDestroyed 守卫防 TypeError
+app.on('second-instance', () => { if (win && !win.isDestroyed()) { if (win.isMinimized()) win.restore(); win.show(); win.focus(); win.webContents.send('toast:event', { msg: 'Keepsake 已在运行，已为你唤出主窗口（不会重复启动）' }); } });   // 窗口可能已销毁，isDestroyed 守卫防 TypeError
 
 app.whenReady().then(() => {
   const userData = app.getPath('userData');
@@ -482,9 +493,11 @@ app.whenReady().then(() => {
   subs.setKsFetcher(sub => kuaishou.fetchProfile(sub.uid));   // 快手主页订阅清单抓取（persist:kuaishou 隐藏窗，与受控浏览器共享登录态）
   subs.setZhihuFetcher(sub => zhihu.fetchProfile(sub.uid));   // 知乎用户订阅清单抓取（persist:zhihu 隐藏窗真实渲染，与受控浏览器共享登录态）
   // 浏览器登录态与 CBZ 开关：settings.json 单一来源，引擎参数层即时生效
-  const { setCookieBrowser, setAutoCbz } = require('./lib/queue');
+  const { setCookieBrowser, setAutoCbz, setMediaLibMode, setDanmaku } = require('./lib/queue');
   setCookieBrowser(settings.get().cookieBrowser);
   setAutoCbz(settings.get().autoCbz);
+  setMediaLibMode(settings.get().mediaLibMode);
+  setDanmaku(settings.get().biliDanmaku);
   subs.setCookieBrowser(settings.get().cookieBrowser);
   setBiliLine(settings.get().biliLine);
   subs.setBiliLine(settings.get().biliLine);
@@ -556,6 +569,7 @@ app.whenReady().then(() => {
   });
   asr.restoreActive(settings.get().asrModel);   // 恢复上次选的默认模型
   if (settings.get().asrMirror) asr.setMirror(settings.get().asrMirror);   // 恢复持久化的模型下载源
+  require('./lib/download_source').setMode(settings.get().downloadSource);   // 恢复引擎/更新下载源选择
 
   // 转写串行队列：同一时间只跑一个 whisper，避免 CPU 打爆；状态经 asr:queue 事件暴露，可暂停/取消待转项
   const _asrDownloading = new Set();
@@ -674,15 +688,18 @@ app.whenReady().then(() => {
       const srt = [base + '.zh.srt', base + '.zh-only.srt'].find(f => fs.existsSync(f)) || (foundSub && foundSub.path);
       if (!srt) return reject(new Error('该文件还没有字幕，先点 🌐 生成双语字幕'));
       const out = base + '.burned.mp4';
-      // subtitles filter 转义：\ → /，: → \:（Windows 盘符），' → \'（filter 引号串）
-      const esc = srt.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
       const ff = enginePick('ffmpeg');
       if (!fs.existsSync(ff)) return reject(new Error('ffmpeg 未就绪'));
-      const child = procreg.register(spawn(ff, ['-y', '-i', videoPath, '-vf', `subtitles='${esc}'`, '-c:v', 'libx264', '-crf', '20', '-preset', 'fast', '-c:a', 'copy', out], { windowsHide: true }));
+      // P3 转义不全：字幕复制到临时安全名+cwd 引用（见 subtitles.stageBurnSubtitle）
+      let staged;
+      try { staged = require('./lib/subtitles').stageBurnSubtitle(srt); }
+      catch (e) { return reject(new Error('字幕临时复制失败: ' + e.message)); }
+      const child = procreg.register(spawn(ff, ['-y', '-i', videoPath, '-vf', staged.filter, '-c:v', 'libx264', '-crf', '20', '-preset', 'fast', '-c:a', 'copy', out], { windowsHide: true, cwd: staged.dir }));
       let err = '';
-      child.stderr.on('data', d => { err += d; });
-      child.on('error', e => reject(e));
+      child.stderr.on('data', d => { err = (err + d).slice(-65536); });   // P3 stderr 上限（只留尾部）
+      child.on('error', e => { staged.cleanup(); reject(e); });
       child.on('close', code => {
+        staged.cleanup();
         if (code === 0 && fs.existsSync(out)) return resolve({ ok: true, out });
         const m = err.match(/Error[^\n]*|No such filter[^\n]*|[^\n]*Unable to open[^\n]*/i);
         reject(new Error('烧字幕失败 code=' + code + (m ? ': ' + m[0].slice(0, 120) : '')));
@@ -729,6 +746,7 @@ app.whenReady().then(() => {
 
   queue = new DownloadQueue(snapshot => {
     if (win && !win.isDestroyed()) win.webContents.send('queue:snapshot', snapshot);
+    { const sig = snapshot.map(t => t.status).join(','); if (sig !== queue._traySig) { queue._traySig = sig; if (_refreshTray) _refreshTray(); } }
     store.save(snapshot);          // 每次状态变化持久化
     // 回溯补位兜底：回溯并发 3 路（不再等队列全空），有回溯结束即补位；
     // 队列每次状态变化都顺带判一次（代价仅是个 while 条件，绝大多数时候直接跳过）
@@ -818,7 +836,7 @@ app.whenReady().then(() => {
         const { spawn } = require('child_process');
         const p = procreg.register(spawn(snapFfmpeg(), ['-i', file], { windowsHide: true }));
         let err = '';
-        p.stderr.on('data', d => { err += d; });
+        p.stderr.on('data', d => { if (err.length < 262144) err += d; });   // P3 stderr 上限（Duration 在头部，留头）
         let done = false;
         const fin = v => { if (!done) { done = true; resolve(v); } };
         p.on('close', () => {
@@ -838,11 +856,16 @@ app.whenReady().then(() => {
         const tdir = path.join(app.getPath('userData'), 'thumbnails');
         fs.mkdirSync(tdir, { recursive: true });
         const out = path.join(tdir, require('crypto').createHash('md5').update(file).digest('hex').slice(0, 16) + '.jpg');
-        if (fs.existsSync(out)) return resolve(out);   // 幂等：同文件重复归档不重抽
+        const thumbOk = () => {   // P3 残图永不重抽修复：被 kill 的 ffmpeg 留 0 字节/截断图，exists 即复用会永久坏图
+          try { const fd = fs.openSync(out, 'r'); const b = Buffer.alloc(3); const n = fs.readSync(fd, b, 0, 3, 0); fs.closeSync(fd);
+            return n === 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff && fs.statSync(out).size > 512; }
+          catch (e) { return false; }
+        };
+        if (thumbOk()) return resolve(out);   // 幂等：同文件重复归档不重抽（仅完整 JPEG）
         const { spawn } = require('child_process');
         const p = procreg.register(spawn(snapFfmpeg(), ['-y', '-ss', '1', '-i', file, '-frames:v', '1', '-q:v', '4', out], { windowsHide: true }));
         let done = false;
-        const fin = () => { if (!done) { done = true; resolve(fs.existsSync(out) ? out : null); } };
+        const fin = () => { if (!done) { done = true; const ok = thumbOk(); if (!ok) { try { fs.unlinkSync(out); } catch (e) {} } resolve(ok ? out : null); } };   // 坏残图删掉，下次补封面重抽
         p.on('close', fin);
         p.on('error', fin);
         setTimeout(() => { try { p.kill(); } catch (e) {} fin(); }, 15000);
@@ -856,21 +879,29 @@ app.whenReady().then(() => {
     }
     return null;
   }
+  // 远程原封面落地：经 netguard 公网校验拉取 → userData/thumbnails/cover-<hash>.<ext>（幂等）
+  async function saveRemoteCover(url) {
+    try {
+      if (!url || !/^https?:\/\//i.test(url)) return null;
+      const dataUrl = await require('./lib/netguard').fetchPublicImageDataUrl(url);
+      const m = /^data:image\/(jpeg|png|webp|gif|bmp|avif);base64,(.+)$/i.exec(dataUrl || '');
+      if (!m) return null;
+      const tdir = path.join(app.getPath('userData'), 'thumbnails');
+      fs.mkdirSync(tdir, { recursive: true });
+      const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
+      const out = path.join(tdir, 'cover-' + require('crypto').createHash('md5').update(url).digest('hex').slice(0, 16) + '.' + ext);
+      let _sz = 0; try { _sz = fs.statSync(out).size; } catch (e) {}
+      if (!_sz) fs.writeFileSync(out, Buffer.from(m[2], 'base64'));   // P3 0 字节残图重写，不永久复用
+      return out;
+    } catch (e) { return null; }
+  }
   async function buildSnap(it, files) {
     try {
       const vids = files.filter(f => /\.(mp4|mkv|webm|mov|avi|flv)$/i.test(f));
       const imgs = files.filter(f => /\.(jpe?g|png|webp|gif|bmp)$/i.test(f));
-      const snap = {};
-      if (imgs.length) { snap.count = imgs.length; snap.cover = imgs[0]; }
-      if (vids.length) {
-        const dur = await probeDuration(vids[0]);
-        if (dur) snap.dur = Math.round(dur * 10) / 10;
-        const thumb = await extractThumb(vids[0]);
-        if (thumb) snap.cover = thumb;
-      }
-      let total = 0;
-      for (const f of files) { try { total += fs.statSync(f).size; } catch (e) {} }
-      if (total) snap.size = total;
+      // 共享字段：note.md 原文案/日期（单帖语义）；其余 cover/dur/date/size 逐文件各自对账，
+      // 合集/分P 不再共用第一张封面与第一条时长（spec 半兑现②）。
+      const shared = {};
       const md = findNoteMd(files);
       if (md) {
         try {
@@ -879,13 +910,47 @@ app.whenReady().then(() => {
           if (fm) {
             txt = txt.slice(fm[0].length);
             const d = /(?:^|\n)date:\s*"([^"]*)"/.exec(fm[1]);
-            if (d && d[1]) snap.date = d[1];
+            if (d && d[1]) shared.date = d[1];
           }
           txt = txt.trim();
-          if (txt) snap.text = txt.slice(0, 4000);
+          if (txt) shared.text = txt.slice(0, 4000);
         } catch (e) {}
       }
-      if (Object.keys(snap).length) source.updateSnap(files, snap);
+      for (const f of files) {
+        const snap = { ...shared };
+        try { const sz = fs.statSync(f).size; if (sz) snap.size = sz; } catch (e) {}
+        // 发帖时间数据源（spec 08）：yt-dlp META 行 upload_date/timestamp 按 [id] 对账；
+        // MEDIA_LIB info-json 为兜底；都没有不写，抽屉显形「未记录」不拿归档时间冒充。
+        const meta = metaForFile(f, it._metaById);
+        if (meta) {
+          if (meta.uploadDate) snap.uploadDate = meta.uploadDate;
+          if (meta.timestamp) snap.date = new Date(meta.timestamp * 1000).toISOString();
+          if (meta.dur) snap.dur = meta.dur;
+        } else {
+          const infoPath = matchInfoForFile(f, it._infoFiles || []);
+          if (infoPath) {
+            try {
+              const info = JSON.parse(fs.readFileSync(infoPath, 'utf-8'));
+              if (/^\d{8}$/.test(String(info.upload_date || ''))) snap.uploadDate = String(info.upload_date);
+              if (Number(info.timestamp) > 0) snap.date = new Date(Number(info.timestamp) * 1000).toISOString();
+              if (Number(info.duration) > 0 && !snap.dur) snap.dur = Math.round(Number(info.duration) * 10) / 10;
+            } catch (e) {}
+          }
+        }
+        if (imgs.includes(f)) { snap.count = imgs.length; snap.cover = f; }   // 图集每张用自己作封面
+        if (vids.includes(f)) {
+          if (!snap.dur) { const dur = await probeDuration(f); if (dur) snap.dur = Math.round(dur * 10) / 10; }
+          // 封面优先级逐文件：①源站原封面按 [id] 对账 ②单视频任务的入队封面/远程封面
+          // （任务级封面只属于单帖，合集多文件共用即串图，禁止）③本文件 ffmpeg 抽帧
+          let cover = matchCoverForFile(f, it._coverFiles || []);
+          if (cover && !fs.existsSync(cover)) cover = null;
+          if (!cover && vids.length === 1 && it.coverPath && fs.existsSync(it.coverPath)) cover = it.coverPath;
+          if (!cover && vids.length === 1) cover = await saveRemoteCover(it.coverUrl || (it._directPayload && it._directPayload.coverUrl));
+          if (!cover) cover = await extractThumb(f);
+          if (cover) snap.cover = cover;
+        }
+        if (Object.keys(snap).length) source.updateSnap([f], snap);
+      }
     } catch (e) {
       log.warn('source', '归档快照补存失败（不影响主流程）: ' + (e.message || e));
     }
@@ -979,7 +1044,7 @@ app.whenReady().then(() => {
       for (const g of r.groups) for (const f of g.files) {
         if (f.kind !== 'video') continue;
         const rec = source.get(f.path);
-        if (rec && rec.snap && rec.snap.cover && fs.existsSync(rec.snap.cover)) continue;
+        if (rec && rec.snap && rec.snap.cover && (() => { try { return fs.statSync(rec.snap.cover).size > 512; } catch (e) { return false; } })()) continue;   // P3 0 字节残图不算已有封面，待重抽
         if (!rec) continue;   // 来源索引建立前的最老文件无记录可回填（诚实局限，与来源徽标同界）
         jobs.push(f);
       }
@@ -1027,6 +1092,17 @@ app.whenReady().then(() => {
       if (!ev || !ev.msg) return;
       toastMsg(ev.msg);
       if (win && !win.isDestroyed()) win.webContents.send((ev.siteKey === 'xhs' ? 'xhs:event' : 'channels:event'), ev);
+    },
+    // 受控窗「归档当前作者」：当前 URL 是作者主页才订阅；不是主页如实提示，不编造
+    onAuthor: ({ url }) => {
+      const r = subs.add(String(url || ''), null, 0);
+      if (r && r.ok) {
+        toastMsg('已订阅当前作者，正在记录内容清单并追更');
+        if (win && !win.isDestroyed()) win.webContents.send('subs:changed', subs.list());
+        checkAllSubs(r.sub.id).catch(() => {});
+      } else {
+        toastMsg('未能订阅当前作者：' + ((r && r.reason) || '请先打开作者主页再点「归档当前作者」'));
+      }
     },
   });
 
@@ -1276,6 +1352,14 @@ app.whenReady().then(() => {
   // ===== 软件自身更新（手动检查 + 启动自动检查）=====
   function cmpVer(a,b){ return _cmpVer(a,b); }
   async function appCheckUpdate() {
+    const r = await appCheckUpdateInner().catch(e => ({ ok: false, reason: '检查失败：' + String((e && e.message) || e).slice(0, 120) }));
+    // 上次检查落盘（设置页更新卡常驻显示）+ 更新就绪态同步托盘；落盘失败不拖垮检查结论
+    try { settings.set({ appUpdateLastCheckAt: Date.now(), appUpdateLastResult: r.ok ? (r.hasUpdate ? '发现新版本 ' + r.version : '已是最新（' + r.current + '）') : ('检查失败：' + String(r.reason || '未知原因').slice(0, 80)) }); } catch (e) {}
+    _updateReady = (r.ok && r.hasUpdate) ? { version: r.version, current: r.current } : null;
+    if (_refreshTray) _refreshTray();
+    return { ...r, lastCheckAt: settings.get().appUpdateLastCheckAt || null };
+  }
+  async function appCheckUpdateInner() {
     let updateUrl = settings.get().updateUrl || UPDATE_URL_PRESET;
     // 双清单（2026-12-04）：mac 拉独立 update-mac.json（同私钥同 canonical 签名）——
     // update.json 的 url/sha256 指 exe，mac 直接用会下错包；mac 块若混进 update.json
@@ -1476,6 +1560,14 @@ app.whenReady().then(() => {
     return settingsSaveResult(settings.set({ updateUrl: u }));
   });
   ipcMain.handle('settings:setEngineAuto', (e, { on }) => settingsSaveResult(settings.set({ engineAutoUpdate: !!on })));
+  // 下载源选择（引擎下载+软件更新共用）：auto 直连优先镜像兜底 / direct 只直连 / mirror 国内镜像优先
+  ipcMain.handle('settings:setDownloadSource', (e, { mode }) => {
+    const ds = require('./lib/download_source');
+    const m = ds.normalize(mode);
+    const r = settingsSaveResult(settings.set({ downloadSource: m }));
+    if (r && r.ok !== false) ds.setMode(m);
+    return { ...r, downloadSource: m };
+  });
   // 开机自启动（用户反馈）：settings.autoStart → 系统 login item。
   // dev 下 process.execPath 是 electron.exe，注册了也没意义 → 只记设置不注册（诚实返回）
   function applyAutoStart() {
@@ -1524,10 +1616,10 @@ app.whenReady().then(() => {
   // 浏览器登录态：设了浏览器 → 引擎 --cookies-from-browser 直读（免导出 cookies.txt）；清空回落 cookies.txt
   ipcMain.handle('settings:setCookieBrowser', (e, { b }) => {
     const r = settings.set({ cookieBrowser: String(b || '') });
+    if (r._saveOk === false) return settingsSaveResult(r);   // P2 落盘失败不热生效（运行时与磁盘保持一致）
     setCookieBrowser(r.cookieBrowser);
     subs.setCookieBrowser(r.cookieBrowser);
     // 选了未安装/正在运行的浏览器 → 立刻口头提醒（切完等下载才暴露就太晚了）
-    if (r._saveOk === false) return settingsSaveResult(r);
     const warning = r.cookieBrowser ? cookieBrowserWarning(r.cookieBrowser) : null;
     if (warning) toastMsg(warning);
     return { ok: true, cookieBrowser: r.cookieBrowser, warning: warning || undefined };
@@ -1535,6 +1627,7 @@ app.whenReady().then(() => {
   // B站 线路/CDN 手动选线（#15）：热更新进下载参数（前向兼容钩子，待 yt-dlp 支持 cdn extractor-arg 生效）
   ipcMain.handle('settings:setBiliLine', (e, { line }) => {
     const r = settings.set({ biliLine: String(line || '') });
+    if (r._saveOk === false) return settingsSaveResult(r);   // P2 落盘失败不热生效
     setBiliLine(r.biliLine);
     subs.setBiliLine(r.biliLine);
     return settingsSaveResult(r, { biliLine: r.biliLine });
@@ -1542,8 +1635,23 @@ app.whenReady().then(() => {
   // 图站任务完成后自动打包 CBZ（漫画归档）
   ipcMain.handle('settings:setCbz', (e, { on }) => {
     const r = settings.set({ autoCbz: !!on });
+    if (r._saveOk === false) return settingsSaveResult(r);   // P2 落盘失败不热生效
     setAutoCbz(r.autoCbz);
     return settingsSaveResult(r, { autoCbz: r.autoCbz });
+  });
+  // 媒体库兼容模式（批次⑥）：开→新下载带 info-json，完成后写 nfo/poster/fanart
+  ipcMain.handle('settings:setMediaLib', (e, { on }) => {
+    const r = settings.set({ mediaLibMode: !!on });
+    if (r._saveOk === false) return settingsSaveResult(r);   // P2 落盘失败不热生效
+    setMediaLibMode(r.mediaLibMode);
+    return settingsSaveResult(r, { mediaLibMode: r.mediaLibMode });
+  });
+  // B站弹幕转 ASS（批次⑦，默认开：弹幕不可补采）
+  ipcMain.handle('settings:setDanmaku', (e, { on }) => {
+    const r = settings.set({ biliDanmaku: !!on });
+    if (r._saveOk === false) return settingsSaveResult(r);   // P2 落盘失败不热生效
+    setDanmaku(r.biliDanmaku);
+    return settingsSaveResult(r, { biliDanmaku: r.biliDanmaku });
   });
   // 自动字幕总开关（S2）：开→新下载默认抓官方字幕，下载后无字幕则本地转写兜底
   ipcMain.handle('settings:setAutoSubtitle', (e, { on }) => {
@@ -1568,6 +1676,7 @@ app.whenReady().then(() => {
   // ★★#5 剪贴板监听开关（热启停：开=启动轮询，关=停止并丢弃实例）
   ipcMain.handle('settings:setClipboard', (e, { on }) => {
     const r = settings.set({ clipboardWatch: !!on });
+    if (r._saveOk === false) return settingsSaveResult(r);   // P2 落盘失败不热生效
     applyClipboardWatch(r.clipboardWatch);
     return settingsSaveResult(r, { clipboardWatch: r.clipboardWatch });
   });
@@ -1684,6 +1793,8 @@ app.whenReady().then(() => {
           if (p.cookieBrowser !== undefined) { setCookieBrowser(cur.cookieBrowser); subs.setCookieBrowser(cur.cookieBrowser); }
           if (p.biliLine !== undefined) { setBiliLine(cur.biliLine); subs.setBiliLine(cur.biliLine); }
           if (p.autoCbz !== undefined) setAutoCbz(cur.autoCbz);
+          if (p.mediaLibMode !== undefined) setMediaLibMode(cur.mediaLibMode);
+          if (p.biliDanmaku !== undefined) setDanmaku(cur.biliDanmaku);
           if (p.clipboardWatch !== undefined) applyClipboardWatch(!!cur.clipboardWatch);
           if (p.asrMirror !== undefined) asr.setMirror(cur.asrMirror);
           if (p.autoStart !== undefined) {
@@ -1820,7 +1931,14 @@ app.whenReady().then(() => {
   setTimeout(async () => {
     if (settings.get().appAutoUpdate === false) return;
     const r = await appCheckUpdate().catch(() => null);
-    if (r && r.ok && r.hasUpdate) toastMsg(`发现新版本 Keepsake ${r.version}（当前 ${r.current}）— 设置页可一键更新`);
+    if (r && r.ok && r.hasUpdate) {
+      toastMsg(`发现新版本 Keepsake ${r.version}（当前 ${r.current}）— 设置页可一键更新`);
+      if (Notification.isSupported() && win && !win.isDestroyed() && (!win.isVisible() || win.isMinimized())) {
+        const n = new Notification({ title: `Keepsake 新版本 ${r.version} 已就绪`, body: `当前 ${r.current}。点此打开更新页，确认后下载安装（不会打断正在下载的任务）。`, silent: true });
+        n.on('click', () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); win.webContents.send('tray:gotoUpdate'); } });
+        n.show();
+      }
+    }
   }, 30 * 1000);
 
 
@@ -1864,7 +1982,8 @@ app.whenReady().then(() => {
       }
       // 自动字幕总开关：全局开着时，手动下载默认也抓官方字幕（用户可再手动取消胶囊）
       const autoSubOn = !!settings.get().autoSubtitle;
-      const item = queue.add(url.trim(), { ...meta, _subs: !!(opts && opts.subs) || autoSubOn, _audio: !!(opts && opts.audio), _transcribe: !!(opts && opts.trans), _playlistItems: (opts && opts.playlistItems) || null });
+      const coverPath = meta.thumbnail ? await saveRemoteCover(meta.thumbnail) : null;
+      const item = queue.add(url.trim(), { ...meta, coverPath, _subs: !!(opts && opts.subs) || autoSubOn, _audio: !!(opts && opts.audio), _transcribe: !!(opts && opts.trans), _playlistItems: (opts && opts.playlistItems) || null });
       if (!item) continue;
       if (item.duplicate) duplicates.push(url.trim());
       else added.push(item.id);
@@ -1922,6 +2041,10 @@ app.whenReady().then(() => {
   ipcMain.handle('douyin:state', () => embed.state('douyin'));
   ipcMain.handle('douyin:clearSession', () => embed.clearSession('douyin').then(ok => ({ ok })));
   // 统一会话清理入口：{ site: 'channels' | 'xhs' | 'douyin' | 'kuaishou' | 'zhihu' }
+  ipcMain.handle('nativeSession:state', (e, { site } = {}) => {
+    const key = ['xhs', 'channels', 'douyin', 'kuaishou', 'zhihu'].includes(site) ? site : null;
+    return key ? embed.state(key) : { isOpen: false, hasCaptured: false, currentTitle: null };
+  });
   ipcMain.handle('nativeSession:clear', (e, { site } = {}) => {
     const key = site === 'xhs' ? 'xhs' : site === 'channels' ? 'channels' : site === 'douyin' ? 'douyin' : site === 'kuaishou' ? 'kuaishou' : site === 'zhihu' ? 'zhihu' : null;
     if (!key) return Promise.resolve({ ok: false, reason: '未知会话: ' + site });
@@ -1986,7 +2109,7 @@ app.whenReady().then(() => {
     identify.setProxy(p);
     subs.setProxy(p);
     let _pubProxy = p, _hasAuth = false;
-    try { const u = new URL(p); if (u.password) { _hasAuth = true; u.password = ''; u.username = ''; _pubProxy = u.toString(); } } catch (e) {}
+    try { const u = new URL(p); if (u.username || u.password) { _hasAuth = true; u.password = ''; u.username = ''; _pubProxy = u.toString(); } } catch (e) {}   // P3：仅用户名（token 式凭据）同样剥除
     return { ok: true, proxy: _pubProxy, hasProxyAuth: _hasAuth };   // 回包不带代理凭据明文
   });
 
@@ -2068,7 +2191,7 @@ app.whenReady().then(() => {
       ], { windowsHide: true }));
       let err = '';
       const dec = new TolerantDecoder();   // #46⑤ yt-dlp 输出容错解码（中文环境报错可能吐 GBK）
-      child.stderr.on('data', d => { err += dec.decode(d, { stream: true }); });
+      child.stderr.on('data', d => { err = (err + dec.decode(d, { stream: true })).slice(-131072); });   // P3 stderr 上限（留尾）
       const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (e) {} resolve({ ok: false, reason: '读取超时（45s），请确认浏览器已完全退出后重试' }); }, 45000);
       child.on('error', e => { clearTimeout(timer); resolve({ ok: false, reason: '启动 yt-dlp 失败：' + e.message }); });
       child.on('close', code => {
@@ -2099,11 +2222,11 @@ app.whenReady().then(() => {
 
   // ===== MCP 设置与配置片段（功能②）=====
   ipcMain.handle('settings:setMcp', (e, { on }) => settingsSaveResult(settings.set({ mcpOn: !!on }), { on: !!on }));
-  ipcMain.handle('settings:setMcpTool', (e, { tool, on }) => { const tools = { ...(settings.get().mcpTools || {}), [String(tool)]: !!on }; return settingsSaveResult(settings.set({ mcpTools: tools }), { mcpTools: tools }); });
+  ipcMain.handle('settings:setMcpTool', (e, { tool, on }) => { const name = String(tool || ''); if (!mcp.TOOLS.some(t => t.name === name)) return { ok: false, reason: '未知 MCP 工具：' + name }; const tools = { ...(settings.get().mcpTools || {}), [name]: !!on }; return settingsSaveResult(settings.set({ mcpTools: tools }), { mcpTools: tools }); });
   ipcMain.handle('mcp:conf', () => {
     const exePath = process.execPath;   // 打包态=Keepsake.exe；开发态=electron.exe（配置里带 env KEEPSAKE_MCP=1）
     const conf = JSON.stringify({ mcpServers: { keepsake: { command: exePath, args: [], env: { KEEPSAKE_MCP: '1' } } } }, null, 2);
-    return { conf, exePath, mcpOn: !!settings.get().mcpOn, triggerCheck: (settings.get().mcpTools || {}).trigger_check !== false };
+    return { conf, exePath, mcpOn: !!settings.get().mcpOn, mcpTools: settings.get().mcpTools || {}, triggerCheck: (settings.get().mcpTools || {}).trigger_check !== false };
   });
   // C6 降级版（2026-12-01 主理人拍板）：设置卡「最近调用」读审计日志尾部。
   // 页化等 AI 总结解锁（U1/U2/U3）落地、调用暴增再立项——现阶段几张行就够。
@@ -2121,7 +2244,7 @@ app.whenReady().then(() => {
           txt = buf.toString('utf8');
           txt = txt.slice(txt.indexOf('\n') + 1);
         } else txt = fs.readFileSync(f, 'utf8');
-      } catch (e) { return { ok: true, calls: [] }; }   // 文件不存在 = AI 还没调用过
+      } catch (e) { if (e && e.code === 'ENOENT') return { ok: true, calls: [] }; return { ok: false, calls: [], reason: '调用记录读取失败：' + String((e && e.message) || e) }; }   // P2 仅文件不存在=还没调用过；权限/IO 失败不得谎报空记录
       const calls = txt.trim().split('\n').filter(Boolean).slice(-8)
         .map(l => { try { return JSON.parse(l); } catch (e) { return null; } })
         .filter(Boolean).reverse();   // 最新在前
@@ -2264,7 +2387,11 @@ app.whenReady().then(() => {
       // 文字稿优先级：同名 .txt（转写产物）→ .srt → 目录 note.md（小红书/X 原文案）→ 同名 .md
       let script = '', scriptSrc = '';
       const _sub = asr.findSubtitle(filePath);
-      for (const cand of [stripFileExt(filePath) + '.txt', ...(_sub ? [_sub.path] : []), path.join(path.dirname(filePath), 'note.md'), stripFileExt(filePath) + '.md']) {
+      for (const cand0 of [stripFileExt(filePath) + '.txt', ...(_sub ? [_sub.path] : []), path.join(path.dirname(filePath), 'note.md'), stripFileExt(filePath) + '.md']) {
+        // P2 安全②：候选文稿同过 insideOutDir realpath 闸——同名 .txt/note.md
+        // 是指向界外的符号链接时不读（否则界外文件内容进剪贴板）
+        const cand = insideOutDir(cand0);
+        if (!cand) continue;
         try { if (fs.existsSync(cand) && fs.statSync(cand).size > 0) { script = fs.readFileSync(cand, 'utf-8'); scriptSrc = cand; break; } } catch (err) {}
       }
       if (script) parts.push('文字稿/原文（来自 ' + scriptSrc + '）:\n\n' + script.slice(0, 8000));
@@ -2359,7 +2486,7 @@ app.whenReady().then(() => {
         writer: uploader,
         web: src ? src.url : null,
         date: Date.now(),
-      });
+      }, { forbidDirs: [settings.get().outDir, path.join(app.getPath('userData'), 'engines'), path.join(app.getPath('userData'), 'asr-models')] });   // P3：应用根目录不成册
       if (!r.ok) { log.warn('cbz', '手动成册失败: ' + (r.reason || '?')); return { ok: false, reason: r.reason || '打包失败' }; }
       log.info('cbz', '手动成册: ' + r.cbz + (r.skipped ? '（已存在，幂等返回）' : ''));
       if (win && !win.isDestroyed()) win.webContents.send('library:changed');
@@ -2534,7 +2661,7 @@ app.whenReady().then(() => {
     // P2（第三批③）：任务 url 用笔记页（稳定身份），不用签名 CDN 直链——
     // 旧实现 queue.add(first) 拿签名直链做去重/串行/忽略/来源键，每次
     // 解析签名都变，同笔记可并发双下共写同一 .part。直链只进 payload。
-    const t = queue.add(noteUrl, { engine: 'direct', title, uploader: payload.uploader, _directPayload: payload, _subId: sub.id, _knownIds: knownId ? [knownId] : null, _pageUrl: noteUrl, _backfill: !!extra.backfill, _backfillAuto: !!extra.backfillAuto });
+    const t = queue.add(noteUrl, { engine: 'direct', title, uploader: payload.uploader, _directPayload: payload, _subId: sub.id, _knownIds: knownId ? [knownId] : null, _pageUrl: noteUrl, _backfill: !!extra.backfill, _backfillAuto: !!extra.backfillAuto, _audio: !!sub.autoAudio, _transcribe: !!sub.autoTranscribe });
     if (t && t.duplicate) return 'duplicate';
     if (t && t.status === 'ignored') return 'duplicate';   // 已忽略：不记失败尝试、不重复推
     return 'ok';
@@ -2657,7 +2784,7 @@ app.whenReady().then(() => {
             if (it.type === 'feed') {
               const url2 = subs.itemUrl(s, it);
               if (!url2) return 'skip';   // 无链接条目记 known 跳过（P2：返回 undefined 不记 known，每轮重复报新）
-              const t2 = queue.add(url2, { engine: engineForFeedItem(url2), title: `[订阅] ${s.name} · ${(it.text || '新文章').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
+              const t2 = queue.add(url2, { engine: engineForFeedItem(url2), title: `[订阅] ${s.name} · ${(it.text || '新文章').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _audio: !!real.autoAudio, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
               if (t2 && t2.duplicate) return false;   // 同 URL 已在队列：不记 known，下轮重查防吞
               return true;
             }
@@ -2676,14 +2803,14 @@ app.whenReady().then(() => {
             if (s.kind === 'kuaishou-user') {
               const url2 = subs.itemUrl(s, it);
               if (!url2) return false;
-              const t3 = queue.add(url2, { engine: 'direct', title: `[订阅] ${s.name} · ${(it.text || '新作品').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });   // P1-3：快手单作品走 direct（漏传 engine 默认 unknown 直接 error）
+              const t3 = queue.add(url2, { engine: 'direct', title: `[订阅] ${s.name} · ${(it.text || '新作品').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _audio: !!real.autoAudio, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });   // P1-3：快手单作品走 direct（漏传 engine 默认 unknown 直接 error）
               if (t3 && t3.duplicate) return false;   // 同 URL 已在队列：不记 known，下轮重查防吞
               return true;
             }
             // 知乎/B站专栏新文章：type=article，链接走 article 引擎（identify 已判 zhihu /p/、question/answer、bilibili read/cv）
             const engine = it.type === 'video' ? 'yt-dlp' : (it.type === 'article' ? 'article' : 'gallery-dl');
             // #70④ 自动转写 / U1b 抓官方字幕：订阅开关透传到队列标记（下载完自动转写；yt-dlp 抓平台字幕）
-            const t = queue.add(subs.itemUrl(s, it), { engine, title: `[订阅] ${s.name} · ${it.text || it.type}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
+            const t = queue.add(subs.itemUrl(s, it), { engine, title: `[订阅] ${s.name} · ${it.text || it.type}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _audio: !!real.autoAudio, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
             if (t && t.duplicate) return false;   // 同 URL 任务已在队列（可能失败/被取消）→ 不记 known，下轮仍算 fresh 重查，防增量被永久吞掉
             return true;
           }, { forceRetry: !!onlyId });   // P2（第三批⑦）：手动单查 = 用户明确重试，绕过失败退避/上限
@@ -2697,7 +2824,7 @@ app.whenReady().then(() => {
             }
             for (const [a, b, ids] of runs) {
               const gt = queue.add(real.url, { engine: 'gallery-dl', _range: a === b ? String(a) : `${a}-${b}`,
-                title: `[订阅] ${real.name} · 新内容 #${a}${b !== a ? '-' + b : ''}`, _subId: real.id, _knownIds: ids, _transcribe: !!real.autoTranscribe });
+                title: `[订阅] ${real.name} · 新内容 #${a}${b !== a ? '-' + b : ''}`, _subId: real.id, _knownIds: ids, _subs: !!real.autoSubs, _audio: !!real.autoAudio, _transcribe: !!real.autoTranscribe });
               if (gt && gt.duplicate) { /* 已有活跃任务：不记 known，下轮重查 */ }
               else { r.enqueued = (r.enqueued || 0) + ids.length; r.newCount = r.enqueued; real.lastNew = (real.lastNew || 0) + ids.length; }
             }
@@ -2757,7 +2884,7 @@ app.whenReady().then(() => {
             if (newly.length) {
               for (const id of newly) ever.add(id);
               _goneEverNotified.set(sub.id, ever);
-              notifyTray('删帖检测命中 · ' + sub.name, `发现 ${newly.length} 条内容已被作者删除（源站已不可见），你的本地存档不受影响，可在订阅卡片查看 / 导出删帖清单。`);
+              notifyTray('源站已删 · ' + sub.name, `发现 ${newly.length} 条内容已被作者删除（源站已不可见），你的本地存档不受影响，可在订阅卡片查看 / 导出删帖清单。`);
               pushEvent('gone', '删帖检测命中 · ' + sub.name, `发现 ${newly.length} 条内容已被作者删除（源站已不可见），你的本地存档不受影响。`);   // 通知渠道增强：人不在电脑前也能第一时间知道
             }
           }
@@ -2862,6 +2989,25 @@ app.whenReady().then(() => {
     const m = source.archiveByPath(String(filePath || ''));
     if (!m) return { ok: true, manifest: null };
     const v = source.verifyArchive(m.archiveId || m.url); return { ok: true, manifest: { url: m.url, via: m.via, capturedAt: m.capturedAt, expectedFiles: m.expectedFiles, expectedKnown: m.expectedKnown, actualFiles: v && v.actualFiles != null ? v.actualFiles : m.actualFiles, missingFiles: v ? v.missingFiles : [], files: m.files } };
+  });
+  // 08 文稿页签正文：只读下载目录内同名文稿（txt/srt/note.md/md/文章 article.md），上限截断显形
+  ipcMain.handle('archive:readText', (e, { filePath }) => {
+    const p = insideOutDir(String(filePath || ''));
+    if (!p) return { ok: false, reason: '路径不在下载目录内' };
+    const _sub = asr.findSubtitle(p);
+    const cands = [path.join(p, 'article.md'), stripFileExt(p) + '.txt', ...(_sub ? [_sub.path] : []), path.join(path.dirname(p), 'note.md'), stripFileExt(p) + '.md'];
+    for (const cand of cands) {
+      try {
+        const st = fs.statSync(cand);
+        if (!st.isFile() || !st.size) continue;
+        const CAP = 200000;
+        const fd = fs.openSync(cand, 'r');
+        const buf = Buffer.alloc(Math.min(st.size, CAP));
+        fs.readSync(fd, buf, 0, buf.length, 0); fs.closeSync(fd);
+        return { ok: true, src: cand, text: buf.toString('utf-8'), truncated: st.size > CAP, bytes: st.size };
+      } catch (err) {}
+    }
+    return { ok: false, reason: '没有找到同名文稿文件' };
   });
   ipcMain.handle('subs:add', (e, { url, name, maxBackfill }) => {
     const r = subs.add(url, name, maxBackfill);
@@ -3248,7 +3394,7 @@ app.whenReady().then(() => {
     if (real.kind === 'gdl') {
       if (!subStillActive(real.id)) return { ok: false, reason: '订阅已暂停或已删除，回溯中止', added: 0, skipped: 0, total: 0, media: 0 };
       // P2：回溯上限 maxBackfill 以 --range 1-N 落地（旧实现整页任务无视上限全量拉）
-      const gt = queue.add(real.url, { engine: 'gallery-dl', _range: real.maxBackfill > 0 ? `1-${real.maxBackfill}` : null, title: `[订阅回溯] ${real.name} · ${real.maxBackfill > 0 ? '最近 ' + real.maxBackfill + ' 条' : '全量'}`, _subId: real.id, _backfill: true, _backfillAuto: !!opts.auto });
+      const gt = queue.add(real.url, { engine: 'gallery-dl', _range: real.maxBackfill > 0 ? `1-${real.maxBackfill}` : null, title: `[订阅回溯] ${real.name} · ${real.maxBackfill > 0 ? '最近 ' + real.maxBackfill + ' 条' : '全量'}`, _subId: real.id, _backfill: true, _backfillAuto: !!opts.auto, _subs: !!s.autoSubs, _audio: !!s.autoAudio, _transcribe: !!s.autoTranscribe });
       if (win && !win.isDestroyed()) win.webContents.send('queue:snapshot', queue.snapshot());
       return { ok: true, added: gt && gt.duplicate ? 0 : 1, pendingActive: gt && gt.duplicate ? 1 : 0, skipped: 0, total: 0, media: 0 };
     }
@@ -3279,7 +3425,7 @@ app.whenReady().then(() => {
         : it.type === 'feed' ? engineForFeedItem(url) : (it.type === 'video' ? 'yt-dlp' : (it.type === 'article' ? 'article' : 'gallery-dl'));
       // P2（第三批⑤）：回溯任务带 _knownIds——旧实现不带，下载完成不记
       // known/doneIds，下轮回溯全量重下、失败条目也无从记尝试账。
-      const bt = queue.add(url, { engine, title: `[订阅回溯] ${s.name} · ${(it.text || it.type || '').slice(0, 30)}`, _subId: s.id, _knownIds: [it.id], _backfill: true, _backfillAuto: !!opts.auto });
+      const bt = queue.add(url, { engine, title: `[订阅回溯] ${s.name} · ${(it.text || it.type || '').slice(0, 30)}`, _subId: s.id, _knownIds: [it.id], _backfill: true, _backfillAuto: !!opts.auto , _subs: !!s.autoSubs, _audio: !!s.autoAudio, _transcribe: !!s.autoTranscribe });
       if (bt && bt.duplicate) { skipped++; pendingActive++; } else added++;
     }, { force: !opts.auto && !opts.gap, untilId: opts.untilId || null });   // 夜审计② gap 锚点限定
     // 小红书回溯统一入队：cut.enqueue 是最新在前，反转后旧→新逐条解析（标题带发帖日期）
@@ -3840,7 +3986,7 @@ app.whenReady().then(() => {
         const persisted = fs.existsSync(path.join(app.getPath('userData'), 'tasks.json'));
         console.log('[autotest] persisted tasks.json:', persisted);
         console.log('[autotest] login state:', JSON.stringify(login.loginState(app.getPath('userData'))), '（未登录属正常，扫码后变 true）');
-        console.log('[autotest] settings:', JSON.stringify(settings.get()));
+        console.log('[autotest] settings:', JSON.stringify(settingsDto()));   // P3：脱敏 DTO，不打印完整 settings（含代理凭据/aiKey/webhook）
         if (!settings.get().outDir) throw new Error('settings outDir missing');
         // 整体判定不含 rss（探针受 IP 风控冷却影响，属环境因素）；rss 状态独立输出供人工确认
         console.log(pass && persisted ? 'M1_E2E_PASS' : 'M1_E2E_FAIL');

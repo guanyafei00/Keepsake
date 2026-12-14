@@ -144,8 +144,10 @@ const src = f => fs.readFileSync(path.join(APP, f), 'utf8');
 
     // ---------- 渲染层契约 ----------
     const idx = src('index.html'), main = src('main.js');
-    t('任务页粘贴框 html diff 守卫+焦点选区恢复', idx.includes('host.dataset.kpihtml !== html')
-      && idx.includes('setSelectionRange(selStart, selEnd)'));
+    t('粘贴框分工：顶栏全局下载/订阅页专用/任务页无粘贴框', idx.includes('host.dataset.kpihtml !== html')
+      && idx.includes('placeholder="＋ 粘贴链接下载…"')
+      && idx.includes('placeholder="粘贴主页链接订阅')
+      && !idx.includes('class="kpi-paste"') && !idx.includes('id="urls"'));
     t('ASR/lib job 进度局部渲染、done 合并重扫',
       idx.includes("onAsrProgress") && !/onAsrProgress[\s\S]{0,400}loadLibrary\(true\)/.test(idx)
       && !/onLibJob[\s\S]{0,300}loadLibrary\(true\)/.test(idx) && idx.includes('scheduleLibRefresh()'));
