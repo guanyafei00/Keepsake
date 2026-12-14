@@ -1884,7 +1884,7 @@
   .ks-switch { width:44px; height:24px; }
   .ks-switch::after { width:20px; height:20px; }
   .ks-switch.on::after { transform:translateX(20px); }
-  .ks-switch.on { background:#007aff; }
+  .ks-switch.on { background:var(--acc-solid); }
   .opt-pill { color:#1d1d1f; background:#fff; }
   html[data-theme="dark"] .opt-pill { color:var(--text-primary); background:var(--bg-surface); }
   .opt-pill.on { color:var(--acc2); background:var(--accent-soft); border-color:var(--acc2); }
@@ -1918,7 +1918,7 @@
   #authorBulkBar .rv-btn:hover { background:var(--bg-hover); }
   #authorBulkBar .rv-btn--danger { background:#fff; color:var(--danger-solid); border-color:var(--border-subtle); font-weight:600; }
   .work-card.sel { border-color:var(--border-hairline); box-shadow:none; }
-  .work-sel input { accent-color:#007aff; }
+  .work-sel input { accent-color:var(--acc-solid); }
   .author-kind-seg { flex:none; }
   /* 07 行高贴参考图 + 封面多色由 hash 类承担 */
   .filerow { min-height:52px; padding:6px 0; }
@@ -3604,6 +3604,8 @@ async function openXhsWin() {
 }
 async function loadXhsState() {
   const row=$('xhsStateRow');if(!row)return;   // 小红书不单独一行：状态并入受控浏览卡内（同 B站登录态卡口径）
+  // 【口径冲突·标注保留】参考图11 小红书为独立行/独立卡，用户逐页指令为「小红书不单独一行」——
+  // 两口径冲突未决，现按用户指令保留并入受控卡，待用户定版后再改，不擅自切换。
   let s=null;try{s=await window.keepsake.xhsState();}catch(e){}
   const tone=s?(s.isOpen?'ok':''):'warn';
   row.innerHTML=`<span class="plat-name">小红书</span><span class="rv-pill rv-pill--${tone}">${s?(s.isOpen?'窗口已打开':'窗口未打开'):'状态未知'}</span><span class="rv-pill ${s?.hasCaptured?'rv-pill--ok':''}">${s?.hasCaptured?'登录态已捕获':'未捕获内容'}</span><span class="sp"></span><button type="button" class="btn-mini" onclick="loadXhsState()">刷新状态</button><button type="button" class="btn-mini" onclick="switchPage('tasks')">查看任务队列</button><button type="button" class="btn-ghost" onclick="openXhsWin()">打开受控窗</button>`;
@@ -3702,7 +3704,7 @@ function renderTaskDetail() {
   const focus = items.find(t => t.id === window._taskFocusId) || items.find(t => t.status === 'downloading') || items.find(t => t.status === 'error') || items[0];   // 出现方式：任务页队列下方常驻；点任务行切换焦点，默认下载中>失败>第一条
   const failed = items.filter(t => t.status === 'error');   // 冷却/部分成功带 error 说明文本但不是失败，不进错误说明
   const ignored = items.filter(t => t.status === 'ignored');
-  if (!focus && !failed.length && !ignored.length) { host.innerHTML = ''; return; }
+  if (!focus && !failed.length && !ignored.length) { host.innerHTML = '<section class="card dash-card"><div class="chead"><h2 class="sec">任务详情</h2></div><div class="trow"><span class="tt meta">暂无任务——粘贴链接或添加订阅后，这里显示五步进度与错误说明。</span></div></section>'; return; }   // P3 06 空态显形不留白
   const steps = ['识别','探测','下载','落盘','后处理'];
   const focusPlat = focus ? (({ 'bilibili.com':'B站','xiaohongshu.com':'小红书','youtube.com':'YouTube','mp.weixin.qq.com':'公众号','x.com':'X','pixiv.net':'Pixiv','douyin.com':'抖音','kuaishou.com':'快手','zhihu.com':'知乎' })[String(focus.site || '').toLowerCase()] || siteBadgeOf(focus) || focus.site || '') : '';
   const subs = focus ? ['链接已识别为' + engName(focus.engine) + (focusPlat ? '（' + focusPlat + '）' : ''), (focus.engine || '引擎') + ' 读取标题与分 P',
@@ -4059,7 +4061,9 @@ function renderDash() {
     } else bc.innerHTML = '';
   }
   if (todoTitle) todoTitle.textContent = '待处置事项' + (todoRows.length ? '（' + todoRows.length + '）' : '');
-  if (todo) todo.innerHTML = todoRows.length ? todoRows.map(r =>
+  if (todo && !todoRows.length && !subs.length && !files.length) {
+    todo.innerHTML = '<div class="rv-state"><div class="rv-state__title">还没有订阅，也没有归档</div><div class="rv-state__desc">添加订阅后新内容会自动归档到本地，源头删除也会在这里提醒；也可以先粘贴一条链接单独收。</div><div class="rv-state__actions"><button class="rv-btn rv-btn--primary" onclick="libViewGo(\'subs\')">添加订阅</button><button class="rv-btn" onclick="focusPasteBox()">粘贴链接</button></div></div>';
+  } else if (todo) todo.innerHTML = todoRows.length ? todoRows.map(r =>
     '<div class="ks-row">' + dashBadge(r.site) + '<span class="row-title">' + r.title + '</span><span class="row-meta">' + r.meta + '</span><span class="row-gone">' + r.gone + '</span><span class="row-status">' + r.status + '</span><span class="row-actions">' + r.act + '</span></div>'
   ).join('') : '<div class="ks-row" style="height:34px"><span class="row-meta" style="grid-column:2/6">一切正常 · 无待处置事项</span></div>';
   // 引擎条 + 近 7 日趋势 sparkline（1:1 preview banner-strip：左引擎/策略按钮，右 sparkline）
@@ -4838,7 +4842,7 @@ function dlChipRender() {
     const bar = c.pct != null
       ? `<div class="bar"><i style="width:${Math.max(2, Math.min(100, c.pct))}%"></i></div>`
       : '<div class="bar indet"><i></i></div>';
-    return `<div class="dl-chip"><b>${esc(k)}</b>${c.pct != null ? `<span class="dl-pct">${c.pct}%</span>` : ''}${bar}</div>`;
+    return `<div class="dl-chip"><b>${esc(k)}</b>${Number.isFinite(Number(c.pct)) && c.pct != null ? `<span class="dl-pct">${Math.round(Number(c.pct))}%</span>` : ''}${bar}</div>`;
   }).join('');
 }
 function dlChipSet(key, pct) { window._dlChips[key] = { pct }; dlChipRender(); }
@@ -4953,9 +4957,9 @@ async function initMcpCard() {
         const stColor = s2 => (s2 === 'ok' || s2 === 'accepted') ? 'var(--acc)' : s2 === 'denied' ? 'var(--txt3)' : '#e5484d';
         const line = c => {
           const t = c.at ? new Date(c.at).toLocaleTimeString('zh-CN', { hour12: false }) : '';
-          const args = (c.argKeys && c.argKeys.length) ? '（' + c.argKeys.map(k => ARG_CN[k] || k).join('、') + '）' : '';
+          const args = (c.argKeys && c.argKeys.length) ? '（' + c.argKeys.map(k => esc(ARG_CN[k] || String(k))).join('、') + '）' : '';   // P1 argKeys 是 MCP 客户端可控键名，拼 innerHTML 前必须转义
           const who = c.client ? esc(String(c.client)) + ' ' : '';
-          return `<span style="white-space:nowrap">${t} · ${who}${esc(TOOL_CN[c.tool] || String(c.tool || '?'))}${args} <span class="tag ${WRITE_TOOLS[c.tool] ? 'warn' : 'neutral'}">${WRITE_TOOLS[c.tool] ? '写' : '只读'}</span> · <b style="color:${stColor(c.status)};font-weight:600">${esc(ST_CN[c.status] || String(c.status || '?'))}</b>${c.ms != null ? ' · ' + c.ms + 'ms' : ''}</span>`;
+          return `<span style="white-space:nowrap">${t} · ${who}${esc(TOOL_CN[c.tool] || String(c.tool || '?'))}${args} <span class="tag ${WRITE_TOOLS[c.tool] ? 'warn' : 'neutral'}">${WRITE_TOOLS[c.tool] ? '写' : '只读'}</span> · <b style="color:${stColor(c.status)};font-weight:600">${esc(ST_CN[c.status] || String(c.status || '?'))}</b>${Number.isFinite(Number(c.ms)) && c.ms != null ? ' · ' + Number(c.ms) + 'ms' : ''}</span>`;
         };
         const todayN = (() => { const d0 = new Date(); const g = rec.groups.find(x => x.day === d0.getFullYear() + '-' + String(d0.getMonth() + 1).padStart(2, '0') + '-' + String(d0.getDate()).padStart(2, '0')); return g ? g.calls.length : 0; })();
         el.innerHTML = '<b style="font-weight:600">AI 调用记录</b> · 今日 ' + todayN + ' 条 · 共 ' + rec.total + ' 条' + (rec.truncated ? '（文件超 5MB，只显示最近部分）' : '') +
@@ -6648,7 +6652,11 @@ function renderSubsGallery() {
   const kw = libKw.toLowerCase();
   const list = subs.filter(s => { const ui = subUiState(s); return (subStatusFilter === 'all' || ui.bucket === subStatusFilter || (subStatusFilter === 'paused' && ui.paused)) && (!kw || String(s.name || '').toLowerCase().includes(kw)); });
   if (!subs.length) {
-    el.innerHTML = EMPTY_SUB_TRY;
+    // P3 空订阅不得遮住本地归档：已有本地档案时试订卡下方给出直达入口
+    const localN = (libData && Array.isArray(libData.groups)) ? libData.groups.reduce((a, g) => a + (g.fileCount || (g.files || []).length), 0) : 0;
+    el.innerHTML = EMPTY_SUB_TRY + (localN
+      ? `<div class="rv-state" style="margin-top:14px"><div class="rv-state__title">本地已有 ${localN} 件归档</div><div class="rv-state__desc">还没有订阅不等于没有档案——手动保存与历史归档都在档案库里。</div><div class="rv-state__actions"><button class="rv-btn rv-btn--primary" onclick="libViewGo('manual')">查看本地归档</button></div></div>`
+      : '');
     return;
   }
   if (!list.length) {
@@ -7716,7 +7724,7 @@ const RV_SET_GROUPS = [
   // columns=左右独立栈（矮卡下方直接接下一张）；fullBefore/fullAfter=通栏整行。items 仍是段内全集（切换/搜索/直达用）
   {name:'站点通行证',hint:'登录态、Cookie 与公众号 · 设置即时保存，保存失败自动回滚并提示',items:['set-bili','set-native','set-cookies','set-direct','set-pixiv','set-proxy','set-weread'],columns:[['set-bili','set-cookies','set-pixiv','set-weread'],['set-native','set-direct','set-proxy']]},
   {name:'下载与引擎',hint:'并发与引擎（本地安装在引擎卡内） · 设置即时保存，保存失败自动回滚并提示',items:['set-conc','set-engines'],fullBefore:['set-conc','set-engines']},
-  {name:'转写与 AI',hint:'Whisper、字幕自动化、AI 与 MCP · 设置即时保存，保存失败自动回滚并提示',items:['set-asr','set-automation','set-ai','set-mcp','set-mcplog','set-bridge'],columns:[['set-asr','set-ai','set-bridge'],['set-automation','set-mcp','set-mcplog']]},
+  {name:'转写与 AI',hint:'Whisper、字幕自动化、AI 与 MCP · 设置即时保存，保存失败自动回滚并提示',items:['set-asr','set-automation','set-ai','set-mcp','set-mcplog','set-bridge'],columns:[['set-asr','set-ai','set-mcplog'],['set-automation','set-mcp','set-bridge']]   // P3 10/13 双列行向逻辑序：Whisper|自动化、AI|MCP、调用记录|插件桥（旧排 bridge 抢在 MCP 前）},
   {name:'存储与同步',hint:'外观与通知即时生效 · 失败回滚',items:['set-appearance','set-notify','set-downloads','set-update','set-subs','set-data','set-about','set-strategy'],columns:[['set-appearance','set-downloads','set-subs','set-about'],['set-notify','set-update','set-data']],fullAfter:['set-strategy']},
 ];
 function _setPanel(group, primary) {
@@ -8241,7 +8249,10 @@ let _lastLibClick = null;   // 空格键预览（Eagle 式 QuickLook）：记住
 function postTimeTxt(f) {
   const raw = (f.src && f.src.snap && (f.src.snap.date || f.src.snap.uploadDate)) || (f.article && f.article.publishTime) || null;
   if (!raw) return '未记录（源站未提供）';
-  const d = new Date(typeof raw === 'number' && raw < 1e12 ? raw * 1000 : raw);
+  // yt-dlp upload_date 是 YYYYMMDD 裸串，new Date('20260102') 无效——先归一成 ISO 日期
+  const rawNorm = (typeof raw === 'string' && /^\d{8}$/.test(raw.trim()))
+    ? raw.trim().slice(0, 4) + '-' + raw.trim().slice(4, 6) + '-' + raw.trim().slice(6, 8) : raw;
+  const d = new Date(typeof rawNorm === 'number' && rawNorm < 1e12 ? rawNorm * 1000 : rawNorm);
   if (isNaN(d)) return String(raw).slice(0, 16);
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0') + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
 }
