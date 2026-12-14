@@ -119,8 +119,19 @@ function cleanSubsForBundle(subs) {
     if (typeof sub.handle === 'string') rec.handle = sub.handle.slice(0, 100);
     if (sub._auto === true) rec._auto = true;
     if (typeof sub.group === 'string') rec.group = sub.group.slice(0, 20);
-    for (const k of ['userPaused', 'autoTranscribe', 'autoSubs', 'observe', 'mpBackfillDone']) if (sub[k] !== undefined) rec[k] = !!sub[k];
-    for (const k of ['latestN', 'maxBackfill', 'intervalMin']) { const n = cleanInt(sub[k], 0, 100000); if (n !== undefined) rec[k] = n; }
+    // P1 迁移包丢字段补全：autoAudio（仅音频）曾不在白名单，换机后订阅
+    // 静默变回下视频；清单形态字段（fid/subtype/listId/gdlForm/manualOnly/
+    // listSemantics）不随包则导入靠 URL 重分类、manualOnly 风险门控可能丢。
+    for (const k of ['userPaused', 'autoTranscribe', 'autoSubs', 'autoAudio', 'observe', 'mpBackfillDone', 'manualOnly']) if (sub[k] !== undefined) rec[k] = !!sub[k];
+    if (typeof sub.fid === 'string' || typeof sub.fid === 'number') rec.fid = String(sub.fid).slice(0, 100);
+    if (['watchlater', 'liked', 'playlist'].includes(sub.subtype)) rec.subtype = sub.subtype;
+    if (typeof sub.listId === 'string' && /^[\w-]{1,100}$/.test(sub.listId)) rec.listId = sub.listId;
+    if (typeof sub.gdlForm === 'string' && /^[a-z0-9-]{1,60}$/i.test(sub.gdlForm)) rec.gdlForm = sub.gdlForm;
+    if (sub.listSemantics === 'collection' || sub.listSemantics === 'author') rec.listSemantics = sub.listSemantics;
+    for (const k of ['latestN', 'maxBackfill']) { const n = cleanInt(sub[k], 0, 100000); if (n !== undefined) rec[k] = n; }
+    // P1 manual 间隔丢失：intervalMin=-1（仅手动）旧 cleanInt 下限 0 把它
+    // 剔掉，换机后手动清单变自动轮询（X 书签/IG 已保存保号门控失效）。
+    { const n = cleanInt(sub.intervalMin, -1, 100000); if (n !== undefined) rec.intervalMin = n; }
     if (typeof sub.mpFakeid === 'string' && sub.mpFakeid.length <= 100) rec.mpFakeid = sub.mpFakeid;
     for (const k of ['mpBackfillBegin', 'mpBackfillTotal', 'mpBackfillAdded', 'mpBackfillScanned', 'mpBackfillPageOffset']) {
       const n = cleanInt(sub[k], 0, 1000000); if (n !== undefined) rec[k] = n;
@@ -280,6 +291,44 @@ function extractIncrement(sub) {
   if (floor !== undefined) inc.goneCountFloor = floor;
   const dropped = cleanInt(sub.goneEventsDropped, 0, 1000000);
   if (dropped !== undefined) inc.goneEventsDropped = dropped;
+  // P1 迁移包丢清单账本/owner：removedEvents（移出账）与 ownerId（换号闸
+  // 绑定）曾不随包——换机后移出条目被当新条目重下、owner 重新绑定当前
+  // 登录号（换号保护形同虚设）。removedSeen/invalidIds 同属清单状态一并走。
+  if (Array.isArray(sub.removedEvents)) {
+    const ev = [];
+    for (const e of sub.removedEvents.slice(-5000)) {
+      if (!e || typeof e !== 'object' || Array.isArray(e)) continue;
+      if (typeof e.id !== 'string' || !e.id.length || e.id.length > 300) continue;
+      if (e.type !== 'removed' && e.type !== 'readded') continue;
+      const at = Number(e.at);
+      ev.push({ id: e.id, at: Number.isFinite(at) && at > 0 ? at : 0, type: e.type });
+    }
+    if (ev.length) inc.removedEvents = ev;
+  }
+  if (sub.removedSeen && typeof sub.removedSeen === 'object' && !Array.isArray(sub.removedSeen)) {
+    const rs = {};
+    for (const k of Object.keys(sub.removedSeen).slice(0, 500)) {
+      const e = sub.removedSeen[k];
+      if (!e || typeof e !== 'object' || Array.isArray(e) || !k || k.length > 300) continue;
+      const n = cleanInt(e.n, 1, 9);
+      if (n === undefined) continue;
+      const entry = { n };
+      const fm = Number(e.firstMissingAt), lm = Number(e.lastMissingAt);
+      if (Number.isFinite(fm) && fm > 0) entry.firstMissingAt = fm;
+      if (Number.isFinite(lm) && lm > 0) entry.lastMissingAt = lm;
+      rs[k] = entry;
+    }
+    if (Object.keys(rs).length) inc.removedSeen = rs;
+  }
+  const rdropped = cleanInt(sub.removedEventsDropped, 0, 1000000);
+  if (rdropped !== undefined) inc.removedEventsDropped = rdropped;
+  if (typeof sub.ownerId === 'string' || typeof sub.ownerId === 'number') {
+    const oid = String(sub.ownerId).trim();
+    if (oid && oid.length <= 100) inc.ownerId = oid;
+  }
+  if (sub.listSemantics === 'collection' || sub.listSemantics === 'author') inc.listSemantics = sub.listSemantics;
+  const invalidIds = cleanIdList(sub.invalidIds, 500);
+  if (invalidIds && invalidIds.length) inc.invalidIds = invalidIds;
   return Object.keys(inc).length ? inc : null;
 }
 // 3.2 来源索引字段白名单+类型长度钳制；URL 只收 http(s) 并剥敏感/跟踪 query
@@ -626,11 +675,23 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
     const extra = {};
     if (sub.autoTranscribe !== undefined) extra.autoTranscribe = !!sub.autoTranscribe;
     if (sub.autoSubs !== undefined) extra.autoSubs = !!sub.autoSubs;
+    if (sub.autoAudio !== undefined) extra.autoAudio = !!sub.autoAudio;   // P1：仅音频随包恢复
     if (sub.observe !== undefined) extra.observe = !!sub.observe;
     if (sub.latestN !== undefined) { const n = cleanInt(sub.latestN, 0, 100); if (n !== undefined) extra.latestN = n; }
     if (sub.maxBackfill !== undefined && [0, 10, 20, 50, 100].includes(Number(sub.maxBackfill))) extra.maxBackfill = Number(sub.maxBackfill);
     if (typeof sub.group === 'string') extra.group = sub.group.slice(0, 20);
-    if (sub.intervalMin !== undefined && [0, 10, 30, 60].includes(Number(sub.intervalMin))) extra.intervalMin = Number(sub.intervalMin);
+    // P1 manual 间隔：-1 曾被 [0,10,30,60] 白名单剔除。按订阅形态给合法
+    // 档位（与 subs.update 同口径），非法档不下发（避免 update 整批拒绝
+    // 连带 group/autoAudio 等一起丢）。
+    if (sub.intervalMin !== undefined) {
+      const iv = Number(sub.intervalMin);
+      const collKinds = ['bili-collection', 'bili-favorites', 'bili-watchlater', 'youtube-playlist'];
+      const allowed = sub.manualOnly ? [-1, 60]
+        : (collKinds.includes(sub.kind) || sub.gdlForm || sub.listSemantics === 'collection') ? [30, 60, -1]
+        : ['weread', 'xhs-user', 'kuaishou-user', 'zhihu-user'].includes(sub.kind) ? [30, 60]
+        : [0, 10, 30, 60];
+      if (allowed.includes(iv)) extra.intervalMin = iv;
+    }
     if (sub.userPaused !== undefined) extra.userPaused = !!sub.userPaused;
     if (typeof sub.mpFakeid === 'string' && sub.mpFakeid.length <= 100) extra.mpFakeid = sub.mpFakeid;
     for (const k of ['mpBackfillBegin', 'mpBackfillTotal', 'mpBackfillAdded', 'mpBackfillSkipped', 'mpBackfillScanned', 'mpBackfillPageOffset']) {

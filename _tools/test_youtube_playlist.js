@@ -47,10 +47,10 @@ test('换号启发式：WL 零重叠+条数剧变暂停，有重叠/条数相近
   assert.strictEqual(detectListSwap(wl, itemsOf(Array.from({ length: 10 }, (_, i) => 'n' + i))), true, '零重叠且缩到 1/10');
   assert.strictEqual(detectListSwap(wl, itemsOf(Array.from({ length: 300 }, (_, i) => 'n' + i))), true, '零重叠且涨到 3 倍');
   assert.strictEqual(detectListSwap(wl, itemsOf(['v0', ...Array.from({ length: 9 }, (_, i) => 'n' + i)])), false, '有重叠=同账号');
-  assert.strictEqual(detectListSwap(wl, itemsOf(Array.from({ length: 90 }, (_, i) => 'n' + i))), false, '条数相近不判（靠空清单/partial 闸）');
+  assert.strictEqual(detectListSwap(wl, itemsOf(Array.from({ length: 90 }, (_, i) => 'n' + i))), true, '零重叠≥5条即判换号（条数相近也可绕过，2026-12-14 P1修）');
   assert.strictEqual(detectListSwap({ ...wl, subtype: 'playlist' }, itemsOf(['n1'])), false, '普通 PL 不套');
   const partial = itemsOf(['n1']); partial.partial = true;
-  assert.strictEqual(detectListSwap(wl, partial), false, 'partial 轮不判换号');
+  assert.strictEqual(detectListSwap(wl, partial), false, 'partial 小样本不判（零重叠但<5条）');
   assert.strictEqual(detectListSwap({ ...wl, baselined: false }, itemsOf(['n1'])), false, '未建基线不判');
 });
 

@@ -88,6 +88,7 @@ function isAllowedUrl(siteKey, url) {
   try {
     const u = new URL(String(url));
     if (u.protocol !== 'https:') return false;
+    if (u.username || u.password) return false;   // P3：注释早称拒 userinfo，代码此前未查（凭据嵌 URL 会进日志/历史）
     return (cfg.hosts || []).some(h => u.hostname === h || u.hostname.endsWith('.' + h));
   } catch (e) { return false; }
 }

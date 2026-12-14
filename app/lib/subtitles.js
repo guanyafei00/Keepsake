@@ -9,6 +9,7 @@
 // 偏好序（文本源/摘要/检索用）：中文官方 > 原始 .srt > 中文版 > 其他语言官方 > 双语
 // （双语含原文+译文双行，喂摘要/检索会重复，故排最后；仅作「已有字幕」判定时任意一种都算。）
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const LANG_RE = /^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$/;
@@ -77,4 +78,25 @@ function findSubtitle(mediaPath) {
 
 function hasSubtitle(mediaPath) { return !!findSubtitle(mediaPath); }
 
-module.exports = { classifySubtitleName, listSubtitles, findSubtitle, hasSubtitle };
+// 烧字幕 filter 路径 staging（bug hunt P3 转义不全）：ffmpeg subtitles
+// filter 对文件名做两层解析（filtergraph 引号 + option 冒号分隔），路径
+// 含撇号/冒号/方括号/分号时任何手写转义都不可靠（实测 \' 会吞撇号、
+// \: 仍被当 option 分隔）。正解：把字幕复制到临时目录固定安全名，
+// ffmpeg 以该目录为 cwd 只引用 'sub.srt'——路径里零特殊字符。
+// 返回 { dir, filter, cleanup }；复制失败抛错。
+function stageBurnSubtitle(srtPath, tmpRoot) {
+  const dir = fs.mkdtempSync(path.join(tmpRoot || os.tmpdir(), 'keepsake-burn-'));
+  try {
+    fs.copyFileSync(srtPath, path.join(dir, 'sub.srt'));
+  } catch (e) {
+    try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e2) {}
+    throw e;
+  }
+  return {
+    dir,
+    filter: "subtitles='sub.srt'",
+    cleanup() { try { fs.rmSync(dir, { recursive: true, force: true }); } catch (e) {} },
+  };
+}
+
+module.exports = { classifySubtitleName, listSubtitles, findSubtitle, hasSubtitle, stageBurnSubtitle };

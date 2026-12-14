@@ -688,15 +688,18 @@ app.whenReady().then(() => {
       const srt = [base + '.zh.srt', base + '.zh-only.srt'].find(f => fs.existsSync(f)) || (foundSub && foundSub.path);
       if (!srt) return reject(new Error('该文件还没有字幕，先点 🌐 生成双语字幕'));
       const out = base + '.burned.mp4';
-      // subtitles filter 转义：\ → /，: → \:（Windows 盘符），' → \'（filter 引号串）
-      const esc = srt.replace(/\\/g, '/').replace(/:/g, '\\:').replace(/'/g, "\\'");
       const ff = enginePick('ffmpeg');
       if (!fs.existsSync(ff)) return reject(new Error('ffmpeg 未就绪'));
-      const child = procreg.register(spawn(ff, ['-y', '-i', videoPath, '-vf', `subtitles='${esc}'`, '-c:v', 'libx264', '-crf', '20', '-preset', 'fast', '-c:a', 'copy', out], { windowsHide: true }));
+      // P3 转义不全：字幕复制到临时安全名+cwd 引用（见 subtitles.stageBurnSubtitle）
+      let staged;
+      try { staged = require('./lib/subtitles').stageBurnSubtitle(srt); }
+      catch (e) { return reject(new Error('字幕临时复制失败: ' + e.message)); }
+      const child = procreg.register(spawn(ff, ['-y', '-i', videoPath, '-vf', staged.filter, '-c:v', 'libx264', '-crf', '20', '-preset', 'fast', '-c:a', 'copy', out], { windowsHide: true, cwd: staged.dir }));
       let err = '';
-      child.stderr.on('data', d => { err += d; });
-      child.on('error', e => reject(e));
+      child.stderr.on('data', d => { err = (err + d).slice(-65536); });   // P3 stderr 上限（只留尾部）
+      child.on('error', e => { staged.cleanup(); reject(e); });
       child.on('close', code => {
+        staged.cleanup();
         if (code === 0 && fs.existsSync(out)) return resolve({ ok: true, out });
         const m = err.match(/Error[^\n]*|No such filter[^\n]*|[^\n]*Unable to open[^\n]*/i);
         reject(new Error('烧字幕失败 code=' + code + (m ? ': ' + m[0].slice(0, 120) : '')));
@@ -833,7 +836,7 @@ app.whenReady().then(() => {
         const { spawn } = require('child_process');
         const p = procreg.register(spawn(snapFfmpeg(), ['-i', file], { windowsHide: true }));
         let err = '';
-        p.stderr.on('data', d => { err += d; });
+        p.stderr.on('data', d => { if (err.length < 262144) err += d; });   // P3 stderr 上限（Duration 在头部，留头）
         let done = false;
         const fin = v => { if (!done) { done = true; resolve(v); } };
         p.on('close', () => {
@@ -2075,7 +2078,7 @@ app.whenReady().then(() => {
     identify.setProxy(p);
     subs.setProxy(p);
     let _pubProxy = p, _hasAuth = false;
-    try { const u = new URL(p); if (u.password) { _hasAuth = true; u.password = ''; u.username = ''; _pubProxy = u.toString(); } } catch (e) {}
+    try { const u = new URL(p); if (u.username || u.password) { _hasAuth = true; u.password = ''; u.username = ''; _pubProxy = u.toString(); } } catch (e) {}   // P3：仅用户名（token 式凭据）同样剥除
     return { ok: true, proxy: _pubProxy, hasProxyAuth: _hasAuth };   // 回包不带代理凭据明文
   });
 
@@ -2157,7 +2160,7 @@ app.whenReady().then(() => {
       ], { windowsHide: true }));
       let err = '';
       const dec = new TolerantDecoder();   // #46⑤ yt-dlp 输出容错解码（中文环境报错可能吐 GBK）
-      child.stderr.on('data', d => { err += dec.decode(d, { stream: true }); });
+      child.stderr.on('data', d => { err = (err + dec.decode(d, { stream: true })).slice(-131072); });   // P3 stderr 上限（留尾）
       const timer = setTimeout(() => { try { child.kill('SIGKILL'); } catch (e) {} resolve({ ok: false, reason: '读取超时（45s），请确认浏览器已完全退出后重试' }); }, 45000);
       child.on('error', e => { clearTimeout(timer); resolve({ ok: false, reason: '启动 yt-dlp 失败：' + e.message }); });
       child.on('close', code => {
@@ -2353,7 +2356,11 @@ app.whenReady().then(() => {
       // 文字稿优先级：同名 .txt（转写产物）→ .srt → 目录 note.md（小红书/X 原文案）→ 同名 .md
       let script = '', scriptSrc = '';
       const _sub = asr.findSubtitle(filePath);
-      for (const cand of [stripFileExt(filePath) + '.txt', ...(_sub ? [_sub.path] : []), path.join(path.dirname(filePath), 'note.md'), stripFileExt(filePath) + '.md']) {
+      for (const cand0 of [stripFileExt(filePath) + '.txt', ...(_sub ? [_sub.path] : []), path.join(path.dirname(filePath), 'note.md'), stripFileExt(filePath) + '.md']) {
+        // P2 安全②：候选文稿同过 insideOutDir realpath 闸——同名 .txt/note.md
+        // 是指向界外的符号链接时不读（否则界外文件内容进剪贴板）
+        const cand = insideOutDir(cand0);
+        if (!cand) continue;
         try { if (fs.existsSync(cand) && fs.statSync(cand).size > 0) { script = fs.readFileSync(cand, 'utf-8'); scriptSrc = cand; break; } } catch (err) {}
       }
       if (script) parts.push('文字稿/原文（来自 ' + scriptSrc + '）:\n\n' + script.slice(0, 8000));
@@ -2448,7 +2455,7 @@ app.whenReady().then(() => {
         writer: uploader,
         web: src ? src.url : null,
         date: Date.now(),
-      });
+      }, { forbidDirs: [settings.get().outDir, path.join(app.getPath('userData'), 'engines'), path.join(app.getPath('userData'), 'asr-models')] });   // P3：应用根目录不成册
       if (!r.ok) { log.warn('cbz', '手动成册失败: ' + (r.reason || '?')); return { ok: false, reason: r.reason || '打包失败' }; }
       log.info('cbz', '手动成册: ' + r.cbz + (r.skipped ? '（已存在，幂等返回）' : ''));
       if (win && !win.isDestroyed()) win.webContents.send('library:changed');
@@ -3948,7 +3955,7 @@ app.whenReady().then(() => {
         const persisted = fs.existsSync(path.join(app.getPath('userData'), 'tasks.json'));
         console.log('[autotest] persisted tasks.json:', persisted);
         console.log('[autotest] login state:', JSON.stringify(login.loginState(app.getPath('userData'))), '（未登录属正常，扫码后变 true）');
-        console.log('[autotest] settings:', JSON.stringify(settings.get()));
+        console.log('[autotest] settings:', JSON.stringify(settingsDto()));   // P3：脱敏 DTO，不打印完整 settings（含代理凭据/aiKey/webhook）
         if (!settings.get().outDir) throw new Error('settings outDir missing');
         // 整体判定不含 rss（探针受 IP 风控冷却影响，属环境因素）；rss 状态独立输出供人工确认
         console.log(pass && persisted ? 'M1_E2E_PASS' : 'M1_E2E_FAIL');

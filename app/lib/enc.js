@@ -14,7 +14,7 @@ function detect() {
   try {
     const c = spawn('cmd.exe', ['/c', 'chcp'], { windowsHide: true });
     let o = '';
-    c.stdout.on('data', d => { o += d.toString(); });
+    c.stdout.on('data', d => { if (o.length < 4096) o += d.toString(); });   // P3 stdout 上限
     c.on('error', () => {});
     c.on('close', () => {
       const m = o.match(/(\d+)/);

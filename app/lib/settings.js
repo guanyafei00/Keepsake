@@ -309,7 +309,7 @@ const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConc
 function publicGet() {
   const out = {};
   for (const k of PUBLIC_KEYS) if (data[k] !== undefined) out[k] = data[k];
-  if (out.proxy) { try { const u = new URL(out.proxy); if (u.password) { u.password = ''; u.username = ''; out.proxy = u.toString(); out.hasProxyAuth = true; } } catch (e) { out.proxy = ''; } }
+  if (out.proxy) { try { const u = new URL(out.proxy); if (u.username || u.password) { u.password = ''; u.username = ''; out.proxy = u.toString(); out.hasProxyAuth = true; } } catch (e) { out.proxy = ''; } }   // P3：仅用户名代理凭据（token 式）同样不回渲染层
   out.hasAiKey = !!data.aiKey;
   if (_preservedCipher.proxy) out.hasProxyAuth = true;
   const nr = data.notifyRemote || {};

@@ -22,10 +22,16 @@ function bvidOf(s) {
 // 分P序号：文件名 [BV.._p2] / 标题 p2 尾缀不认（防误判），只认 _pN 与 URL ?p=N
 function pageOf(s) {
   const str = String(s || '');
-  let m = /_p(\d{1,3})\b/.exec(str);
+  // P3 pageOf 误认收紧：_pN 只认 [BV.._pN] 括号内或文件名尾部（_pN[.ext] 结尾），
+  // 标题中间的 _p2_讲解 / 路径段不再误判分P；?p= 只认 bilibili 域 URL。
+  let m = /\[BV[0-9A-Za-z]{10}_p(\d{1,3})\]/i.exec(str);
   if (m) return Math.max(1, parseInt(m[1], 10));
-  m = /[?&]p=(\d{1,3})\b/.exec(str);
-  if (m) return Math.max(1, parseInt(m[1], 10));
+  m = /_p(\d{1,3})(?:\.[^./\\]+)?\s*$/.exec(str.trim());
+  if (m && !str.includes('://')) return Math.max(1, parseInt(m[1], 10));
+  if (/^https?:\/\/(?:[\w-]+\.)*bilibili\.com\//i.test(str.trim())) {
+    m = /[?&]p=(\d{1,3})\b/.exec(str);
+    if (m) return Math.max(1, parseInt(m[1], 10));
+  }
   return null;
 }
 function assPathFor(videoPath) {
@@ -35,15 +41,16 @@ function assPathFor(videoPath) {
 // Netscape cookies.txt → 只取 bilibili 域的 Cookie 头（同 yt-dlp 带登录态口径，
 // 只发给 api.bilibili.com 本域）。纯函数，坏行跳过。
 function biliCookieHeader(text) {
-  const pairs = [];
+  const byName = new Map();   // P3 cookie 重复：同名多行（多域/过期残留）只留最后一行，不拼重复 Cookie 头
   for (const line of String(text || '').split(/\r?\n/)) {
     if (!line || (line.startsWith('#') && !line.startsWith('#HttpOnly_'))) continue;
     const f = line.replace(/^#HttpOnly_/, '').split('\t');
     if (f.length < 7) continue;
     const domain = f[0].replace(/^\./, '').toLowerCase();
     if (domain !== 'bilibili.com' && !domain.endsWith('.bilibili.com')) continue;
-    if (f[5] && f[6] != null) pairs.push(f[5] + '=' + f[6]);
+    if (f[5] && f[6] != null) byName.set(f[5], f[5] + '=' + f[6]);
   }
+  const pairs = [...byName.values()];
   return pairs.length ? pairs.join('; ') : null;
 }
 
@@ -112,7 +119,9 @@ function assEscape(text) {
     .replace(/\r?\n/g, '\\N');
 }
 function colorTag(color) {
-  if (!color || color === 0xffffff) return '';
+  // P3 黑字变白：color=0 是纯黑弹幕，旧 !color 把它当无色→默认白。只对
+  // 缺失/非法/纯白省略标签，0 必须显式写 \c&H000000&。
+  if (color == null || !Number.isFinite(color) || color === 0xffffff) return '';
   const r = (color >> 16) & 0xff, g = (color >> 8) & 0xff, b = color & 0xff;
   const h = n => n.toString(16).padStart(2, '0').toUpperCase();
   return `\\c&H${h(b)}${h(g)}${h(r)}&`;   // ASS 颜色序 BGR
@@ -126,7 +135,7 @@ function buildAss(comments, opts = {}) {
   const lineH = Math.round(o.fontSize * 1.25);
   const scrollRows = Math.max(1, Math.floor(o.height * o.scrollArea / lineH));
   const stillRows = Math.max(1, Math.floor(o.height * 0.25 / lineH));
-  const scrollFree = new Array(scrollRows).fill(0);
+  const scrollLast = new Array(scrollRows).fill(null);   // 每轨上一条 {time,width,reverse}（追尾判定需宽度）
   const topFree = new Array(stillRows).fill(0);
   const bottomFree = new Array(stillRows).fill(0);
   const events = [];
@@ -146,9 +155,20 @@ function buildAss(comments, opts = {}) {
       const an = c.mode === 5 ? 8 : 2;
       events.push(`Dialogue: 0,${assTime(c.time)},${assTime(c.time + o.stillDuration)},Danmaku,,0,0,0,,{\\an${an}\\pos(${Math.round(o.width / 2)},${y})${ct}}${assEscape(c.text)}`);
     } else {
-      const row = scrollFree.findIndex(t => t <= c.time);
+      // P3 轨道追尾：同 duration 下长弹幕速度更快（v=(屏宽+宽)/时长），只等
+      // 前条尾巴入屏不够——后条会在屏内追上前条。入轨条件取两端最严：
+      // t >= 前条开始 + 时长*max(前宽/(屏宽+前宽), 后宽/(屏宽+后宽))
+      // （前项=尾巴入屏，后项=前条离屏时后条头不越过其尾巴）。反向与正向
+      // 不同轨池语义下同轨反向相向而行必撞：方向不同视为占用至前条结束。
+      const reverse0 = c.mode === 6;
+      const row = scrollLast.findIndex(prev => {
+        if (!prev) return true;
+        if (!!prev.reverse !== reverse0) return c.time >= prev.time + o.scrollDuration;
+        const need = prev.time + o.scrollDuration * Math.max(prev.width / (o.width + prev.width), w / (o.width + w));
+        return c.time >= need;
+      });
       if (row < 0) { dropped++; continue; }
-      scrollFree[row] = c.time + o.scrollDuration * w / (o.width + w);
+      scrollLast[row] = { time: c.time, width: w, reverse: reverse0 };
       const y = row * lineH;
       const reverse = c.mode === 6;
       const x1 = reverse ? -Math.round(w) : o.width;
@@ -179,7 +199,12 @@ function buildAss(comments, opts = {}) {
 
 // ---- 网络拉取（失败返回 {ass:null, reason}，绝不抛给下载流程）----
 function httpGet(url, cookieHeader, timeoutMs = 15000, maxBytes = 32 * 1024 * 1024) {
-  return new Promise(resolve => {
+  return new Promise(resolve0 => {
+    // P2 danmaku 无总超时：https timeout 只是 socket 空闲超时，慢滴响应可
+    // 无限拖住整条拉取链。绝对计时器兜底，resolve 只生效一次。
+    let settled = false;
+    const resolve = v => { if (!settled) { settled = true; clearTimeout(absTimer); resolve0(v); } };
+    const absTimer = setTimeout(() => { try { req && req.destroy(); } catch (e) {} resolve(null); }, Math.max(1, timeoutMs));
     const headers = { 'User-Agent': UA, Referer: 'https://www.bilibili.com/', 'Accept-Encoding': 'gzip' };
     if (cookieHeader) headers.Cookie = cookieHeader;
     let req;
@@ -201,7 +226,15 @@ function cidFromView(json, page) {
     const d = (typeof json === 'string' ? JSON.parse(json) : json);
     const pages = d && d.data && Array.isArray(d.data.pages) ? d.data.pages : null;
     if (pages && pages.length) {
-      const p = pages[Math.min(Math.max(1, page || 1), pages.length) - 1];
+      // P3 cid 下标错配：pages 带 page 字段时按 page 值找，不按数组下标
+      // （接口排序/缺页时下标≠分P号，拿错 cid 拉到别P弹幕）；有 page 字段
+      // 却找不到该P = 无此分P，返回 null 不钳制冒认。无 page 字段才下标钳制。
+      const want = Math.max(1, page || 1);
+      if (pages.some(x => x && Number(x.page) > 0)) {
+        const hit = pages.find(x => x && Number(x.page) === want);
+        return hit && hit.cid ? hit.cid : null;
+      }
+      const p = pages[Math.min(want, pages.length) - 1];
       if (p && p.cid) return p.cid;
     }
     if (d && d.data && d.data.cid) return d.data.cid;
@@ -213,28 +246,40 @@ function cidFromPagelist(json, page) {
     const d = (typeof json === 'string' ? JSON.parse(json) : json);
     const arr = d && Array.isArray(d.data) ? d.data : null;
     if (arr && arr.length) {
-      const p = arr[Math.min(Math.max(1, page || 1), arr.length) - 1];
+      const want = Math.max(1, page || 1);
+      if (arr.some(x => x && Number(x.page) > 0)) {
+        const hit = arr.find(x => x && Number(x.page) === want);
+        return hit && hit.cid ? hit.cid : null;
+      }
+      const p = arr[Math.min(want, arr.length) - 1];
       if (p && p.cid) return p.cid;
     }
   } catch (e) {}
   return null;
 }
 
-async function fetchDanmakuAss({ bvid, page = 1, cookiePath = null, cookieHeader = null } = {}) {
+async function fetchDanmakuAss({ bvid, page = 1, cookiePath = null, cookieHeader = null, totalTimeoutMs = 45000 } = {}) {
   if (!bvid) return { ass: null, reason: 'no bvid' };
+  // P2 总超时预算：view/pagelist/list.so 三段共享 deadline，任一段慢滴
+  // 不得把整条链拖到 3×单段超时之外；剩余预算不足直接放弃（静默跳过）。
+  const deadline = Date.now() + Math.max(1000, totalTimeoutMs);
+  const budget = () => Math.min(15000, deadline - Date.now());
   let cookie = cookieHeader;
   if (!cookie && cookiePath) {
     try { cookie = biliCookieHeader(fs.readFileSync(cookiePath, 'utf-8')); } catch (e) { cookie = null; }
   }
   let cid = null;
-  const view = await httpGet(`https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bvid)}`, cookie);
+  if (budget() <= 0) return { ass: null, reason: '弹幕拉取总超时' };
+  const view = await httpGet(`https://api.bilibili.com/x/web-interface/view?bvid=${encodeURIComponent(bvid)}`, cookie, budget());
   if (view && view.status === 200) cid = cidFromView(view.body, page);
   if (!cid) {
-    const pl = await httpGet(`https://api.bilibili.com/x/player/pagelist?bvid=${encodeURIComponent(bvid)}&jsonp=jsonp`, cookie);
+    if (budget() <= 0) return { ass: null, reason: '弹幕拉取总超时' };
+    const pl = await httpGet(`https://api.bilibili.com/x/player/pagelist?bvid=${encodeURIComponent(bvid)}&jsonp=jsonp`, cookie, budget());
     if (pl && pl.status === 200) cid = cidFromPagelist(pl.body, page);
   }
   if (!cid) return { ass: null, reason: 'cid 获取失败（接口不可达/风控，待真机验证）' };
-  const dm = await httpGet(`https://api.bilibili.com/x/v1/dm/list.so?oid=${encodeURIComponent(cid)}`, cookie);
+  if (budget() <= 0) return { ass: null, reason: '弹幕拉取总超时' };
+  const dm = await httpGet(`https://api.bilibili.com/x/v1/dm/list.so?oid=${encodeURIComponent(cid)}`, cookie, budget());
   if (!dm || dm.status !== 200 || !dm.body.includes('<d ')) {
     return { ass: null, reason: '弹幕接口无数据（可能弹幕已关闭或被限流）' };
   }
@@ -247,5 +292,5 @@ async function fetchDanmakuAss({ bvid, page = 1, cookiePath = null, cookieHeader
 module.exports = {
   bvidOf, pageOf, assPathFor, biliCookieHeader,
   parseDanmakuXml, buildAss, assTime, textWidth, ASS_DEFAULTS,
-  cidFromView, cidFromPagelist, fetchDanmakuAss,
+  cidFromView, cidFromPagelist, fetchDanmakuAss, colorTag, httpGet,
 };
