@@ -134,6 +134,12 @@ jobs:
         run: npm ci --ignore-scripts
         env:
           PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1'
+      # 与 test.yml 同口径：生产 fuse enableNodeCliInspectArguments=false
+      # 吞 Playwright --inspect，打包冒烟必超时（v0.5.0 首跑 build-win 红）。
+      # 只翻 win-unpacked 测试副本；NSIS 安装包已在此前构建，不受影响。
+      - name: Flip inspect fuse (CI test copy only)
+        shell: pwsh
+        run: node _tools/flip_inspect_fuse.js app/dist/win-unpacked/Keepsake.exe
       - name: Packaged E2E smoke (win-unpacked)
         working-directory: app
         shell: pwsh
