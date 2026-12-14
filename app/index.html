@@ -3085,7 +3085,7 @@ async function addUrls(fromId) {
 // UI v4 §4：主页/频道地址白名单（精确匹配 URL 形态，单帖内容链接不误判）
 function isProfileUrl(u) {
   // YouTube 与 subs.classify 同口径：频道形态（@handle/channel/c/user，可带 tab 后缀），单视频不算主页
-  return /https?:\/\/(?:space\.bilibili\.com\/\d+(?:\/(?:favlist\?[^#]*fid=\d+|lists\/\d+))?\/?(?:[?#].*)?$|(?:www\.)?bilibili\.com\/(?:watchlater|list\/watchlater)\/?(?:[?#].*)?$|(?:www\.|m\.)?youtube\.com\/(?:@[\w.-]+|channel\/[\w-]+|c\/[\w.-]+|user\/[\w.-]+)(?:\/(?:videos|shorts|streams|playlists|community|about|featured))?\/?(?:[?#].*)?$|(?:www\.|m\.)?youtube\.com\/playlist\?[^#]*list=[\w-]+|(?:www\.|m\.)?youtube\.com\/watch\?[^#]*\bv=[\w-]+[^#]*&list=[\w-]+|(?:www\.|m\.)?youtube\.com\/watch\?[^#]*\blist=[\w-]+[^#]*&v=[\w-]+|x\.com\/(?!i\/)[\w]{1,15}\/?$|www\.instagram\.com\/[\w.]+\/?$|weibo\.com\/u\/\d+\/?$|www\.xiaohongshu\.com\/user\/profile\/\w+)/i.test(u);
+  return /https?:\/\/(?:space\.bilibili\.com\/\d+(?:\/(?:favlist\?[^#]*fid=\d+|lists\/\d+))?\/?(?:[?#].*)?$|(?:www\.)?bilibili\.com\/(?:watchlater|list\/watchlater)\/?(?:[?#].*)?$|(?:www\.|m\.)?youtube\.com\/(?:@[\w.-]+|channel\/[\w-]+|c\/[\w.-]+|user\/[\w.-]+)(?:\/(?:videos|shorts|streams|playlists|community|about|featured))?\/?(?:[?#].*)?$|(?:www\.|m\.)?youtube\.com\/playlist\?[^#]*list=[\w-]+|(?:www\.|m\.)?youtube\.com\/watch\?[^#]*\bv=[\w-]+[^#]*&list=[\w-]+|(?:www\.|m\.)?youtube\.com\/watch\?[^#]*\blist=[\w-]+[^#]*&v=[\w-]+|x\.com\/(?!i\/)[\w]{1,15}\/?$|www\.instagram\.com\/[\w.]+\/?$|weibo\.com\/u\/\d+\/?$|www\.xiaohongshu\.com\/user\/profile\/\w+|pixiv\.net\/users\/\d+\/bookmarks|pinterest\.[\w.]+\/[\w.-]+\/[\w.-]+\/?$|deviantart\.com\/[\w-]+\/(?:favourites|collections)|flickr\.com\/photos\/[\w@.-]+\/(?:favorites|albums\/\d+|sets\/\d+)|tumblr\.com\/liked\/by\/[\w-]+|(?:www\.)?instagram\.com\/[\w.]+\/saved|x\.com\/i\/(?:bookmarks|lists\/\d+)|x\.com\/[\w]{1,15}\/likes)/i.test(u);
 }
 function confirmCoverFail(img) { const d = document.createElement('div'); d.className = 'confirm-cover-ph a1'; d.setAttribute('role','img'); d.setAttribute('aria-label','暂无封面'); d.innerHTML = ico('video', 26); img.replaceWith(d); }
 // 确认卡片：封面（dataURL）+ 标题 + 作者 + 时长 + 引擎标识 + 域名；fail 态给「仍要添加」兜底
@@ -5108,7 +5108,9 @@ function editSubOpts(id) {
       <div>
         <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:5px">${s.kind === 'weread' ? '检查频率（公众号追更下限 30 分钟，间隔越长越稳）' : '检查频率（间隔越长越省请求，也更稳）'}</div>
         <select id="soInterval" style="width:100%;padding:8px 11px;font:inherit;background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:var(--r-md);outline:none">
-          ${s.listSemantics === 'collection'
+          ${s.manualOnly
+            ? '<option value="-1" ' + (s.intervalMin === -1 ? 'selected' : '') + '>仅手动同步（高风险清单默认）</option><option value="60" ' + (s.intervalMin === 60 ? 'selected' : '') + '>每 60 分钟（显式开启自动）</option>'
+            : (s.listSemantics === 'collection' || s.gdlForm)
             ? '<option value="30" ' + (s.intervalMin === 30 ? 'selected' : '') + '>每 30 分钟</option><option value="60" ' + (s.intervalMin === 60 ? 'selected' : '') + '>每 60 分钟（清单默认）</option><option value="-1" ' + (s.intervalMin === -1 ? 'selected' : '') + '>仅手动同步</option>'
             : s.kind === 'weread'
             ? '<option value="30" ' + (s.intervalMin === 30 ? 'selected' : '') + '>每 30 分钟</option><option value="60" ' + (s.intervalMin === 60 ? 'selected' : '') + '>每 60 分钟</option>'
