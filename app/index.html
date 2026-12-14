@@ -8067,17 +8067,19 @@ function qpCandidates() {
 }
 function openQuickPreview(path) {
   const cand = qpCandidates();
-  if (!_lastLibClick && !cand.length) return;
-  _qpList = cand.length ? cand : [];
-  // 目标不在候选里（如多选集为空且无组态）：退化预览最后点开的那条单文件
-  if (!_qpList.length) {
+  const target = path || _lastLibClick;
+  if (!target && !cand.length) return;
+  _qpList = cand;
+  _qpIdx = _qpList.findIndex(it => it.f.path === target);
+  // 目标不在候选里（组态下最后点开的是别组文件/多选集外/非媒体条目）：
+  // 退化预览目标单文件，绝不悄悄打开候选集第一条冒充用户点的那条；
+  // 目标本身非图/视频/音频则不开（空格不该预览文本条目）
+  if (_qpIdx < 0) {
     const all = (function(){ try { return libraryItems() || []; } catch (e) { return []; } })();
-    const hit = all.find(it => it.f.path === (_lastLibClick || path));
-    if (!hit) return;
-    _qpList = [hit];
+    const hit = all.find(it => it.f.path === target);
+    if (!hit || !['image', 'video', 'audio'].includes(hit.f.kind)) { _qpList = []; return; }
+    _qpList = [hit]; _qpIdx = 0;
   }
-  _qpIdx = Math.max(0, _qpList.findIndex(it => it.f.path === (path || _lastLibClick)));
-  if (_qpIdx < 0) _qpIdx = 0;
   qpEnsureOverlay();
   renderQuickPreview();
   const ov = $('quickPreview');
@@ -8374,6 +8376,8 @@ document.addEventListener('keydown', e => {
     // （旧实现 preventDefault 劫持成 QuickLook，键盘用户无法空格操作）；
     // 文件行/卡片本身保留空格快速预览（Eagle 交互）
     if (e.target.closest && e.target.closest('button,a,summary,[role="button"]:not(.file-row):not(.lib-card)')) return;
+    // 浮层已开：空格关闭（标题文案真值）；焦点在浮层按钮上时上面的守卫已放行给按钮激活
+    if ($('quickPreview') && $('quickPreview').style.display === 'flex') { e.preventDefault(); closeQuickPreview(); return; }
     const page = document.querySelector('.page.on');
     if (!page || page.id !== 'page-lib') return;
     if (isCmdkOpen() || ($('modal') && $('modal').style.display === 'flex') || isLibDrawerOpen()) return;
@@ -8383,8 +8387,9 @@ document.addEventListener('keydown', e => {
     openQuickPreview(target);
   }
   // ←/→ 在预览浮层内循环切换
-  if (($('quickPreview') && $('quickPreview').style.display === 'flex') && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) {
-    e.preventDefault(); qpNav(e.key === 'ArrowLeft' ? -1 : 1);
+  if (($('quickPreview') && $('quickPreview').style.display === 'flex')
+    && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown'].includes(e.key)) {
+    e.preventDefault(); qpNav((e.key === 'ArrowLeft' || e.key === 'ArrowUp') ? -1 : 1);
   }
 });
 cmdkInput.addEventListener('input', e => renderCmdk(e.target.value));
