@@ -39,6 +39,18 @@
 //     ④⑤ 被跳过，日志只剩假错误。收口：每条用例独立守卫 + 失败打页面状态诊断
 //     （标题/可见浮层/渲染错误/主进程 stdout+stderr 尾巴），主进程启动失败
 //     （dialog.showErrorBox 挡住、无窗口）也能从 stderr 尾巴看到 [boot] 报错。
+//  H7 诊断拿不到：CI 日志文本不可读时 stdout 里的 DIAG 等于没打（PR#23 三连挂
+//     无法定位即此）。收口：失败诊断同时以 GitHub workflow command
+//     ::error title=...::... 注解输出，check-runs annotations API 可直接读；
+//     launch 本身失败（ctx 未建，如打包 fuse 吞 --inspect 致 launch 超时）时
+//     把 Playwright 错误全文（含 browser logs）一并注解，不再只剩「无上下文」。
+//  H8 打包 fuse 与 Playwright 冲突（2026-12-14 本地打包 A/B 实测）：fuses 只在
+//     electron-builder 打包时翻转出货二进制，源码模式 electron 二进制是默认
+//     wire（inspect 开），故源码冒烟不受影响；打包版 enableNodeCliInspectArguments
+//     =false 时 --inspect 被吞、Playwright 等不到 "Debugger listening" 必超时，
+//     CI 打包冒烟先用 _tools/flip_inspect_fuse.js 只翻测试副本这一位再跑。
+//     同批实测 grantFileProtocolExtraPrivileges=false 致打包 loadFile
+//     ERR_FILE_NOT_FOUND（窗口空白），已在 package.json 回退为 true。
 const { _electron: electron } = require('playwright');
 const path = require('path');
 const fs = require('fs');
@@ -71,16 +83,38 @@ let pass = 0, fail = 0;
 const results = [];
 let current = null;   // 当前 launch 上下文，失败诊断用
 let launchSeq = 0;
+let lastLaunchError = null;   // launch 本身失败时 ctx 未建，错误全文留此供诊断/注解
+
+// GitHub 注解输出（H7）：::error::/::notice:: workflow command 会被 runner
+// 收进 check run 的 annotations，API 可读——CI 日志文本拿不到时这是唯一
+// 能拿到 DIAG 的通道。仅在 GitHub Actions（或本地显式 KEEPSAKE_E2E_ANNOTATE=1
+// 验证格式）时输出，避免污染本地日志。转义按 GH 规范：消息体 %→%25、
+// \r→%0D、\n→%0A；title 属性另加 :→%3A、,→%2C。注解有长度上限，超长
+// 保头（错误+页面快照）保尾（主进程日志尾巴）截中段并明示截断。
+const E2E_MODE = process.env.KEEPSAKE_E2E_EXE ? 'packaged' : 'source';
+const ANNOTATE = process.env.GITHUB_ACTIONS === 'true' || process.env.KEEPSAKE_E2E_ANNOTATE === '1';
+function annotate(level, title, message) {
+  if (!ANNOTATE) return;
+  let msg = String(message == null ? '' : message);
+  const CAP = 6000;
+  if (msg.length > CAP) msg = msg.slice(0, 3500) + '\n...[注解截断 ' + (msg.length - CAP) + ' 字符，完整 DIAG 见 stdout]...\n' + msg.slice(-2000);
+  const escMsg = msg.replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A');
+  const escTitle = String(title).replace(/%/g, '%25').replace(/\r/g, '%0D').replace(/\n/g, '%0A')
+    .replace(/:/g, '%3A').replace(/,/g, '%2C');
+  console.log('::' + level + ' title=' + escTitle + '::' + escMsg);
+}
 
 async function dumpDiag(label) {
+  const lines = [];
+  const out = line => { lines.push(line); console.log(line); };
   const ctx = current;
-  console.log('DIAG | ' + label + ' | platform=' + process.platform + ' profile=' + E2E_PROFILE);
-  if (!ctx) { console.log('DIAG | 无当前上下文（launch 未成功）'); return; }
-  console.log('DIAG | renderErrors=' + JSON.stringify(ctx.renderErrors));
-  console.log('DIAG | consoleNoise(已过滤)=' + JSON.stringify(ctx.noise));
-  console.log('DIAG | windows=' + JSON.stringify(ctx.app.windows().map(w => { try { return w.url(); } catch (e) { return '?'; } })));
+  out('DIAG | ' + label + ' | mode=' + E2E_MODE + ' platform=' + process.platform + ' profile=' + E2E_PROFILE);
+  if (!ctx) { out('DIAG | 无当前上下文（launch 未成功）'); if (lastLaunchError) out('DIAG | lastLaunchError=' + lastLaunchError); return lines.join('\n'); }
+  out('DIAG | renderErrors=' + JSON.stringify(ctx.renderErrors));
+  out('DIAG | consoleNoise(已过滤)=' + JSON.stringify(ctx.noise));
+  out('DIAG | windows=' + JSON.stringify(ctx.app.windows().map(w => { try { return w.url(); } catch (e) { return '?'; } })));
   const proc = ctx.app.process();
-  console.log('DIAG | mainProcess pid=' + proc.pid + ' exitCode=' + proc.exitCode + ' signal=' + proc.signalCode);
+  out('DIAG | mainProcess pid=' + proc.pid + ' exitCode=' + proc.exitCode + ' signal=' + proc.signalCode);
   if (ctx.win && !ctx.win.isClosed()) {
     try {
       const snap = await Promise.race([
@@ -105,9 +139,9 @@ async function dumpDiag(label) {
         }),
         sleep(5000).then(() => 'evaluate 超时 5s（渲染主线程可能卡死）'),
       ]);
-      console.log('DIAG | page=' + JSON.stringify(snap));
-    } catch (e) { console.log('DIAG | page evaluate 失败: ' + (e && e.message)); }
-  } else console.log('DIAG | 主窗口已关闭/不存在');
+      out('DIAG | page=' + JSON.stringify(snap));
+    } catch (e) { out('DIAG | page evaluate 失败: ' + (e && e.message)); }
+  } else out('DIAG | 主窗口已关闭/不存在');
   // 折叠连续重复行（Chromium ERROR 刷屏会把 [boot] 关键行挤出尾巴）
   const collapsed = [];
   for (const line of ctx.mainLog) {
@@ -116,7 +150,8 @@ async function dumpDiag(label) {
     else collapsed.push({ line, n: 1 });
   }
   const tail = collapsed.slice(-40).map(x => x.n > 1 ? x.line + '  (×' + x.n + ')' : x.line).join('\n');
-  console.log('DIAG | main stdout/stderr tail:\n' + (tail || '(空)'));
+  out('DIAG | main stdout/stderr tail:\n' + (tail || '(空)'));
+  return lines.join('\n');
 }
 
 async function t(name, fn) {
@@ -125,7 +160,11 @@ async function t(name, fn) {
   catch (e) {
     fail++; results.push('FAIL | ' + name + ' | ' + (e && e.message));
     console.log('FAIL | ' + name + ' | ' + (e && e.message) + ' (' + (Date.now() - t0) + 'ms)');
-    try { await dumpDiag('失败诊断: ' + name); } catch (e2) { console.log('DIAG | 诊断本身失败: ' + (e2 && e2.message)); }
+    let diag = '';
+    try { diag = await dumpDiag('失败诊断: ' + name); } catch (e2) { diag = 'DIAG | 诊断本身失败: ' + (e2 && e2.message); console.log(diag); }
+    // H7：注解带错误全文（launch 超时时含 Playwright browser logs）+ DIAG
+    annotate('error', 'e2e smoke FAIL [' + E2E_MODE + '] ' + name,
+      'FAIL | ' + name + ' (' + (Date.now() - t0) + 'ms)\n' + String((e && e.stack) || e) + '\n' + diag);
   }
 }
 
@@ -186,9 +225,17 @@ async function launchApp() {
   // 直接驱动打包产物（win-unpacked），验证 asar/资源/启动链真实可用；
   // 未设置时维持源码模式（electron + app 目录）。
   const packagedExe = process.env.KEEPSAKE_E2E_EXE || '';
-  const app = await electron.launch(packagedExe
-    ? { executablePath: packagedExe, args: [], headless: false, env: launchEnv(), timeout: 90 * 1000 }
-    : { args: ['.'], cwd: APP_DIR, headless: false, env: launchEnv(), timeout: 90 * 1000 });
+  let app;
+  try {
+    app = await electron.launch(packagedExe
+      ? { executablePath: packagedExe, args: [], headless: false, env: launchEnv(), timeout: 90 * 1000 }
+      : { args: ['.'], cwd: APP_DIR, headless: false, env: launchEnv(), timeout: 90 * 1000 });
+  } catch (e) {
+    // launch 失败时进程 stdout 钩子还没挂上，Playwright 错误（含 browser logs）
+    // 是唯一证据，留全文供 DIAG/注解（H7；打包 inspect fuse 吞 --inspect 即此路径）
+    lastLaunchError = String((e && e.stack) || e);
+    throw e;
+  }
   lap('electron.launch 返回');
   const renderErrors = [], noise = [], mainLog = [];
   const proc = app.process();
@@ -291,12 +338,18 @@ async function waitSettingsOnDisk(key, value, timeoutMs) {
 // 全局看门狗：任一步真挂死时 10 分钟内自杀并打诊断，不吃满 CI job 的 60 分钟
 const watchdog = setTimeout(async () => {
   console.log('FAIL | 全局看门狗 10min 触发（某步挂死）');
-  try { await dumpDiag('看门狗'); } catch (e) {}
+  let diag = '';
+  try { diag = await dumpDiag('看门狗'); } catch (e) {}
   console.log(results.join('\n'));
+  annotate('error', 'e2e smoke FAIL [' + E2E_MODE + '] 全局看门狗 10min',
+    'FAIL | 全局看门狗 10min 触发（某步挂死）\n' + results.join('\n') + '\n' + diag);
   process.exit(3);
 }, 10 * 60 * 1000);
 
 (async () => {
+  annotate('notice', 'e2e smoke start [' + E2E_MODE + ']',
+    'platform=' + process.platform + ' mode=' + E2E_MODE +
+    (process.env.KEEPSAKE_E2E_EXE ? ' exe=' + process.env.KEEPSAKE_E2E_EXE : ' appDir=' + APP_DIR));
   let ctx = null;
   await t('① 启动 → 五工作区导航齐全且默认巡检', async () => {
     ctx = await launchApp();
@@ -386,6 +439,8 @@ const watchdog = setTimeout(async () => {
   clearTimeout(watchdog);
   console.log('----');
   console.log(pass + ' passed, ' + fail + ' failed');
+  if (fail) annotate('error', 'e2e smoke summary [' + E2E_MODE + '] ' + pass + ' passed, ' + fail + ' failed',
+    results.join('\n'));
   // Windows 上 profile 文件可能被刚退出的子进程短暂占用：重试删，删不掉不判红（CI 临时目录）
   for (let i = 0; i < 5; i++) {
     try { fs.rmSync(E2E_PROFILE, { recursive: true, force: true }); break; }
@@ -395,7 +450,10 @@ const watchdog = setTimeout(async () => {
 })().catch(async e => {
   clearTimeout(watchdog);
   console.error('E2E launcher error:', e && e.message);
-  try { await dumpDiag('launcher 异常'); } catch (e2) {}
+  let diag = '';
+  try { diag = await dumpDiag('launcher 异常'); } catch (e2) {}
   console.log(results.join('\n'));
+  annotate('error', 'e2e smoke launcher error [' + E2E_MODE + ']',
+    String((e && e.stack) || e) + '\n' + results.join('\n') + '\n' + diag);
   process.exit(2);
 });

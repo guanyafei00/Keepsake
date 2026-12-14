@@ -393,7 +393,12 @@ function fakeReq() {
     assert.strictEqual(f.enableNodeCliInspectArguments, false);
     assert.strictEqual(f.enableEmbeddedAsarIntegrityValidation, true);
     assert.strictEqual(f.onlyLoadAppFromAsar, true);
-    assert.strictEqual(f.grantFileProtocolExtraPrivileges, false);
+    // grantFileProtocolExtraPrivileges 必须为 true（2026-12-14 打包实测 A/B）：
+    // false 时打包版 win.loadFile('index.html') 直接 ERR_FILE_NOT_FOUND（asar 内
+    // file:// 加载被拒，窗口空白=出货即砖），且渲染层封面走 file:// 直链。
+    // 要再关此 fuse，前提是 UI+本地媒体先迁自定义特权协议（app://），在此之前
+    // 谁改回 false 谁先跑打包冒烟证明窗口能打开。
+    assert.strictEqual(f.grantFileProtocolExtraPrivileges, true);
     assert.strictEqual(f.enableCookieEncryption, true);
   });
   await ok('stdout/stderr 积累点均有上限（源码断言）', async () => {

@@ -58,19 +58,33 @@ jobs:
       # P3：打包产物验证——此前 CI 只跑源码启动，asar 缺文件/打包资源
       # 路径错要到 release 才暴露。构建 win-unpacked 后断言 asar 内容
       # 并用同一 E2E 冒烟驱动打包后的 Keepsake.exe。
+      # 下列打包段 if: !cancelled()——源码冒烟红时打包段照跑，两段诊断
+      # （smoke 失败以 ::error:: 注解输出，annotations API 可读）互不掩盖；
+      # 此前默认跳过导致三连挂分不清是哪一段红。
       - name: Build packaged app (win-unpacked)
+        if: ${{ !cancelled() }}
         working-directory: app
         run: npx electron-builder --win --dir
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
       - name: Packaged ASAR assertion
+        if: ${{ !cancelled() }}
         shell: pwsh
         run: |
           $asar = 'app/dist/win-unpacked/resources/app.asar'
           if (-not (Test-Path $asar)) { Write-Error 'packaged app.asar not found'; exit 1 }
           node _tools/check_asar.js $asar
           if (-not (Test-Path 'app/dist/win-unpacked/Keepsake.exe')) { Write-Error 'packaged Keepsake.exe not found'; exit 1 }
+      # 生产 fuse enableNodeCliInspectArguments=false 会吞掉 Playwright
+      # launch 的 --inspect（等不到 "Debugger listening" 必超时，2026-12-14
+      # 本地打包 A/B 实测）。只翻 CI 测试副本这一位；其余 fuse/asar 与出货
+      # 包一致，生产值由 evals_bughunt_security 配置断言钉死。详见脚本头注。
+      - name: Flip inspect fuse (CI test copy only)
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        run: node _tools/flip_inspect_fuse.js app/dist/win-unpacked/Keepsake.exe
       - name: Packaged E2E smoke
+        if: ${{ !cancelled() }}
         working-directory: app
         shell: pwsh
         run: |
