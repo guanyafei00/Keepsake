@@ -29,7 +29,7 @@ function testFilesOnDisk() {
     if (!fs.existsSync(abs)) return;
     for (const ent of fs.readdirSync(abs, { withFileTypes: true })) {
       if (ent.isDirectory()) { if (!SKIP.has(ent.name)) walk(dir + '/' + ent.name); }
-      else if (/^(test[_-].*|.*\.test)\.js$/.test(ent.name)) out.push(dir + '/' + ent.name);
+      else if (/^(test[_-].*|evals_.*|.*\.test)\.js$/.test(ent.name)) out.push(dir + '/' + ent.name);   // P2 evals_* 同为回归测试，未登记不得绕过门禁
     }
   };
   for (const d of ['_tools', 'app/test', 'test', 'app/tools']) walk(d);
