@@ -7724,7 +7724,7 @@ const RV_SET_GROUPS = [
   // columns=左右独立栈（矮卡下方直接接下一张）；fullBefore/fullAfter=通栏整行。items 仍是段内全集（切换/搜索/直达用）
   {name:'站点通行证',hint:'登录态、Cookie 与公众号 · 设置即时保存，保存失败自动回滚并提示',items:['set-bili','set-native','set-cookies','set-direct','set-pixiv','set-proxy','set-weread'],columns:[['set-bili','set-cookies','set-pixiv','set-weread'],['set-native','set-direct','set-proxy']]},
   {name:'下载与引擎',hint:'并发与引擎（本地安装在引擎卡内） · 设置即时保存，保存失败自动回滚并提示',items:['set-conc','set-engines'],fullBefore:['set-conc','set-engines']},
-  {name:'转写与 AI',hint:'Whisper、字幕自动化、AI 与 MCP · 设置即时保存，保存失败自动回滚并提示',items:['set-asr','set-automation','set-ai','set-mcp','set-mcplog','set-bridge'],columns:[['set-asr','set-ai','set-mcplog'],['set-automation','set-mcp','set-bridge']]   // P3 10/13 双列行向逻辑序：Whisper|自动化、AI|MCP、调用记录|插件桥（旧排 bridge 抢在 MCP 前）},
+  {name:'转写与 AI',hint:'Whisper、字幕自动化、AI 与 MCP · 设置即时保存，保存失败自动回滚并提示',items:['set-asr','set-automation','set-ai','set-mcp','set-mcplog','set-bridge'],columns:[['set-asr','set-ai','set-mcplog'],['set-automation','set-mcp','set-bridge']]},   // P3 10/13 双列行向逻辑序：Whisper|自动化、AI|MCP、调用记录|插件桥（旧排 bridge 抢在 MCP 前）
   {name:'存储与同步',hint:'外观与通知即时生效 · 失败回滚',items:['set-appearance','set-notify','set-downloads','set-update','set-subs','set-data','set-about','set-strategy'],columns:[['set-appearance','set-downloads','set-subs','set-about'],['set-notify','set-update','set-data']],fullAfter:['set-strategy']},
 ];
 function _setPanel(group, primary) {

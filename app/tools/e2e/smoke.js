@@ -6,6 +6,9 @@
 // 覆盖最低闭环：启动、五工作区切换（巡检/订阅/任务/档案/系统）、设置重启保留、
 // 隔离 userData、无未捕获渲染错误。
 // 选择器：现用结构/文本选择器（.side-item[data-view]、#viewHeading、既有 id）；
+// 2026-12-14 对齐 user-spec 新 UI：粘贴框顶栏全局（#tbUrl/#btnTbAdd，任务页不再有
+// #urls/#btnAdd）、首启引导「开始使用」按钮（.btn-dl 已撤）、系统页分段子页
+// （autoCbz 在「转写与 AI」段，checkbox 隐藏、点 .ks-switch 开关）。
 // 稳定 data-testid 需渲染层配合添加，清单见 docs/TESTING.md「E2E data-testid 待办」。
 // 数据隔离：main.js 内置 KEEPSAKE_E2E 钩子，userData 指向临时 profile，绝不读写真实数据。
 const { _electron: electron } = require('playwright');
@@ -55,7 +58,7 @@ async function launchApp() {
   await win.waitForTimeout(1200);
   const mask = await win.$('#onboardMask');
   if (mask && await mask.isVisible()) {
-    await win.click('#onboardMask .btn-dl');
+    await win.click('#onboardMask button:has-text("开始使用")');
     await win.waitForSelector('#onboardMask', { state: 'hidden', timeout: 10 * 1000 });
   }
   return { app, win, renderErrors };
@@ -88,10 +91,10 @@ async function goView(win, view, title) {
   await t('② 五工作区逐个切换（标题+高亮）', async () => {
     const { win } = ctx;
     for (const [view, title] of VIEWS) await goView(win, view, title);
-    // 任务工作区关键控件（renderP2 注入的粘贴框/加入队列）
+    // 任务工作区关键控件（粘贴框已上移顶栏全局：#tbUrl + 「归档」#btnTbAdd）
     await goView(win, 'tasks', '任务');
-    await win.waitForSelector('#urls', { timeout: 10 * 1000 });
-    if (!(await win.isVisible('#btnAdd'))) throw new Error('「加入队列」按钮不可见');
+    await win.waitForSelector('#tbUrl', { timeout: 10 * 1000 });
+    if (!(await win.isVisible('#btnTbAdd'))) throw new Error('顶栏「归档」按钮不可见');
   });
 
   await t('③ 无未捕获渲染错误', async () => {
@@ -101,19 +104,27 @@ async function goView(win, view, title) {
   await new Promise(r => setTimeout(r, 1500));
 
   await t('④ 系统工作区设置开关 → 重启后保留（隔离 userData）', async () => {
+    // 系统页分段子页：autoCbz 在「转写与 AI」段（默认段是站点通行证，须先切段）；
+    // checkbox 本体被 .chk-hidden 隐藏、状态源保留，可见开关是 .ks-switch 按钮。
+    const openAutoCbz = async (w) => {
+      await goView(w, 'system', '系统');
+      await w.click('.setNavItem[data-set="rvgroup:转写与 AI"]');
+      await w.waitForSelector('.ks-switch[data-for-chk="autoCbzChk"]', { timeout: 10 * 1000 });
+    };
     let { app, win } = await launchApp();
-    await goView(win, 'system', '系统');
-    await win.waitForSelector('#autoCbzChk', { timeout: 10 * 1000 });
+    await openAutoCbz(win);
     if (await win.isChecked('#autoCbzChk')) throw new Error('autoCbz 默认应为关，用例前提不成立');
-    await win.click('#autoCbzChk');
+    await win.click('.ks-switch[data-for-chk="autoCbzChk"]');
     await win.waitForTimeout(1200);
     await app.close();
     await new Promise(r => setTimeout(r, 1500));
     const ctx2 = await launchApp();
     win = ctx2.win; app = ctx2.app;
-    await goView(win, 'system', '系统');
-    await win.waitForSelector('#autoCbzChk', { timeout: 10 * 1000 });
-    const after = await win.isChecked('#autoCbzChk');
+    await openAutoCbz(win);
+    // 设置异步回填（refreshSettingsCards→loadSettings），等状态落到 checkbox 再断言
+    const after = await win.waitForFunction(
+      () => document.getElementById('autoCbzChk').checked, null, { timeout: 10 * 1000 })
+      .then(() => true).catch(() => false);
     await app.close();
     if (!after) throw new Error('重启后 autoCbz 未保持开启（settings.json 持久化断裂）');
   });
@@ -122,8 +133,8 @@ async function goView(win, view, title) {
   await t('⑤ 粘贴 invalid URL → 探测条「无法识别」（离线断言）', async () => {
     const { app, win } = await launchApp();
     await goView(win, 'tasks', '任务');
-    await win.waitForSelector('#urls', { timeout: 10 * 1000 });
-    await win.fill('#urls', 'https://channels.weixin.qq.com/profile/not-a-real-one');
+    await win.waitForSelector('#tbUrl', { timeout: 10 * 1000 });
+    await win.fill('#tbUrl', 'https://channels.weixin.qq.com/profile/not-a-real-one');
     await win.waitForSelector('#probeStrip', { state: 'visible', timeout: 15 * 1000 });
     const strip = await win.textContent('#probeStrip');
     await app.close();
