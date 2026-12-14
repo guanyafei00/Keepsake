@@ -45,7 +45,7 @@ if (process.env.KEEPSAKE_CAPTURE) {
 
 const identify = require('./lib/identify');
 const { ClipWatcher, classifyNotifiable, withinDedupe, DEDUPE_WINDOW_MS } = require('./lib/clipwatch');
-const { DownloadQueue, configure, setBiliLine, engineState: queueEngine, knownIdsToMark, failedIdsToRecord, collectOutputs } = require('./lib/queue');
+const { DownloadQueue, configure, setBiliLine, engineState: queueEngine, knownIdsToMark, failedIdsToRecord, collectOutputs, matchCoverForFile } = require('./lib/queue');
 const { EmbedBrowserManager } = require('./lib/embed_browser');   // #32 视频号/小红书受控内嵌浏览器
 const strategy = require('./lib/strategy');
 const observability = require('./lib/observability');
@@ -857,6 +857,21 @@ app.whenReady().then(() => {
     }
     return null;
   }
+  // 远程原封面落地：经 netguard 公网校验拉取 → userData/thumbnails/cover-<hash>.<ext>（幂等）
+  async function saveRemoteCover(url) {
+    try {
+      if (!url || !/^https?:\/\//i.test(url)) return null;
+      const dataUrl = await require('./lib/netguard').fetchPublicImageDataUrl(url);
+      const m = /^data:image\/(jpeg|png|webp|gif|bmp|avif);base64,(.+)$/i.exec(dataUrl || '');
+      if (!m) return null;
+      const tdir = path.join(app.getPath('userData'), 'thumbnails');
+      fs.mkdirSync(tdir, { recursive: true });
+      const ext = m[1].toLowerCase() === 'jpeg' ? 'jpg' : m[1].toLowerCase();
+      const out = path.join(tdir, 'cover-' + require('crypto').createHash('md5').update(url).digest('hex').slice(0, 16) + '.' + ext);
+      if (!fs.existsSync(out)) fs.writeFileSync(out, Buffer.from(m[2], 'base64'));
+      return out;
+    } catch (e) { return null; }
+  }
   async function buildSnap(it, files) {
     try {
       const vids = files.filter(f => /\.(mp4|mkv|webm|mov|avi|flv)$/i.test(f));
@@ -866,8 +881,14 @@ app.whenReady().then(() => {
       if (vids.length) {
         const dur = await probeDuration(vids[0]);
         if (dur) snap.dur = Math.round(dur * 10) / 10;
-        const thumb = await extractThumb(vids[0]);
-        if (thumb) snap.cover = thumb;
+        // 封面优先级：①随下载落地的源站原封面（yt-dlp .keepsake/covers，按 [id] 对账）
+        // ②入队时落地的封面文件 ③直连载荷封面 URL 现拉落地 ④ffmpeg 抽帧兜底
+        let cover = matchCoverForFile(vids[0], it._coverFiles || []);
+        if (cover && !fs.existsSync(cover)) cover = null;
+        if (!cover && it.coverPath && fs.existsSync(it.coverPath)) cover = it.coverPath;
+        if (!cover) cover = await saveRemoteCover(it.coverUrl || (it._directPayload && it._directPayload.coverUrl));
+        if (!cover) cover = await extractThumb(vids[0]);
+        if (cover) snap.cover = cover;
       }
       let total = 0;
       for (const f of files) { try { total += fs.statSync(f).size; } catch (e) {} }
@@ -1884,7 +1905,8 @@ app.whenReady().then(() => {
       }
       // 自动字幕总开关：全局开着时，手动下载默认也抓官方字幕（用户可再手动取消胶囊）
       const autoSubOn = !!settings.get().autoSubtitle;
-      const item = queue.add(url.trim(), { ...meta, _subs: !!(opts && opts.subs) || autoSubOn, _audio: !!(opts && opts.audio), _transcribe: !!(opts && opts.trans), _playlistItems: (opts && opts.playlistItems) || null });
+      const coverPath = meta.thumbnail ? await saveRemoteCover(meta.thumbnail) : null;
+      const item = queue.add(url.trim(), { ...meta, coverPath, _subs: !!(opts && opts.subs) || autoSubOn, _audio: !!(opts && opts.audio), _transcribe: !!(opts && opts.trans), _playlistItems: (opts && opts.playlistItems) || null });
       if (!item) continue;
       if (item.duplicate) duplicates.push(url.trim());
       else added.push(item.id);
