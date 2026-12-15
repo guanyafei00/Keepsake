@@ -231,7 +231,7 @@ const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.ma
       au.configure({ binDir: eng, fallbackBinDir: null });
       let downloads = 0;
       const opts = { downloadImpl: async (u, dest) => { downloads++; fs.writeFileSync(dest, content); },
-        probeImpl: async () => ({ version: '1.0.0', error: null }), sleepImpl: async () => {},
+        probeImpl: async () => ({ version: '1.0.0', error: null }), sleepImpl: async () => {}, getTextImpl: async () => contentSha + '  gallery-dl.exe\n', // 9e3dce5 后 gallery-dl 先拉官方 SUMS，mock 注入防 CI 真联网
         targetVersion: '1.0.0', localVersion: '2.0.0' };
       await assert.rejects(au.updateEngine('gallery-dl.exe', gdlUrl, null, contentSha, opts), /拒绝降级.*2\.0\.0.*1\.0\.0/);
       assert.strictEqual(downloads, 0, '拒绝降级不得先下载');
@@ -247,7 +247,7 @@ const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.ma
       const versions = [{ version: '2.0.0', error: null }, { version: '1.0.0', error: null }];
       const r = await au.updateEngine('gallery-dl.exe', gdlUrl, null, contentSha, {
         downloadImpl: async (u, dest) => fs.writeFileSync(dest, content),
-        probeImpl: async () => versions.shift(), sleepImpl: async () => {},
+        probeImpl: async () => versions.shift(), sleepImpl: async () => {}, getTextImpl: async () => contentSha + '  gallery-dl.exe\n', // 9e3dce5 后 gallery-dl 先拉官方 SUMS，mock 注入防 CI 真联网
       });
       assert.strictEqual(r.downgradeBlocked, true);
       assert.strictEqual(r.rolledBack, true);
