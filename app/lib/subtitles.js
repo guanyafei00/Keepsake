@@ -55,8 +55,10 @@ function listSubtitles(mediaPath, opts = {}) {
   if (!p) return [];
   const dir = path.dirname(p);
   const stem = path.basename(p).replace(/\.[^.]+$/, '');
-  let names;
-  try { names = fs.readdirSync(dir); } catch (e) { return []; }
+  // opts.names：调用方已缓存的同目录清单（textindex 批量 reindex 每目录只读一次，
+  // 旧实现每文件 readdirSync 全目录，作者目录文件越多越平方级慢、启动主进程同步冻结）
+  let names = Array.isArray(opts.names) ? opts.names : null;
+  if (!names) { try { names = fs.readdirSync(dir); } catch (e) { return []; } }
   const out = [];
   for (const name of names) {
     const c = classifySubtitleName(stem, name);
@@ -71,8 +73,8 @@ function listSubtitles(mediaPath, opts = {}) {
 }
 
 // 最优字幕（文本源用）；无则 null
-function findSubtitle(mediaPath) {
-  const list = listSubtitles(mediaPath);
+function findSubtitle(mediaPath, opts) {
+  const list = listSubtitles(mediaPath, opts || {});
   return list.length ? list[0] : null;
 }
 

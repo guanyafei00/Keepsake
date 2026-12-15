@@ -476,6 +476,18 @@ app.on('second-instance', () => { if (win && !win.isDestroyed()) { if (win.isMin
 
 app.whenReady().then(() => {
   const userData = app.getPath('userData');
+  // 启动卡顿修复（2026-12-15）：非首屏必需的后台活（镜像探活/远程规则/
+  // 引擎引导探活与下载/存量补封面）统一延后到主窗口 did-finish-load 之后
+  // 再按各自延迟启动——旧实现与窗口创建/首屏渲染同抢 CPU 与网络（引擎
+  // 引导在 createWindow 之前就 spawn 五引擎探活），新打开卡顿十多秒。
+  // 首屏必需（配置加载/IPC 注册/队列恢复）仍同步就绪，不延后。
+  const _bootDeferred = [];
+  const deferBoot = (fn, delayMs) => { _bootDeferred.push([fn, delayMs || 0]); };
+  const flushBootDeferred = () => {
+    for (const [fn, delayMs] of _bootDeferred.splice(0)) {
+      setTimeout(() => { try { fn(); } catch (e) { log.warn('boot', '延后启动任务失败: ' + String(e && e.message).slice(0, 100)); } }, delayMs);
+    }
+  };
   // P1-1：全部远程 partition（受控窗/登录窗/隐藏抓取窗）先上权限拒绝闸，再建任何窗口；
   // 各窗口创建点另有 denySessionPermissions 双保险（新 partition 漏登记时仍有闸）
   try { guardAllRemoteSessions(require('electron').session); } catch (e) {}
@@ -560,10 +572,10 @@ app.whenReady().then(() => {
       .then(st => log.info('boot', '下载源检测: ' + st.sources.map(x => x.name + (x.dead ? ' 不可用' : (x.latencyMs != null ? ' ' + x.latencyMs + 'ms' : ''))).join(' / ')))
       .catch(e => log.warn('boot', '下载源检测失败（不影响下载，竞速自动切换）: ' + String(e && e.message).slice(0, 80)));
   };
-  _probeMirrorsBg();
+  deferBoot(_probeMirrorsBg, 0);   // 首屏加载后探活（下载竞速不依赖探活结果，见上注）
   setInterval(_probeMirrorsBg, 6 * 3600 * 1000);
   strategy.configure({ stateFile: path.join(userData, 'site-state.json') });
-  refreshRemoteRules();
+  deferBoot(() => refreshRemoteRules(), 1000);   // 远程规则延后 1s：首屏先用内置/上次策略
   setInterval(refreshRemoteRules, RULES_INTERVAL_MS);
   autoupdate.configure({ binDir: enginesDir, fallbackBinDir: binDir() });   // 更新写 userData/engines（可写），本地版本探测回退随包目录
   store.configure({ userData });
@@ -1147,7 +1159,7 @@ app.whenReady().then(() => {
       }
     } catch (e) { log.warn('source', '存量补封面失败（不影响主流程）: ' + (e.message || e)); }
   }
-  setTimeout(() => { backfillCovers().catch(() => {}); }, 10000);   // boot 10s 后台跑，避开启动窗口期
+  deferBoot(() => { backfillCovers().catch(() => {}); }, 60000);   // 首屏后 60s 后台跑（全量重扫+逐个 ffmpeg 抽帧，旧 10s 正撞用户刚打开操作期）
 
   // 图站任务 CBZ 打包完成提示（打包本身在 queue._maybeCbz 异步进行，这里只管播报）
   queue.onCbz = (it, out) => {
@@ -1291,7 +1303,9 @@ app.whenReady().then(() => {
   // 引擎引导重试（2026-12-09 实锤）：boot 只跑一次，早高峰网络抖动/清单瞬断后用户当天再无
   // 自愈机会（只能重启）——改为失败后 60s/120s 自动重试两轮（ensureEngines 自带缺失检测，
   // 重试只补缺的件，已装好的一律跳过）；最终仍失败才提示，提示里带具体引擎与错因
-  (async () => {
+  // 启动卡顿修复：延后到首屏加载后 2.5s 再探活/下载（旧实现 createWindow
+  // 之前就 spawn 五引擎 --version + whisper 全集哈希，与首屏渲染抢 CPU/杀软扫描）
+  deferBoot(() => { (async () => {
     await _engineProxyReady.catch(() => {});   // setProxy 落地后才开始首启下载
     let last = null;
     for (let i = 0; i < 3; i++) {
@@ -1323,7 +1337,7 @@ app.whenReady().then(() => {
     const bad = last ? Object.keys(last).filter(k => !['ok', 'installed', 'fresh', 'skip', 'healed'].includes(k)).map(k => k + ': ' + last[k]).join('; ') : '未知原因';
     console.warn('[boot] engines fail after retries:', bad);
     toastMsg('组件联网下载失败（' + bad.slice(0, 80) + '）。重启软件可重试；也可到 设置 → 下载引擎 手动更新对应引擎，或「从本地文件安装」');
-  })();
+  })(); }, 2500);
 
   // 引擎自检
   ipcMain.handle('engine:probe', async () => runEngine(enginesDir, binDir()));
@@ -2508,13 +2522,41 @@ app.whenReady().then(() => {
   });
 
   // ===== 媒体库（只读索引，永不删除文件）=====
-  ipcMain.handle('library:scan', async () => {
-    const r = await library.scan();
-    // #70③：顺带增量重建文稿索引（扫描结果里全是媒体文件，文稿=同名 .txt；mtime 没变的跳过）
+  // 启动卡顿修复：文稿索引增量与 scan IPC 解耦——旧实现 scan 返回前同步
+  // 跑完整 reindex，渲染层首屏 loadLibrary(true) 触发后主进程冻结数秒至
+  // 十余秒（万级库模拟 6.2s）。现 scan 立即返回，索引后台分片增量
+  // （reindexAsync 每 100 条让出事件循环）；连续扫描只保留最新一轮排队，
+  // 搜索在增量完成前用上一轮索引（与旧实现扫描期间同理，不回退正确性）。
+  let _reindexRunning = false, _reindexPending = null;
+  const scheduleTextReindex = (scanResult) => {
+    _reindexPending = scanResult;
+    if (_reindexRunning) return;
+    _reindexRunning = true;
+    (async () => {
+      while (_reindexPending) {
+        const r = _reindexPending; _reindexPending = null;
+        try { await runTextReindex(r); } catch (e) { log.warn('textindex', '索引更新失败: ' + e.message); }
+      }
+      _reindexRunning = false;
+    })();
+  };
+  async function runTextReindex(r) {
+    // #70③：增量重建文稿索引（扫描结果里全是媒体文件，文稿=同名 .txt；mtime 没变的跳过）
     // 文章条目（kind=article）：索引本体是 article.md，key 用目录路径（渲染层按条目 path 命中徽标）
-    try {
+    {
       const entries = [];
+      const _noteCache = new Map();   // dir -> note.md 是否存在（同目录图组只 stat 一次）
+      const noteMdIn = (dir) => {
+        if (!_noteCache.has(dir)) {
+          let ok = false;
+          try { ok = fs.statSync(path.join(dir, 'note.md')).isFile(); } catch (e) {}
+          _noteCache.set(dir, ok);
+        }
+        return _noteCache.get(dir) ? path.join(dir, 'note.md') : null;
+      };
+      let _entrySlice = 0;
       for (const g of r.groups) for (const f of g.files) {
+        if (++_entrySlice % 2000 === 0) await new Promise(res => setImmediate(res));   // 万级库组装也分片，不成一片冻结
         if (f.kind === 'article') { entries.push({ path: f.path, src: path.join(f.path, 'article.md'), key: f.path, title: f.name, up: g.uploader }); continue; }
         // 归档文本化 T1/T3/S2：小红书 / X(twitter) 媒体所在目录有 note.md 时纳入全文索引。
         // 视频（小红书）：note.md 与 mp4 同目录、扩展名换 .md，key=mp4 path；
@@ -2527,12 +2569,11 @@ app.whenReady().then(() => {
             try { if (fs.statSync(candidate).isFile()) { noteMd = candidate; noteKey = f.path; } } catch (e) {}
           } else {
             const dir = path.dirname(f.path);
-            const candidate = path.join(dir, 'note.md');
-            try { if (fs.statSync(candidate).isFile()) { noteMd = candidate; noteKey = dir; } } catch (e) {}
+            noteMd = noteMdIn(dir); if (noteMd) noteKey = dir;
           }
         } else if (g.site === 'twitter' || g.site === 'x') {
-          const candidate = path.join(path.dirname(f.path), 'note.md');
-          try { if (fs.statSync(candidate).isFile()) { noteMd = candidate; noteKey = path.dirname(f.path); } } catch (e) {}
+          const dir = path.dirname(f.path);
+          noteMd = noteMdIn(dir); if (noteMd) noteKey = dir;
         }
         if (noteMd) {
           entries.push({ path: f.path, src: noteMd, key: noteKey, title: f.name, up: g.uploader });
@@ -2547,10 +2588,14 @@ app.whenReady().then(() => {
         entries.push(e);
       }
       // P3：扫描不完整（目录不可达/读失败/超上限）时只增量、不全量摘除，防误摘没扫到的文稿索引
-      const s = textindex.reindex(entries, { prune: r.complete !== false });
+      const s = await textindex.reindexAsync(entries, { prune: r.complete !== false });
       if (r.complete === false) log.warn('library', '本次扫描不完整（scanErrors=' + (r.scanErrors || 0) + '），文稿索引跳过全量摘除');
       if (s.indexed) log.info('textindex', `文稿索引更新 ${s.indexed} 篇（共 ${textindex.stats().docs} 篇）`);
-    } catch (e) { log.warn('textindex', '索引更新失败: ' + e.message); }
+    }
+  }
+  ipcMain.handle('library:scan', async () => {
+    const r = await library.scan();
+    scheduleTextReindex(r);   // 索引后台增量，不阻塞 scan 返回（见上注）
     return r;
   });
   // 路径必须落在下载目录内（审查第二批 P3）：insideDir 对最深已存在祖先取 realpath
@@ -3849,6 +3894,13 @@ app.whenReady().then(() => {
 
   createWindow();
   createTray();
+  // 延后启动任务：首屏加载完成才放行（兜底 15s，加载事件异常也不丢任务）
+  {
+    let _flushed = false;
+    const _flushOnce = () => { if (!_flushed) { _flushed = true; flushBootDeferred(); } };
+    try { win.webContents.once('did-finish-load', _flushOnce); } catch (e) {}
+    setTimeout(_flushOnce, 15000);
+  }
 
   // P2 第四批⑧：数据文件损坏恢复/回退显形——启动期已发生的恢复事件
   // 写日志 + toast 告知（详情在设置页横幅），不再静默回滚一代/回退空值
