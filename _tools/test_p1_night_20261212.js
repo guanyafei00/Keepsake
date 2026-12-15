@@ -175,11 +175,11 @@ const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.ma
       assert.ok(!fs.existsSync(path.join(eng2, 'yt-dlp.exe.new')), '拒装须清暂存');
       assert.ok(!fs.existsSync(path.join(eng2, 'yt-dlp.exe')), '拒装不得落二进制');
     });
-    await ok('③ 镜像只供二进制：dl 展开 codeberg/github 二进制候选（源契约）', () => {
+    await ok('③ 镜像只供二进制：dl 只展开 github 二进制候选，codeberg 只直连（源契约）', () => {
       const src = read('app/lib/engines_boot.js');
       // 2026-12-13 下载源选择抽到 download_source.candidates（github/codeberg 展开口径不变）
       assert.ok(src.includes('downloadSource.candidates'), 'dl 经 download_source 展开候选');
-      assert.ok(/github\\\.com\|codeberg\\\.org/.test(read('app/lib/download_source.js')), '候选展开含 codeberg');
+      assert.ok(!/codeberg/.test(read('app/lib/download_source.js').split('function candidates')[1] || ''), '候选展开不含 codeberg');
       assert.ok(!src.includes('fetchTextMirrored') && !read('app/lib/autoupdate.js').includes('getTextMirrored'),
         '镜像 SUMS 拉取函数已删除（防复活）');
     });
