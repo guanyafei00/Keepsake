@@ -148,14 +148,18 @@ function makeFetch(data, rateBps, opts = {}) {
       '阻断卡/保存失败卡/确认模态保留');
     assert.ok(html.includes("dlChipSet('转写模型下载'"), '模型下载进度并入状态卡');
   });
-  await T('⑨ 代理接线契约：session.fetch 吃用户/系统代理，模块级注入', () => {
+  await T('⑨ 代理接线契约：net.request+session 吃用户/系统代理，模块级注入', () => {
     const main = fs.readFileSync(path.join(ROOT, 'app/main.js'), 'utf8');
     const bootSrc = fs.readFileSync(path.join(ROOT, 'app/lib/engines_boot.js'), 'utf8');
     assert.ok(main.includes('applyEngineDownloadProxy(settings.get().proxy)'), 'boot 接代理');
     assert.ok(main.includes("session.fromPartition('engine-download')"), '专用 session');
     assert.ok(main.includes("{ mode: 'system' }"), '无设置跟系统代理');
+    assert.ok(!main.includes('ses.fetch('), 'session.fetch manual 遇 302 必抛，已弃用');
+    assert.ok(main.includes('createSessionFetch'), 'net.request fetch 形态封装');
+    assert.ok(main.includes('await ses.setProxy('), 'setProxy await 落地');
     assert.ok(bootSrc.includes('function setFetchImpl'), 'engines_boot 注入点');
-    assert.ok(bootSrc.includes('skipDns: !!opts.fetchImpl'), '模块级真实 fetch 不跳 DNS 校验');
+    // 走 session/代理时本地 DNS 判定误杀 fake-ip，只留字面量闸（P1②）
+    assert.ok(bootSrc.includes('skipDns: viaInjectedFetch(opts)'), '注入 fetch 时跳本地 DNS 判定');
     assert.ok(bootSrc.includes('runPool(need, opts.concurrency || 3'), '五引擎 3 并发池');
   });
   console.log('----');

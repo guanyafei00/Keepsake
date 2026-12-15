@@ -165,9 +165,14 @@ function pinnedLookup(addrs) {
 // 127.0.0.1 管理口）旧实现直接跟随发 GET。现每跳（含首跳）严格校验：
 // https-only（不做 http 升格，引擎源本就全 https）、拒 userinfo、拒内网/
 // 本地字面量与本地名、DNS 全地址公网；返回 addrs 供 https.get 连接钉 IP。
-// opts.skipDns：仅供注入了假 transport/fetchImpl 的单测（字面量校验仍全
-// 做，DNS 跳过——假传输层根本不连网）；生产路径永不传。opts.lookupImpl
-// 注入时照常做 DNS 判定（单测可验 DNS 解析到内网被拒）。
+// opts.skipDns：跳过本地 DNS 判定、只留协议/userinfo/字面量闸。两种
+// 合法场景：①注入假 transport/fetchImpl 的单测（根本不连网）；
+// ②生产走 Electron session/用户代理时（2026-12-15 P1）：连接由
+// Chromium/代理建立、DNS 在代理侧或系统解析，本地预解析既钉不住 IP
+// 又会误杀 fake-ip TUN 的 198.18/15 应答（198.18/15 在本地判定里是
+// 基准保留段，TUN 却靠它拦截转发）。直连 Node https.get 路径仍做
+// DNS 全校验+钉 IP，不传 skipDns。opts.lookupImpl 注入时照常做 DNS
+// 判定（单测可验 DNS 解析到内网被拒）。
 async function guardHttpsHop(url, opts = {}) {
   let u;
   try { u = new URL(String(url || '')); } catch (e) { throw new Error('地址无效，已拒绝: ' + String(url || '').slice(0, 120)); }
@@ -184,8 +189,8 @@ async function guardHttpsHop(url, opts = {}) {
 // 全局 fetch 默认自动跟随——引擎下载 302 到内网照跟；POST 的 body 与
 // Authorization 在 307/308 下被原样带到跳转目标（pushplus token 在 body、
 // AI 请求体含用户文稿）。现统一 manual 逐跳：
-// - opts.guard=true（引擎/清单下载）：每跳 guardHttpsHop 全校验（DNS 除
-//   非注入假 fetchImpl 时跳过，见 guardHttpsHop）；跨域跳转放行（GitHub
+// - opts.guard=true（引擎/清单下载）：每跳 guardHttpsHop 全校验（走
+//   session/代理时 skipDns 只留字面量闸，见 guardHttpsHop）；跨域跳转放行（GitHub
 //   →objects.githubusercontent.com 是正常形态），但跨域剥 Authorization/
 //   Cookie 头。
 // - opts.sameOriginOnly=true（Notify/AI，用户自配端点可为 localhost
@@ -193,10 +198,23 @@ async function guardHttpsHop(url, opts = {}) {
 //   body/token 绝不离源。303（及 POST 的 301/302）按 fetch 语义转 GET
 //   并丢 body。
 // 返回最终 Response；跳转超限抛错。
+function plainHeaders(headers) {
+  const out = {};
+  if (!headers) return out;
+  if (typeof headers.forEach === 'function' && typeof headers.get === 'function') {
+    headers.forEach((v, k) => { out[k] = v; });
+    return out;
+  }
+  if (Array.isArray(headers)) {
+    for (const pair of headers) if (pair && pair.length >= 2) out[String(pair[0])] = String(pair[1]);
+    return out;
+  }
+  return { ...headers };
+}
 async function fetchManualRedirect(fetchImpl, url, init = {}, opts = {}) {
   const maxRedirects = opts.maxRedirects != null ? opts.maxRedirects : 5;
   let current = String(url || '');
-  let curInit = { ...init, redirect: 'manual' };
+  let curInit = { ...init, headers: plainHeaders(init.headers), redirect: 'manual' };
   for (let hop = 0; ; hop++) {
     if (opts.guard) {
       const g = await guardHttpsHop(current, {
@@ -255,6 +273,22 @@ async function readBodyCapped(res, maxBytes) {
         truncated = true;
         chunks.push(buf.subarray(0, buf.length - (size - cap)));
         try { await reader.cancel(); } catch (e) {}
+        break;
+      }
+      chunks.push(buf);
+    }
+    return { text: Buffer.concat(chunks).toString('utf8'), truncated };
+  }
+  if (res && res.body && typeof res.body[Symbol.asyncIterator] === 'function') {
+    const chunks = [];
+    let size = 0, truncated = false;
+    for await (const c of res.body) {
+      const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+      size += buf.length;
+      if (size > cap) {
+        truncated = true;
+        chunks.push(buf.subarray(0, buf.length - (size - cap)));
+        try { if (res.body.cancel) await res.body.cancel(); } catch (e) {}
         break;
       }
       chunks.push(buf);
