@@ -930,9 +930,9 @@
   }
   .libseg-item.active { color:var(--acc2);font-weight:600; }
   .libseg-item:active { transform:scale(.97); }
-  .libgrid { display:grid;grid-template-columns:repeat(auto-fill,minmax(196px,1fr));gap:20px 18px; }
+  .libgrid { display:grid;grid-template-columns:repeat(auto-fill,minmax(196px,1fr));gap:20px 18px;align-items:stretch; }   /* 真等高 */
   .lcard {
-    min-width:0;cursor:pointer;border-radius:var(--r);background:var(--panel);border:1px solid var(--line);overflow:hidden;
+    min-width:0;height:100%;display:flex;flex-direction:column;cursor:pointer;border-radius:var(--r);background:var(--panel);border:1px solid var(--line);overflow:hidden;
     transition:border-color .18s ease;
   }
   @media (hover:hover) and (pointer:fine) {
@@ -956,7 +956,8 @@
   }
   .lpill.manual { background:var(--acc); }
   .lpill.only { background:var(--yellow,#FF9500); }
-  .lcard-body { padding:10px 12px 12px; }
+  .lcard-body { padding:10px 12px 12px; flex:1; display:flex; flex-direction:column; }
+  .lcard-meta { margin-top:auto; padding-top:4px; }
   .lcard-title { font-size:14px;font-weight:600;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
   .lcard-meta { font-size:12px;line-height:1.6;color:var(--txt2);margin-top:4px;display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums; }
   .lcard-meta .sep { opacity:.45; }
@@ -1479,14 +1480,14 @@
   .anim-pagein { animation:pageIn var(--dur-2) var(--ease-out); }
   #rvDrawerFile:not([hidden]), #rvDrawerText:not([hidden]) { animation:pageIn var(--dur-2) var(--ease-out); }
   /* —— 档案库网格视图（卡片瀑布流；图片 file:// 直链封面，16:10 cover 裁切，标题两行省略） —— */
-  .lib-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:12px; align-items:start; }
-  .lib-card { position:relative; background:var(--bg-surface); border:0.5px solid var(--border-hairline); border-radius:var(--r-lg); overflow:hidden; cursor:pointer; transition:transform var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out), border-color var(--dur-1) ease; }
+  .lib-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:12px; align-items:stretch; }   /* 真等高：同行拉伸底部对齐 */
+  .lib-card { position:relative; height:100%; display:flex; flex-direction:column; background:var(--bg-surface); border:0.5px solid var(--border-hairline); border-radius:var(--r-lg); overflow:hidden; cursor:pointer; transition:transform var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out), border-color var(--dur-1) ease; }
   .lib-card:hover { transform:translateY(-2px); box-shadow:0 6px 18px rgba(0,0,0,.10); border-color:var(--border-strong); }
   .lib-card__thumb { aspect-ratio:16/10; background:var(--panel2); display:grid; place-items:center; color:var(--text-tertiary); overflow:hidden; }
   .lib-card__thumb img { width:100%; height:100%; object-fit:cover; display:block; }
-  .lib-card__body { padding:7px 10px 9px; }
+  .lib-card__body { padding:7px 10px 9px; flex:1; display:flex; flex-direction:column; }
   .lib-card__name { font-size:12.5px; font-weight:600; color:var(--text-primary); line-height:1.35; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
-  .lib-card__meta { margin-top:2px; font-size:11px; color:var(--text-tertiary); }
+  .lib-card__meta { margin-top:auto; padding-top:2px; font-size:11px; color:var(--text-tertiary); }
   /* P1④ 网格选中态：与列表行同口径（边框+底色+左上复选框），选中必须看得见 */
   .lib-card.sel { border-color:var(--acc2); box-shadow:0 0 0 1px var(--accent); background:var(--accent-soft); }
   .lib-card__sel { position:absolute; top:8px; left:8px; width:22px; height:22px; display:none; place-items:center; background:var(--bg-elevated); border:0.5px solid var(--border-hairline); border-radius:var(--r-sm); z-index:3; cursor:pointer; }
@@ -1688,9 +1689,9 @@
   .atab { font-size:13px; color:var(--text-secondary); padding:6px 0; border-bottom:2px solid transparent; }
   .atab:hover { color:var(--text-primary); }
   .atab.on { color:var(--acc2); font-weight:600; border-bottom-color:var(--acc2); }
-  .works-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; align-items:start; }
+  .works-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; align-items:stretch; }   /* 真等高：同行卡片拉伸到底部对齐（旧 align-items:start 取消拉伸，底部参差） */
   .work-body .meta { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .work-card { min-width:0; background:var(--bg-surface); border:1px solid var(--border-hairline); border-radius:var(--r-lg); padding:8px; cursor:pointer; }
+  .work-card { min-width:0; height:100%; display:flex; flex-direction:column; background:var(--bg-surface); border:1px solid var(--border-hairline); border-radius:var(--r-lg); padding:8px; cursor:pointer; }
   .work-card:hover { border-color:var(--border-strong); }
   .work-card.sel { border-color:var(--acc2); box-shadow:0 0 0 1px var(--accent); }
   .work-cover { position:relative; aspect-ratio:16/10; border-radius:var(--r); overflow:hidden; }
@@ -1699,7 +1700,8 @@
   .work-sel input { width:15px; height:15px; margin:0; cursor:pointer; }
   .work-kind { position:absolute; top:8px; right:8px; background:rgba(0,0,0,.55); color:#fff; font-size:11px; padding:2px 8px; border-radius:999px; }
   .work-dur { position:absolute; right:8px; bottom:8px; background:rgba(0,0,0,.55); color:#fff; font-size:11px; padding:2px 7px; border-radius:var(--r-sm); font-variant-numeric:tabular-nums; }
-  .work-body { padding:8px 4px 4px; }
+  .work-body { padding:8px 4px 4px; flex:1; display:flex; flex-direction:column; }
+  .work-body .meta { margin-top:auto; padding-top:4px; }
   .work-title { font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .work-pill { margin-top:6px; }
   .bulk-bar { background:var(--bg-surface); border:1px solid var(--border-hairline); border-radius:var(--r-lg); box-shadow:var(--shadow); padding:10px 16px; }
@@ -1870,7 +1872,7 @@
   .rv-set__state { display:flex; align-items:center; gap:8px; background:var(--bg-surface); border:1px solid var(--border-hairline); border-radius:var(--r-lg); padding:12px 16px; flex-wrap:wrap; }
   .rv-set .rv-meta { }
   .plat-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:7px 0; border-bottom:1px solid var(--panel2); font-size:13px; }
-  .plat-row .note { flex:1; min-width:0; }
+  .plat-row .note { flex:1 1 160px; min-width:0; }   /* 双栏窄列下说明整行换行，不挤成竖排字 */
   .plat-row:last-of-type { border-bottom:0; }
   .plat-row .plat-name { width:52px; flex:none; font-weight:600; }
   .plat-row .sp { flex:1; }
@@ -1881,7 +1883,9 @@
   #page-settings textarea { height:auto; padding:8px 10px; }
   .btn-mini { height:28px; padding:0 12px; border:1px solid var(--border-subtle); border-radius:var(--r); background:var(--bg-surface); font-size:13px; display:inline-flex; align-items:center; gap:6px; }
   .btn-mini:hover { background:var(--bg-hover); }
-  @media (max-width:1280px){ .rv-set-cols,.rv-set-col{display:contents} .rv-set-slot,.rv-set-full{order:var(--set-order,50)} .set-bottom-strip{order:99} #set-conc .setCardInner{grid-template-columns:minmax(0,1fr)} .trans-grid{grid-template-columns:1fr} }
+  /* 设置双栏断点 1100 < 默认窗 1180：默认打开即左右独立双列（旧 1280 断点默认单栏，与用户定版相悖）；窄于 1100 才单列交错。转写页断点保持 1280 不动 */
+  @media (max-width:1100px){ .rv-set-cols,.rv-set-col{display:contents} .rv-set-slot,.rv-set-full{order:var(--set-order,50)} .set-bottom-strip{order:99} #set-conc .setCardInner{grid-template-columns:minmax(0,1fr)} }
+  @media (max-width:1280px){ .trans-grid{grid-template-columns:1fr} }
 
   /* ===== 参考图复刻：引导/CmdK/状态集 ===== */
   .ob-card { width:560px; border-radius:var(--r-lg); padding:22px 24px; }
