@@ -4,6 +4,16 @@
 [GitHub Releases](https://github.com/guanyafei00/Keepsake/releases)，
 始终下最新版（Latest）即可，旧版本仅供查阅记录。
 
+## v0.5.2
+
+引擎下载提速、三通道国内镜像自动切换、通知统一、模型下载自动换源。
+详见 [release-notes/v0.5.2.md](release-notes/v0.5.2.md)。
+
+## v0.5.1
+
+真机修复：引擎 403、Cookie 折叠、设置裁切、网格等高、引擎下载后自动安装。
+详见 [release-notes/v0.5.1.md](release-notes/v0.5.1.md)。
+
 ## v0.5.0
 
 清单类订阅（收藏夹、稍后再看、播放列表）、媒体库兼容、弹幕转 ASS、界面逐页定版。
