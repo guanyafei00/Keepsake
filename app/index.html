@@ -7711,7 +7711,9 @@ window.keepsake.snapshot().then(s => { if (!_queuePushSeen) { items = s; render(
 // 侧栏角标首刷（用户反馈：不点开订阅/媒体库就看不到现有数量）
 // 订阅数立即取（读 json 秒回）；媒体库后台静默全扫一次（大目录不卡界面，扫完角标自然更新）
 window.keepsake.subsList().then(async list => { subsItems = list || []; await refreshSubsObservability(); refreshNavCounts(); renderSubs(); }).catch(() => {});
-loadLibrary(true).catch(() => {});
+// 启动卡顿修复：媒体库全扫延后到首屏安静后（首屏是巡检页，角标晚几秒无感；
+// 用户先点进媒体库时 switchPage 会立即触发扫描，此延后任务见 libData 已有即跳过）
+setTimeout(() => { if (!libData) loadLibrary(true).catch(() => {}); }, 3000);
 
 // ===== U6.5 设置页重新规划：13 张卡全部收编 + 5 组语义分组 + 搜索 =====
 // 旧版只认 10 张卡（漏了「外观」「本土平台受控浏览」），漏网的卡片一直悬在导航外 → 页面显得乱。
@@ -8071,7 +8073,8 @@ try {
   if (!_onb && !_legacy) setTimeout(obShow, 700);
 } catch (e) {}
 // C2：上手清单启动首刷（probe 要 spawn 引擎 ~1s，延迟到首屏安静后跑；后续由 loadSubs/登录钩子刷新）
-setTimeout(() => { try { renderOnboard(); } catch (e) {} }, 1800);
+// 启动卡顿修复：1.8s→6s，避开引擎引导探活/首扫窗口（引擎就绪已缓存时本就不 spawn）
+setTimeout(() => { try { renderOnboard(); } catch (e) {} }, 6000);
 // ===== 融合版骨架挂点（2026-11-22）：⌘K 万能指令面板 + 媒体库详情抽屉 + 工具栏主题/侧栏 =====
 // 纯视觉挂点适配：动作全部映射到既有函数（switchPage / p2FocusUrls / p2FocusSub / loadLibrary /
 // setLibKw / refreshRules / saveUiAppearance / renderLibrary / toggleGroup / transcribeGroup /
