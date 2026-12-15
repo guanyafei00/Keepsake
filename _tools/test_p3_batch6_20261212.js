@@ -133,7 +133,8 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'keepsake-p3b6-'));
     assert.ok(mac.includes('整组成功才删旧资产'), '旧资产延迟删除');
     const rel = src('.github/workflows/release.yml');
     assert.ok(/^ {2}e2e-smoke:/m.test(rel), 'release 含 e2e-smoke job');
-    assert.strictEqual((rel.match(/needs: \[test, e2e-smoke\]/g) || []).length, 3, '双平台构建+mac 引擎 needs E2E（第五批④ mac-engines 前置）');
+    assert.strictEqual((rel.match(/needs: \[test, e2e-smoke\]/g) || []).length, 2, 'win 构建+mac 引擎 needs E2E（第五批④ mac-engines 前置）');
+    assert.strictEqual((rel.match(/needs: \[test, e2e-smoke, mac-engines\]/g) || []).length, 1, 'build-mac 与 mac-engines 串行（双 mac job 并行排队超时，v0.5.3 实锤）');
   });
 
   // 渲染
