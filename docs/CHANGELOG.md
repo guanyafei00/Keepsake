@@ -1,0 +1,52 @@
+# Keepsake 更新日志
+
+各版本更新记录统一收在这里，README 只保留当前版本说明。下载安装包请到
+[GitHub Releases](https://github.com/guanyafei00/Keepsake/releases)，
+始终下最新版（Latest）即可，旧版本仅供查阅记录。
+
+## v0.5.0
+
+清单类订阅（收藏夹、稍后再看、播放列表）、媒体库兼容、弹幕转 ASS、界面逐页定版。
+详见 [release-notes/v0.5.0.md](release-notes/v0.5.0.md)。
+
+## v0.4.7
+
+界面终稿改版、手动链接修复。详见 [release-notes/v0.4.7.md](release-notes/v0.4.7.md)。
+
+## v0.4.6
+
+订阅与下载可靠性。详见 [release-notes/v0.4.6.md](release-notes/v0.4.6.md)。
+
+## v0.4.5
+
+订阅与下载可靠性。详见 [release-notes/v0.4.5.md](release-notes/v0.4.5.md)。
+
+## v0.4.4
+
+安装包体积优化。详见 [release-notes/v0.4.4.md](release-notes/v0.4.4.md)。
+
+## v0.4.3
+
+文章订阅历史回溯。详见 [release-notes/v0.4.3.md](release-notes/v0.4.3.md)。
+
+## v0.4.2
+
+本地转写。详见 [release-notes/v0.4.2.md](release-notes/v0.4.2.md)。
+
+## v0.4.1
+
+修复数据丢失风险。详见 [release-notes/v0.4.1.md](release-notes/v0.4.1.md)。
+
+## v0.4.0
+
+信任与保管。详见 [release-notes/v0.4.0.md](release-notes/v0.4.0.md)。
+
+## v0.3.15
+
+删帖判定更稳。详见 [release-notes/v0.3.15.md](release-notes/v0.3.15.md)。
+
+## 更早版本（v0.3.1、v0.2.16 等）
+
+v0.3.15 之前的版本记录不在仓库文档内，见
+[GitHub Releases](https://github.com/guanyafei00/Keepsake/releases) 对应版本页。
+这些是历史记录，不需要下载安装。
