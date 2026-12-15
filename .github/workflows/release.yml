@@ -178,7 +178,7 @@ jobs:
       contents: read
     runs-on: macos-latest
     timeout-minutes: 60
-    needs: [test, e2e-smoke]
+    needs: [test, e2e-smoke, mac-engines]   # 与 mac-engines 串行：双 mac job 并行排队时 build-mac 两度排队超时被取消（v0.5.3 实锤），串行后任一时刻只有一个 mac job 排队
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
