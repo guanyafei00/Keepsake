@@ -21,6 +21,7 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/test_p3_batch6_20261212.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_p3_v045_batch6a.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_p3_v045_batch6b.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_engine_speed_notify_20261215.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_p1_night_20261212.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_p2_security_night_20261212.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_p2_leak_engine_night_20261212.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |

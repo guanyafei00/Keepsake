@@ -61,7 +61,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     const wrap = document.getElementById('dlChips');
     const chip = wrap.querySelector('.dl-chip');
     return {
-      visible: wrap.style.display === 'flex',
+      visible: getComputedStyle(wrap).display !== 'none' && wrap.children.length > 0,
       label: chip && chip.querySelector('b').textContent,
       pct: chip && chip.querySelector('.dl-pct') && chip.querySelector('.dl-pct').textContent,
       barW: chip && chip.querySelector('.bar i').style.width,
@@ -83,7 +83,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
     document.dispatchEvent(new CustomEvent('x')); // noop
     // _boot_clear 清理走 engine:progress handler（真机侧由主进程发）——直接验证全清函数路径
     Object.keys(window._dlChips).forEach(dlChipClear);
-    return { empty: Object.keys(window._dlChips).length === 0, hidden: document.getElementById('dlChips').style.display === 'none' };
+    return { empty: Object.keys(window._dlChips).length === 0, hidden: getComputedStyle(document.getElementById('dlChips')).display === 'none' };
   });
   ok('全清后容器隐藏', () => assert(chip4.empty && chip4.hidden, JSON.stringify(chip4)));
 
@@ -136,7 +136,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   await page.waitForTimeout(50);
   const b1 = await page.evaluate(() => {
     const chip = [...document.querySelectorAll('#dlChips .dl-chip b')].map(b => b.textContent);
-    return { chips: chip, visible: document.getElementById('dlChips').style.display === 'flex' };
+    return { chips: chip, visible: getComputedStyle(document.getElementById('dlChips')).display !== 'none' };
   });
   ok('engine:progress 事件 → 无卡场景 chip「ffmpeg 50%」', () => assert(b1.visible && b1.chips.includes('ffmpeg'), JSON.stringify(b1)));
 
@@ -161,7 +161,7 @@ function assert(c, m) { if (!c) throw new Error(m || 'assertion failed'); }
   // B3. done 事件清 chip
   await page.evaluate(() => { window.__ev.eng({ engine: 'ffmpeg', done: true }); window.__ev.eng({ engine: '_boot_clear', done: true }); });
   await page.waitForTimeout(40);
-  const b3 = await page.evaluate(() => ({ chips: document.querySelectorAll('#dlChips .dl-chip').length, hidden: document.getElementById('dlChips').style.display === 'none' }));
+  const b3 = await page.evaluate(() => ({ chips: document.querySelectorAll('#dlChips .dl-chip').length, hidden: getComputedStyle(document.getElementById('dlChips')).display === 'none' }));
   ok('done/_boot_clear 后 chip 全清、容器隐藏', () => assert(b3.chips === 0 && b3.hidden, JSON.stringify(b3)));
 
   // B4. 应用更新：内联进度条（applyAppUpdate 确认后挂起 IPC）

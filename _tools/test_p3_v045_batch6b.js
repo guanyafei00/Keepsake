@@ -26,7 +26,7 @@ const html = src('app/index.html');
   });
   T('⑰ toast 队列不覆盖（契约）', () => {
     assert.ok(html.includes('const _toastQ = []'));
-    assert.ok(html.includes('isErr ? 6000 : 3600'), '错误 toast 停留更久（白卡堆叠版）');
+    assert.ok(html.includes('isErr ? 8000'), '错误状态卡停留更久（统一状态卡版）');
     assert.ok(html.includes('toast-card'), 'toast 白卡堆叠不互盖');
     assert.ok(!html.includes("clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 2600);"));
   });
