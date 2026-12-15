@@ -125,6 +125,8 @@ contextBridge.exposeInMainWorld('keepsake', {
   setUpdateUrl: (url) => ipcRenderer.invoke('settings:setUpdateUrl', { url }),
   setEngineAuto: (on) => ipcRenderer.invoke('settings:setEngineAuto', { on }),
   setDownloadSource: (mode) => ipcRenderer.invoke('settings:setDownloadSource', { mode }),
+  mirrorStatus: () => ipcRenderer.invoke('settings:mirrorStatus'),
+  probeMirrors: () => ipcRenderer.invoke('settings:probeMirrors'),
   setAutoStart: (on) => ipcRenderer.invoke('settings:setAutoStart', { on }),
   setNotify: (o) => ipcRenderer.invoke('settings:setNotify', o),
   setClipboardWatch: (on) => ipcRenderer.invoke('settings:setClipboard', { on }),

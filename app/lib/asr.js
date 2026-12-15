@@ -1,6 +1,6 @@
 // 本地转写（照 VidBee 方法）：whisper.cpp 独立 exe + 用户自选下载 Whisper 模型
 // 流程：媒体文件 → ffmpeg 提 16kHz 单声道 wav → whisper-cli 输出 SRT + TXT（同目录）
-// 模型源：默认 hf-mirror.com（国内直连），可切官方 HuggingFace。模型下载后完全离线可用。
+// 模型源：默认 hf-mirror.com（国内直连），可切官方 HuggingFace；首选源失败自动切另一源（见 downloadModel）。模型下载后完全离线可用。
 const { spawn } = require('child_process');
 const os = require('os');
 const path = require('path');
@@ -29,15 +29,17 @@ function engineReady() { return fs.existsSync(pickCli()); }
 let MODELS_DIR = null;
 let PERSIST = null;      // 持久化回调（settings.set），存 active 模型
 let activeModelId = null;
-const activeDownloads = {};   // id -> { tmp, req, out, reject }：活跃中的模型下载（#21 取消用）
+const activeDownloads = {};   // id -> { tmp, req, out, ctrl, cancelled, done }：活跃中的模型下载（#21 取消用）
 // P3 夜审计持久化⑧：模型在用登记——transcribe 在途计数 + 转写队列
 // 待转/在转计数。deleteModel 旧检查只认 activeModelId，未显式设默认
 // 时 anyModel() 回退的实际在用模型可被删，转写跑一半模型文件消失。
 const _modelInUse = new Map();   // modelId -> 在途 transcribe 数
 let _queueBusy = 0;              // 全部转写队列 pending+current 数
 
-function configure({ binDir, modelsDir, onPersist, enginesDir }) {
+function configure(cfg = {}) {
+  const { binDir, modelsDir, onPersist, enginesDir } = cfg;
   BIN = binDir; MODELS_DIR = modelsDir; PERSIST = onPersist || null;
+  if (Object.prototype.hasOwnProperty.call(cfg, 'fetchImpl')) setFetchImpl(cfg.fetchImpl);
   _resolver.configure({ bundledDir: binDir, enginesDir: enginesDir || null });
   activeModelId = null;
 }
@@ -134,116 +136,279 @@ function verifyModelFile(id, file) {
 // 后才判，救不了已写满的盘）。超限即掐断并删 .part。
 function modelMaxBytes(m) { return Math.ceil(m.sizeMB * 1024 * 1024 * 1.2) + 16 * 1024 * 1024; }
 
+// 主进程注入的真实 fetch（lib/session_fetch：net.request+专用 session，
+// 吃用户代理设置+系统代理，与引擎/更新通道同一注入点，见 main.js
+// applyEngineDownloadProxy）。旧实现 https.get 直连——不吃代理，国内
+// 用户配了代理模型照样直连 HF 慢/挂，且本地 DNS 闸在 Clash fake-ip
+// （198.18/15）环境误杀。走注入 fetch 时连接由 Chromium/代理建立，
+// guard 只留协议/userinfo/字面量闸（skipDns，fake-ip 不误杀）；无注入
+// （纯 Node/单测）回退 https.get 直连，DNS 全校验+钉 IP 不变。
+// asr.js 保持纯 Node 可测：Electron 依赖只经 configure({fetchImpl}) /
+// setFetchImpl 注入，模块本身不 require electron。
+let _fetchImpl = null;
+function setFetchImpl(fn) { _fetchImpl = typeof fn === 'function' ? fn : null; }
+
 // 下载模型（content-length + chunk 计数报进度，onProgress(0-100)）；支持中途取消（#21，见 cancelDownload）
-// opts.transport/lookupImpl/maxBytes 仅供单测注入（生产走 https.get+DNS 全校验）
+// 自动切换（2026-12-15 补齐三通道之外的漏网）：首选源（用户 setMirror
+// 选的）连接错误/HTTP 非 200/超时/校验失败/不完整/超大小上限时自动切
+// 另一源重试，用户不用手动换；两源都失败才报错并说清两源都试过。
+// 取消不触发切换；SSRF 闸拒绝（重定向到内网等）不切换——那是源在
+// 往内网引，换源重试只会再发一次请求，立即停。
+// 镜像只供字节：sha256 锚（MODELS.sha256 官方值）、大小上限、.part
+// 清理、取消语义在两条传输路径（注入 fetch / https.get 直连）一致。
+// opts.transport（https.get 形态）/fetchImpl/lookupImpl/maxBytes/
+// timeoutMs 仅供单测注入；生产走注入 fetch（代理）或 https.get 直连。
 async function downloadModel(id, onProgress, opts = {}) {
-  const m0 = MODELS.find(x => x.id === id);
-  if (!m0) throw new Error('未知模型');
+  const m = MODELS.find(x => x.id === id);
+  if (!m) throw new Error('未知模型');
   if (downloaded(id)) {
     // 存量模型也验哈希：旧版无哈希时期装上的坏/投毒模型在此自愈重下
     if (await verifyModelFile(id, modelPath(id))) return modelPath(id);
     try { fs.unlinkSync(modelPath(id)); } catch (e) {}
     if (activeModelId === id) activeModelId = null;
   }
-  return new Promise((resolve, reject) => {
-    const m = m0;
-    fs.mkdirSync(MODELS_DIR, { recursive: true });
-    const dlUrl = MIRRORS.find(x => x.id === mirror).base + m.file;
-    const tmp = modelPath(id) + '.part';
-    // 取消支持（#21）：登记活跃下载，cancelDownload 据此中止网络请求并清理 .part 残件
-    const rec = { tmp, req: null, out: null, reject: null };
-    activeDownloads[id] = rec;
-    let settled = false;   // 双重保障：取消 / 网络错误 / 超时 任一先触发后，后续重复回调不再重复结算
-    const finish = fn => { if (settled) return; settled = true; delete activeDownloads[id]; fn(); };
-    rec.reject = e => finish(() => reject(e));
-    const resolve2 = v => finish(() => resolve(v));
-    const maxBytes = opts.maxBytes > 0 ? opts.maxBytes : modelMaxBytes(m);
-    const failCap = () => {
-      try { if (rec.req) rec.req.destroy(); } catch (e) {}
-      const out = rec.out;
-      try { if (out) out.destroy(); } catch (e) {}
-      const rmTmp = () => { try { fs.unlinkSync(tmp); } catch (e) {} };
-      if (out && !out.closed) out.once('close', rmTmp); else rmTmp();   // Windows 打开中删不掉，等关闭再删
-      rec.reject(new Error('模型下载超过大小上限（' + Math.round(maxBytes / 1048576) + 'MB），已中止——下载源异常，请切换下载源重试'));
-    };
-    const go = (u, redirectLeft) => {
-      // P2 安全③：每跳（含重定向）SSRF 校验+钉 IP，302 到内网不跟
-      netguard.guardHttpsHop(u, { skipDns: !!opts.transport, lookupImpl: opts.lookupImpl }).then(g => {
-        if (settled) return;
-        const transport = opts.transport || https.get;
-        const reqOpts = {};
-        if (g.addrs) reqOpts.lookup = netguard.pinnedLookup(g.addrs);
-        const req = transport(g.url, reqOpts, res => {
-        if (settled) { res.resume(); return; }   // 取消与 response 到达竞态：取消后不再创建写出流/跟随重定向
-        rec.req = req;
-        res.on('error', e => rec.reject(e));   // 网络半途断开不再变未捕获异常
-        if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirectLeft > 0) {
-          res.resume();
-          return go(urlMod.resolve(u, res.headers.location), redirectLeft - 1);   // 相对重定向也兜住
+  fs.mkdirSync(MODELS_DIR, { recursive: true });
+  const tmp = modelPath(id) + '.part';
+  const maxBytes = opts.maxBytes > 0 ? opts.maxBytes : modelMaxBytes(m);
+  const timeoutMs = opts.timeoutMs > 0 ? opts.timeoutMs : 60 * 1000;
+  const fetchImpl = opts.transport ? null : (opts.fetchImpl || _fetchImpl);
+  // 首选源在前、另一源兜底；setMirror 的选择仍是首选，不被自动切换改写
+  const preferred = MIRRORS.find(x => x.id === mirror) || MIRRORS[0];
+  const sources = [preferred, ...MIRRORS.filter(x => x.id !== preferred.id)];
+  // 取消支持（#21）：登记活跃下载，cancelDownload 据此中止当前尝试并清理 .part
+  const rec = { tmp, req: null, out: null, ctrl: null, cancelled: false, done: false, _rejectCancel: null };
+  activeDownloads[id] = rec;
+  const cancelPromise = new Promise((_, reject) => { rec._rejectCancel = reject; });
+  cancelPromise.catch(() => {});   // 无取消时不留 unhandled rejection
+  const failures = [];
+  try {
+    for (let i = 0; i < sources.length; i++) {
+      if (rec.cancelled) throw new Error('已取消');
+      if (i > 0 && onProgress) { try { onProgress(0); } catch (e) {} }   // 切源进度归零，不假装续上
+      try {
+        const p = await Promise.race([
+          attemptDownload(sources[i].base + m.file),
+          cancelPromise,
+        ]);
+        rec.done = true;
+        return p;
+      } catch (e) {
+        if (rec.cancelled || (e && e.message === '已取消')) throw new Error('已取消');
+        failures.push({ src: sources[i], err: e });
+        // SSRF 闸拒绝等不可重试错误立即停，不切源再发请求
+        if (!e || e._retryable === false || i === sources.length - 1) break;
+      }
+    }
+  } finally {
+    if (activeDownloads[id] === rec) delete activeDownloads[id];
+  }
+  if (failures.length === 1) throw failures[0].err;
+  throw new Error('模型下载失败（已自动尝试两个下载源）：'
+    + failures.map(f => f.src.label + '：' + f.err.message).join('；'));
+
+  // 单源尝试：成功 resolve 模型路径；失败 reject 带 _retryable 标记的
+  // 错误，且 reject 前已销毁请求/写出流并清 .part（切源不与旧流抢文件，
+  // Windows 打开中删不掉的问题在 cleanup 里等 close 解决）。
+  function attemptDownload(startUrl) {
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      const cleanup = async () => {
+        const out = rec.out;
+        try { if (out && !out.closed) out.destroy(); } catch (e) {}
+        if (out && !out.closed) {
+          await Promise.race([
+            new Promise(r => out.once('close', r)),
+            new Promise(r => setTimeout(r, 2000)),   // 病态不 close 不许挂死切源
+          ]);
         }
-        if (res.statusCode !== 200) { res.resume(); return rec.reject(new Error('下载失败 HTTP ' + res.statusCode)); }
-        const total = parseInt(res.headers['content-length'] || '0', 10);
-        if (total > maxBytes) { res.resume(); return failCap(); }   // 声明即超限，不等正文
-        const out = fs.createWriteStream(tmp);
-        rec.out = out;
-        let got = 0, last = -1;
-        const hash = crypto.createHash('sha256');
-        res.on('data', c => {
-          if (settled) return;   // cancelDownload 已结算时忽略缓冲区里迟到的数据/进度
-          got += c.length;
-          if (got > maxBytes) { failCap(); return; }   // 流式超限掐断（无 content-length 也挡）
-          hash.update(c);
-          if (total && onProgress) {
-            const pct = Math.floor(got / total * 100);
-            if (pct !== last) { last = pct; onProgress(pct); }
+        try { fs.unlinkSync(tmp); } catch (e) {}
+      };
+      const fail = (e, retryable = true) => {
+        if (settled) return;
+        settled = true;
+        const err = e instanceof Error ? e : new Error(String(e));
+        if (rec.cancelled) { err.message = '已取消'; err._retryable = false; }
+        else err._retryable = retryable;
+        cleanup().then(() => reject(err), () => reject(err));
+      };
+      const succeed = () => { if (!settled) { settled = true; resolve(modelPath(id)); } };
+      const capError = () => new Error('模型下载超过大小上限（' + Math.round(maxBytes / 1048576) + 'MB），已中止——下载源异常');
+      // 正文落盘完成后的完整性判定（两条传输路径共用）：不完整/哈希
+      // 不符都是源的问题，可切源；通过才 rename，半成品绝不冒充模型。
+      const finishBody = (total, got, hash) => {
+        if (rec.cancelled) return fail(new Error('已取消'), false);
+        if (total && got < total * 0.98) {
+          return fail(new Error(`下载不完整（${Math.round(got / 1048576)}MB / ${Math.round(total / 1048576)}MB）`));
+        }
+        if (m.sha256 && hash.digest('hex') !== m.sha256) {
+          return fail(new Error('模型 SHA-256 校验失败（下载源内容与官方模型不一致），已丢弃'));
+        }
+        try { fs.renameSync(tmp, modelPath(id)); } catch (e) { return fail(e, false); }
+        rec.done = true;   // 已安装：此后 cancelDownload 不得谎报取消成功
+        succeed();
+      };
+      const report = (got, total, last) => {
+        if (!total || !onProgress || rec.cancelled) return last;
+        const pct = Math.floor(got / total * 100);
+        if (pct !== last) { try { onProgress(pct); } catch (e) {} return pct; }
+        return last;
+      };
+
+      if (fetchImpl) {
+        // 注入 fetch 路径（生产：session_fetch 吃用户/系统代理，含带
+        // 账密代理与 407 回退，口径与引擎通道一致）：逐跳 guard 只留
+        // 字面量闸（skipDns，fake-ip 不误杀；不传 lookupImpl——代理
+        // 路径不做本地 DNS 判定）。fetch 本身抛的错标记 _netErr 可
+        // 切源；guard/重定向超限抛的错无标记，不可重试立即停。
+        const ctrl = new AbortController();
+        rec.ctrl = ctrl;
+        let timedOut = false;
+        let stallTimer = null;
+        const armStall = () => {
+          if (stallTimer) clearTimeout(stallTimer);
+          stallTimer = setTimeout(() => { timedOut = true; try { ctrl.abort(); } catch (e) {} }, timeoutMs);
+        };
+        const netFetch = async (u, init) => {
+          try { return await fetchImpl(u, init); }
+          catch (e) { if (e && typeof e === 'object') e._netErr = true; throw e; }
+        };
+        (async () => {
+          armStall();   // 连接/响应头阶段同样受停滞超时约束
+          let res;
+          try {
+            res = await netguard.fetchManualRedirect(netFetch, startUrl,
+              { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: ctrl.signal },
+              { guard: true, skipDns: true, maxRedirects: 5 });
+          } catch (e) {
+            if (stallTimer) clearTimeout(stallTimer);
+            if (timedOut) return fail(new Error('下载超时（网络不稳）'));
+            return fail(e, !!(e && e._netErr) || /重定向次数过多/.test(String(e && e.message)));
           }
-        }).pipe(out);
-        out.on('finish', () => {
-          if (settled) return;   // 取消后即使 finish 已排队，也不能 rename 半成品
-          out.close(() => {
-            if (settled) return;
-            try {
-              // 完整性校验：远端声明了大小但本地明显不足 → 删残件报错（避免「报错后再点却提示完成」的假成功）
-              if (total && got < total * 0.98) {
-                try { fs.unlinkSync(tmp); } catch (e) {}
-                return rec.reject(new Error(`下载不完整（${Math.round(got / 1048576)}MB / ${Math.round(total / 1048576)}MB），请重试或切换下载源`));
+          if (res.status !== 200) {
+            if (stallTimer) clearTimeout(stallTimer);
+            try { if (res.body && res.body.cancel) await res.body.cancel(); } catch (e) {}
+            return fail(new Error('下载失败 HTTP ' + res.status));
+          }
+          const total = parseInt(res.headers.get('content-length') || '0', 10) || 0;
+          if (total > maxBytes) {
+            if (stallTimer) clearTimeout(stallTimer);
+            try { if (res.body && res.body.cancel) await res.body.cancel(); } catch (e) {}
+            return fail(capError());
+          }
+          const out = fs.createWriteStream(tmp);
+          rec.out = out;
+          out.on('error', e => { if (stallTimer) clearTimeout(stallTimer); fail(e, false); });
+          const hash = crypto.createHash('sha256');
+          let got = 0, last = -1;
+          try {
+            for await (const c of res.body) {
+              if (rec.cancelled || settled) { try { ctrl.abort(); } catch (e) {} break; }
+              armStall();
+              const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
+              got += buf.length;
+              if (got > maxBytes) {
+                if (stallTimer) clearTimeout(stallTimer);
+                try { if (res.body && res.body.cancel) res.body.cancel().catch(() => {}); } catch (e) {}
+                try { ctrl.abort(); } catch (e) {}
+                return fail(capError());
               }
-              if (m.sha256 && hash.digest('hex') !== m.sha256) {
-                try { fs.unlinkSync(tmp); } catch (e) {}
-                return rec.reject(new Error('模型 SHA-256 校验失败（下载源内容与官方模型不一致），已丢弃——请切换下载源重试'));
+              hash.update(buf);
+              last = report(got, total, last);
+              if (!out.write(buf)) {
+                // 写盘背压：暂停网络数据事件防 1.5GB 模型整包缓冲进内存
+                try { if (res.body.pause) res.body.pause(); } catch (e) {}
+                await new Promise(r => { out.once('drain', r); out.once('close', r); });
+                try { if (res.body.resume) res.body.resume(); } catch (e) {}
               }
-              fs.renameSync(tmp, modelPath(id));
-              resolve2(modelPath(id));
-            } catch (e) { rec.reject(e); }
-          });
-        });
-        out.on('error', e => rec.reject(e));
-      });
+            }
+          } catch (e) {
+            if (stallTimer) clearTimeout(stallTimer);
+            if (timedOut) return fail(new Error('下载超时（网络不稳）'));
+            return fail(e);
+          }
+          if (stallTimer) clearTimeout(stallTimer);
+          if (rec.cancelled || settled) return fail(new Error('已取消'), false);
+          out.end(() => out.close(() => { if (!settled) finishBody(total, got, hash); }));   // 等 fd 关闭再 rename（Windows 打开中改名会 EPERM）
+        })().catch(e => fail(e));
+        return;
+      }
+
+      // https.get 直连路径（无注入 fetch / 单测注入 opts.transport）：
+      // 每跳 SSRF 校验+钉 IP，302 到内网不跟；注入假 transport 时
+      // skipDns（根本不连网），lookupImpl 注入时照常做 DNS 判定。
+      const go = (u, redirectLeft) => {
+        netguard.guardHttpsHop(u, { skipDns: !!opts.transport, lookupImpl: opts.lookupImpl }).then(g => {
+          if (settled || rec.cancelled) return;
+          const transport = opts.transport || https.get;
+          const reqOpts = {};
+          if (g.addrs) reqOpts.lookup = netguard.pinnedLookup(g.addrs);
+          let req;
+          try {
+            req = transport(g.url, reqOpts, res => {
+              if (settled || rec.cancelled) { res.resume(); return; }   // 取消与 response 到达竞态
+              rec.req = req;
+              res.on('error', e => fail(e));   // 网络半途断开不再变未捕获异常
+              if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && redirectLeft > 0) {
+                res.resume();
+                return go(urlMod.resolve(u, res.headers.location), redirectLeft - 1);   // 相对重定向也兜住
+              }
+              if (res.statusCode !== 200) { res.resume(); return fail(new Error('下载失败 HTTP ' + res.statusCode)); }
+              const total = parseInt(res.headers['content-length'] || '0', 10) || 0;
+              if (total > maxBytes) { res.resume(); return fail(capError()); }   // 声明即超限，不等正文
+              const out = fs.createWriteStream(tmp);
+              rec.out = out;
+              let got = 0, last = -1;
+              const hash = crypto.createHash('sha256');
+              res.on('data', c => {
+                if (settled || rec.cancelled) return;   // 取消后忽略缓冲区迟到数据/进度
+                got += c.length;
+                if (got > maxBytes) {   // 流式超限掐断（无 content-length 也挡）
+                  try { req.destroy(); } catch (e) {}
+                  fail(capError());
+                  return;
+                }
+                hash.update(c);
+                last = report(got, total, last);
+              }).pipe(out);
+              out.on('finish', () => {
+                if (settled || rec.cancelled) return;   // 取消后即使 finish 已排队，也不能 rename 半成品
+                out.close(() => { if (!settled) finishBody(total, got, hash); });
+              });
+              out.on('error', e => fail(e, false));
+            });
+          } catch (e) { return fail(e); }
           rec.req = req;
-          req.on('error', e => rec.reject(e));
-          if (req.setTimeout) req.setTimeout(60 * 1000, () => req.destroy(new Error('下载超时（网络不稳，可稍后重试或切换下载源）')));
-        }).catch(e => rec.reject(e));
-    };
-    go(dlUrl, 5);
-  });
+          req.on('error', e => fail(e));
+          if (req.setTimeout) req.setTimeout(timeoutMs, () => {
+            try { req.destroy(new Error('下载超时（网络不稳）')); } catch (e) { fail(new Error('下载超时（网络不稳）')); }
+          });
+        }).catch(e => fail(e, !!(e && (e.code === 'DNS_TIMEOUT' || /DNS 无解析结果/.test(String(e.message))))));   // guard 安全拒绝（内网/非 https/userinfo/DNS 内网）不切源；DNS 超时/无结果是网络问题可切源
+      };
+      go(startUrl, 5);
+    });
+  }
 }
 
-// #21：取消模型下载——中止网络请求、关闭写出流、删除已下部分的 .part 残件（不留半截损坏文件）
+// #21：取消模型下载——中止当前尝试（fetch abort / https 请求销毁）、
+// 关闭写出流、删除 .part 残件；取消不触发自动切源（downloadModel
+// 据 rec.cancelled 立即以「已取消」结算）。
 async function cancelDownload(id) {
   const rec = activeDownloads[id];
-  if (!rec) return false;   // 未在下载中（已完成 / 未开始 / 已取消）
-  rec.reject(new Error('已取消'));   // 先以「已取消」结算：settled 守卫确保随后 req/out 的销毁错误事件被吞掉
+  if (!rec || rec.done) return false;   // 未在下载中（已完成 / 未开始 / 已取消）
+  rec.cancelled = true;
+  if (rec._rejectCancel) rec._rejectCancel(new Error('已取消'));   // 先结算：切源循环据此停，不再发下一源请求
+  try { if (rec.ctrl) rec.ctrl.abort(); } catch (e) {}
   try { if (rec.req) rec.req.destroy(); } catch (e) {}   // 断开当前网络请求
   // Windows 不允许删除仍打开的文件；等写出流关闭后再清 .part，防止取消失败留半截文件
   if (rec.out && !rec.out.closed) {
     try {
       const closed = new Promise(resolve => rec.out.once('close', resolve));
       rec.out.destroy();   // 停止写出（避免半截数据继续落盘）
-      await closed;
+      await Promise.race([closed, new Promise(r => setTimeout(r, 2000))]);
     } catch (e) {}
   }
   try { if (rec.tmp && fs.existsSync(rec.tmp)) fs.unlinkSync(rec.tmp); } catch (e) {}
-  delete activeDownloads[id];
+  if (activeDownloads[id] === rec) delete activeDownloads[id];
   return true;
 }
 
@@ -598,4 +763,4 @@ function transcribe(mediaPath, opts = {}) {
   }).finally(_unpin);
 }
 
-module.exports = { configure, MODELS, _modelMaxBytes: modelMaxBytes, verifyModelFile, MIRRORS, setMirror, getMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, validateTranscribeOutputs };
+module.exports = { configure, setFetchImpl, MODELS, _modelMaxBytes: modelMaxBytes, verifyModelFile, MIRRORS, setMirror, getMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, validateTranscribeOutputs };

@@ -70,6 +70,73 @@ const asr = require('./lib/asr');
 const { runEngine } = require('./lib/engine_probe');
 const ai = require('./lib/ai');
 const enginesBoot = require('./lib/engines_boot');
+// 首启/更新引擎下载走 net.request+专用 session（2026-12-15 P0/P1 修复）：
+// - session.fetch manual 遇 302 抛 "Redirect was cancelled"，GitHub 资产
+//   恒 302，首启全灭 → lib/session_fetch 手动重定向合成 3xx，上层逐跳 guard。
+// - 带凭据代理原样进 proxyRules 会静默直连 → proxyRules 只放
+//   scheme://host:port，凭据走 ClientRequest login 事件；407 触发
+//   切直连+日志显形（不再无声失败/直连冒充代理）。
+// - setProxy 必须 await 完成才注入 fetch 并放行 boot 下载（旧实现
+//   fire-and-forget，首启可能赶在代理生效前直连）。
+// - 同一 fetch 注入 engines_boot 与 autoupdate（SUMS/清单经代理到
+//   官方、下载复用 dl 分片竞速）；代理连接失败（非 407、响应前）
+//   回退 Node 直连再试，sha256/allowlist 闸不变。
+const sessionFetch = require('./lib/session_fetch');
+let _engineDlProxyWarned = false;
+let _engineFetchImpl = null;   // 镜像探活复用同一 session fetch（吃代理/系统代理）
+let _engineProxyReady = Promise.resolve();
+let _engineProxyChain = Promise.resolve();
+function applyEngineDownloadProxy(proxy) {
+  const run = async () => {
+    const { session, net } = require('electron');
+    const ses = session.fromPartition('engine-download');
+    const p = String(proxy || '').trim();
+    const parsed = sessionFetch.parseProxyForSession(p);
+    if (p && parsed.invalid)
+      log.warn('boot', '代理格式无法用于引擎下载（示例 http://127.0.0.1:7890），引擎下载回退系统代理');
+    await ses.setProxy(parsed.proxyRules
+      ? { proxyRules: parsed.proxyRules, proxyBypassRules: '<local>' }
+      : { mode: 'system' });
+    if (ses.closeAllConnections) await ses.closeAllConnections().catch(() => {});
+    if (ses.clearAuthCache) await ses.clearAuthCache().catch(() => {});   // 代理凭据变更后不吃旧缓存
+    _engineDlProxyWarned = false;
+    let proxyAuthFailed = false;
+    const rawFetch = sessionFetch.createSessionFetch({
+      netImpl: net,
+      session: ses,
+      credentials: parsed.credentials,
+      guardHop: (u) => netguard.guardHttpsHop(u, { skipDns: true }),
+      onProxyFailure: async () => {
+        if (!proxyAuthFailed) {
+          proxyAuthFailed = true;
+          log.warn('boot', '引擎下载代理认证失败（407），已回退直连——请检查设置里的代理账号/密码');
+        }
+        await ses.setProxy({ mode: 'direct' });
+        if (ses.closeAllConnections) await ses.closeAllConnections().catch(() => {});
+      },
+    });
+    const fetchImpl = async (url, init) => {
+      try { return await rawFetch(url, init); }
+      catch (e) {
+        if (!p || proxyAuthFailed || (init && init.signal && init.signal.aborted) || /abort/i.test(String(e && e.message))) throw e;
+        if (!_engineDlProxyWarned) { _engineDlProxyWarned = true; log.warn('boot', '引擎下载经代理失败，回退直连重试: ' + String(e && e.message).slice(0, 120)); }
+        return fetch(url, init);
+      }
+    };
+    _engineFetchImpl = fetchImpl;
+    enginesBoot.setFetchImpl(fetchImpl);
+    autoupdate.setFetchImpl(fetchImpl);
+    asr.setFetchImpl(fetchImpl);   // 转写模型下载同吃用户/系统代理（2026-12-15 补齐：此前 https.get 直连不吃代理、fake-ip 误杀）
+    autoupdate.setDownloadImpl((url, dest, onProgress, opts) => enginesBoot._dl(url, dest, onProgress, opts || {}));
+  };
+  // 串行化多次 apply（启动+设置变更并发时 setProxy 不互踩）；失败不
+  // 阻断启动（保持 Node fetch 旧路），但日志显形不吞。
+  _engineProxyChain = _engineProxyChain.then(run, run).catch(e => {
+    try { log.warn('boot', '引擎下载代理设置失败，保持直连: ' + String(e && e.message).slice(0, 120)); } catch (e2) {}
+  });
+  _engineProxyReady = _engineProxyChain;
+  return _engineProxyReady;
+}
 const macUpdate = require('./lib/mac_update');   // 夜审计⑨ Mac bundle staging 替换+真回滚
 const { runSpawn } = require('./lib/spawn_timeout');   // 夜审计⑧ spawn 超时+排空
 const { createCheckCoalescer } = require('./lib/check_coalesce');   // 夜审计⑤ 检查轮次合并
@@ -483,6 +550,18 @@ app.whenReady().then(() => {
   identify.setBinDir(binDir(), enginesDir);
   identify.setCookiePath(cookiePath);   // 登录后识别探针也带 cookie（原先断链，登录对识别无效）
   identify.setProxy(settings.get().proxy);
+  _engineProxyReady = applyEngineDownloadProxy(settings.get().proxy);   // 首启引擎下载吃代理/系统代理（boot 下载前 await）
+  // 镜像可用性自动检测（2026-12-15 三通道统一）：启动后后台并行探
+  // 直连+全部国内镜像，结果进统一健康注册表，下载候选自动按可用性/
+  // 延迟排序、死源降序；不阻塞首启下载（竞速本身也会自动切换）。
+  const _probeMirrorsBg = () => {
+    _engineProxyReady.catch(() => {}).then(() =>
+      require('./lib/download_source').probeMirrors(_engineFetchImpl))
+      .then(st => log.info('boot', '下载源检测: ' + st.sources.map(x => x.name + (x.dead ? ' 不可用' : (x.latencyMs != null ? ' ' + x.latencyMs + 'ms' : ''))).join(' / ')))
+      .catch(e => log.warn('boot', '下载源检测失败（不影响下载，竞速自动切换）: ' + String(e && e.message).slice(0, 80)));
+  };
+  _probeMirrorsBg();
+  setInterval(_probeMirrorsBg, 6 * 3600 * 1000);
   strategy.configure({ stateFile: path.join(userData, 'site-state.json') });
   refreshRemoteRules();
   setInterval(refreshRemoteRules, RULES_INTERVAL_MS);
@@ -1213,6 +1292,7 @@ app.whenReady().then(() => {
   // 自愈机会（只能重启）——改为失败后 60s/120s 自动重试两轮（ensureEngines 自带缺失检测，
   // 重试只补缺的件，已装好的一律跳过）；最终仍失败才提示，提示里带具体引擎与错因
   (async () => {
+    await _engineProxyReady.catch(() => {});   // setProxy 落地后才开始首启下载
     let last = null;
     for (let i = 0; i < 3; i++) {
       if (i > 0) await new Promise(r => setTimeout(r, (i === 1 ? 60 : 120) * 1000));
@@ -1223,7 +1303,7 @@ app.whenReady().then(() => {
           // 用 checkAll 的引擎名（win: yt-dlp.exe/whisper-cli.exe…）——不对齐则 win 行内条
           // 永不亮、进度只落 chip，下载完列表仍显示「未安装」，像没自动安装。
           const engine = process.platform === 'win32' ? (name === 'whisper' ? 'whisper-cli.exe' : name + '.exe') : name;
-          if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine, received, total, pct: total ? Math.round(received / total * 100) : null });
+          if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine, received, total, pct: total ? Math.round(received / total * 100) : null, boot: true });
         }, { bundledDir: binDir() });   // 复审第二批 P2：坏 userData 副本隔离后回退随包好版（全部引擎自愈）
         if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine: '_boot_clear', done: true });   // boot 结束清全局 chip
       }
@@ -1346,9 +1426,14 @@ app.whenReady().then(() => {
           if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine: u.engine, received, total, pct: total ? Math.round(received / total * 100) : null });
         }, false);
         if (r.probeError) throw new Error(r.probeError);   // 探测失败已回滚，静默下轮再试、不谎报已更新
-        if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine: u.engine, done: true });
         toastMsg(`${u.engine.replace('.exe', '')} 引擎已自动更新 → ${r.newVersion}`);
-      } catch (e) { /* 静默失败，下轮再试 */ }
+      } catch (e) {
+        // 静默失败下轮再试，但日志显形；done 在 finally 必发（旧实现失败
+        // 不发 done，右下角进度卡永久挂着像还在下载）
+        log.warn('engine', '引擎自动更新失败 ' + u.engine + ': ' + String(e && e.message).slice(0, 160));
+      } finally {
+        if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine: u.engine, done: true });
+      }
     }
   }
   setTimeout(() => { engineAutoUpdateOnce(); setInterval(() => engineAutoUpdateOnce(), 24 * 3600 * 1000); }, 5 * 60 * 1000);
@@ -1373,7 +1458,15 @@ app.whenReady().then(() => {
     // cache-busting：Pages/Fastly 有 10 分钟 CDN 缓存，修正清单后旧哈希可能被节点续命——
     // 带 _t 参数强制回源（0.2.15 哈希事故教训：线上改对了，用户拉到的还是缓存旧值）
     const bust = (updateUrl.includes('?') ? '&' : '?') + '_t=' + Date.now();
-    const j = await autoupdate.getJsonPublic(updateUrl + bust);
+    // 清单多源（2026-12-15）：Pages 直连不通自动切 jsdelivr 国内 CDN
+    // 同仓库镜像；清单 Ed25519 验签在下方不变，镜像只作传输改不了内容。
+    // 自定义更新源不展开镜像（pagesCandidates 原样返回单源）。
+    let j = null, lastErr = null;
+    for (const cand of require('./lib/download_source').pagesCandidates(updateUrl)) {
+      try { j = await autoupdate.getJsonPublic(cand + bust); break; }
+      catch (e) { lastErr = e; }
+    }
+    if (!j) throw lastErr || new Error('更新清单拉取失败（直连+国内镜像均不通）');
     const remote = j.version;
     if (!remote) return { ok: false, reason: '更新源格式错误（需要 {"version":"x.y.z","url":"安装包下载地址"}）' };
     // 发布闸门③：更新清单必须带 Ed25519 签名，验证失败一律拒绝（防更新通道劫持 = 持久化 RCE）
@@ -1446,7 +1539,8 @@ app.whenReady().then(() => {
       if (win && !win.isDestroyed()) win.webContents.send('app:update-progress', { received, total, pct: total ? Math.round(received / total * 100) : null });
     };
     try {
-      await autoupdate.downloadPublic(mu.url, inst, onProg);
+      // expectSha 进竞速：镜像给坏包在下载内判失败自动换源，不等整包下完
+      await autoupdate.downloadPublic(mu.url, inst, onProg, { expectSha: mu.sha256 });
     } finally {
       if (win && !win.isDestroyed()) win.webContents.send('app:update-progress', { done: true });
     }
@@ -1571,6 +1665,12 @@ app.whenReady().then(() => {
     const r = settingsSaveResult(settings.set({ downloadSource: m }));
     if (r && r.ok !== false) ds.setMode(m);
     return { ...r, downloadSource: m };
+  });
+  // 下载源可用性（设置页展示+手动检测）：三通道共用健康注册表
+  ipcMain.handle('settings:mirrorStatus', () => require('./lib/download_source').mirrorStatus());
+  ipcMain.handle('settings:probeMirrors', async () => {
+    await _engineProxyReady.catch(() => {});
+    return require('./lib/download_source').probeMirrors(_engineFetchImpl);
   });
   // 开机自启动（用户反馈）：settings.autoStart → 系统 login item。
   // dev 下 process.execPath 是 electron.exe，注册了也没意义 → 只记设置不注册（诚实返回）
@@ -1793,7 +1893,7 @@ app.whenReady().then(() => {
           // backfillParallel/ui）均在使用点实时读 settings.get() 或渲染层
           // loadSettings 刷新，落盘即生效，无需额外 apply。
           const cur = settings.get();
-          if (p.proxy !== undefined) { configure({ proxy: cur.proxy }); identify.setProxy(cur.proxy); subs.setProxy(cur.proxy); }
+          if (p.proxy !== undefined) { configure({ proxy: cur.proxy }); identify.setProxy(cur.proxy); subs.setProxy(cur.proxy); await applyEngineDownloadProxy(cur.proxy); }
           if (p.cookieBrowser !== undefined) { setCookieBrowser(cur.cookieBrowser); subs.setCookieBrowser(cur.cookieBrowser); }
           if (p.biliLine !== undefined) { setBiliLine(cur.biliLine); subs.setBiliLine(cur.biliLine); }
           if (p.autoCbz !== undefined) setAutoCbz(cur.autoCbz);
@@ -2102,7 +2202,7 @@ app.whenReady().then(() => {
     return { ok: true, outDir: s.outDir };
   });
   // 网络代理（YouTube 等被墙站点必需）：即时生效于探针/下载引擎/订阅检查
-  ipcMain.handle('settings:setProxy', (e, { proxy }) => {
+  ipcMain.handle('settings:setProxy', async (e, { proxy }) => {
     let p = String(proxy || '').trim();
     try { const nu = new URL(p), ou = new URL(settings.get().proxy || '');
       if (p && !nu.username && ou.username && nu.host === ou.host) { nu.username = ou.username; nu.password = ou.password; p = nu.toString(); } } catch (e) {}
@@ -2112,6 +2212,7 @@ app.whenReady().then(() => {
     configure({ proxy: p });
     identify.setProxy(p);
     subs.setProxy(p);
+    await applyEngineDownloadProxy(p);   // setProxy 落地后才回报生效
     let _pubProxy = p, _hasAuth = false;
     try { const u = new URL(p); if (u.username || u.password) { _hasAuth = true; u.password = ''; u.username = ''; _pubProxy = u.toString(); } } catch (e) {}   // P3：仅用户名（token 式凭据）同样剥除
     return { ok: true, proxy: _pubProxy, hasProxyAuth: _hasAuth };   // 回包不带代理凭据明文

@@ -540,10 +540,7 @@
   .ob-skip { font-size:12px; color:var(--txt2); cursor:pointer; }
   .ob-skip:hover { color:var(--acc2); }
 
-  /* --- toast（实底，零 backdrop-filter）--- */
-  .toast { position:fixed; bottom:22px; left:50%; transform:translateX(-50%); background:#1d232b; color:#fff; font-size:12px; border-radius:var(--r-sm); padding:9px 13px; opacity:0; transition:opacity .25s; pointer-events:none; z-index:200; box-shadow:0 6px 22px rgba(0,0,0,.18); }
-  html[data-theme="dark"] .toast { background:#1d232b; border:1px solid #2c343d; }
-  .toast.on { opacity:.96; }
+  /* toast 旧黑 pill 已退役：统一右下角状态卡（#statusStack/.status-card） */
 
   /* --- 整站概览层容器（mountSkinLayer 挂点，恒不显示）--- */
   .skin-bar { display:none; flex:0 0 auto; padding:0 22px; margin-top:14px; }
@@ -681,11 +678,36 @@
   .rv-progress { display:inline-flex; align-items:center; gap:7px; min-width:120px; }
   /* 全局下载进度 chip（2026-12-09 统一进度条：引擎 boot/自动更新/应用更新等所有主进程下载
      的兜底可视点——卡内行内条优先，卡不在视野时进度落这里；右下角，不抢注意力） */
-  #dlChips { position:fixed; right:16px; bottom:16px; z-index:260; display:none; flex-direction:column; gap:8px; pointer-events:none; max-width:280px; }
-  .dl-chip { padding:9px 12px; background:var(--panel); border:1px solid var(--line-strong); border-radius:var(--r-lg); box-shadow:var(--shadow-pop); font-size:12px; color:var(--txt); }
-  .dl-chip b { font-weight:600; }
-  .dl-chip .dl-pct { color:var(--txt2); font-variant-numeric:tabular-nums; margin-left:6px; }
+  /* 右下角统一状态卡栈（2026-12-15）：引擎下载卡为母版，toast/进度/结果
+     通知全部同款——同一宿主堆叠（旧 dlChips 与 toast 各自 fixed 右下角
+     互相遮盖）、同宽同内边距同圆角，左色条+底条区分进行中/成功/失败/
+     注意。阻断决策卡（模态确认/保存失败/登录过期/崩溃恢复）不降级。 */
+  #statusStack { position:fixed; right:12px; bottom:12px; z-index:260; display:flex; flex-direction:column; gap:8px; align-items:flex-end; max-height:calc(100vh - 24px); overflow-y:auto; overflow-x:hidden; padding:4px; scrollbar-width:thin; }   /* 卡多时栈内滚动（旧实现 max-height 无 overflow，顶部卡被裁出屏外点不到） */
+  #dlChips, #toast { display:flex; flex-direction:column; gap:8px; align-items:flex-end; }
+  #dlChips:empty, #toast:empty { display:none; }
+  .status-card { pointer-events:auto; width:min(340px,86vw); box-sizing:border-box; background:var(--bg-surface); color:var(--text-primary); border:1px solid var(--border-hairline); border-left:4px solid var(--acc2); border-radius:var(--r-lg); box-shadow:var(--shadow-pop); padding:11px 36px 13px 14px; position:relative; font-size:13px; line-height:1.55; overflow:hidden; }
+  .status-card.ok { border-left-color:var(--sem-ok); }
+  .status-card.err { border-left-color:var(--sem-err); }
+  .status-card.warn { border-left-color:var(--sem-warn); }
+  .status-card.run { border-left-color:var(--acc2); }
+  .status-card b { display:block; font-size:13px; font-weight:600; }
+  .status-card .status-sub { display:block; color:var(--text-secondary); font-size:12px; }
+  .status-card .status-x { position:absolute; top:6px; right:8px; border:none; background:none; color:var(--text-tertiary); cursor:pointer; font-size:14px; line-height:1; padding:4px; }
+  .status-card .status-x:hover { color:var(--text-primary); }
+  .status-card .status-bar { position:absolute; left:0; bottom:0; height:3px; width:100%; transform-origin:left; background:var(--acc2); }
+  .status-card.ok .status-bar { background:var(--sem-ok); }
+  .status-card.err .status-bar { background:var(--sem-err); }
+  .status-card.warn .status-bar { background:var(--sem-warn); }
+  .dl-chip .dl-head { display:flex; align-items:baseline; gap:6px; }
+  .dl-chip .dl-head b { display:inline; }
+  .dl-chip .dl-pct { color:var(--text-secondary); font-variant-numeric:tabular-nums; margin-left:auto; font-size:12px; }
   .dl-chip .bar { margin-top:6px; }
+  @media (prefers-reduced-motion:reduce) {
+    .status-card .status-bar { transition:none !important; }
+    .dl-chip .bar.indet i { animation:none; }
+  }
+  html[data-motion="reduce"] .status-card .status-bar { transition:none !important; }
+  html[data-motion="reduce"] .dl-chip .bar.indet i { animation:none; }
   .rv-progress__track { width:84px; height:5px; border-radius:3px; overflow:hidden; background:var(--rv-track); }
   .rv-progress__i { display:block; height:100%; background:var(--acc); border-radius:3px; }
   .rv-progress--warn .rv-progress__i { background:var(--yellow); }
@@ -1872,8 +1894,6 @@
   .ck-grid { display:grid; grid-template-columns:1fr 1fr; gap:2px 10px; }
   .ck-item { border-radius:var(--r); }
   .ck-item.sel { background:var(--bg-recessed); }
-  #toast { border-left:4px solid var(--sem-ok); border-radius:var(--r-lg); padding:12px 16px; }
-  #toast.err { border-left-color:var(--sem-err); }
   .rv-state { border-radius:var(--r-lg); padding:22px; text-align:center; }
   .rv-state__actions { justify-content:center; }
   .rv-state__title { font-size:15px; }
@@ -1978,15 +1998,9 @@
   #engineList { overflow-x:auto; }
   #page-settings input, #page-settings select, #page-settings textarea { max-width:100%; min-width:0; }
   @media (max-width:1300px){ .set-seg-hint{display:none} }
-  /* 17 状态集：toast 白卡堆叠（标题/副文/倒计时条/关闭），旧单槽黑 pill 退役 */
-  #toast { position:fixed; bottom:22px; right:22px; left:auto; transform:none; background:none; color:inherit; padding:0; opacity:1; pointer-events:none; display:flex; flex-direction:column; gap:8px; align-items:flex-end; box-shadow:none; border:none; }
-  .toast-card { pointer-events:auto; width:min(360px,86vw); background:var(--bg-surface); color:var(--text-primary); border:1px solid var(--border-hairline); border-left:4px solid var(--sem-ok); border-radius:var(--r-lg); box-shadow:var(--shadow); padding:11px 36px 13px 14px; position:relative; font-size:13px; line-height:1.55; overflow:hidden; }
-  .toast-card.err { border-left-color:var(--sem-err); }
-  .toast-card b { display:block; font-size:13px; }
+  /* toast 已并入右下角统一状态卡（.status-card，见 #statusStack）；
+     保留 toast-card/toast-sub/toast-x/toast-bar 类名兼容既有断言与样式钩子 */
   .toast-card .toast-sub { color:var(--text-secondary); font-size:12px; }
-  .toast-x { position:absolute; top:6px; right:8px; border:none; background:none; color:var(--text-tertiary); cursor:pointer; font-size:14px; line-height:1; padding:4px; }
-  .toast-bar { position:absolute; left:0; bottom:0; height:3px; background:var(--sem-ok); width:100%; transform-origin:left; }
-  .toast-card.err .toast-bar { background:var(--sem-err); }
   /* 17 阻断级大卡 */
   .blocking-card { background:var(--bg-surface); border:1px solid var(--border-hairline); border-top:3px solid var(--sem-err); border-radius:var(--r-lg); padding:18px 20px; margin-bottom:14px; }
   .blocking-card h3 { font-size:17px; margin:0 0 6px; }
@@ -2217,7 +2231,7 @@
           <div class="meta" style="margin-bottom:6px">官方 HuggingFace 可切换 · 下载后 SHA-256 校验 · 删除释放空间</div>
           <div id="transModels"><div class="meta">模型状态加载中…</div></div>
           <div class="setline" style="margin-top:10px"><div><b>自动字幕</b><div class="meta">新视频先抓官方字幕，无字幕时本地转写兜底</div></div><span class="sp"></span><button type="button" class="ks-switch" id="transAutoSubSw" aria-label="自动字幕开关" onclick="toggleTransAuto('sub')"></button></div>
-          <div class="setline"><div><b>双语字幕保留</b><div class="meta">生成双语后保留哪些文件</div></div><span class="sp"></span><select id="transSrtKeep" aria-label="双语字幕保留" onchange="saveSrtKeep(this.value)" style="max-flex:0 1 200px;min-width:120px;width:200px"><option value="all">全部保留</option><option value="bilingual">只留双语版</option><option value="zh">只留中文版</option><option value="original">只留原文</option></select></div>
+          <div class="setline"><div><b>双语字幕保留</b><div class="meta">生成双语后保留哪些文件</div></div><span class="sp"></span><select id="transSrtKeep" aria-label="双语字幕保留" onchange="saveSrtKeep(this.value)" style="flex:0 1 200px;min-width:120px;width:200px"><option value="all">全部保留</option><option value="bilingual">只留双语版</option><option value="zh">只留中文版</option><option value="original">只留原文</option></select></div>
           <div class="setline"><div><b>自动成册</b><div class="meta">图站任务完成后自动打包 .cbz 漫画册</div></div><span class="sp"></span><button type="button" class="ks-switch" id="transAutoCbzSw" aria-label="自动成册开关" onclick="toggleTransAuto('cbz')"></button></div>
           <div class="setline" style="border-top:none"><div><b>订阅自动转写</b><div class="meta">按作者在订阅设置里单独开启</div></div><span class="sp"></span><button type="button" class="btn-ghost" onclick="libViewGo('subs')">去订阅设置 ›</button></div>
         </section>
@@ -2698,6 +2712,11 @@
         <span class="note">引擎下载与软件更新共用；镜像只供二进制，哈希校验不变。首启缺失引擎自动下载，进度显示在各引擎行与左下角，不单独占卡。</span>
       </div>
       <div class="row">
+        <label>镜像源状态</label>
+        <span id="mirrorStatus" class="note">检测中…</span>
+        <button class="btn-mini" onclick="probeMirrorsUI(this)">重新检测</button>
+      </div>
+      <div class="row">
         <label>本地文件安装</label>
         <select id="localEngineSel" aria-label="本地安装的引擎" style="max-width:170px"><option value="yt-dlp">yt-dlp</option><option value="gallery-dl">gallery-dl</option><option value="ffmpeg">ffmpeg</option><option value="bili-probe">bili-probe</option><option value="whisper">whisper</option></select>
         <button class="btn-mini" onclick="pickLocalEngine()">从本地文件安装引擎</button>
@@ -2776,8 +2795,10 @@
      模态是功能子集还会分叉体验）；⌘K 的对应命令改为跳页并聚焦输入框 -->
 
 
-<div class="toast" id="toast" role="status" aria-live="polite"></div>
-<div id="dlChips" aria-live="polite"></div>
+<div id="statusStack">
+  <div id="dlChips" aria-label="下载进度"></div>   <!-- 不设 aria-live：进度高频更新逐次播报会淹没读屏；卡内 progressbar 供按需查询 -->
+  <div id="toast" role="status" aria-live="polite" aria-label="通知"></div>
+</div>
 
 <div id="modal" style="display:none;position:fixed;inset:0;background:var(--scrim);z-index:99;align-items:center;justify-content:center" onclick="if(event.target===this)closeModal()">
   <div role="dialog" aria-modal="true" aria-labelledby="modalTitle" style="background:var(--panel);color:var(--txt);border-radius:var(--r);padding:18px;width:560px;max-width:92vw;max-height:82vh;overflow:auto;box-shadow:var(--shadow-lg)">
@@ -2836,10 +2857,16 @@ document.body.classList.add(/Windows NT/.test(navigator.userAgent) ? 'platform-w
 // P3 单槽 toast 覆盖：连续操作时后一条瞬间盖掉前一条（错误提示被
 // 成功提示吞掉最常见）。改队列顺序展示：每条完整停留，错误类更久，
 // 同文案去重，队列上限 5（超限丢最旧的非错误条）。
-const _toastQ = [];   // 当前堆叠中的 toast 卡（上限 5，同文案去重）
-function toast(msg) {
+const _toastQ = [];   // 当前堆叠中的状态卡（上限 5，同文案去重；进度卡在同一栈上方）
+// 统一状态卡（与引擎下载卡同款）：kind=run 进行中/ok 成功/err 失败/warn 注意/info 提示。
+// 调用方可显式传 toast(msg,{kind})；未传按文案判定，错误显形不吞（去重只刷新计数）。
+function toast(msg, opts) {
   const text = String(msg || ''); if (!text) return;
-  const isErr = /失败|错误|无法|拒绝|未成功|异常/.test(text);
+  const kind = (opts && opts.kind) || (/失败|错误|无法|拒绝|未成功|异常/.test(text) ? 'err'
+    : /…$|\.\.\.|正在|开始下载/.test(text) ? 'run'
+    : /✓|完成|成功|已保存|已更新|已下载|可用/.test(text) ? 'ok'
+    : /未填入|请先|没有|还没|注意|检测到/.test(text) ? 'warn' : 'info');
+  const isErr = kind === 'err';
   const dup = _toastQ.find(q => q.text === text);
   if (dup && !isErr) return;
   if (dup && isErr) {   // 同文案错误重复发生不得被去重吞掉：刷新停留并计数显形
@@ -2850,18 +2877,19 @@ function toast(msg) {
   }
   const host = $('toast'); if (!host) return;
   const card = document.createElement('div');
-  card.className = 'toast-card' + (isErr ? ' err' : '');
+  card.className = 'status-card toast-card ' + kind;
+  if (isErr) card.setAttribute('role', 'alert');
   const sep = text.indexOf('——');
   const title = sep > 0 ? text.slice(0, sep) : text;
   const sub = sep > 0 ? text.slice(sep + 2) : '';
-  card.innerHTML = '<b></b>' + (sub ? '<span class="toast-sub"></span>' : '') + '<button type="button" class="toast-x" aria-label="关闭提示">✕</button><i class="toast-bar"></i>';
+  card.innerHTML = '<b></b>' + (sub ? '<span class="toast-sub status-sub"></span>' : '') + '<button type="button" class="toast-x status-x" aria-label="关闭提示">✕</button><i class="toast-bar status-bar"></i>';
   card.querySelector('b').textContent = title;
   if (sub) card.querySelector('.toast-sub').textContent = sub;
   const entry = { text, title, isErr, card, timer: null, count: 1 };
   const dismiss = () => { clearTimeout(entry.timer); const i = _toastQ.indexOf(entry); if (i >= 0) _toastQ.splice(i, 1); card.remove(); };
   entry.dismiss = dismiss;
   card.querySelector('.toast-x').onclick = dismiss;
-  const life = isErr ? 6000 : 3600;
+  const life = isErr ? 8000 : kind === 'warn' ? 6000 : 3600;   // 错误停留更久，不被成功提示盖掉
   const bar = card.querySelector('.toast-bar');
   bar.style.transition = 'transform ' + life + 'ms linear';
   requestAnimationFrame(() => { bar.style.transform = 'scaleX(0)'; });
@@ -3811,9 +3839,10 @@ async function dlModel(id) {
     // P2：主进程并发/取消中返回 {ok:false} 不抛错——曾被忽略，toast 谎报「下载完成」
     if (r && r.ok === false) { if (window._asrProg) delete window._asrProg[id]; toast('下载未开始：' + (r.reason || '该模型正在下载或取消中')); loadAsr(); return; }
     window._asrProg[id] = 100;
+    if (typeof dlChipClear === 'function') dlChipClear('转写模型下载');
     toast('模型下载完成 ✓');
     loadAsr();
-  } catch (e) { if (e.message !== '已取消') toast('下载失败：' + e.message + '——检查网络或代理后重试'); loadAsr(); }
+  } catch (e) { if (typeof dlChipClear === 'function') dlChipClear('转写模型下载'); if (e.message !== '已取消') toast('下载失败：' + e.message + '——检查网络或代理后重试'); loadAsr(); }
 }
 async function cancelDlModel(id) {
   const r = await window.keepsake.asrCancelDownload(id);
@@ -3825,6 +3854,7 @@ async function cancelDlModel(id) {
 window.keepsake.onAsrDownloadProgress(d => {
   window._asrProg = window._asrProg || {};
   window._asrProg[d.id] = d.pct;
+  if (typeof dlChipSet === 'function') dlChipSet('转写模型下载', d.pct, '下载中，完成后自动可用');   // 与引擎下载同款右下角状态卡
   // P3：page-adv 页已删（转写卡并回设置页），旧解引用每次进度事件都抛 TypeError；可选链防同类残留
   if (document.getElementById('page-settings')?.classList.contains('on') && d.pct % 5 === 0) loadAsr();
 });
@@ -4587,6 +4617,7 @@ async function loadSettings() {
   loadAiConfig();
   $('engineAutoChk').checked = s.engineAutoUpdate !== false;
   document.querySelectorAll('.dlSourceSel').forEach(sel => { sel.value = ['auto','direct','mirror'].includes(s.downloadSource) ? s.downloadSource : 'auto'; });
+  if (window.keepsake.mirrorStatus) window.keepsake.mirrorStatus().then(renderMirrorStatus).catch(() => {});
   const _av = await window.keepsake.appVersion();
   $('appVer').textContent = '当前 ' + _av;
   const _abv = $('aboutVer'); if (_abv) _abv.textContent = _av;
@@ -4797,6 +4828,18 @@ async function saveDownloadSource(mode) {
   document.querySelectorAll('.dlSourceSel').forEach(sel => { sel.value = r.downloadSource; });
   toast('下载源已设为：' + ({ auto: '自动（直连优先，镜像兜底）', mirror: '国内镜像优先', direct: '只直连官方' }[r.downloadSource] || r.downloadSource));
 }
+function renderMirrorStatus(st) {
+  const el = $('mirrorStatus'); if (!el || !st || !st.sources) return;
+  el.textContent = st.sources.map(x => x.name + (x.dead ? ' 不可用' : (x.latencyMs != null ? ' ' + x.latencyMs + 'ms' : ' 未检测'))).join(' · ')
+    + '（源无效或太慢自动切换）';
+}
+async function probeMirrorsUI(btn) {
+  if (btn) btn.disabled = true;
+  const el = $('mirrorStatus'); if (el) el.textContent = '检测中…';
+  try { renderMirrorStatus(await window.keepsake.probeMirrors()); }
+  catch (e) { if (el) el.textContent = '检测失败，下载时仍会自动切换可用源'; }
+  if (btn) btn.disabled = false;
+}
 async function pickLocalEngine() {
   const sel = $('localEngineSel');
   const base = sel ? sel.value : 'gallery-dl';
@@ -4841,37 +4884,76 @@ async function applyEngineUpdate(engine, channel, allowDowngrade) {
 // 卡内行内条（engProgBar-*/任务行 row-progress）优先；卡不在视野（boot 引擎/静默自动更新/
 // 不在设置页时的应用更新）进度落这里。按 key 聚合，done 清除。
 window._dlChips = {};
+window._dlHidden = new Set();   // 用户手动隐藏的进度卡（下载继续，done 时清除隐藏记账）
+window._dlChipEls = new Map();  // key -> 卡 DOM（增量更新复用节点，不整栈 innerHTML 重建）
+// 增量渲染（P2）：旧实现每次进度事件 innerHTML 全量重建——隐藏按钮
+// 焦点被打掉、aria-live 逐次播报、卡片闪烁。现按 key 复用 DOM 节点，
+// 只改 pct/sub/进度条属性；新增/移除才动结构。
 function dlChipRender() {
   const wrap = $('dlChips');
   if (!wrap) return;
-  const keys = Object.keys(window._dlChips);
-  wrap.style.display = keys.length ? 'flex' : 'none';
-  wrap.innerHTML = keys.map(k => {
+  const keys = Object.keys(window._dlChips).filter(k => !window._dlHidden.has(k));
+  for (const [k, el] of [...window._dlChipEls]) {
+    if (!keys.includes(k)) { el.remove(); window._dlChipEls.delete(k); }
+  }
+  for (const k of keys) {
     const c = window._dlChips[k];
-    const bar = c.pct != null
-      ? `<div class="bar"><i style="width:${Math.max(2, Math.min(100, c.pct))}%"></i></div>`
-      : '<div class="bar indet"><i></i></div>';
-    return `<div class="dl-chip"><b>${esc(k)}</b>${Number.isFinite(Number(c.pct)) && c.pct != null ? `<span class="dl-pct">${Math.round(Number(c.pct))}%</span>` : ''}${bar}</div>`;
-  }).join('');
+    const pct = c.pct != null && Number.isFinite(Number(c.pct)) ? Math.max(0, Math.min(100, Math.round(Number(c.pct)))) : null;
+    let el = window._dlChipEls.get(k);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'status-card dl-chip run';
+      el.innerHTML = '<div class="dl-head"><b></b><span class="dl-pct"></span></div><span class="status-sub"></span>'
+        + '<button type="button" class="status-x" aria-label="隐藏下载进度（下载继续）">✕</button>'
+        + '<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><i></i></div>';
+      el.querySelector('b').textContent = k;
+      el.querySelector('.status-x').setAttribute('aria-label', '隐藏 ' + k + ' 下载进度（下载继续）');
+      el.querySelector('.status-x').onclick = () => dlChipHide(k);
+      el.querySelector('.bar').setAttribute('aria-label', k + ' 下载进度');
+      window._dlChipEls.set(k, el);
+      wrap.appendChild(el);
+    }
+    const pctEl = el.querySelector('.dl-pct');
+    pctEl.textContent = pct != null ? pct + '%' : '';
+    pctEl.style.display = pct != null ? '' : 'none';
+    const subEl = el.querySelector('.status-sub');
+    subEl.textContent = c.sub || '';
+    subEl.style.display = c.sub ? '' : 'none';
+    const bar = el.querySelector('.bar');
+    if (pct != null) {
+      bar.classList.remove('indet');
+      bar.setAttribute('aria-valuenow', String(pct));
+      bar.querySelector('i').style.width = Math.max(2, pct) + '%';
+    } else {
+      bar.classList.add('indet');
+      bar.removeAttribute('aria-valuenow');
+      bar.querySelector('i').style.width = '';
+    }
+  }
 }
-function dlChipSet(key, pct) { window._dlChips[key] = { pct }; dlChipRender(); }
-function dlChipClear(key) { if (key in window._dlChips) { delete window._dlChips[key]; dlChipRender(); } }
+function dlChipSet(key, pct, sub, opts) {
+  const prev = window._dlChips[key] || {};
+  window._dlChips[key] = { pct, sub: sub || prev.sub, boot: opts && opts.boot !== undefined ? !!opts.boot : !!prev.boot };
+  dlChipRender();
+}
+function dlChipHide(key) { window._dlHidden.add(key); dlChipRender(); }
+function dlChipClear(key) { window._dlHidden.delete(key); if (key in window._dlChips) { delete window._dlChips[key]; } dlChipRender(); }
 // 引擎下载进度（主进程 engine:progress 事件）：行内进度条 + MB 计数；卡不在视野 → 全局 chip
 window.keepsake.onEngineProgress(d => {
   window._engProgState = window._engProgState || {};
   const bar = $('engProgBar-' + d.engine), txt = $('engProgTxt-' + d.engine);
   const progRow = $('engProg-' + d.engine); if (progRow && !d.done) progRow.style.display = 'table-row';
   const mb = b => (b / 1048576).toFixed(1);
-  if (d.engine === '_boot_clear') { Object.keys(window._dlChips).forEach(dlChipClear); window._engProgState = {}; const _el = $('engineList'); if (_el && _el.querySelector('.eng-tbl')) loadEngines(); return; }   // boot 结束统一清 + 引擎表已渲染则刷新（首启下载装完自动显形，不再停在「未安装」等手动检查）
+  if (d.engine === '_boot_clear') { Object.keys(window._dlChips).filter(k => window._dlChips[k].boot).forEach(dlChipClear); for (const k of Object.keys(window._engProgState)) if (window._engProgState[k].boot) delete window._engProgState[k]; const _el = $('engineList'); if (_el && _el.querySelector('.eng-tbl')) loadEngines(); return; }   // boot 结束只清 boot 卡（旧实现全清，误杀新版安装包/转写模型等无关进度卡）+ 引擎表已渲染则刷新
   if (d.done) { delete window._engProgState[d.engine]; dlChipClear(d.engine); if (txt) txt.textContent = '正在替换引擎文件…（若正被任务调用会稍等）'; return; }
   if (bar && bar.offsetParent !== null) { dlChipClear(d.engine); if (d.pct != null) bar.style.width = d.pct + '%'; }   // 行内条在视野 → chip 让位并清旧
-  else if (d.pct != null || d.total != null) dlChipSet(d.engine, d.pct);   // 行内条不在视野 → 全局 chip
+  else if (d.pct != null || d.total != null) dlChipSet(d.engine, d.pct, d.total ? `下载中 ${mb(d.received)} / ${mb(d.total)} MB` : `下载中 ${mb(d.received)} MB…`, { boot: !!d.boot });   // 行内条不在视野 → 右下角状态卡
   const _ptxt = d.total
     ? `下载中 ${mb(d.received)} / ${mb(d.total)} MB（${d.pct}%）`
     : `下载中 ${mb(d.received)} MB…`;
-  window._engProgState[d.engine] = { pct: d.pct || 0, txt: _ptxt };   // 表格重渲染（loadEngines）后进度从此恢复，不重置
+  window._engProgState[d.engine] = { pct: d.pct || 0, txt: _ptxt, boot: !!d.boot };   // 表格重渲染（loadEngines）后进度从此恢复，不重置
   if (txt) txt.textContent = _ptxt;
-  if (!bar || bar.offsetParent === null) dlChipSet(d.engine, d.pct != null ? d.pct : null);   // 行内条不在视野才上 chip
+  if (!bar || bar.offsetParent === null) dlChipSet(d.engine, d.pct != null ? d.pct : null, _ptxt.replace(/（\d+%）$/, ''), { boot: !!d.boot });   // 行内条不在视野才上状态卡
 });
 // 应用更新下载进度：设置页更新卡内联条 + 全局 chip（不在设置页也看得见）
 window.keepsake.onAppUpdateProgress(d => {
@@ -4886,7 +4968,7 @@ window.keepsake.onAppUpdateProgress(d => {
     if (txt) txt.textContent = label;
   }
   if (d.done) { dlChipClear('新版安装包'); return; }
-  dlChipSet('新版安装包', d.pct);
+  dlChipSet('新版安装包', d.pct, label.replace(/（\d+%）$/, ''));
 });
 async function saveEngineAuto(on) {
   const r = await saveCall(() => window.keepsake.setEngineAuto(on));
