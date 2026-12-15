@@ -16,10 +16,11 @@ function orderPrefixes(prefixes, mode) {
   if (m === 'mirror') return [...list.filter(p => p), ...list.filter(p => !p)];
   return list;   // auto：保持调用方原序（直连第一）
 }
-// url + 镜像前缀表 → 候选 URL 列表（仅 github/codeberg 展开，其余原样单候选）
+// url + 镜像前缀表 → 候选 URL 列表（仅 github.com 展开 gh 镜像；
+// codeberg 等非 GitHub 源 gh 镜像必然 403/404，只直连，避免掩盖真实错误）
 function candidates(url, prefixes, mode) {
   const u = String(url || '');
-  if (!/^https:\/\/(github\.com|codeberg\.org)\//.test(u)) return [u];
+  if (!/^https:\/\/github\.com\//.test(u)) return [u];
   return orderPrefixes(prefixes, mode).map(p => p + u);
 }
 module.exports = { MODES, normalize, setMode, getMode, orderPrefixes, candidates };

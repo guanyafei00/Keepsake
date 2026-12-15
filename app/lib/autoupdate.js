@@ -276,11 +276,12 @@ function download(url, dest, onProgress, opts = {}) {
     get(u);
   });
   return (async () => {
-    let lastErr = null;
+    const errs = [];
     for (const u of cands) {
-      try { return await attempt(u); } catch (e) { lastErr = e; try { fs.unlinkSync(dest + '.part'); } catch (e2) {} }
+      try { return await attempt(u); } catch (e) { errs.push(e); try { fs.unlinkSync(dest + '.part'); } catch (e2) {} }
     }
-    throw lastErr || new Error('download failed');
+    // 报首源（直连）真实错误，末源镜像 403 不掩盖首因
+    throw errs.length > 1 ? new Error(`${errs[0] && errs[0].message || errs[0]}（已试 ${errs.length} 个源，末源：${errs[errs.length-1] && errs[errs.length-1].message || errs[errs.length-1]}）`) : (errs[0] || new Error('download failed'));
   })();
 }
 
