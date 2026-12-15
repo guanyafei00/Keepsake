@@ -743,8 +743,11 @@
   .rv-qbar b { color:var(--txt); font:600 13px ui-monospace,Consolas,monospace; }
   /* 固定页头 + 内部滚动列表（2026-12-06 主人拍板：上边横栏固定、左侧固定、列表区内滚） */
   #page-tasks.on, #page-lib.on, #page-settings.on { overflow:hidden; display:flex; flex-direction:column; }
-  #page-tasks > .rv-vhead, #page-tasks > #kpiHost, #page-tasks > .rv-bulk, #page-tasks > #p2TaskBar, #page-tasks > .hint, #page-tasks > #probeStrip, #page-tasks > .opts { flex:none; }
+  #page-tasks > .rv-vhead, #page-tasks > #kpiHost, #page-tasks > .rv-bulk, #page-tasks > #p2TaskBar, #page-tasks > #p2TaskBarHost, #page-tasks > #taskDetail, #page-tasks > .hint, #page-tasks > #probeStrip, #page-tasks > .opts { flex:none; }
   #page-tasks > .rv-tbl-wrap { flex:1; min-height:0; overflow-y:auto; }
+  /* 2026-12-15 主人拍板：任务详情移到任务页最上方（队列之前）常驻可见；队列改为内部滚动，
+     否则整页 overflow:hidden 会把队列尾部截断（此前被截断的正是页底的任务详情） */
+  #page-tasks > #rvQueueRows { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
   #page-lib > .rv-vhead, #page-lib > .lib-head, #page-lib > #subKpi, #page-lib > #rvSubTools, #page-lib > #rvLibFilters, #page-lib > .lib-footnote { flex:none; }
   #libList { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
   #page-settings > .rv-vhead, #page-settings > .rv-chiprow, #page-settings > #rvSetNavHost { flex:none; }
@@ -2129,10 +2132,12 @@
 <main class="main">
   <!-- 任务页（1:1 preview：标题在顶栏 viewHeading；筛选行 + queue-row 紧凑列表；粘贴框由 renderP2 注入保留） -->
   <div class="page" id="page-tasks">
+    <!-- 任务详情在最上方（2026-12-15 主人拍板）：五步时间线+错误说明+已忽略名单常驻页顶，
+         其下才是筛选/操作行与队列列表；renderTaskDetail 渲染口径不变 -->
+    <div id="taskDetail"></div>
     <div id="p2TaskBarHost"></div>
     <div class="rv-bulk" id="rvTaskBulk" hidden><b>已选 <span id="rvTaskSelected" class="rv-num">0</span> 件</b><span class="meta">全选当前筛选结果</span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" id="rvBulkRetry" onclick="bulkTasks('retry')">批量重新排队</button><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" id="rvBulkCancel" onclick="bulkTasks('cancel')">批量取消</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearTaskSelection()">取消选择</button></div>
     <div class="inset-group" id="rvQueueRows"><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:42%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:31%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:37%;margin:auto 14px"></span></div></div>
-    <div id="taskDetail"></div>
     <div id="asrQueueBar" style="display:none"></div>
     <!-- 粘贴栏已上移内嵌顶栏（#urls/#btnAdd 由 renderP2 注入），此处不再有第二个加入队列 -->
     <div id="probeStrip" data-testid="probe-strip" style="display:none;margin:8px 2px 0;font-size:12px;line-height:1.6;color:var(--txt2);padding:7px 11px;background:var(--panel);border:1px dashed var(--line);border-radius:var(--r-md)"></div>
@@ -3738,7 +3743,7 @@ window.keepsake.onAsrError(d => {
 // 任务详情（参考图06）：五步时间线 + 错误说明人话行 + 已忽略名单
 function renderTaskDetail() {
   const host = $('taskDetail'); if (!host) return;
-  const focus = items.find(t => t.id === window._taskFocusId) || items.find(t => t.status === 'downloading') || items.find(t => t.status === 'error') || items[0];   // 出现方式：任务页队列下方常驻；点任务行切换焦点，默认下载中>失败>第一条
+  const focus = items.find(t => t.id === window._taskFocusId) || items.find(t => t.status === 'downloading') || items.find(t => t.status === 'error') || items[0];   // 出现方式：任务页最上方常驻（2026-12-15 上移，队列之前）；点下方任务行切换焦点，默认下载中>失败>第一条
   const failed = items.filter(t => t.status === 'error');   // 冷却/部分成功带 error 说明文本但不是失败，不进错误说明
   const ignored = items.filter(t => t.status === 'ignored');
   if (!focus && !failed.length && !ignored.length) { host.innerHTML = '<section class="card dash-card"><div class="chead"><h2 class="sec">任务详情</h2></div><div class="trow"><span class="tt meta">暂无任务——粘贴链接或添加订阅后，这里显示五步进度与错误说明。</span></div></section>'; return; }   // P3 06 空态显形不留白
@@ -3748,7 +3753,7 @@ function renderTaskDetail() {
     focus.status === 'downloading' ? Math.round(focus.progress || 0) + '%' + (focus.speed ? ' · ' + focus.speed : '') : focus.status === 'done' ? '已完成' : focus.status === 'held' ? '冷却中，约 ' + heldMin(focus.heldRemainMs || 0) + ' 分钟后自动再试' : '等待中',
     '写入作者归档目录', '抓字幕 · 本地转写'] : [];
   const tlState = focus ? (() => { const h = taskTimeline(focus); return [...h.matchAll(/tl-s (\w+)/g)].map(m => m[1]); })() : [];
-  const tl = focus ? `<section class="card dash-card task-detail-card"><div class="chead"><h2 class="sec">任务详情 · ${esc(prettyTaskTitle(focus))}</h2><span class="tag ${focus.status==='done'?'ok':focus.status==='error'?'err':'run'}">${esc(stName[focus.status] || focus.status)}${focus.status==='downloading' ? ' ' + Math.round(focus.progress||0) + '%' : ''}</span><span class="meta">重试 ${focus.retryCount || 0}/${focus.maxRetries != null ? focus.maxRetries : '—'}${focus._subs ? ' · 带字幕' : ''}${focus._audio ? ' · 仅音频' : ''}${focus._transcribe ? ' · 转写' : ''} · 点上方任务行切换详情</span></div>
+  const tl = focus ? `<section class="card dash-card task-detail-card"><div class="chead"><h2 class="sec">任务详情 · ${esc(prettyTaskTitle(focus))}</h2><span class="tag ${focus.status==='done'?'ok':focus.status==='error'?'err':'run'}">${esc(stName[focus.status] || focus.status)}${focus.status==='downloading' ? ' ' + Math.round(focus.progress||0) + '%' : ''}</span><span class="meta">重试 ${focus.retryCount || 0}/${focus.maxRetries != null ? focus.maxRetries : '—'}${focus._subs ? ' · 带字幕' : ''}${focus._audio ? ' · 仅音频' : ''}${focus._transcribe ? ' · 转写' : ''} · 点下方任务行切换详情</span></div>
     <div class="tl5">${steps.map((lb, i) => `<div class="tl5-step ${tlState[i] || 'wait'}"><span class="tl5-dot">${tlState[i] === 'done' ? '✓' : i + 1}</span><b>${lb}</b><span class="meta">${esc(subs[i] || '')}</span></div>`).join('')}</div></section>` : '';
   const errRows = failed.slice(0, 10).map(t => {
     const e = t.errCode && ERR_UI[t.errCode];
