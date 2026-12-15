@@ -760,7 +760,7 @@ async function resolveGdlBoot({ fetchImpl, pins } = {}) {
     return { version: tag, expectSha: expect, source: 'upstream-direct', sources: [
       { label: 'Codeberg官方', url: `https://codeberg.org/mikf/gallery-dl/releases/download/${tag}/gallery-dl.exe` },
       { label: 'KeepsakeRelease副本', url: SELF_GDL_URL },
-      { label: 'GitHub官方', url: `https://github.com/mikf/gallery-dl/releases/download/${tag}/gallery-dl.exe` },
+      { label: 'GitHub副本', url: `https://github.com/mikf/gallery-dl/releases/download/${tag}/gallery-dl.exe` },
     ] };
   } catch (directErr) {
     try {

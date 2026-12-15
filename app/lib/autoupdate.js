@@ -391,7 +391,7 @@ const ENGINE_ALLOW = {
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/gallery-dl-dev\.exe$/,  // latest 跳转
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/gallery-dl\.exe$/,      // 自家 Release 副本（boot 降级链）
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/gallery-dl\.exe$/,     // 同上版本化 tag（pin releaseBase，P1③ 补：此前 SELF_GDL_URL 过不了 allowlist）
-    /^https:\/\/github\.com\/mikf\/gallery-dl\/releases\/download\//                                    // GitHub official
+    /^https:\/\/github\.com\/mikf\/gallery-dl\/releases\/download\//                                    // GitHub 副本（上游已迁 Codeberg，此源仅作同 tag 字节兜底，哈希锚不变）
   ],
   // mac ffmpeg（2026-12-09 设置页补卡）：上游无官方 mac 发行源（evermeet.cx 已 410 下线），
   // 用 Keepsake CI 分发的 ffmpeg-static per-arch 静态构建（GPL-3.0），哈希走受信清单（fail-closed）
@@ -1034,8 +1034,8 @@ function pinnedEngineSha(engine, url, targetVersion) {
 }
 // 更新下载多源（同上真机根因二）：gallery-dl 官方源在 Codeberg，
 // gh 镜像代理不了 codeberg，旧更新通道只有 Codeberg 直连单源——
-// 直连不通即更新失败，而首启有 Codeberg→Keepsake 副本→GitHub
-// 官方三源兜底。更新通道对齐首启：同 tag 三源全过 allowlist、
+// 直连不通即更新失败，而首启有 Codeberg 官方→Keepsake 副本→GitHub
+// 副本三源兜底。更新通道对齐首启：同 tag 三源全过 allowlist、
 // 同一锚哈希硬闸，github 源自动展开国内镜像竞速。
 function engineSourceUrls(engine, url) {
   const u = String(url || '');

@@ -24,7 +24,7 @@ macOS 安装包不含任何引擎二进制（yt-dlp/gallery-dl/ffmpeg/bili-probe
 
 | 组件 | 平台 | 许可证 | 来源与校验 |
 |---|---|---|---|
-| gallery-dl | Win | GPL-3.0 | Codeberg 官方发布，SHA-256 校验；源码 https://github.com/mikf/gallery-dl |
+| gallery-dl | Win | GPL-3.0 | Codeberg 官方发布，SHA-256 校验；源码 https://codeberg.org/mikf/gallery-dl |
 | gallery-dl-macos-x64 / arm64 | mac Intel / Apple Silicon | GPL-3.0 | Keepsake CI 自上游锁定 tag 以 PyInstaller 构建（未改源码），Release 资产 + manifest SHA-256 校验；对应源码 https://codeberg.org/mikf/gallery-dl |
 | FFmpeg | Win | LGPL-2.1+ / GPL（依构建分支，含 GPL 组件时整体按 GPL） | gyan.dev（备选 BtbN）；源码 https://github.com/FFmpeg/FFmpeg |
 | ffmpeg-macos-x64 / arm64 | mac Intel / Apple Silicon | GPL-3.0 | eugeneware/ffmpeg-static 静态构建原样转发，manifest SHA-256 校验；源码 https://github.com/FFmpeg/FFmpeg |
