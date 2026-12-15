@@ -159,19 +159,20 @@ async function dl(urlOrList, dest, onProgress, opts = {}) {
   const now = Date.now();
   list = list.map((c, i) => ({ c, i, dead: (_deadMirrors.get(mirrorPrefixOf(c)) || 0) > now - 10 * 60000 && !!mirrorPrefixOf(c) }))
     .sort((a, b) => (a.dead - b.dead) || (a.i - b.i)).map(x => x.c);
-  let last;
+  let last, first;
   for (const c of list) {
     try {
       await dlOnce(c, dest, onProgress, opts);
       _deadMirrors.delete(mirrorPrefixOf(c));
       return;
     } catch (e) {
+      if (!first) first = e;
       last = e;
       if (mirrorPrefixOf(c)) _deadMirrors.set(mirrorPrefixOf(c), Date.now());
       try { fs.unlinkSync(dest + '.part'); } catch (e2) {}
     }
   }
-  throw new Error(`${last && last.message || last}（已试 ${list.length} 个源${list.length > 1 ? '，含国内镜像' : ''}）`);
+  throw new Error(`${first && first.message || first}（已试 ${list.length} 个源${list.length > 1 ? '，含国内镜像，末源：' + (last && last.message || last) : ''}）`);
 }
 
 // 自家清单候选源（P2 引擎可用性）：清单有随包 pin/签名锚（fetchManifestJson

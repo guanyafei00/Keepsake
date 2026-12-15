@@ -1,7 +1,7 @@
 {
   "name": "keepsake",
   "productName": "Keepsake",
-  "version": "0.5.0",
+  "version": "0.5.1",
   "description": "Keepsake — subscription-style personal media archiver for Windows and macOS",
   "author": "Keepsake",
   "license": "MIT",
@@ -101,6 +101,7 @@
       ]
     },
     "nsis": {
+      "artifactName": "${productName}-Setup-${version}.${ext}",
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
       "createDesktopShortcut": "always",

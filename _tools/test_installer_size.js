@@ -162,6 +162,10 @@ const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.ma
       const pkg = JSON.parse(read('app/package.json'));
       assert.strictEqual(pkg.build.dmg && pkg.build.dmg.artifactName,
         '${productName}-${version}-${arch}.${ext}', 'dmg artifactName 须显式带 ${arch}');
+      // win 安装包默认名带空格（Keepsake Setup x.y.z.exe），GitHub 上传改点号名，
+      // SHA256SUMS 原名对不上（v0.5.0 实发中招）——artifactName 须显式无空格
+      assert.strictEqual(pkg.build.nsis && pkg.build.nsis.artifactName,
+        '${productName}-Setup-${version}.${ext}', 'nsis artifactName 须显式无空格');
       assert.ok(y.includes('gen_win_engine_manifests.js app/dist'), 'win 引擎资产生成步骤');
       assert.strictEqual((y.match(/^\s+(app\/dist|dist-all)\/\*\.dll$/gm) || []).length, 2, 'upload+publish 均含 dll glob');
       assert.strictEqual((y.match(/^\s+(app\/dist|dist-all)\/\*-win\.json$/gm) || []).length, 2, 'upload+publish 均含 manifest glob');
