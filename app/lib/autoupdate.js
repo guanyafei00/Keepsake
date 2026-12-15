@@ -264,7 +264,7 @@ function download(url, dest, onProgress, opts = {}) {
   if (_downloadImpl && !opts.transport) {
     return _downloadImpl(url, dest, onProgress, { expectSha: opts.expectSha || undefined, minBytes: opts.minBytes });
   }
-  const cands = urlCandidates(url);
+  const cands = [...new Set((Array.isArray(url) ? url : [url]).flatMap(u => urlCandidates(u)))];
   const transport = opts.transport || https.get;
   const headerTimeoutMs = opts.headerTimeoutMs || 20000;   // 连接/响应头阶段
   const stallTimeoutMs = opts.stallTimeoutMs || 60000;     // 正文停滞
@@ -1009,6 +1009,49 @@ function sumsUrlFor(engine, url) {
   return m ? 'https://github.com/' + m[1] + '/releases/download/' + m[2] + '/SHA2-256SUMS' : null;
 }
 
+// 随包哈希 pin（2026-12-15 真机「引擎更新还是不行」根因修复）：
+// 更新通道此前只有「官方 SUMS 直连」一个锚——无代理/直连被墙时
+// SUMS 拉不到、stable 清单 yt-dlp 条目 sha256 又为空，下载还没开始
+// 就被 fail-closed 拒掉；首启有 pin 清单兜底、更新没有，两通道
+// 口径不一致。现把当前稳定版官方哈希随包 pin（抄自官方 SUMS，
+// 2026-12-15 实拉核对），SUMS 直连失败时凭 pin 锚定下载，镜像
+// 只供字节、过不了 pin 即拒，安全口径不变。新版发布后 pin 未覆盖
+// 的版本仍走 SUMS 直连（有代理/直连通时照常），不冒充锚定。
+const ENGINE_SHA_PINS = {
+  'yt-dlp.exe': { '2026.12.06': 'ac8abef21e2c2a6a341cff7969b05497aad40390b22beb5ab1bd1cdcf8792df5' },
+  'yt-dlp_macos': { '2026.12.06': '4cc85940e10e5d7f8705d1461dba87fda6d9f703fc3ea3de978349c4492c1417' },
+  'gallery-dl.exe': {
+    '1.32.22': '93b935caee40296ce1d0a0498bd8cd711d9da77502e7c213bef2db6e1a9655b7',
+    '1.32.20': 'e14e498e0d95a216b3019b4f899d813ebb322868052f4f0ecfa3a0600deb84b0',
+  },
+};
+function pinnedEngineSha(engine, url, targetVersion) {
+  const asset = IS_MAC && engine === 'yt-dlp' ? 'yt-dlp_macos' : engine;
+  const table = ENGINE_SHA_PINS[asset];
+  if (!table) return null;
+  const tag = (String(url || '').match(/\/releases\/download\/([^/]+)\//) || [])[1] || targetVersion || '';
+  return table[String(tag).replace(/^v/, '')] || null;
+}
+// 更新下载多源（同上真机根因二）：gallery-dl 官方源在 Codeberg，
+// gh 镜像代理不了 codeberg，旧更新通道只有 Codeberg 直连单源——
+// 直连不通即更新失败，而首启有 Codeberg→Keepsake 副本→GitHub
+// 官方三源兜底。更新通道对齐首启：同 tag 三源全过 allowlist、
+// 同一锚哈希硬闸，github 源自动展开国内镜像竞速。
+function engineSourceUrls(engine, url) {
+  const u = String(url || '');
+  if (engine === 'gallery-dl.exe') {
+    const m = /^https:\/\/codeberg\.org\/mikf\/gallery-dl\/releases\/download\/([^/]+)\/gallery-dl\.exe$/.exec(u);
+    if (m) {
+      const selfBase = manifestPin.releaseBase() || 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
+      return [u,
+        'https://github.com/mikf/gallery-dl/releases/download/' + m[1] + '/gallery-dl.exe',
+        selfBase + '/gallery-dl.exe',
+      ].filter(x => validateEngineUrl(engine, x, 'stable'));
+    }
+  }
+  return [u];
+}
+
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 // 更新单个引擎：下载 temp → 校验（大小+SHA-256 可得时）→ 备份旧版 → 替换。
@@ -1095,6 +1138,7 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
     expect = sumsText ? parseEngineSha(sumsText, IS_MAC && engine === 'yt-dlp' ? 'yt-dlp_macos' : engine) : null;
     if (expect && staged && stagedAnchor !== expect) { staged = false; stagedAnchor = null; }   // 官方锚已变：暂存作废重下
     if (!expect && !expectSha && staged) expect = stagedAnchor;   // SUMS 瞬断：凭暂存锚复核换装
+    if (!expect && !expectSha) expect = pinnedEngineSha(engine, url, targetVersion);   // 随包 pin 锚（直连被墙时更新通道与首启同口径兜底）
     if (!expect && !expectSha)
       throw new Error('官方校验和文件（SUMS）拉取失败且无 pin 清单哈希锚定——拒绝安装未校验的引擎更新（防镜像投毒），请稍后重试（未开始下载）');
   } else if (!expectSha) {
@@ -1103,7 +1147,8 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
   }
   if (!staged) {
     clearStaged();
-    try { await downloadImpl(url, tmp, onProgress, { expectSha: expect || expectSha || undefined }); }
+    const sourceUrls = engineSourceUrls(engine, url);
+    try { await downloadImpl(sourceUrls.length > 1 ? sourceUrls : url, tmp, onProgress, { expectSha: expect || expectSha || undefined }); }
     catch (e) {
       // 半截文件必须删：留在盘上会被 30 分钟内的 staged 快路径当成「完整新版」直接换上（损坏引擎）
       clearStaged();
@@ -1205,4 +1250,4 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
     fromVersion: localVersion || null, downgraded };   // 显式回退显形（UI 据此报「已回退」而非「已更新」）
 }
 
-module.exports = { configure, setFetchImpl, setDownloadImpl, checkAll, updateEngine, localVersion, probeEngine, cmpVer, isDevVer, isNewer, getJsonPublic: getJson, downloadPublic: download, sha256File, parseEngineSha, sumsUrlFor, _binName: binName, _allow: ENGINE_ALLOW, _isMac: () => IS_MAC, _archKey: () => ARCH_KEY, _latestGalleryDlMac: latestGalleryDlMac, _latestFfmpegMac: latestFfmpegMac, _latestMacEngine: latestMacEngine, _latestWinReleaseEngine: latestWinReleaseEngine, _latestFfmpegWin: latestFfmpegWin, FFMPEG_WIN_PIN, WIN_WHISPER_FILES, _engineDestRel: engineDestRel, _readEngineVersions: readEngineVersions, _extraEngineEntry: extraEngineEntry, _normFfVer: normFfVer, validateEngineUrl, getTextPublic: getText, _getTextDirect: getTextDirect, _getJsonMirrored: getJsonMirrored, _urlCandidates: urlCandidates };
+module.exports = { configure, setFetchImpl, setDownloadImpl, checkAll, updateEngine, localVersion, probeEngine, cmpVer, isDevVer, isNewer, getJsonPublic: getJson, downloadPublic: download, sha256File, parseEngineSha, sumsUrlFor, _binName: binName, _allow: ENGINE_ALLOW, _isMac: () => IS_MAC, _archKey: () => ARCH_KEY, _latestGalleryDlMac: latestGalleryDlMac, _latestFfmpegMac: latestFfmpegMac, _latestMacEngine: latestMacEngine, _latestWinReleaseEngine: latestWinReleaseEngine, _latestFfmpegWin: latestFfmpegWin, FFMPEG_WIN_PIN, WIN_WHISPER_FILES, _engineDestRel: engineDestRel, _readEngineVersions: readEngineVersions, _extraEngineEntry: extraEngineEntry, _normFfVer: normFfVer, validateEngineUrl, getTextPublic: getText, _getTextDirect: getTextDirect, _getJsonMirrored: getJsonMirrored, _urlCandidates: urlCandidates, _engineSourceUrls: engineSourceUrls, _pinnedEngineSha: pinnedEngineSha };
