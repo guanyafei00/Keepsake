@@ -4862,7 +4862,7 @@ window.keepsake.onEngineProgress(d => {
   const bar = $('engProgBar-' + d.engine), txt = $('engProgTxt-' + d.engine);
   const progRow = $('engProg-' + d.engine); if (progRow && !d.done) progRow.style.display = 'table-row';
   const mb = b => (b / 1048576).toFixed(1);
-  if (d.engine === '_boot_clear') { Object.keys(window._dlChips).forEach(dlChipClear); return; }   // boot 结束统一清
+  if (d.engine === '_boot_clear') { Object.keys(window._dlChips).forEach(dlChipClear); window._engProgState = {}; const _el = $('engineList'); if (_el && _el.querySelector('.eng-tbl')) loadEngines(); return; }   // boot 结束统一清 + 引擎表已渲染则刷新（首启下载装完自动显形，不再停在「未安装」等手动检查）
   if (d.done) { delete window._engProgState[d.engine]; dlChipClear(d.engine); if (txt) txt.textContent = '正在替换引擎文件…（若正被任务调用会稍等）'; return; }
   if (bar && bar.offsetParent !== null) { dlChipClear(d.engine); if (d.pct != null) bar.style.width = d.pct + '%'; }   // 行内条在视野 → chip 让位并清旧
   else if (d.pct != null || d.total != null) dlChipSet(d.engine, d.pct);   // 行内条不在视野 → 全局 chip

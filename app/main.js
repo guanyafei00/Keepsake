@@ -1217,8 +1217,12 @@ app.whenReady().then(() => {
     for (let i = 0; i < 3; i++) {
       if (i > 0) await new Promise(r => setTimeout(r, (i === 1 ? 60 : 120) * 1000));
       try {
-        last = await enginesBoot.ensureEngines(enginesDir, (engine, received, total) => {   // P1-10 落 userData/engines（win/mac 一致）
+        last = await enginesBoot.ensureEngines(enginesDir, (name, received, total) => {   // P1-10 落 userData/engines（win/mac 一致）
           // boot 引擎下载进度 → 复用 engine:progress 通道（UI 引擎卡在视野用行内条，不在视野落全局 chip）
+          // 2026-12-15 真机修复：ensureEngines 回报逻辑名（yt-dlp/whisper…），设置页行 id
+          // 用 checkAll 的引擎名（win: yt-dlp.exe/whisper-cli.exe…）——不对齐则 win 行内条
+          // 永不亮、进度只落 chip，下载完列表仍显示「未安装」，像没自动安装。
+          const engine = process.platform === 'win32' ? (name === 'whisper' ? 'whisper-cli.exe' : name + '.exe') : name;
           if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine, received, total, pct: total ? Math.round(received / total * 100) : null });
         }, { bundledDir: binDir() });   // 复审第二批 P2：坏 userData 副本隔离后回退随包好版（全部引擎自愈）
         if (win && !win.isDestroyed()) win.webContents.send('engine:progress', { engine: '_boot_clear', done: true });   // boot 结束清全局 chip
