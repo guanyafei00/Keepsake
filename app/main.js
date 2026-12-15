@@ -83,6 +83,7 @@ const enginesBoot = require('./lib/engines_boot');
 //   回退 Node 直连再试，sha256/allowlist 闸不变。
 const sessionFetch = require('./lib/session_fetch');
 let _engineDlProxyWarned = false;
+let _engineFetchImpl = null;   // 镜像探活复用同一 session fetch（吃代理/系统代理）
 let _engineProxyReady = Promise.resolve();
 let _engineProxyChain = Promise.resolve();
 function applyEngineDownloadProxy(proxy) {
@@ -122,6 +123,7 @@ function applyEngineDownloadProxy(proxy) {
         return fetch(url, init);
       }
     };
+    _engineFetchImpl = fetchImpl;
     enginesBoot.setFetchImpl(fetchImpl);
     autoupdate.setFetchImpl(fetchImpl);
     autoupdate.setDownloadImpl((url, dest, onProgress, opts) => enginesBoot._dl(url, dest, onProgress, opts || {}));
@@ -548,6 +550,17 @@ app.whenReady().then(() => {
   identify.setCookiePath(cookiePath);   // 登录后识别探针也带 cookie（原先断链，登录对识别无效）
   identify.setProxy(settings.get().proxy);
   _engineProxyReady = applyEngineDownloadProxy(settings.get().proxy);   // 首启引擎下载吃代理/系统代理（boot 下载前 await）
+  // 镜像可用性自动检测（2026-12-15 三通道统一）：启动后后台并行探
+  // 直连+全部国内镜像，结果进统一健康注册表，下载候选自动按可用性/
+  // 延迟排序、死源降序；不阻塞首启下载（竞速本身也会自动切换）。
+  const _probeMirrorsBg = () => {
+    _engineProxyReady.catch(() => {}).then(() =>
+      require('./lib/download_source').probeMirrors(_engineFetchImpl))
+      .then(st => log.info('boot', '下载源检测: ' + st.sources.map(x => x.name + (x.dead ? ' 不可用' : (x.latencyMs != null ? ' ' + x.latencyMs + 'ms' : ''))).join(' / ')))
+      .catch(e => log.warn('boot', '下载源检测失败（不影响下载，竞速自动切换）: ' + String(e && e.message).slice(0, 80)));
+  };
+  _probeMirrorsBg();
+  setInterval(_probeMirrorsBg, 6 * 3600 * 1000);
   strategy.configure({ stateFile: path.join(userData, 'site-state.json') });
   refreshRemoteRules();
   setInterval(refreshRemoteRules, RULES_INTERVAL_MS);
@@ -1444,7 +1457,15 @@ app.whenReady().then(() => {
     // cache-busting：Pages/Fastly 有 10 分钟 CDN 缓存，修正清单后旧哈希可能被节点续命——
     // 带 _t 参数强制回源（0.2.15 哈希事故教训：线上改对了，用户拉到的还是缓存旧值）
     const bust = (updateUrl.includes('?') ? '&' : '?') + '_t=' + Date.now();
-    const j = await autoupdate.getJsonPublic(updateUrl + bust);
+    // 清单多源（2026-12-15）：Pages 直连不通自动切 jsdelivr 国内 CDN
+    // 同仓库镜像；清单 Ed25519 验签在下方不变，镜像只作传输改不了内容。
+    // 自定义更新源不展开镜像（pagesCandidates 原样返回单源）。
+    let j = null, lastErr = null;
+    for (const cand of require('./lib/download_source').pagesCandidates(updateUrl)) {
+      try { j = await autoupdate.getJsonPublic(cand + bust); break; }
+      catch (e) { lastErr = e; }
+    }
+    if (!j) throw lastErr || new Error('更新清单拉取失败（直连+国内镜像均不通）');
     const remote = j.version;
     if (!remote) return { ok: false, reason: '更新源格式错误（需要 {"version":"x.y.z","url":"安装包下载地址"}）' };
     // 发布闸门③：更新清单必须带 Ed25519 签名，验证失败一律拒绝（防更新通道劫持 = 持久化 RCE）
@@ -1517,7 +1538,8 @@ app.whenReady().then(() => {
       if (win && !win.isDestroyed()) win.webContents.send('app:update-progress', { received, total, pct: total ? Math.round(received / total * 100) : null });
     };
     try {
-      await autoupdate.downloadPublic(mu.url, inst, onProg);
+      // expectSha 进竞速：镜像给坏包在下载内判失败自动换源，不等整包下完
+      await autoupdate.downloadPublic(mu.url, inst, onProg, { expectSha: mu.sha256 });
     } finally {
       if (win && !win.isDestroyed()) win.webContents.send('app:update-progress', { done: true });
     }
@@ -1642,6 +1664,12 @@ app.whenReady().then(() => {
     const r = settingsSaveResult(settings.set({ downloadSource: m }));
     if (r && r.ok !== false) ds.setMode(m);
     return { ...r, downloadSource: m };
+  });
+  // 下载源可用性（设置页展示+手动检测）：三通道共用健康注册表
+  ipcMain.handle('settings:mirrorStatus', () => require('./lib/download_source').mirrorStatus());
+  ipcMain.handle('settings:probeMirrors', async () => {
+    await _engineProxyReady.catch(() => {});
+    return require('./lib/download_source').probeMirrors(_engineFetchImpl);
   });
   // 开机自启动（用户反馈）：settings.autoStart → 系统 login item。
   // dev 下 process.execPath 是 electron.exe，注册了也没意义 → 只记设置不注册（诚实返回）

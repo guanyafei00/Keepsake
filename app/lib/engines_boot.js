@@ -27,8 +27,9 @@ const netguard = require('./netguard');   // bug hunt P2 安全①：引擎下�
 
 const HDRS = { headers: { 'User-Agent': 'Keepsake/0.1 (github release bootstrap)' } };
 
-// GitHub 资产国内镜像前缀（直连优先，镜像顺序无关紧要，逐个试）
-const MIRRORS = ['', 'https://ghproxy.net/', 'https://gh-proxy.com/', 'https://ghfast.top/'];
+// GitHub 资产国内镜像前缀：统一注册表（download_source，三通道共用
+// 健康状态与自动检测；候选顺序由 mode+健康排序决定）
+const MIRRORS = downloadSource.ALL_PREFIXES;
 
 // 单源下载：连接/响应头 20s 超时；正文 10 分钟超时；<200KB 视为错误页拒绝落盘
 // onProgress(received,total)：流式分块计数（2026-12-09 进度条统一改造——此前整包 arrayBuffer
@@ -406,11 +407,9 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
 // 则不产生重复流量。候选失败立即补位下一源。进度报各候选最大值
 // （单调不回退）。返回 { url } 胜出源。校验在 dlOnce 内，镜像投毒
 // 同样被拒（哈希不符的候选算失败，竞速继续）。
-const _deadMirrors = new Map();   // mirror 前缀 -> 失败时刻（10 分钟内降序到队尾）
-function mirrorPrefixOf(url) {
-  const m = MIRRORS.find(x => x && String(url).startsWith(x));
-  return m || '';
-}
+// 死源降序/快源靠前走统一健康注册表（download_source），
+// 首启/引擎更新/软件更新三通道共享同一份源可用性判断。
+function mirrorPrefixOf(url) { return downloadSource.prefixOf(url); }
 async function dl(urlOrList, dest, onProgress, opts = {}) {
   let list = Array.isArray(urlOrList)
     ? [...new Set(urlOrList.flatMap(u => downloadSource.candidates(u, MIRRORS)))]
@@ -418,10 +417,16 @@ async function dl(urlOrList, dest, onProgress, opts = {}) {
   list = list.filter(Boolean);
   if (!list.length) throw new Error('无可用下载源（候选列表为空）');
   if (opts.signal && opts.signal.aborted) throw new Error('abort');
-  const now = Date.now();
-  list = list.map((c, i) => ({ c, i, dead: (_deadMirrors.get(mirrorPrefixOf(c)) || 0) > now - 10 * 60000 && !!mirrorPrefixOf(c) }))
+  // 候选已按 mode+健康排序（candidates 内）；多 URL 展开时死源再沉底
+  list = list.map((c, i) => ({ c, i, dead: downloadSource.isDead(mirrorPrefixOf(c)) && !!mirrorPrefixOf(c) }))
     .sort((a, b) => (a.dead - b.dead) || (a.i - b.i)).map(x => x.c);
-  if (list.length === 1) { await dlOnce(list[0], dest, onProgress, opts); return { url: list[0] }; }
+  if (list.length === 1) {
+    const t0 = Date.now();
+    try { await dlOnce(list[0], dest, onProgress, opts); }
+    catch (e) { downloadSource.recordFailure(mirrorPrefixOf(list[0])); throw e; }
+    downloadSource.recordSuccess(mirrorPrefixOf(list[0]), Date.now() - t0);
+    return { url: list[0] };
+  }
   const hedgeMs = opts.hedgeMs !== undefined ? opts.hedgeMs : 3000;
   const hedgeMinBps = opts.hedgeMinBytesPerSec !== undefined ? opts.hedgeMinBytesPerSec : 256 * 1024;
   // 候选并发上限（P2）：旧实现对冲可连环启动全部镜像（4 候选×4 分片
@@ -495,7 +500,7 @@ async function dl(urlOrList, dest, onProgress, opts = {}) {
           cleanupTmp(idx);
           return reject(e);
         }
-        _deadMirrors.delete(mirrorPrefixOf(url));
+        downloadSource.recordSuccess(mirrorPrefixOf(url), Date.now() - entry.startedAt);
         if (onProgress && bestTotal) { try { onProgress(bestTotal, bestTotal); } catch (e) {} }
         resolve({ url });
       }, (e) => {
@@ -505,7 +510,7 @@ async function dl(urlOrList, dest, onProgress, opts = {}) {
         failures++;
         if (!firstErr) firstErr = e;
         lastErr = e;
-        if (mirrorPrefixOf(url)) _deadMirrors.set(mirrorPrefixOf(url), Date.now());
+        downloadSource.recordFailure(mirrorPrefixOf(url));
         // 失败补位看快候选（P2）：已有候选够快就不补位抢带宽，hedge
         // 定时器会在它变慢时再启动下一源；无在跑候选必须立即补位。
         if (nextIdx < list.length && (!running.size || !hasFastCandidate())) launch();
@@ -541,8 +546,8 @@ async function dl(urlOrList, dest, onProgress, opts = {}) {
 // Pages 清单的镜像是 jsdelivr 同仓库 CDN（与 autoupdate.getStableMeta 同口径）。
 function mirrorCandidates(url) {
   const u = String(url || '');
-  const pages = /^https:\/\/guanyafei00\.github\.io\/fetchie-rules\/(.+)$/.exec(u);
-  if (pages) return [u, 'https://cdn.jsdelivr.net/gh/guanyafei00/fetchie-rules@main/' + pages[1]];
+  if (/^https:\/\/guanyafei00\.github\.io\/fetchie-rules\//.test(u))
+    return downloadSource.pagesCandidates(u);
   return downloadSource.candidates(u, MIRRORS);
 }
 // 单候选拉取：连接/响应头/正文全阶段一个 AbortController 兜底超时（清单小，10s），
@@ -1842,4 +1847,4 @@ function manifestExpect(m, arch, prefix) {
   if (ent && ent.asset === prefix + arch && ent.sha256 && m.version) return { sha: ent.sha256, ver: m.version, asset: ent.asset };
   return null;
 }
-module.exports = { ensureEngines, setFetchImpl, _runPool: runPool, DL_SEGMENTS, DL_SEGMENT_MIN, updateManifestEngine, recordEngineVersion, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, MIGRATE_MARKER, _migrateFingerprint: migrateFingerprint, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce, _mirrorCandidates: mirrorCandidates, _fetchTextDirect: fetchTextDirect, _fetchCandidate: fetchCandidate, FETCH_CANDIDATE_MAX_BYTES, _backupEngineFiles: backupEngineFiles, _resolveYtDlpBoot: resolveYtDlpBoot, _resolveGdlBoot: resolveGdlBoot, _raceCandidates: raceCandidates, _pruneBadCopies: pruneBadCopies, _deadMirrors, _gdlTag: gdlTag, _gdlExpected: gdlExpected, _whisperSetOk: whisperSetOk, _writeWhisperBaseline: writeWhisperBaseline, _whisperDiskFiles: whisperDiskFiles, WHISPER_BASELINE, _validateZipEntries: validateZipEntries, _pruneStaleEngineTmp: pruneStaleEngineTmp, _setDlConnectionBudget: setDlConnectionBudget, _dlConnStats: () => ({ inUse: _dlConnInUse, budget: _dlConnBudget, waiters: _dlConnWaiters.length }) };
+module.exports = { ensureEngines, setFetchImpl, _runPool: runPool, DL_SEGMENTS, DL_SEGMENT_MIN, updateManifestEngine, recordEngineVersion, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, MIGRATE_MARKER, _migrateFingerprint: migrateFingerprint, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce, _mirrorCandidates: mirrorCandidates, _fetchTextDirect: fetchTextDirect, _fetchCandidate: fetchCandidate, FETCH_CANDIDATE_MAX_BYTES, _backupEngineFiles: backupEngineFiles, _resolveYtDlpBoot: resolveYtDlpBoot, _resolveGdlBoot: resolveGdlBoot, _raceCandidates: raceCandidates, _pruneBadCopies: pruneBadCopies, _gdlTag: gdlTag, _gdlExpected: gdlExpected, _whisperSetOk: whisperSetOk, _writeWhisperBaseline: writeWhisperBaseline, _whisperDiskFiles: whisperDiskFiles, WHISPER_BASELINE, _validateZipEntries: validateZipEntries, _pruneStaleEngineTmp: pruneStaleEngineTmp, _setDlConnectionBudget: setDlConnectionBudget, _dlConnStats: () => ({ inUse: _dlConnInUse, budget: _dlConnBudget, waiters: _dlConnWaiters.length }) };

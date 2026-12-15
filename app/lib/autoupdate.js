@@ -86,12 +86,12 @@ function binName(engine) {
 // 代理 TLS 在代理处终止，可同时改写上游 SUMS 与二进制使哈希自洽——
 // 上游 SUMS 只许直连官方，期望哈希或来自直连 SUMS、或来自 pin 清单
 // expectSha；镜像二进制过不了锚定哈希即被拒。
-// 仅保留 gh-proxy.com：ghfast.top 实测 SSL 握手失败(exit 35)已失效
-// 2026-12-07 增补 ghfast.top 双镜像：单镜像早高峰抖动时 2 轮重试全撞同一故障点
-const GH_MIRRORS = ['https://gh-proxy.com/', 'https://ghfast.top/'];
-const downloadSource = require('./download_source');   // 下载源选择（auto/direct/mirror，用户规格12）
+// 镜像表与健康状态走统一注册表（download_source）：首启/引擎更新/
+// 软件更新共用同一组国内镜像、同一份可用性判断，源无效自动切换。
+const downloadSource = require('./download_source');
+const GH_MIRRORS = downloadSource.GH_MIRRORS;
 function urlCandidates(url) {
-  return downloadSource.candidates(url, ['', ...GH_MIRRORS]);
+  return downloadSource.candidates(url);
 }
 
 // 通用超时 GET（GitHub 半开连接不再让检查永久挂死）
@@ -344,7 +344,24 @@ function download(url, dest, onProgress, opts = {}) {
   return (async () => {
     const errs = [];
     for (const u of cands) {
-      try { return await attempt(u); } catch (e) { errs.push(e); try { fs.unlinkSync(dest + '.part'); } catch (e2) {} }
+      const t0 = Date.now();
+      try {
+        const r = await attempt(u);
+        // expectSha 闸（与竞速路同口径）：镜像投毒/截断在此判失败换源，
+        // 不把坏包交给调用方才发现。无 expectSha 保持旧行为由调用方校验。
+        if (opts.expectSha) {
+          const got = await sha256File(dest).catch(() => '');
+          if (got !== String(opts.expectSha).toLowerCase()) {
+            try { fs.unlinkSync(dest); } catch (e2) {}
+            throw new Error('sha256 校验失败（期望 ' + String(opts.expectSha).slice(0, 12) + '…），已丢弃换源');
+          }
+        }
+        downloadSource.recordSuccess(downloadSource.prefixOf(u), Date.now() - t0);
+        return r;
+      } catch (e) {
+        downloadSource.recordFailure(downloadSource.prefixOf(u));
+        errs.push(e); try { fs.unlinkSync(dest + '.part'); } catch (e2) {}
+      }
     }
     // 报首源（直连）真实错误，末源镜像 403 不掩盖首因
     throw errs.length > 1 ? new Error(`${errs[0] && errs[0].message || errs[0]}（已试 ${errs.length} 个源，末源：${errs[errs.length-1] && errs[errs.length-1].message || errs[errs.length-1]}）`) : (errs[0] || new Error('download failed'));
@@ -651,7 +668,6 @@ async function latestFfmpegWin(deps = {}) {
 // 我们用 PyInstaller 从上游源码构建后传到 Keepsake Release（构建命令见工作区 2026-10-25 日志）。
 // 为什么 yt-dlp 不需要：官方 yt-dlp/yt-dlp-master-builds 仓库每天发构建。
 const DEV_META_URL = 'https://guanyafei00.github.io/fetchie-rules/engine-dev.json';
-const DEV_META_URLS = [DEV_META_URL, 'https://cdn.jsdelivr.net/gh/guanyafei00/fetchie-rules@main/engine-dev.json'];
 // 清单 JSON 镜像回退（直连优先）：github/codeberg 清单直连不通时走镜像，
 // 与 engines_boot.fetchManifestJson 同口径（下游 allowlist+sha256 闸不变）
 async function getJsonMirrored(url) {
@@ -664,7 +680,7 @@ async function getJsonMirrored(url) {
 let _devMeta = null, _devMetaAt = 0, _stableMeta = null, _stableMetaAt = 0;
 async function getDevMeta() {
   if (_devMeta && Date.now() - _devMetaAt < 600000) return _devMeta;   // 10 分钟缓存
-  for (const metaUrl of DEV_META_URLS) {
+  for (const metaUrl of downloadSource.pagesCandidates(DEV_META_URL)) {
   try {
     const j = await getJson(metaUrl);
     // P1②：带 sig 必须验过；未签名必须与随包 pin 一致（镜像伪造清单拒采信）
@@ -680,15 +696,12 @@ async function getDevMeta() {
 // ===== 稳定版元数据兜底（engine-stable.json，与 dev 同仓库）=====
 // 上游 API（github redirect / codeberg API）直连失败时用：Pages 直读 → jsdelivr 国内 CDN 镜像。
 // 维护约定：每次确认有新引擎稳定版时更新此文件（sha256 有就带上，镜像下载的防篡改全靠它）
-const STABLE_META_URLS = [
-  'https://guanyafei00.github.io/fetchie-rules/engine-stable.json',
-  'https://cdn.jsdelivr.net/gh/guanyafei00/fetchie-rules@main/engine-stable.json',
-];
+const STABLE_META_URL = 'https://guanyafei00.github.io/fetchie-rules/engine-stable.json';
 async function getStableMeta() {
   // 10 分钟成功缓存（对齐 getDevMeta）：打开设置页不必每次都重新拉 Pages——
   // 缓存只在成功时写入，全断不缓存，下次照常重试（兜底语义不变）
   if (_stableMeta && Date.now() - _stableMetaAt < 600000) return _stableMeta;
-  for (const u of STABLE_META_URLS) {
+  for (const u of downloadSource.pagesCandidates(STABLE_META_URL)) {
     try {
       const j = await getJson(u);
       if (j && typeof j === 'object' && !Array.isArray(j)) {
