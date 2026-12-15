@@ -72,14 +72,71 @@ function validateStableEntry(key, entry) {
 // 与首启共用同一锚），此处别名保持既有引用/导出不变。
 const FFMPEG_WIN_PIN = autoupdate.FFMPEG_WIN_PIN;
 
-// 主进程注入的真实 fetch（Electron session.fetch：吃用户代理设置+系统代理）。
+// 主进程注入的真实 fetch（lib/session_fetch：net.request+专用 session，
+// 吃用户代理设置+系统代理；session.fetch manual 遇 302 必抛已弃用）。
 // 旧实现用 Node 全局 fetch——不读 Keepsake 代理设置、也不读系统代理，
 // 国内用户配了代理首启下载照样直连 GitHub 慢/挂。模块级注入点让 boot
-// 全部下载/清单/SUMS 通道统一走它；与单测 per-call fetchImpl 不同，
-// 模块级是真实网络，netguard DNS 校验照做（skipDns 只给假 transport）。
+// 全部下载/清单/SUMS 通道统一走它。走 session/代理时连接由 Chromium/
+// 代理建立，本地 DNS 预判定既钉不住 IP 又误杀 fake-ip（198.18/15），
+// 故注入 fetch 时 guard 只留协议/userinfo/字面量闸（skipDns）；只有
+// 无注入的 Node 全局 fetch 直连路径才做本地 DNS 判定。
 let _fetchImpl = null;
 function setFetchImpl(fn) { _fetchImpl = typeof fn === 'function' ? fn : null; }
 function pickFetch(opts) { return (opts && opts.fetchImpl) || _fetchImpl || fetch; }
+function viaInjectedFetch(opts) { return !!((opts && opts.fetchImpl) || _fetchImpl); }
+
+// 全局连接总数预算（P2）：五引擎 3 并发 × 候选竞速 2 × 分片 4 理论
+// 上限 24 条连接，会挤爆代理/路由器连接表且互相抢带宽。信号量把
+// dlOnce 在飞请求总数钳在预算内（默认 16），超限排队、abort 可取消
+// 排队。单测可经 _setDlConnectionBudget 调小验证。
+let _dlConnBudget = 16;
+let _dlConnInUse = 0;
+const _dlConnWaiters = [];
+function setDlConnectionBudget(n) {
+  const prev = _dlConnBudget;
+  const v = Math.floor(Number(n));
+  if (Number.isFinite(v) && v >= 1) _dlConnBudget = v;
+  pumpDlConnWaiters();
+  return prev;
+}
+function pumpDlConnWaiters() {
+  while (_dlConnInUse < _dlConnBudget && _dlConnWaiters.length) {
+    const w = _dlConnWaiters.shift();
+    if (w.signal && w.signal.aborted) { w.reject(new Error('abort')); continue; }
+    _dlConnInUse++;
+    w.resolve(makeDlConnRelease());
+  }
+}
+function makeDlConnRelease() {
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    _dlConnInUse = Math.max(0, _dlConnInUse - 1);
+    pumpDlConnWaiters();
+  };
+}
+function acquireDlConnection(signal) {
+  if (signal && signal.aborted) return Promise.reject(new Error('abort'));
+  if (_dlConnInUse < _dlConnBudget && !_dlConnWaiters.length) {
+    _dlConnInUse++;
+    return Promise.resolve(makeDlConnRelease());
+  }
+  return new Promise((resolve, reject) => {
+    const waiter = { resolve, reject, signal };
+    if (signal && signal.addEventListener) {
+      waiter.onAbort = () => {
+        const i = _dlConnWaiters.indexOf(waiter);
+        if (i >= 0) _dlConnWaiters.splice(i, 1);
+        reject(new Error('abort'));
+      };
+      signal.addEventListener('abort', waiter.onAbort, { once: true });
+      const origResolve = resolve;
+      waiter.resolve = v => { signal.removeEventListener('abort', waiter.onAbort); origResolve(v); };
+    }
+    _dlConnWaiters.push(waiter);
+  });
+}
 
 // 单源下载（2026-12-15 提速改造）：
 // ① Range 分片多连接：先发 Range 0-2MB 探针——源支持 Range 且总量
@@ -97,15 +154,29 @@ const DL_SEGMENT_MIN = 2 * 1024 * 1024;
 async function dlOnce(url, dest, onProgress, opts = {}) {
   const fetchImpl = pickFetch(opts);
   const ctrl = new AbortController();
+  const onExternalAbort = () => ctrl.abort();
   if (opts.signal) {
     if (opts.signal.aborted) ctrl.abort();
-    else opts.signal.addEventListener('abort', () => ctrl.abort(), { once: true });
+    else if (opts.signal.addEventListener) opts.signal.addEventListener('abort', onExternalAbort, { once: true });
   }
   const totalTimer = setTimeout(() => ctrl.abort(), opts.totalTimeoutMs || 600 * 1000);
   if (totalTimer.unref) totalTimer.unref();
   const part = dest + '.part';
-  const _reqCtrls = new WeakMap();
+  const _reqMeta = new WeakMap();   // res -> { ctrl, release }（Response 可能冻结不可挂属性）
   let fd = null, received = 0, total = 0, lastSent = 0;
+  // 进度竞态修复：按分片记各自已计字节的峰值，received=各片峰值和。
+  // 旧实现分片重试 received=before 回滚会抹掉并行分片同期计入的进度。
+  const partCounted = new Map();
+  const countBytes = (partKey, writtenInPart) => {
+    const prev = partCounted.get(partKey) || 0;
+    if (writtenInPart > prev) {
+      partCounted.set(partKey, writtenInPart);
+      received += writtenInPart - prev;
+    }
+    if (received > 1024 * 1024 * 1024) throw new Error('下载超过 1GB 上限');
+    emit(false);
+    if (opts.onRawProgress) { try { opts.onRawProgress(received, total); } catch (e) {} }   // 未节流原值供竞速估速
+  };
   const emit = (force) => {
     if (!onProgress || !total) return;
     if (force || received - lastSent >= Math.max(256 * 1024, total / 20)) {
@@ -113,31 +184,52 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
       try { onProgress(Math.min(received, total), total); } catch (e) {}
     }
   };
-  // 单请求：逐跳 SSRF 校验（镜像 302 到内网不跟）+ 响应头超时
+  // 丢弃一个不消费的响应：cancel 正文释放连接 + 归还连接预算
+  const discard = async (res) => {
+    if (!res) return;
+    try { if (res.body && res.body.cancel) await res.body.cancel(); } catch (e) {}
+    const meta = _reqMeta.get(res);
+    if (meta && meta.onCtrlAbort) ctrl.signal.removeEventListener('abort', meta.onCtrlAbort);
+    if (meta && meta.release) meta.release();
+  };
+  // 单请求：逐跳 SSRF 校验（镜像 302 到内网不跟）+ 响应头超时。
   // 每请求独立 AbortController（链到总 ctrl）：单分片连接/停滞超时只
   // 杀本分片供重试，不误杀并行分片；总 ctrl 中止（换源/总超时）全杀。
+  // 连接/响应头超时默认 20s 且与正文停滞（30s）、总时长（10 分钟）分开
+  // 计时：经代理+302 跳转链（CONNECT+两次 TLS）8s 经常不够（P2 放宽）。
   const request = async (headers) => {
     const reqCtrl = new AbortController();
+    const onCtrlAbort = () => reqCtrl.abort();
     if (ctrl.signal.aborted) reqCtrl.abort();
-    else ctrl.signal.addEventListener('abort', () => reqCtrl.abort(), { once: true });
-    const t = setTimeout(() => reqCtrl.abort(), opts.connectTimeoutMs || 8000);
+    else ctrl.signal.addEventListener('abort', onCtrlAbort, { once: true });
+    let release = null;
     try {
-      const res = await netguard.fetchManualRedirect(fetchImpl, url,
-        { headers: { ...HDRS.headers, ...headers }, signal: reqCtrl.signal },
-        { guard: true, skipDns: !!opts.fetchImpl, lookupImpl: opts.lookupImpl });
-      _reqCtrls.set(res, reqCtrl);   // WeakMap 存每请求控制器（Response 可能冻结不可挂属性）
-      return res;
+      release = await acquireDlConnection(reqCtrl.signal);
+      const t = setTimeout(() => reqCtrl.abort(), opts.connectTimeoutMs || 20000);
+      try {
+        const res = await netguard.fetchManualRedirect(fetchImpl, url,
+          { headers: { ...HDRS.headers, ...headers }, signal: reqCtrl.signal },
+          { guard: true, skipDns: viaInjectedFetch(opts), lookupImpl: opts.lookupImpl });
+        _reqMeta.set(res, { ctrl: reqCtrl, release, onCtrlAbort });
+        release = null;   // 预算随响应正文消费/丢弃时归还（consume/discard）
+        return res;
+      } finally { clearTimeout(t); }
     } catch (e) {
+      if (release) release();
+      ctrl.signal.removeEventListener('abort', onCtrlAbort);
       throw new Error(/abort/i.test(String(e && (e.name + ' ' + e.message))) ? '连接超时' : String((e && e.message) || e));
-    } finally { clearTimeout(t); }
+    }
   };
   // 流式消费一个响应体写到 fd 的 offset 处；expectLen>0 时严格核对长度。
-  // 停滞超时按本响应独立计时（分片互不误杀）。
-  const consume = async (res, offset, expectLen, countProgress) => {
+  // 停滞超时按本响应独立计时（分片互不误杀）。writeSync 查返回值循环
+  // 写满（短写不查会留空洞、哈希才发现）。结束/失败都归还连接预算、
+  // 摘除 abort 监听；失败 cancel 正文不留半开连接。
+  const consume = async (res, offset, expectLen, partKey) => {
     let written = 0, stallTimer = null;
+    const meta = _reqMeta.get(res) || {};
     const arm = () => {
       if (stallTimer) clearTimeout(stallTimer);
-      stallTimer = setTimeout(() => { const c = _reqCtrls.get(res); if (c) c.abort(); }, opts.stallTimeoutMs || 30000);
+      stallTimer = setTimeout(() => { if (meta.ctrl) meta.ctrl.abort(); }, opts.stallTimeoutMs || 30000);
       if (stallTimer.unref) stallTimer.unref();
     };
     try {
@@ -145,70 +237,105 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
       for await (const c of res.body) {
         const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
         if (expectLen && written + buf.length > expectLen) throw new Error('响应长度超出声明范围');
-        fs.writeSync(fd, buf, 0, buf.length, offset + written);
+        let off = 0;
+        while (off < buf.length) {
+          const n = fs.writeSync(fd, buf, off, buf.length - off, offset + written + off);
+          if (!(n > 0)) throw new Error('写盘失败（writeSync 返回 ' + n + '）');
+          off += n;
+        }
         written += buf.length;
-        if (countProgress) { received += buf.length; if (received > 1024 * 1024 * 1024) throw new Error('下载超过 1GB 上限'); emit(false); }
+        if (partKey) countBytes(partKey, written);
         arm();
       }
     } catch (e) {
+      try { if (res.body && res.body.cancel) await res.body.cancel(); } catch (e2) {}
       throw new Error(/abort/i.test(String(e && (e.name + ' ' + e.message))) ? '下载超时/中断' : String((e && e.message) || e));
     } finally {
       if (stallTimer) clearTimeout(stallTimer);
+      if (meta.onCtrlAbort) ctrl.signal.removeEventListener('abort', meta.onCtrlAbort);
+      if (meta.release) meta.release();
     }
     if (expectLen && written !== expectLen) throw new Error('响应不完整（' + written + '/' + expectLen + ' 字节）');
     return written;
   };
+  const parseRange = (res) => {
+    const cr = /bytes\s+(\d+)-(\d+)\/(\d+|\*)/i.exec((res.headers && res.headers.get && res.headers.get('content-range')) || '');
+    if (!cr) return null;
+    return { start: Number(cr[1]), end: Number(cr[2]), total: cr[3] === '*' ? null : Number(cr[3]) };
+  };
   try {
-    const segments = Math.max(1, Math.min(8, opts.segments || DL_SEGMENTS));
+    const segments = Math.max(1, Math.min(8, Math.floor(opts.segments) || DL_SEGMENTS));
     const segMin = opts.segmentMinBytes || DL_SEGMENT_MIN;
     const probeLen = Math.min(segMin, 2 * 1024 * 1024);
     let res = segments > 1 ? await request({ Range: 'bytes=0-' + (probeLen - 1) }) : await request({});
-    if (res.status === 206) {
-      const cr = /bytes\s+(\d+)-(\d+)\/(\d+)/i.exec((res.headers && res.headers.get && res.headers.get('content-range')) || '');
-      if (!cr || Number(cr[1]) !== 0) throw new Error('源站 Range 响应不规范（Content-Range 缺失/错位）');
-      total = Number(cr[3]);
-      if (!(total > 0) || total > 1024 * 1024 * 1024) throw new Error('下载大小异常（' + total + ' 字节）');
+    // Range 探针被拒（403/416/400/501：部分 CDN/镜像对 Range 限流或不
+    // 支持）或 206 形态不规范（Content-Range 缺失/总量 *）：回退普通
+    // GET 单流，不因探针失败整源判死（P2）。
+    if (segments > 1 && res.status !== 206 && !res.ok) {
+      await discard(res);
+      res = await request({});
+    }
+    let range = res.status === 206 ? parseRange(res) : null;
+    if (res.status === 206 && (!range || range.start !== 0 || range.total === null)) {
+      await discard(res);
+      res = await request({});
+      range = res.status === 206 ? parseRange(res) : null;
+      if (res.status === 206 && (!range || range.start !== 0 || range.total === null)) {
+        await discard(res);
+        throw new Error('源站 Range 响应不规范（Content-Range 缺失/错位/总量未知）');
+      }
+    }
+    if (res.status === 206 && range) {
+      total = range.total;
+      if (!(total > 0) || total > 1024 * 1024 * 1024) { await discard(res); throw new Error('下载大小异常（' + total + ' 字节）'); }
       fd = fs.openSync(part, 'w', 0o755);
-      if (total <= segMin) {
-        // 小文件：探针响应即全集（probeLen≥total 时）或补一发全量 Range
-        if (Number(cr[2]) === total - 1) {
-          await consume(res, 0, total, true);
-        } else {
-          try { if (res.body && res.body.cancel) await res.body.cancel(); } catch (e) {}
-          res = await request({ Range: 'bytes=0-' + (total - 1) });
-          if (res.status !== 206) throw new Error('HTTP ' + res.status);
-          await consume(res, 0, total, true);
-        }
+      const probeEnd = Math.min(range.end, total - 1);
+      if (probeEnd === total - 1) {
+        await consume(res, 0, total, 'seg:0');
       } else {
-        // 分片并行：探针响应是首分片，其余按 chunk 切队列，segments 个
-        // worker 动态领取（快连接多干活，慢源分片重试不拖整包）。
+        // 分片并行：探针响应是首分片（源截断 Range 时按实际 Content-Range
+        // 续切，probeEnd 以实际为准）；其余按 chunk 切队列，segments 个
+        // worker 动态领取（快连接多干活，慢源分片重试不拖整包）。首分片
+        // 失败同样重试（旧实现首分片一挂整源判死）。
         fs.ftruncateSync(fd, total);
         const chunk = Math.max(1024 * 1024, Math.min(8 * 1024 * 1024, Math.ceil(total / (segments * 4))));
         const queue = [];
-        for (let off = probeLen; off < total; off += chunk) queue.push([off, Math.min(total, off + chunk) - 1]);
-        const fetchChunk = async ([start, end]) => {
+        for (let off = probeEnd + 1; off < total; off += chunk) queue.push([off, Math.min(total, off + chunk) - 1]);
+        const fetchChunk = async ([start, end], initialRes) => {
           let lastErr = null;
           for (let attempt = 0; attempt < 3; attempt++) {
-            const before = received;
             try {
-              const r = await request({ Range: 'bytes=' + start + '-' + end });
-              if (r.status !== 206) throw new Error('HTTP ' + r.status + '（分片请求被拒）');
-              const c2 = /bytes\s+(\d+)-(\d+)\/(\d+)/i.exec((r.headers && r.headers.get && r.headers.get('content-range')) || '');
-              if (!c2 || Number(c2[1]) !== start || Number(c2[2]) !== end || Number(c2[3]) !== total)
+              const r = attempt === 0 && initialRes ? initialRes : await request({ Range: 'bytes=' + start + '-' + end });
+              if (r.status !== 206) { await discard(r); throw new Error('HTTP ' + r.status + '（分片请求被拒）'); }
+              const c2 = parseRange(r);
+              if (!c2 || c2.start !== start || c2.total !== total || c2.end < start || c2.end > end) {
+                await discard(r);
                 throw new Error('分片 Content-Range 与请求不符');
-              await consume(r, start, end - start + 1, true);
+              }
+              await consume(r, start, c2.end - start + 1, 'seg:' + start);
+              if (c2.end < end) queue.unshift([c2.end + 1, end]);   // 截断 Range：剩余段回队列续切
               return;
             } catch (e) {
-              received = before;   // 重试不重复计进度（显示侧 lastSent 保单调）
               lastErr = e;
               if (ctrl.signal.aborted) throw e;
             }
           }
           throw lastErr;
         };
-        const first = consume(res, 0, probeLen, true);
-        const workers = Array.from({ length: Math.min(segments - 1, queue.length) }, async () => {
-          while (queue.length) await fetchChunk(queue.shift());
+        // worker 退出条件：队列空且无在飞分片——截断 Range 的剩余段是
+        // 分片完成时才回队列的，只看 queue.length 会让剩余段无人处理。
+        let activeChunks = 1;   // 首分片
+        const first = fetchChunk([0, probeEnd], res).finally(() => { activeChunks--; });
+        const workers = Array.from({ length: Math.max(segments - 1, 1) }, async () => {
+          for (;;) {
+            if (ctrl.signal.aborted) throw new Error('abort');
+            if (queue.length) {
+              activeChunks++;
+              try { await fetchChunk(queue.shift()); } finally { activeChunks--; }
+            } else if (activeChunks > 0) {
+              await new Promise(r => setTimeout(r, 10));
+            } else return;
+          }
         });
         try {
           await Promise.all([first, ...workers]);
@@ -221,12 +348,15 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
     } else if (res.ok) {
       // 源忽略 Range 或未启用分片：单流（旧路径）
       total = parseInt((res.headers && res.headers.get && res.headers.get('content-length')) || '0', 10) || 0;
+      if (total > 1024 * 1024 * 1024) { await discard(res); throw new Error('下载大小异常（' + total + ' 字节）'); }
       fd = fs.openSync(part, 'w', 0o755);
-      await consume(res, 0, 0, true);
+      await consume(res, 0, 0, 'main');
       if (!total) total = received;
       if (total && received !== total) throw new Error('响应不完整（' + received + '/' + total + ' 字节）');
     } else {
-      throw new Error('HTTP ' + res.status);
+      const status = res.status;
+      await discard(res);
+      throw new Error('HTTP ' + status);
     }
     fs.fsyncSync(fd);
     fs.closeSync(fd); fd = null;
@@ -234,7 +364,10 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
     if (fd !== null) { try { fs.closeSync(fd); } catch (e2) {} }
     try { fs.unlinkSync(part); } catch (e2) {}
     throw e;
-  } finally { clearTimeout(totalTimer); }
+  } finally {
+    clearTimeout(totalTimer);
+    if (opts.signal && opts.signal.removeEventListener) opts.signal.removeEventListener('abort', onExternalAbort);
+  }
   const minBytes = opts.minBytes !== undefined ? opts.minBytes : 200 * 1024;
   if (received < minBytes) {
     try { fs.unlinkSync(part); } catch (e) {}
@@ -257,11 +390,12 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
     fs.chmodSync(part, 0o755);
     fs.renameSync(part, dest);
   } catch (e) {
-    try { fs.unlinkSync(part); } catch (e2) {}
+    try { fs.unlinkSync(part); } catch (e) {}
     throw e;
   }
   received = total || received;
   emit(true);
+  if (opts.onRawProgress) { try { opts.onRawProgress(received, total); } catch (e) {} }
 }
 
 // 多源下载（2026-12-15 镜像竞速）：GitHub 资产展开「直连+镜像」候选。
@@ -281,41 +415,79 @@ async function dl(urlOrList, dest, onProgress, opts = {}) {
   let list = Array.isArray(urlOrList)
     ? [...new Set(urlOrList.flatMap(u => downloadSource.candidates(u, MIRRORS)))]
     : downloadSource.candidates(urlOrList, MIRRORS);
+  list = list.filter(Boolean);
+  if (!list.length) throw new Error('无可用下载源（候选列表为空）');
+  if (opts.signal && opts.signal.aborted) throw new Error('abort');
   const now = Date.now();
   list = list.map((c, i) => ({ c, i, dead: (_deadMirrors.get(mirrorPrefixOf(c)) || 0) > now - 10 * 60000 && !!mirrorPrefixOf(c) }))
     .sort((a, b) => (a.dead - b.dead) || (a.i - b.i)).map(x => x.c);
   if (list.length === 1) { await dlOnce(list[0], dest, onProgress, opts); return { url: list[0] }; }
   const hedgeMs = opts.hedgeMs !== undefined ? opts.hedgeMs : 3000;
   const hedgeMinBps = opts.hedgeMinBytesPerSec !== undefined ? opts.hedgeMinBytesPerSec : 256 * 1024;
+  // 候选并发上限（P2）：旧实现对冲可连环启动全部镜像（4 候选×4 分片
+  // =16 连接/引擎），互相抢带宽且挤爆代理。默认同时最多 2 个候选。
+  const maxCandidates = Math.max(1, Math.min(list.length, Math.floor(opts.maxCandidates) || 2));
   return new Promise((resolve, reject) => {
     let nextIdx = 0, settled = false, failures = 0, firstErr = null, lastErr = null;
     let bestReceived = 0, bestTotal = 0;
-    const running = new Map();   // idx -> { ctrl, startedAt, received, tmpDest }
+    const running = new Map();   // idx -> { ctrl, startedAt, received, samples, tmpDest }
     let hedgeTimer = null;
     const cleanupTmp = (idx) => {
       const tmp = dest + '.cand' + idx;
       try { fs.unlinkSync(tmp); } catch (e) {}
       try { fs.unlinkSync(tmp + '.part'); } catch (e) {}
     };
+    const settleCleanup = () => {
+      if (hedgeTimer) clearInterval(hedgeTimer);
+      if (opts.signal && opts.signal.removeEventListener) opts.signal.removeEventListener('abort', onExternalAbort);
+    };
+    // 外部 signal 不被候选 ctrl 覆盖（P2）：外部中止杀全部候选并 reject
+    const onExternalAbort = () => {
+      if (settled) return;
+      settled = true;
+      settleCleanup();
+      for (const e2 of running.values()) e2.ctrl.abort();
+      reject(new Error('abort'));
+    };
+    if (opts.signal && opts.signal.addEventListener) opts.signal.addEventListener('abort', onExternalAbort, { once: true });
+    // 估速用未节流 received 的近窗速率（P2）：onProgress 节流 256KB/5%
+    // 会让慢源长时间报 0、快源速率被低估；onRawProgress 每块都报。
+    const entryRate = (e2) => {
+      const samples = e2.samples;
+      if (samples.length >= 2) {
+        const first = samples[0], last = samples[samples.length - 1];
+        const dt = (last.t - first.t) / 1000;
+        if (dt >= 0.5) return (last.rc - first.rc) / dt;
+      }
+      const dt = (Date.now() - e2.startedAt) / 1000;
+      return dt > 0 ? e2.received / dt : 0;
+    };
+    const hasFastCandidate = () => [...running.values()].some(e2 =>
+      Date.now() - e2.startedAt >= Math.min(hedgeMs, 1000) && entryRate(e2) >= hedgeMinBps);
     const launch = () => {
-      if (settled || nextIdx >= list.length) return;
+      if (settled || nextIdx >= list.length || running.size >= maxCandidates) return;
       const idx = nextIdx++;
       const url = list[idx];
       const ctrl = new AbortController();
-      const entry = { ctrl, startedAt: Date.now(), received: 0, tmpDest: dest + '.cand' + idx };
+      const entry = { ctrl, startedAt: Date.now(), received: 0, samples: [], tmpDest: dest + '.cand' + idx };
       running.set(idx, entry);
       const attempt = dlOnce(url, entry.tmpDest, (rc, tt) => {
-        entry.received = rc;
         if (tt > bestTotal) bestTotal = tt;
         if (rc > bestReceived) {
           bestReceived = rc;
           if (onProgress) { try { onProgress(bestReceived, bestTotal); } catch (e) {} }
         }
-      }, { ...opts, signal: ctrl.signal }).then(() => {
+      }, { ...opts, signal: ctrl.signal, onRawProgress: (rc, tt) => {
+        entry.received = Math.max(entry.received, rc);
+        if (tt > bestTotal) bestTotal = tt;
+        const t = Date.now();
+        entry.samples.push({ t, rc: entry.received });
+        while (entry.samples.length > 2 && t - entry.samples[0].t > 5000) entry.samples.shift();
+      } }).then(() => {
         running.delete(idx);
         if (settled) { cleanupTmp(idx); return; }
         settled = true;
-        if (hedgeTimer) clearInterval(hedgeTimer);
+        settleCleanup();
         for (const [j, e2] of running) { e2.ctrl.abort(); }
         try {
           fs.renameSync(entry.tmpDest, dest);
@@ -334,10 +506,12 @@ async function dl(urlOrList, dest, onProgress, opts = {}) {
         if (!firstErr) firstErr = e;
         lastErr = e;
         if (mirrorPrefixOf(url)) _deadMirrors.set(mirrorPrefixOf(url), Date.now());
-        if (nextIdx < list.length) launch();   // 失败立即补位
-        else if (!running.size) {
+        // 失败补位看快候选（P2）：已有候选够快就不补位抢带宽，hedge
+        // 定时器会在它变慢时再启动下一源；无在跑候选必须立即补位。
+        if (nextIdx < list.length && (!running.size || !hasFastCandidate())) launch();
+        else if (!running.size && nextIdx >= list.length) {
           settled = true;
-          if (hedgeTimer) clearInterval(hedgeTimer);
+          settleCleanup();
           reject(new Error(`${firstErr && firstErr.message || firstErr}（已试 ${list.length} 个源，含国内镜像，末源：${lastErr && lastErr.message || lastErr}）`));
         }
       });
@@ -347,13 +521,10 @@ async function dl(urlOrList, dest, onProgress, opts = {}) {
     if (hedgeMs > 0) {
       hedgeTimer = setInterval(() => {
         if (settled || nextIdx >= list.length) { clearInterval(hedgeTimer); return; }
+        if (running.size >= maxCandidates) return;   // 候选并发已满，等失败/完成腾位
         // 任一在跑候选够快就不对冲（避免重复流量挤占带宽）
         if ([...running.values()].some(e2 => Date.now() - e2.startedAt < hedgeMs)) return;   // 新候选宽限期，不连环对冲
-        const fast = [...running.values()].some(e2 => {
-          const dt = (Date.now() - e2.startedAt) / 1000;
-          return dt > 0 && e2.received / dt >= hedgeMinBps;
-        });
-        if (!fast) launch();
+        if (!hasFastCandidate()) launch();
       }, hedgeMs);
       if (hedgeTimer.unref) hedgeTimer.unref();
     }
@@ -383,7 +554,11 @@ function mirrorCandidates(url) {
 const FETCH_CANDIDATE_MAX_BYTES = 4 * 1024 * 1024;
 async function readCappedBody(r, ctrl, maxBytes) {
   const declared = parseInt((r.headers && r.headers.get && r.headers.get('content-length')) || '0', 10) || 0;
-  if (declared > maxBytes) { try { ctrl.abort(); } catch (e) {} throw new Error('响应过大（>' + Math.round(maxBytes / 1024 / 1024) + 'MB），已中止'); }
+  if (declared > maxBytes) {
+    try { if (r.body && r.body.cancel) await r.body.cancel(); } catch (e) {}
+    try { ctrl.abort(); } catch (e) {}
+    throw new Error('响应过大（>' + Math.round(maxBytes / 1024 / 1024) + 'MB），已中止');
+  }
   if (r.body && typeof r.body[Symbol.asyncIterator] === 'function') {
     const chunks = [];
     let size = 0;
@@ -401,21 +576,36 @@ async function readCappedBody(r, ctrl, maxBytes) {
   if (Buffer.byteLength(txt, 'utf8') > maxBytes) throw new Error('响应过大（>' + Math.round(maxBytes / 1024 / 1024) + 'MB），已中止');
   return txt;
 }
-async function fetchCandidate(url, fetchImpl, kind, timeoutMs = 6000, maxBytes = FETCH_CANDIDATE_MAX_BYTES, opts = {}) {
+async function fetchCandidate(url, fetchImpl, kind, timeoutMs = 12000, maxBytes = FETCH_CANDIDATE_MAX_BYTES, opts = {}) {
   const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), timeoutMs || 6000);
+  const onExternalAbort = () => ctrl.abort();
+  if (opts.signal) {
+    if (opts.signal.aborted) ctrl.abort();
+    else if (opts.signal.addEventListener) opts.signal.addEventListener('abort', onExternalAbort, { once: true });
+  }
+  // 连接/正文总超时默认 12s（旧 6s 经代理+302 链经常不够）；与 dlOnce
+  // 连接超时同口径放宽，竞速候选仍靠 stagger 并行不等满。
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs || 12000);
   try {
-    // P2 安全①：清单/SUMS 拉取同样逐跳校验重定向（镜像 302 内网不跟）
+    // P2 安全①：清单/SUMS 拉取同样逐跳校验重定向（镜像 302 内网不跟）；
+    // 走 session/代理（模块级注入）时 skipDns 只留字面量闸（fake-ip 不误杀）
     const r = await netguard.fetchManualRedirect(fetchImpl || _fetchImpl || fetch, url,
       { ...HDRS, signal: ctrl.signal },
-      { guard: true, skipDns: !!fetchImpl, lookupImpl: opts.lookupImpl });
-    if (!r.ok) throw new Error('HTTP ' + r.status);
+      { guard: true, skipDns: !!(fetchImpl || _fetchImpl), lookupImpl: opts.lookupImpl });
+    if (!r.ok) {
+      const status = r.status;
+      try { if (r.body && r.body.cancel) await r.body.cancel(); } catch (e) {}
+      throw new Error('HTTP ' + status);
+    }
     const txt = await readCappedBody(r, ctrl, maxBytes);
     return kind === 'json' ? JSON.parse(txt) : txt;
   } catch (e) {
     if (e && /响应过大/.test(String(e.message || e))) throw e;
     throw new Error(/abort/i.test(String(e && (e.name + ' ' + e.message))) ? '连接超时' : String((e && e.message) || e));
-  } finally { clearTimeout(timer); }
+  } finally {
+    clearTimeout(timer);
+    if (opts.signal && opts.signal.removeEventListener) opts.signal.removeEventListener('abort', onExternalAbort);
+  }
 }
 // P3 降级链死源：清单候选旧逐个串行（每候选最长 10s，4 源全死 40s/清单，
 // 五引擎串行首启数分钟）。现直连先行、1.2s 未回则镜像并行竞速，首个
@@ -424,11 +614,15 @@ async function fetchCandidate(url, fetchImpl, kind, timeoutMs = 6000, maxBytes =
 function raceCandidates(candidates, attempt, staggerMs = 1200) {
   return new Promise((resolve, reject) => {
     let started = 0, settled = false, failures = 0, lastErr = null, timer = null;
+    const ctrls = [];
+    const abortLosers = () => { for (const c of ctrls) { try { c.abort(); } catch (e) {} } };
     const launch = () => {
       while (started < candidates.length) {
         const cand = candidates[started++];
-        Promise.resolve().then(() => attempt(cand)).then(v => {
-          if (!settled) { settled = true; if (timer) clearTimeout(timer); resolve(v); }
+        const ctrl = new AbortController();
+        ctrls.push(ctrl);
+        Promise.resolve().then(() => attempt(cand, ctrl.signal)).then(v => {
+          if (!settled) { settled = true; if (timer) clearTimeout(timer); abortLosers(); resolve(v); }
         }, e => {
           failures++; lastErr = e;
           if (settled) return;
@@ -447,7 +641,9 @@ function raceCandidates(candidates, attempt, staggerMs = 1200) {
   });
 }
 // P1③ 上游 SUMS 只许直连官方：不展开镜像候选，失败即抛（调用方回落
-// pin 清单条目或 fail-closed），镜像给的 SUMS 一律不采信。
+// pin 清单条目或 fail-closed），镜像给的 SUMS 一律不采信。传输可经
+// 用户/系统代理到官方（CONNECT 隧道内 TLS 源站认证不变），代理只是
+// 管道、改不了 SUMS 内容；ghproxy 类镜像在代理处终止 TLS 才被禁。
 async function fetchTextDirect(url, fetchImpl, opts = {}) {
   return fetchCandidate(url, fetchImpl, 'text', opts.timeoutMs);
 }
@@ -458,8 +654,8 @@ async function fetchManifestJson(url, fetchImpl, opts = {}) {
   const name = String(url || '').split(/[?#]/)[0].split('/').pop();
   const stagger = opts.timeoutMs ? Math.min(1200, Math.max(5, opts.timeoutMs / 3)) : 1200;
   try {
-    return await raceCandidates(mirrorCandidates(url), async cand => {
-      const j = await fetchCandidate(cand, fetchImpl, 'json', opts.timeoutMs);
+    return await raceCandidates(mirrorCandidates(url), async (cand, signal) => {
+      const j = await fetchCandidate(cand, fetchImpl, 'json', opts.timeoutMs, undefined, { signal });
       const v = manifestPin.verifyManifest(name, j, { pins: opts.pins, requireSig: opts.requireSig });
       if (!v.ok) throw new Error(v.reason);
       return j;
@@ -486,10 +682,8 @@ async function gdlExpected(tag, fetchImpl) {
   if (!(tag in _sumsCache)) {
     // P1③ SHA256SUMS 只许直连 Codeberg 官方（镜像可与二进制自洽投毒）
     const txt = await fetchTextDirect(`https://codeberg.org/mikf/gallery-dl/releases/download/${tag}/SHA256SUMS`, fetchImpl);   // 实测文件名无 .txt
-    const line = txt.split(/\r?\n/).find(l => l.trim().endsWith('gallery-dl.exe'));
-    if (!line) throw new Error('SHA256SUMS 里没有 gallery-dl.exe 条目');
-    const sha = line.trim().split(/\s+/)[0].toLowerCase();
-    if (!/^[0-9a-f]{64}$/.test(sha)) throw new Error('SHA256SUMS 里 gallery-dl.exe 哈希不合法');
+    const sha = parseSums(txt, 'gallery-dl.exe');   // 精确文件名匹配（endsWith 会误吃 old-gallery-dl.exe 行）
+    if (!sha) throw new Error('SHA256SUMS 里没有 gallery-dl.exe 条目');
     _sumsCache[tag] = sha;
   }
   return _sumsCache[tag];
@@ -531,6 +725,7 @@ async function resolveYtDlpBoot({ isWin, fetchImpl, pins } = {}) {
       const locRes = await (fetchImpl || _fetchImpl || fetch)('https://github.com/yt-dlp/yt-dlp/releases/latest',
         { ...HDRS, redirect: 'manual', signal: ctrl.signal });
       loc = (locRes.headers && locRes.headers.get && locRes.headers.get('location')) || '';
+      try { if (locRes.body && locRes.body.cancel) await locRes.body.cancel(); } catch (e) {}
     } finally { clearTimeout(timer); }
     // P2 安全①：跳转目标只认 github.com 本域（tag 再拼回官方 URL，跳转
     // 目标本身从不被请求；域校验防 tag 提取被站外跳转误导）
@@ -850,8 +1045,10 @@ async function engineMissing(binDir, n, platform, opts = {}) {
 // 任一失败其余继续（调用方各自记账），全部 settle 后若有失败抛首错。
 async function runPool(items, limit, worker) {
   const queue = [...items];
+  // limit 设防：NaN/0/负数/小数/超大都不许让池子空转或失控并发
+  const lim = Math.max(1, Math.min(queue.length || 1, Math.floor(Number(limit)) || 1));
   let firstErr = null;
-  const runners = Array.from({ length: Math.min(limit, queue.length) }, async () => {
+  const runners = Array.from({ length: Math.min(lim, queue.length) }, async () => {
     while (queue.length) {
       const item = queue.shift();
       try { await worker(item); } catch (e) { if (!firstErr) firstErr = e; }
@@ -1047,8 +1244,12 @@ async function installWinReleaseEngine(engine, binDir, onProgress, opts = {}) {
       throw new Error(engine + ' 来源不在 allowlist，拒绝安装: ' + f.asset);
   }
   // whisper 13 文件旧串行逐个下（小 DLL 各付一遍连接/镜像竞速延迟）；
-  // 现 DLL 4 并行、exe 仍最后落（中断时 exe 缺失/旧版，下启整套自愈）。
+  // 现 DLL 4 并行、exe 仍最后落。先全集下载到 staging 并逐文件过
+  // sha256，再整套替换（DLL 先、exe 最后）：旧实现 DLL 直接落现装
+  // 目录，中途失败/中断留新 DLL+旧 exe 混版（下启自愈前跑转写必崩）。
   // 进度按各文件已收字节聚合（单调），总量为 manifest 全集大小。
+  const staging = path.join(destDir, '.boot-staging-' + engine + '-' + process.pid + '-' + Date.now());
+  fs.mkdirSync(staging, { recursive: true });
   const receivedBy = new Map();
   const report = () => {
     if (!onProgress) return;
@@ -1056,14 +1257,26 @@ async function installWinReleaseEngine(engine, binDir, onProgress, opts = {}) {
     onProgress(engine, Math.min(sum, totalAll || sum), totalAll || sum);
   };
   const dlFile = async (f) => {
-    await dl(base + '/' + f.asset, path.join(destDir, f.asset),
-      (rc) => { receivedBy.set(f.asset, rc); report(); },
+    await dl(base + '/' + f.asset, path.join(staging, f.asset),
+      (rc) => { receivedBy.set(f.asset, Math.max(receivedBy.get(f.asset) || 0, rc)); report(); },
       { expectSha: f.sha256, minBytes: f.asset.endsWith('.dll') ? 1024 : 200 * 1024, fetchImpl: opts.fetchImpl });
     receivedBy.set(f.asset, f.size || receivedBy.get(f.asset) || 0);
     report();
   };
-  await runPool(files.filter(f => !f.asset.endsWith('.exe')), 4, dlFile);
-  for (const f of files.filter(f => f.asset.endsWith('.exe'))) await dlFile(f);
+  try {
+    await runPool(files.filter(f => !f.asset.endsWith('.exe')), 4, dlFile);
+    for (const f of files.filter(f => f.asset.endsWith('.exe'))) await dlFile(f);
+    // 全集校验已过才替换现装文件（.part+rename 原子，DLL 先 exe 最后）
+    for (const f of files) {
+      const dest = path.join(destDir, f.asset);
+      const part = dest + '.part';
+      fs.copyFileSync(path.join(staging, f.asset), part);
+      const fd = fs.openSync(part, 'r'); fs.fsyncSync(fd); fs.closeSync(fd);
+      fs.renameSync(part, dest);
+    }
+  } finally {
+    try { fs.rmSync(staging, { recursive: true, force: true }); } catch (e) {}
+  }
   // 全集下载+哈希校验全过才写基线（P2 DLL 自愈的比对锚）；中途失败不写，
   // 下启无基线/哈希不符判缺失整套重下，不留半套冒充好版
   if (engine === 'whisper') writeWhisperBaseline(binDir, parsed.version, parsed.files);
@@ -1157,7 +1370,7 @@ async function updateManifestEngineInner(engine, base, entry, binDir, onProgress
     await runPool(targets, 4, async (t) => {
       if (t.zip) {
         const zip = path.join(staging, 'ffmpeg-dl.zip');
-        await dl(t.url, zip, (rc) => { receivedBy.set(t.asset, rc); report(); },
+        await dl(t.url, zip, (rc) => { receivedBy.set(t.asset, Math.max(receivedBy.get(t.asset) || 0, rc)); report(); },
           { expectSha: t.sha256, fetchImpl: opts.fetchImpl });
         const expand = opts.expandImpl || winExpand;
         await expand(zip, staging, { exeSha256: t.exeSha256 || undefined });
@@ -1165,7 +1378,7 @@ async function updateManifestEngineInner(engine, base, entry, binDir, onProgress
         try { fs.unlinkSync(zip); } catch (e) {}
       } else {
         await dl(t.url, path.join(staging, t.asset),
-          (rc) => { receivedBy.set(t.asset, rc); report(); },
+          (rc) => { receivedBy.set(t.asset, Math.max(receivedBy.get(t.asset) || 0, rc)); report(); },
           { expectSha: t.sha256, minBytes: t.minBytes, fetchImpl: opts.fetchImpl });
       }
       receivedBy.set(t.asset, Number(t.size) || receivedBy.get(t.asset) || 0);
@@ -1284,18 +1497,34 @@ function backupEngineFiles(binDir, rels) {
   };
 }
 
+// 陈旧临时残骸清理（P2）：只清 >1h 的（新鲜的可能是并发更新/导入在
+// 写）；范围含 binDir 与 whisper 子目录——旧实现只扫顶层 .part，
+// whisper/*.part、*.candN（竞速候选）、.boot-staging-* 永不清理。
+function pruneStaleEngineTmp(binDir, now = Date.now()) {
+  let removed = 0;
+  const stale = fp => { try { return now - fs.statSync(fp).mtimeMs > 3600000; } catch (e) { return false; } };
+  for (const dir of [binDir, path.join(binDir, 'whisper')]) {
+    let names = [];
+    try { names = fs.readdirSync(dir); } catch (e) { continue; }
+    for (const f of names) {
+      const fp = path.join(dir, f);
+      try {
+        if ((f.endsWith('.part') || /\.cand\d+(\.part)?$/.test(f)) && stale(fp)) { fs.unlinkSync(fp); removed++; }
+        else if ((f.startsWith('.update-staging-') || f.startsWith('.boot-backup-') || f.startsWith('.boot-staging-')) && stale(fp)) {
+          fs.rmSync(fp, { recursive: true, force: true }); removed++;
+        }
+      } catch (e) {}
+    }
+  }
+  return removed;
+}
+
 async function ensureEngines(binDir, onProgress, opts = {}) {
   // onProgress(engine, received, total)：boot 下载进度透传给 UI（2026-12-09 统一进度条）
   // binDir 语义（P1-10）：调用方必须传可写落点 userData/engines（win/mac 一致），
   // 不再传安装目录——装到 Program Files 时安装目录只读，首启下载必失败
   fs.mkdirSync(binDir, { recursive: true });
-  // 只清陈旧 .part（>1h，崩溃残骸）；新鲜 .part 可能是并发更新/导入正在写的暂存（P2 互斥外围）
-  try { for (const f of fs.readdirSync(binDir)) { const fp = path.join(binDir, f); if (f.endsWith('.part') && Date.now() - fs.statSync(fp).mtimeMs > 3600000) fs.unlinkSync(fp); } } catch (e) {}
-  // P2 第五批①：清单更新 staging 崩溃残骸（>1h）同口径清理，新鲜的可能是并发更新在用
-  try { for (const f of fs.readdirSync(binDir)) { const fp = path.join(binDir, f); if (f.startsWith('.update-staging-') && Date.now() - fs.statSync(fp).mtimeMs > 3600000) fs.rmSync(fp, { recursive: true, force: true }); } } catch (e) {}
-  // P3 引擎/CI②：boot 备份崩溃残骸同口径清陈旧（>1h）；回滚失败保留的备份
-  // 在 1h 内供手动恢复，过期清掉防引擎目录堆积大文件
-  try { for (const f of fs.readdirSync(binDir)) { const fp = path.join(binDir, f); if (f.startsWith('.boot-backup-') && Date.now() - fs.statSync(fp).mtimeMs > 3600000) fs.rmSync(fp, { recursive: true, force: true }); } } catch (e) {}
+  pruneStaleEngineTmp(binDir);   // 陈旧 .part/.candN/staging/备份残骸（>1h，含 whisper 子目录）
   const out = { ok: true, installed: [], healed: [] };
   const isWin = process.platform === 'win32';
   const isMac = process.platform === 'darwin';
@@ -1613,4 +1842,4 @@ function manifestExpect(m, arch, prefix) {
   if (ent && ent.asset === prefix + arch && ent.sha256 && m.version) return { sha: ent.sha256, ver: m.version, asset: ent.asset };
   return null;
 }
-module.exports = { ensureEngines, setFetchImpl, _runPool: runPool, DL_SEGMENTS, DL_SEGMENT_MIN, updateManifestEngine, recordEngineVersion, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, MIGRATE_MARKER, _migrateFingerprint: migrateFingerprint, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce, _mirrorCandidates: mirrorCandidates, _fetchTextDirect: fetchTextDirect, _fetchCandidate: fetchCandidate, FETCH_CANDIDATE_MAX_BYTES, _backupEngineFiles: backupEngineFiles, _resolveYtDlpBoot: resolveYtDlpBoot, _resolveGdlBoot: resolveGdlBoot, _raceCandidates: raceCandidates, _pruneBadCopies: pruneBadCopies, _deadMirrors, _gdlTag: gdlTag, _gdlExpected: gdlExpected, _whisperSetOk: whisperSetOk, _writeWhisperBaseline: writeWhisperBaseline, _whisperDiskFiles: whisperDiskFiles, WHISPER_BASELINE, _validateZipEntries: validateZipEntries };
+module.exports = { ensureEngines, setFetchImpl, _runPool: runPool, DL_SEGMENTS, DL_SEGMENT_MIN, updateManifestEngine, recordEngineVersion, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, MIGRATE_MARKER, _migrateFingerprint: migrateFingerprint, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce, _mirrorCandidates: mirrorCandidates, _fetchTextDirect: fetchTextDirect, _fetchCandidate: fetchCandidate, FETCH_CANDIDATE_MAX_BYTES, _backupEngineFiles: backupEngineFiles, _resolveYtDlpBoot: resolveYtDlpBoot, _resolveGdlBoot: resolveGdlBoot, _raceCandidates: raceCandidates, _pruneBadCopies: pruneBadCopies, _deadMirrors, _gdlTag: gdlTag, _gdlExpected: gdlExpected, _whisperSetOk: whisperSetOk, _writeWhisperBaseline: writeWhisperBaseline, _whisperDiskFiles: whisperDiskFiles, WHISPER_BASELINE, _validateZipEntries: validateZipEntries, _pruneStaleEngineTmp: pruneStaleEngineTmp, _setDlConnectionBudget: setDlConnectionBudget, _dlConnStats: () => ({ inUse: _dlConnInUse, budget: _dlConnBudget, waiters: _dlConnWaiters.length }) };

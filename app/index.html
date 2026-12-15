@@ -682,7 +682,7 @@
      通知全部同款——同一宿主堆叠（旧 dlChips 与 toast 各自 fixed 右下角
      互相遮盖）、同宽同内边距同圆角，左色条+底条区分进行中/成功/失败/
      注意。阻断决策卡（模态确认/保存失败/登录过期/崩溃恢复）不降级。 */
-  #statusStack { position:fixed; right:16px; bottom:16px; z-index:260; display:flex; flex-direction:column; gap:8px; align-items:flex-end; pointer-events:none; max-height:calc(100vh - 32px); }
+  #statusStack { position:fixed; right:12px; bottom:12px; z-index:260; display:flex; flex-direction:column; gap:8px; align-items:flex-end; max-height:calc(100vh - 24px); overflow-y:auto; overflow-x:hidden; padding:4px; scrollbar-width:thin; }   /* 卡多时栈内滚动（旧实现 max-height 无 overflow，顶部卡被裁出屏外点不到） */
   #dlChips, #toast { display:flex; flex-direction:column; gap:8px; align-items:flex-end; }
   #dlChips:empty, #toast:empty { display:none; }
   .status-card { pointer-events:auto; width:min(340px,86vw); box-sizing:border-box; background:var(--bg-surface); color:var(--text-primary); border:1px solid var(--border-hairline); border-left:4px solid var(--acc2); border-radius:var(--r-lg); box-shadow:var(--shadow-pop); padding:11px 36px 13px 14px; position:relative; font-size:13px; line-height:1.55; overflow:hidden; }
@@ -2231,7 +2231,7 @@
           <div class="meta" style="margin-bottom:6px">官方 HuggingFace 可切换 · 下载后 SHA-256 校验 · 删除释放空间</div>
           <div id="transModels"><div class="meta">模型状态加载中…</div></div>
           <div class="setline" style="margin-top:10px"><div><b>自动字幕</b><div class="meta">新视频先抓官方字幕，无字幕时本地转写兜底</div></div><span class="sp"></span><button type="button" class="ks-switch" id="transAutoSubSw" aria-label="自动字幕开关" onclick="toggleTransAuto('sub')"></button></div>
-          <div class="setline"><div><b>双语字幕保留</b><div class="meta">生成双语后保留哪些文件</div></div><span class="sp"></span><select id="transSrtKeep" aria-label="双语字幕保留" onchange="saveSrtKeep(this.value)" style="max-flex:0 1 200px;min-width:120px;width:200px"><option value="all">全部保留</option><option value="bilingual">只留双语版</option><option value="zh">只留中文版</option><option value="original">只留原文</option></select></div>
+          <div class="setline"><div><b>双语字幕保留</b><div class="meta">生成双语后保留哪些文件</div></div><span class="sp"></span><select id="transSrtKeep" aria-label="双语字幕保留" onchange="saveSrtKeep(this.value)" style="flex:0 1 200px;min-width:120px;width:200px"><option value="all">全部保留</option><option value="bilingual">只留双语版</option><option value="zh">只留中文版</option><option value="original">只留原文</option></select></div>
           <div class="setline"><div><b>自动成册</b><div class="meta">图站任务完成后自动打包 .cbz 漫画册</div></div><span class="sp"></span><button type="button" class="ks-switch" id="transAutoCbzSw" aria-label="自动成册开关" onclick="toggleTransAuto('cbz')"></button></div>
           <div class="setline" style="border-top:none"><div><b>订阅自动转写</b><div class="meta">按作者在订阅设置里单独开启</div></div><span class="sp"></span><button type="button" class="btn-ghost" onclick="libViewGo('subs')">去订阅设置 ›</button></div>
         </section>
@@ -2791,7 +2791,7 @@
 
 
 <div id="statusStack">
-  <div id="dlChips" aria-live="polite" aria-label="下载进度"></div>
+  <div id="dlChips" aria-label="下载进度"></div>   <!-- 不设 aria-live：进度高频更新逐次播报会淹没读屏；卡内 progressbar 供按需查询 -->
   <div id="toast" role="status" aria-live="polite" aria-label="通知"></div>
 </div>
 
@@ -4867,21 +4867,57 @@ async function applyEngineUpdate(engine, channel, allowDowngrade) {
 // 不在设置页时的应用更新）进度落这里。按 key 聚合，done 清除。
 window._dlChips = {};
 window._dlHidden = new Set();   // 用户手动隐藏的进度卡（下载继续，done 时清除隐藏记账）
+window._dlChipEls = new Map();  // key -> 卡 DOM（增量更新复用节点，不整栈 innerHTML 重建）
+// 增量渲染（P2）：旧实现每次进度事件 innerHTML 全量重建——隐藏按钮
+// 焦点被打掉、aria-live 逐次播报、卡片闪烁。现按 key 复用 DOM 节点，
+// 只改 pct/sub/进度条属性；新增/移除才动结构。
 function dlChipRender() {
   const wrap = $('dlChips');
   if (!wrap) return;
   const keys = Object.keys(window._dlChips).filter(k => !window._dlHidden.has(k));
-  wrap.innerHTML = keys.map(k => {
+  for (const [k, el] of [...window._dlChipEls]) {
+    if (!keys.includes(k)) { el.remove(); window._dlChipEls.delete(k); }
+  }
+  for (const k of keys) {
     const c = window._dlChips[k];
     const pct = c.pct != null && Number.isFinite(Number(c.pct)) ? Math.max(0, Math.min(100, Math.round(Number(c.pct)))) : null;
-    const bar = pct != null
-      ? `<div class="bar" role="progressbar" aria-label="${esc(k)} 下载进度" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}"><i style="width:${Math.max(2, pct)}%"></i></div>`
-      : `<div class="bar indet" role="progressbar" aria-label="${esc(k)} 下载中"><i></i></div>`;
-    return `<div class="status-card dl-chip run"><div class="dl-head"><b>${esc(k)}</b>${pct != null ? `<span class="dl-pct">${pct}%</span>` : ''}</div>${c.sub ? `<span class="status-sub">${esc(c.sub)}</span>` : ''}<button type="button" class="status-x" data-dl-hide="${escHtmlAttr(k)}" aria-label="隐藏 ${esc(k)} 下载进度（下载继续）">✕</button>${bar}</div>`;
-  }).join('');
-  wrap.querySelectorAll('[data-dl-hide]').forEach(btn => { btn.onclick = () => dlChipHide(btn.getAttribute('data-dl-hide')); });
+    let el = window._dlChipEls.get(k);
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'status-card dl-chip run';
+      el.innerHTML = '<div class="dl-head"><b></b><span class="dl-pct"></span></div><span class="status-sub"></span>'
+        + '<button type="button" class="status-x" aria-label="隐藏下载进度（下载继续）">✕</button>'
+        + '<div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><i></i></div>';
+      el.querySelector('b').textContent = k;
+      el.querySelector('.status-x').setAttribute('aria-label', '隐藏 ' + k + ' 下载进度（下载继续）');
+      el.querySelector('.status-x').onclick = () => dlChipHide(k);
+      el.querySelector('.bar').setAttribute('aria-label', k + ' 下载进度');
+      window._dlChipEls.set(k, el);
+      wrap.appendChild(el);
+    }
+    const pctEl = el.querySelector('.dl-pct');
+    pctEl.textContent = pct != null ? pct + '%' : '';
+    pctEl.style.display = pct != null ? '' : 'none';
+    const subEl = el.querySelector('.status-sub');
+    subEl.textContent = c.sub || '';
+    subEl.style.display = c.sub ? '' : 'none';
+    const bar = el.querySelector('.bar');
+    if (pct != null) {
+      bar.classList.remove('indet');
+      bar.setAttribute('aria-valuenow', String(pct));
+      bar.querySelector('i').style.width = Math.max(2, pct) + '%';
+    } else {
+      bar.classList.add('indet');
+      bar.removeAttribute('aria-valuenow');
+      bar.querySelector('i').style.width = '';
+    }
+  }
 }
-function dlChipSet(key, pct, sub) { window._dlChips[key] = { pct, sub: sub || (window._dlChips[key] || {}).sub }; dlChipRender(); }
+function dlChipSet(key, pct, sub, opts) {
+  const prev = window._dlChips[key] || {};
+  window._dlChips[key] = { pct, sub: sub || prev.sub, boot: opts && opts.boot !== undefined ? !!opts.boot : !!prev.boot };
+  dlChipRender();
+}
 function dlChipHide(key) { window._dlHidden.add(key); dlChipRender(); }
 function dlChipClear(key) { window._dlHidden.delete(key); if (key in window._dlChips) { delete window._dlChips[key]; } dlChipRender(); }
 // 引擎下载进度（主进程 engine:progress 事件）：行内进度条 + MB 计数；卡不在视野 → 全局 chip
@@ -4890,16 +4926,16 @@ window.keepsake.onEngineProgress(d => {
   const bar = $('engProgBar-' + d.engine), txt = $('engProgTxt-' + d.engine);
   const progRow = $('engProg-' + d.engine); if (progRow && !d.done) progRow.style.display = 'table-row';
   const mb = b => (b / 1048576).toFixed(1);
-  if (d.engine === '_boot_clear') { Object.keys(window._dlChips).forEach(dlChipClear); window._engProgState = {}; const _el = $('engineList'); if (_el && _el.querySelector('.eng-tbl')) loadEngines(); return; }   // boot 结束统一清 + 引擎表已渲染则刷新（首启下载装完自动显形，不再停在「未安装」等手动检查）
+  if (d.engine === '_boot_clear') { Object.keys(window._dlChips).filter(k => window._dlChips[k].boot).forEach(dlChipClear); for (const k of Object.keys(window._engProgState)) if (window._engProgState[k].boot) delete window._engProgState[k]; const _el = $('engineList'); if (_el && _el.querySelector('.eng-tbl')) loadEngines(); return; }   // boot 结束只清 boot 卡（旧实现全清，误杀新版安装包/转写模型等无关进度卡）+ 引擎表已渲染则刷新
   if (d.done) { delete window._engProgState[d.engine]; dlChipClear(d.engine); if (txt) txt.textContent = '正在替换引擎文件…（若正被任务调用会稍等）'; return; }
   if (bar && bar.offsetParent !== null) { dlChipClear(d.engine); if (d.pct != null) bar.style.width = d.pct + '%'; }   // 行内条在视野 → chip 让位并清旧
-  else if (d.pct != null || d.total != null) dlChipSet(d.engine, d.pct, d.total ? `下载中 ${mb(d.received)} / ${mb(d.total)} MB` : `下载中 ${mb(d.received)} MB…`);   // 行内条不在视野 → 右下角状态卡
+  else if (d.pct != null || d.total != null) dlChipSet(d.engine, d.pct, d.total ? `下载中 ${mb(d.received)} / ${mb(d.total)} MB` : `下载中 ${mb(d.received)} MB…`, { boot: !!d.boot });   // 行内条不在视野 → 右下角状态卡
   const _ptxt = d.total
     ? `下载中 ${mb(d.received)} / ${mb(d.total)} MB（${d.pct}%）`
     : `下载中 ${mb(d.received)} MB…`;
-  window._engProgState[d.engine] = { pct: d.pct || 0, txt: _ptxt };   // 表格重渲染（loadEngines）后进度从此恢复，不重置
+  window._engProgState[d.engine] = { pct: d.pct || 0, txt: _ptxt, boot: !!d.boot };   // 表格重渲染（loadEngines）后进度从此恢复，不重置
   if (txt) txt.textContent = _ptxt;
-  if (!bar || bar.offsetParent === null) dlChipSet(d.engine, d.pct != null ? d.pct : null, _ptxt.replace(/（\d+%）$/, ''));   // 行内条不在视野才上状态卡
+  if (!bar || bar.offsetParent === null) dlChipSet(d.engine, d.pct != null ? d.pct : null, _ptxt.replace(/（\d+%）$/, ''), { boot: !!d.boot });   // 行内条不在视野才上状态卡
 });
 // 应用更新下载进度：设置页更新卡内联条 + 全局 chip（不在设置页也看得见）
 window.keepsake.onAppUpdateProgress(d => {
