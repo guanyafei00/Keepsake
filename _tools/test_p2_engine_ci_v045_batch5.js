@@ -279,6 +279,19 @@ const big = tag => Buffer.alloc(300 * 1024, tag);   // 过 dlOnce minBytes
       'SHA256SUMS.txt', 'SHA256SUMS-mac.txt', 'Keepsake-0.4.6-x64.dmg', 'Keepsake-0.4.6-arm64.dmg',
       'Keepsake-Setup-0.4.6.exe'];
     for (const n of all) fs.writeFileSync(path.join(dir, n), 'x');
+    const H = 'a'.repeat(64);
+    fs.writeFileSync(path.join(dir, 'SHA256SUMS.txt'), H + '  Keepsake-Setup-0.4.6.exe\n');
+    fs.writeFileSync(path.join(dir, 'SHA256SUMS-mac.txt'),
+      H + '  Keepsake-0.4.6-x64.dmg\n' + H + '  Keepsake-0.4.6-arm64.dmg\n');
+    assert.strictEqual(checkReleaseAssets(dir).ok, true);
+    // v0.5.0 回归：SHA 条目空格名与实际资产点号名不符 → 拒绝
+    fs.writeFileSync(path.join(dir, 'SHA256SUMS.txt'), H + '  Keepsake Setup 0.4.6.exe\n');
+    assert.strictEqual(checkReleaseAssets(dir).ok, false, 'SHA 条目与资产名不符须拒绝');
+    fs.writeFileSync(path.join(dir, 'SHA256SUMS.txt'), H + '  Keepsake-Setup-0.4.6.exe\n');
+    // 资产名含空格（GitHub 上传会改名）→ 拒绝
+    fs.writeFileSync(path.join(dir, 'Keepsake Setup 0.4.6.exe'), 'x');
+    assert.strictEqual(checkReleaseAssets(dir).ok, false, '资产名含空格须拒绝');
+    fs.unlinkSync(path.join(dir, 'Keepsake Setup 0.4.6.exe'));
     assert.strictEqual(checkReleaseAssets(dir).ok, true);
     fs.unlinkSync(path.join(dir, 'whisper-macos-arm64'));
     const miss = checkReleaseAssets(dir);
