@@ -4,6 +4,11 @@
 [GitHub Releases](https://github.com/guanyafei00/Keepsake/releases)，
 始终下最新版（Latest）即可，旧版本仅供查阅记录。
 
+## v0.5.3
+
+引擎更新修复、启动卡顿修复、任务详情置顶、设置页默认双栏、网格真等高。
+详见 [release-notes/v0.5.3.md](release-notes/v0.5.3.md)。
+
 ## v0.5.2
 
 引擎下载提速、三通道国内镜像自动切换、通知统一、模型下载自动换源。
