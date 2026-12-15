@@ -106,7 +106,11 @@ const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.ma
       assert.ok(/opts\.getTextImpl \|\| getTextDirect/.test(src), 'SUMS 默认 getTextDirect 直连官方');
       assert.ok(!src.includes('getTextMirrored'), '镜像 SUMS 拉取已删除');
       assert.ok(/deps\.getJson \|\| getJsonMirrored/.test(src), 'mac 自家清单（pin 锚）默认镜像回退');
-      assert.ok(src.includes('cdn.jsdelivr.net/gh/guanyafei00/fetchie-rules@main/engine-dev.json'), 'dev 清单 jsdelivr 镜像');
+      // 2026-12-15 三通道统一：jsdelivr 镜像形态收进 download_source 注册表，
+      // autoupdate 经 pagesCandidates 取候选（直连+CDN，mode 生效）
+      assert.ok(src.includes('downloadSource.pagesCandidates(DEV_META_URL)'), 'dev 清单走统一镜像候选');
+      const dsSrc = read('app/lib/download_source.js');
+      assert.ok(dsSrc.includes('cdn.jsdelivr.net/gh/guanyafei00/fetchie-rules@main/'), '注册表含 jsdelivr CDN 镜像');
       const bootSrc = read('app/lib/engines_boot.js');
       assert.ok(bootSrc.includes('SUMS 只许直连'), 'boot SUMS 直连锚定');
       assert.ok(!bootSrc.includes('fetchTextMirrored'), 'boot 镜像 SUMS 拉取已删除');

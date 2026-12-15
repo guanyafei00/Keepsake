@@ -198,7 +198,26 @@ function openPixivLoginWindow(userData, opts, onDone) {
     try {
       win.webContents.setUserAgent(BROWSER_UA);
       const ses = win.webContents.session;
-      if (opts.proxy) { try { await ses.setProxy({ proxyRules: String(opts.proxy) }); } catch (e) {} }
+      if (opts.proxy) {
+        // 带凭据代理原样进 proxyRules 会静默直连（同引擎下载 P1①）：
+        // proxyRules 只放 scheme://host:port，凭据走 webContents login。
+        try {
+          const parsed = require('./session_fetch').parseProxyForSession(opts.proxy);
+          if (parsed.proxyRules) {
+            await ses.setProxy({ proxyRules: parsed.proxyRules, proxyBypassRules: '<local>' });
+            if (parsed.credentials.length) {
+              let supplied = false;
+              win.webContents.on('login', (event, request, authInfo, callback) => {
+                if (!authInfo || !authInfo.isProxy || supplied) return callback();
+                const cred = parsed.credentials.find(c => c.host === String(authInfo.host || '').toLowerCase()
+                  && Number(c.port) === Number(authInfo.port)) || parsed.credentials[0];
+                supplied = true;
+                callback(cred.username, cred.password);
+              });
+            }
+          }
+        } catch (e) {}
+      }
       for (const c of pixivCookiesFrom(opts.cookieFile || '')) {
         try {
           await ses.cookies.set({

@@ -15,6 +15,38 @@ let BIN = null;          // 可写引擎目录（userData/engines）：更新落
 let FALLBACK_BIN = null; // 随包目录（resources/bin）：本地版本探测的回退位
 function configure({ binDir, fallbackBinDir }) { BIN = binDir; FALLBACK_BIN = fallbackBinDir || null; }
 
+// 主进程注入（2026-12-15 P1③）：session fetch（net.request+专用
+// session，吃用户/系统代理）与 engines_boot.dl（Range 分片+镜像竞速）。
+// 旧更新通道全走 Node https.get 直连串行：配了代理也不吃、fake-ip
+// 被本地 DNS 闸误杀、大文件单连接慢。注入后 SUMS/清单/tag 经代理
+// 传输到官方（CONNECT 隧道内 TLS 源站认证不变，绝不走镜像前缀），
+// 二进制下载复用 dl 提速。未注入（单测/非 Electron）保持直连旧路。
+let _fetchImpl = null;
+let _downloadImpl = null;
+function setFetchImpl(fn) { _fetchImpl = typeof fn === 'function' ? fn : null; }
+function setDownloadImpl(fn) { _downloadImpl = typeof fn === 'function' ? fn : null; }
+// 经 session 拉文本：逐跳 guard（skipDns 只留字面量闸，fake-ip 不误杀）
+// + 总超时 + 大小上限 + 非 200 取消正文。
+async function sessionText(url, opts = {}) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs || 20000);
+  try {
+    const res = await netguard.fetchManualRedirect(_fetchImpl, url,
+      { headers: { 'User-Agent': 'Mozilla/5.0', ...(opts.headers || {}) }, signal: ctrl.signal },
+      { guard: true, skipDns: true, maxRedirects: opts.maxRedirects != null ? opts.maxRedirects : 5 });
+    if (res.status !== 200) {
+      const status = res.status;
+      try { if (res.body && res.body.cancel) await res.body.cancel(); } catch (e) {}
+      throw new Error('HTTP ' + status);
+    }
+    const { text, truncated } = await netguard.readBodyCapped(res, opts.maxBytes || 5 * 1024 * 1024);
+    if (truncated) throw new Error('响应超过上限');
+    return text;
+  } catch (e) {
+    throw new Error(/abort/i.test(String(e && (e.name + ' ' + e.message))) ? 'timeout' : String((e && e.message) || e));
+  } finally { clearTimeout(timer); }
+}
+
 // ===== 平台映射（2026-12-08 Mac 实锤修复：更新链路此前全按 Windows .exe 命名，Mac 上
 // localVersion 恒 null → 「有更新」恒真 → 手动更新把 Windows PE 二进制下载进 userData/engines，
 // toast 显示「引擎已更新到 null」）=====
@@ -54,12 +86,12 @@ function binName(engine) {
 // 代理 TLS 在代理处终止，可同时改写上游 SUMS 与二进制使哈希自洽——
 // 上游 SUMS 只许直连官方，期望哈希或来自直连 SUMS、或来自 pin 清单
 // expectSha；镜像二进制过不了锚定哈希即被拒。
-// 仅保留 gh-proxy.com：ghfast.top 实测 SSL 握手失败(exit 35)已失效
-// 2026-12-07 增补 ghfast.top 双镜像：单镜像早高峰抖动时 2 轮重试全撞同一故障点
-const GH_MIRRORS = ['https://gh-proxy.com/', 'https://ghfast.top/'];
-const downloadSource = require('./download_source');   // 下载源选择（auto/direct/mirror，用户规格12）
+// 镜像表与健康状态走统一注册表（download_source）：首启/引擎更新/
+// 软件更新共用同一组国内镜像、同一份可用性判断，源无效自动切换。
+const downloadSource = require('./download_source');
+const GH_MIRRORS = downloadSource.GH_MIRRORS;
 function urlCandidates(url) {
-  return downloadSource.candidates(url, ['', ...GH_MIRRORS]);
+  return downloadSource.candidates(url);
 }
 
 // 通用超时 GET（GitHub 半开连接不再让检查永久挂死）
@@ -88,6 +120,24 @@ function getWithTimeout(url, headers, handler, timeoutMs = 15000, opts = {}) {
   });
 }
 function getRedirect(url, opts = {}) {
+  if (_fetchImpl && !opts.transport) {
+    return (async () => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), opts.timeoutMs || 15000);
+      try {
+        await netguard.guardHttpsHop(url, { skipDns: true });
+        const res = await _fetchImpl(url, { headers: { 'User-Agent': 'Mozilla/5.0' }, redirect: 'manual', signal: ctrl.signal });
+        const loc = res.headers && res.headers.get && res.headers.get('location');
+        try { if (res.body && res.body.cancel) await res.body.cancel(); } catch (e) {}
+        if (!(res.status >= 300 && res.status < 400 && loc)) throw new Error('no redirect: ' + res.status);
+        let next = null;
+        try { next = new URL(loc, url).href; } catch (e) {}
+        if (!next) throw new Error('bad redirect');
+        const g = await netguard.guardHttpsHop(next, { skipDns: true });
+        return g.url;
+      } finally { clearTimeout(timer); }
+    })();
+  }
   return getWithTimeout(url, { 'User-Agent': 'Mozilla/5.0' }, (res, resolve, reject) => {
     if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location) {
       // P2 安全①：返回的跳转目标同样校验——调用方虽只取 tag，也不当 SSRF 跳板传下去
@@ -101,6 +151,11 @@ function getRedirect(url, opts = {}) {
 }
 // 3.3 getJson 硬化：跟重定向（上限/相对路径/https-only 不降级）+ 状态码 + 响应上限 + 超时
 function getJson(url, opts = {}) {
+  if (_fetchImpl && !opts.transport) {
+    return sessionText(url, { timeoutMs: opts.timeoutMs || 15000, maxBytes: opts.maxBytes || 2 * 1024 * 1024,
+      maxRedirects: opts.maxRedirects, headers: { Accept: 'application/json' } })
+      .then(txt => JSON.parse(txt));
+  }
   const maxRedirects = opts.maxRedirects !== undefined ? opts.maxRedirects : 5;
   const maxBytes = opts.maxBytes || 2 * 1024 * 1024;
   const transport = opts.transport || https.get;
@@ -148,6 +203,9 @@ function getText(url, redirects = 0, opts = {}) {
   // 旧版不跟重定向、不拒非 200，302 空文本被当「成功」resolve → expect=null → fail-closed 必炸；
   // 且镜像回退只在抛异常时触发，空文本不算异常 → gh-proxy 镜像从未被用上。改为：跟重定向 + 非 200 拒绝。
   if (redirects > 5) return Promise.reject(new Error('too many redirects'));
+  if (_fetchImpl && !opts.transport) {
+    return sessionText(url, { timeoutMs: opts.timeoutMs || 20000, maxRedirects: 5 - redirects });
+  }
   const transport = opts.transport || https.get;
   const timeoutMs = opts.timeoutMs || 20000;
   return new Promise((resolve, reject) => {
@@ -185,8 +243,11 @@ function getText(url, redirects = 0, opts = {}) {
     }).catch(e => finish(reject, e));
   });
 }
-// P1③ 上游 SUMS 直连拉取（两轮重试抗瞬时抖动，绝不走镜像）：直连
-// 不通时调用方只能靠 pin 清单 expectSha 锚定，否则 fail-closed 拒装。
+// P1③ 上游 SUMS 直连拉取（两轮重试抗瞬时抖动，绝不走镜像）：只请求
+// 官方 URL 本身；传输可经用户/系统代理到官方（sessionText，CONNECT
+// 隧道内 TLS 源站认证不变，代理改不了 SUMS），ghproxy 类镜像前缀
+// 在代理处终止 TLS、可与二进制自洽投毒，仍绝不采信。不通时调用方
+// 只能靠 pin 清单 expectSha 锚定，否则 fail-closed 拒装。
 async function getTextDirect(url) {
   let lastErr = null;
   for (let round = 0; round < 2; round++) {
@@ -198,6 +259,11 @@ async function getTextDirect(url) {
 // onProgress(received, total) 可选：引擎下载 20~30MB 要几十秒，没进度条用户以为卡死
 // 直连失败自动换镜像前缀重试（用户反馈）
 function download(url, dest, onProgress, opts = {}) {
+  // 复用 engines_boot.dl（Range 分片+镜像对冲竞速+session 代理）；
+  // expectSha 透传让投毒候选在竞速内判失败补位，不等整包下完。
+  if (_downloadImpl && !opts.transport) {
+    return _downloadImpl(url, dest, onProgress, { expectSha: opts.expectSha || undefined, minBytes: opts.minBytes });
+  }
   const cands = urlCandidates(url);
   const transport = opts.transport || https.get;
   const headerTimeoutMs = opts.headerTimeoutMs || 20000;   // 连接/响应头阶段
@@ -278,7 +344,24 @@ function download(url, dest, onProgress, opts = {}) {
   return (async () => {
     const errs = [];
     for (const u of cands) {
-      try { return await attempt(u); } catch (e) { errs.push(e); try { fs.unlinkSync(dest + '.part'); } catch (e2) {} }
+      const t0 = Date.now();
+      try {
+        const r = await attempt(u);
+        // expectSha 闸（与竞速路同口径）：镜像投毒/截断在此判失败换源，
+        // 不把坏包交给调用方才发现。无 expectSha 保持旧行为由调用方校验。
+        if (opts.expectSha) {
+          const got = await sha256File(dest).catch(() => '');
+          if (got !== String(opts.expectSha).toLowerCase()) {
+            try { fs.unlinkSync(dest); } catch (e2) {}
+            throw new Error('sha256 校验失败（期望 ' + String(opts.expectSha).slice(0, 12) + '…），已丢弃换源');
+          }
+        }
+        downloadSource.recordSuccess(downloadSource.prefixOf(u), Date.now() - t0);
+        return r;
+      } catch (e) {
+        downloadSource.recordFailure(downloadSource.prefixOf(u));
+        errs.push(e); try { fs.unlinkSync(dest + '.part'); } catch (e2) {}
+      }
     }
     // 报首源（直连）真实错误，末源镜像 403 不掩盖首因
     throw errs.length > 1 ? new Error(`${errs[0] && errs[0].message || errs[0]}（已试 ${errs.length} 个源，末源：${errs[errs.length-1] && errs[errs.length-1].message || errs[errs.length-1]}）`) : (errs[0] || new Error('download failed'));
@@ -585,7 +668,6 @@ async function latestFfmpegWin(deps = {}) {
 // 我们用 PyInstaller 从上游源码构建后传到 Keepsake Release（构建命令见工作区 2026-10-25 日志）。
 // 为什么 yt-dlp 不需要：官方 yt-dlp/yt-dlp-master-builds 仓库每天发构建。
 const DEV_META_URL = 'https://guanyafei00.github.io/fetchie-rules/engine-dev.json';
-const DEV_META_URLS = [DEV_META_URL, 'https://cdn.jsdelivr.net/gh/guanyafei00/fetchie-rules@main/engine-dev.json'];
 // 清单 JSON 镜像回退（直连优先）：github/codeberg 清单直连不通时走镜像，
 // 与 engines_boot.fetchManifestJson 同口径（下游 allowlist+sha256 闸不变）
 async function getJsonMirrored(url) {
@@ -598,7 +680,7 @@ async function getJsonMirrored(url) {
 let _devMeta = null, _devMetaAt = 0, _stableMeta = null, _stableMetaAt = 0;
 async function getDevMeta() {
   if (_devMeta && Date.now() - _devMetaAt < 600000) return _devMeta;   // 10 分钟缓存
-  for (const metaUrl of DEV_META_URLS) {
+  for (const metaUrl of downloadSource.pagesCandidates(DEV_META_URL)) {
   try {
     const j = await getJson(metaUrl);
     // P1②：带 sig 必须验过；未签名必须与随包 pin 一致（镜像伪造清单拒采信）
@@ -614,15 +696,12 @@ async function getDevMeta() {
 // ===== 稳定版元数据兜底（engine-stable.json，与 dev 同仓库）=====
 // 上游 API（github redirect / codeberg API）直连失败时用：Pages 直读 → jsdelivr 国内 CDN 镜像。
 // 维护约定：每次确认有新引擎稳定版时更新此文件（sha256 有就带上，镜像下载的防篡改全靠它）
-const STABLE_META_URLS = [
-  'https://guanyafei00.github.io/fetchie-rules/engine-stable.json',
-  'https://cdn.jsdelivr.net/gh/guanyafei00/fetchie-rules@main/engine-stable.json',
-];
+const STABLE_META_URL = 'https://guanyafei00.github.io/fetchie-rules/engine-stable.json';
 async function getStableMeta() {
   // 10 分钟成功缓存（对齐 getDevMeta）：打开设置页不必每次都重新拉 Pages——
   // 缓存只在成功时写入，全断不缓存，下次照常重试（兜底语义不变）
   if (_stableMeta && Date.now() - _stableMetaAt < 600000) return _stableMeta;
-  for (const u of STABLE_META_URLS) {
+  for (const u of downloadSource.pagesCandidates(STABLE_META_URL)) {
     try {
       const j = await getJson(u);
       if (j && typeof j === 'object' && !Array.isArray(j)) {
@@ -904,10 +983,13 @@ function sha256File(file) {
 }
 // yt-dlp 官方 SHA2-256SUMS 里抽 yt-dlp.exe 行的哈希（无官方哈希的引擎返回 null，调用方降级为仅 allowlist+HTTPS）
 function parseEngineSha(sumsText, engine) {
-  const line = String(sumsText || '').split(/\r?\n/).find(l => l.trim().endsWith(engine));
-  if (!line) return null;
-  const m = /^([0-9a-fA-F]{64})\s+/.exec(line.trim());
-  return m ? m[1].toLowerCase() : null;
+  // 精确文件名匹配（P3）：endsWith 会误吃 old-yt-dlp.exe / yt-dlp.exe.sig
+  // 之类行，锚错哈希。SUMS 行格式：<sha256>  [*]<filename>
+  for (const line of String(sumsText || '').split(/\r?\n/)) {
+    const m = /^([0-9a-fA-F]{64})\s+\*?(.+)$/.exec(line.trim());
+    if (m && m[2].trim() === engine) return m[1].toLowerCase();
+  }
+  return null;
 }
 // 从 release 下载 URL 推同 tag 的校验和文件 URL（yt-dlp 官方发布 SHA2-256SUMS）。
 // 2026-12-07 修复：仓库段从 URL 实际推导——旧版硬编码 yt-dlp/yt-dlp，master/每日构建通道
@@ -979,12 +1061,31 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
     }
   }
   const clearStaged = () => { try { fs.unlinkSync(tmp); } catch (e) {} try { fs.unlinkSync(tmpMeta); } catch (e) {} };
+  // 暂存包复用检查移到锚解析前（P1③）：已暂存的新版（上次下载完但
+  // 没换成、30 分钟内、sidecar 元数据 url/版本一致且带下载时解析的
+  // 可信锚 anchor）先判定——本次 SUMS 拉不到时凭暂存锚+文件哈希复核
+  // 直接换装，不因锚通道瞬断把已下好的包晾着/重下。无元数据或锚
+  // 格式不合法的存量暂存一律不复用（宁可重下）。
+  let staged = false, stagedAnchor = null;
+  try {
+    const meta = JSON.parse(fs.readFileSync(tmpMeta, 'utf8'));
+    const anchor = String((meta && (meta.anchor || meta.expectSha)) || '').toLowerCase();
+    staged = fs.existsSync(tmp) && Date.now() - fs.statSync(tmp).mtimeMs < 30 * 60000
+      && fs.statSync(tmp).size > 1_000_000
+      && meta && meta.url === url
+      && String(meta.targetVersion || '') === String(targetVersion || '')
+      && /^[0-9a-f]{64}$/.test(anchor)
+      && (!expectSha || anchor === String(expectSha).toLowerCase()
+          || String(meta.expectSha || '').toLowerCase() === String(expectSha).toLowerCase());
+    if (staged) stagedAnchor = anchor;
+  } catch (e) { staged = false; stagedAnchor = null; }
   // R1.6 供应链 fail-closed（2026-11-29 收口）+ 2026-12-15 真机修复：可信
   // 校验和锚必须在下载之前解析——旧实现先整包下载、后查锚，无锚时下载
   // 进度到 100% 才拒装并删暂存，用户看到「下载完成但不自动安装」且每次
-  // 重试都重下整包。锚来源：①官方 SUMS 直连（yt-dlp SHA2-256SUMS /
-  // gallery-dl Codeberg SHA256SUMS，只许直连、镜像 SUMS 不采信 P1③）
-  // ②pin 清单 expectSha。两路皆无 → 未开始下载即拒绝（已有暂存保留，
+  // 重试都重下整包。锚来源：①官方 SUMS（yt-dlp SHA2-256SUMS /
+  // gallery-dl Codeberg SHA256SUMS，只请求官方 URL、可经代理传输、
+  // 镜像 SUMS 不采信 P1③）②pin 清单 expectSha ③暂存包下载时已解析
+  // 的锚（仅复用路径）。三路皆无 → 未开始下载即拒绝（已有暂存保留，
   // 锚恢复后重试可直接换装不重下）。
   const sumsUrl = sumsUrlFor(engine, url);
   let expect = null;
@@ -992,27 +1093,17 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
     const sumsText = await getTextImpl(sumsUrl).catch(() => null);
     // SUMS 行名按下载资产名（mac 的 yt-dlp 二进制在官方 SUMS 里叫 yt-dlp_macos）
     expect = sumsText ? parseEngineSha(sumsText, IS_MAC && engine === 'yt-dlp' ? 'yt-dlp_macos' : engine) : null;
+    if (expect && staged && stagedAnchor !== expect) { staged = false; stagedAnchor = null; }   // 官方锚已变：暂存作废重下
+    if (!expect && !expectSha && staged) expect = stagedAnchor;   // SUMS 瞬断：凭暂存锚复核换装
     if (!expect && !expectSha)
-      throw new Error('官方校验和文件（SUMS）直连拉取失败且无 pin 清单哈希锚定——拒绝安装未校验的引擎更新（防镜像投毒），请稍后重试（未开始下载）');
+      throw new Error('官方校验和文件（SUMS）拉取失败且无 pin 清单哈希锚定——拒绝安装未校验的引擎更新（防镜像投毒），请稍后重试（未开始下载）');
   } else if (!expectSha) {
-    throw new Error('无法获得可信校验和（该引擎无官方 SUMS 且清单缺 sha256）——拒绝安装未校验的引擎（未开始下载），请反馈修复清单');
+    if (staged) expect = stagedAnchor;
+    else throw new Error('无法获得可信校验和（该引擎无官方 SUMS 且清单缺 sha256）——拒绝安装未校验的引擎（未开始下载），请反馈修复清单');
   }
-  // 已暂存的新版（上次下载完但没换成）且够新 → 跳过重复下载，直接进替换。
-  // P3 staged 版本一致：暂存必须带 sidecar 元数据且 url/expectSha 与本次请求一致才复用——
-  // 否则 30 分钟内换通道/换版本更新会把旧暂存当新版装上（哈希闸还会误报校验失败）。
-  // 无元数据的存量暂存一律不复用（宁可重下）。
-  let staged = false;
-  try {
-    const meta = JSON.parse(fs.readFileSync(tmpMeta, 'utf8'));
-    staged = fs.existsSync(tmp) && Date.now() - fs.statSync(tmp).mtimeMs < 30 * 60000
-      && fs.statSync(tmp).size > 1_000_000
-      && meta && meta.url === url
-      && String(meta.expectSha || '').toLowerCase() === String(expectSha || '').toLowerCase()
-      && String(meta.targetVersion || '') === String(targetVersion || '');
-  } catch (e) { staged = false; }
   if (!staged) {
     clearStaged();
-    try { await downloadImpl(url, tmp, onProgress); }
+    try { await downloadImpl(url, tmp, onProgress, { expectSha: expect || expectSha || undefined }); }
     catch (e) {
       // 半截文件必须删：留在盘上会被 30 分钟内的 staged 快路径当成「完整新版」直接换上（损坏引擎）
       clearStaged();
@@ -1020,7 +1111,7 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
     }
     const size = fs.existsSync(tmp) ? fs.statSync(tmp).size : 0;
     if (size < 1_000_000) { clearStaged(); throw new Error('downloaded file too small: ' + size); }
-    try { fs.writeFileSync(tmpMeta, JSON.stringify({ url, expectSha: expectSha || '', targetVersion: targetVersion || '', at: Date.now() })); } catch (e) {}
+    try { fs.writeFileSync(tmpMeta, JSON.stringify({ url, expectSha: expectSha || '', anchor: expect || expectSha || '', targetVersion: targetVersion || '', at: Date.now() })); } catch (e) {}
   }
   // 哈希硬闸（锚已在下载前解析，见上）：官方 SUMS 与清单 sha 双检，不互相覆盖；
   // 校验对暂存快路径同样执行（暂存文件可能来自中断的旧下载）
@@ -1114,4 +1205,4 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
     fromVersion: localVersion || null, downgraded };   // 显式回退显形（UI 据此报「已回退」而非「已更新」）
 }
 
-module.exports = { configure, checkAll, updateEngine, localVersion, probeEngine, cmpVer, isDevVer, isNewer, getJsonPublic: getJson, downloadPublic: download, sha256File, parseEngineSha, sumsUrlFor, _binName: binName, _allow: ENGINE_ALLOW, _isMac: () => IS_MAC, _archKey: () => ARCH_KEY, _latestGalleryDlMac: latestGalleryDlMac, _latestFfmpegMac: latestFfmpegMac, _latestMacEngine: latestMacEngine, _latestWinReleaseEngine: latestWinReleaseEngine, _latestFfmpegWin: latestFfmpegWin, FFMPEG_WIN_PIN, WIN_WHISPER_FILES, _engineDestRel: engineDestRel, _readEngineVersions: readEngineVersions, _extraEngineEntry: extraEngineEntry, _normFfVer: normFfVer, validateEngineUrl, getTextPublic: getText, _getTextDirect: getTextDirect, _getJsonMirrored: getJsonMirrored, _urlCandidates: urlCandidates };
+module.exports = { configure, setFetchImpl, setDownloadImpl, checkAll, updateEngine, localVersion, probeEngine, cmpVer, isDevVer, isNewer, getJsonPublic: getJson, downloadPublic: download, sha256File, parseEngineSha, sumsUrlFor, _binName: binName, _allow: ENGINE_ALLOW, _isMac: () => IS_MAC, _archKey: () => ARCH_KEY, _latestGalleryDlMac: latestGalleryDlMac, _latestFfmpegMac: latestFfmpegMac, _latestMacEngine: latestMacEngine, _latestWinReleaseEngine: latestWinReleaseEngine, _latestFfmpegWin: latestFfmpegWin, FFMPEG_WIN_PIN, WIN_WHISPER_FILES, _engineDestRel: engineDestRel, _readEngineVersions: readEngineVersions, _extraEngineEntry: extraEngineEntry, _normFfVer: normFfVer, validateEngineUrl, getTextPublic: getText, _getTextDirect: getTextDirect, _getJsonMirrored: getJsonMirrored, _urlCandidates: urlCandidates };
