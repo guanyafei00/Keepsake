@@ -175,6 +175,58 @@ const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.ma
       assert.ok(!fs.existsSync(path.join(eng2, 'yt-dlp.exe.new')), '拒装须清暂存');
       assert.ok(!fs.existsSync(path.join(eng2, 'yt-dlp.exe')), '拒装不得落二进制');
     });
+    await ok('③ 真机回归：gallery-dl 上游新版无清单 sha 时靠 Codeberg 官方 SHA256SUMS 锚定自动安装', async () => {
+      // 2026-12-15 真机反馈「下载引擎下载完成了但不自动安装」：上游发新版、
+      // stable 清单滞后 → expectSha 为空，旧实现整包下完才拒装删暂存。
+      const content = Buffer.alloc(1_100_000, 'g');
+      const contentSha = sha(content);
+      const eng = path.join(tmp, 'au-gdl-sums'); fs.mkdirSync(eng);
+      au.configure({ binDir: eng });
+      let sumsUrlSeen = null;
+      const r = await au.updateEngine('gallery-dl.exe',
+        'https://codeberg.org/mikf/gallery-dl/releases/download/v9.9.9/gallery-dl.exe', null, '', {
+          downloadImpl: async (u, dest) => { fs.writeFileSync(dest, content); },
+          probeImpl: async () => ({ version: '9.9.9' }),
+          getTextImpl: async u => { sumsUrlSeen = u; return contentSha + '  gallery-dl.exe\n'; },
+          sleepImpl: async () => {}, localVersion: '1.0.0', targetVersion: '9.9.9',
+        });
+      assert.strictEqual(sumsUrlSeen,
+        'https://codeberg.org/mikf/gallery-dl/releases/download/v9.9.9/SHA256SUMS', 'SUMS 直连官方同 tag');
+      assert.strictEqual(r.newVersion, '9.9.9');
+      assert.strictEqual(r.hashChecked, true);
+      assert.ok(fs.existsSync(path.join(eng, 'gallery-dl.exe')), '下载后自动安装落盘');
+      assert.strictEqual(au.sumsUrlFor('gallery-dl.exe',
+        'https://github.com/guanyafei00/Keepsake/releases/download/v0.5.1/gallery-dl.exe'), null,
+        '自家副本无官方 SUMS，不拼造锚');
+    });
+    await ok('③ 真机回归：无可信锚在下载前拒绝，不再下完才拒装', async () => {
+      const content = Buffer.alloc(1_100_000, 'y');
+      for (const [engine, url] of [
+        ['yt-dlp.exe', 'https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.08/yt-dlp.exe'],
+        ['gallery-dl.exe', 'https://codeberg.org/mikf/gallery-dl/releases/download/v9.9.9/gallery-dl.exe'],
+      ]) {
+        const eng = path.join(tmp, 'au-noanchor-' + engine); fs.mkdirSync(eng);
+        au.configure({ binDir: eng });
+        let downloads = 0;
+        await assert.rejects(au.updateEngine(engine, url, null, '', {
+          downloadImpl: async (u, dest) => { downloads++; fs.writeFileSync(dest, content); },
+          probeImpl: async () => ({ version: '9.9.9' }),
+          getTextImpl: async () => { throw new Error('direct unreachable'); },
+          sleepImpl: async () => {}, localVersion: '1.0.0',
+        }), /未开始下载/);
+        assert.strictEqual(downloads, 0, engine + ' 无锚不得先下载');
+        assert.ok(!fs.existsSync(path.join(eng, engine)), engine + ' 拒装不得落二进制');
+      }
+    });
+    await ok('③ 真机回归：checkAll yt-dlp 同版继承清单 sha + boot 进度名对齐 UI 行（源契约）', () => {
+      const auSrc = read('app/lib/autoupdate.js');
+      assert.ok(/yUse === yRemote && stableMeta\['yt-dlp\.exe'\]/.test(auSrc), 'yt-dlp 同版继承 stable sha');
+      const mainSrc = read('app/main.js');
+      assert.ok(mainSrc.includes("name === 'whisper' ? 'whisper-cli.exe' : name + '.exe'"),
+        'boot 进度逻辑名映射为 win 行 id');
+      assert.ok(read('app/index.html').includes("querySelector('.eng-tbl')) loadEngines()"),
+        'boot 结束刷新已渲染引擎表');
+    });
     await ok('③ 镜像只供二进制：dl 只展开 github 二进制候选，codeberg 只直连（源契约）', () => {
       const src = read('app/lib/engines_boot.js');
       // 2026-12-13 下载源选择抽到 download_source.candidates（github/codeberg 展开口径不变）
