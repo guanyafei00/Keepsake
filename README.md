@@ -24,7 +24,7 @@
 
 到 [Releases](https://github.com/guanyafei00/Keepsake/releases/latest) 下载。页面里文件很多（36 项），**你只需要下载下面 3 个安装包中的 1 个**，其余文件是软件首启时自己下载的组件，不用手动下（用途见下一节）：
 
-- **Windows**：`Keepsake Setup x.y.z.exe`，双击按提示安装，装完从桌面/开始菜单打开（旧版本可直接覆盖安装，数据保留）。若弹出 SmartScreen 提示，点「更多信息 → 仍要运行」（当前版本无代码签名证书，属正常提示）
+- **Windows**：`Keepsake-Setup-x.y.z.exe`，双击按提示安装，装完从桌面/开始菜单打开（旧版本可直接覆盖安装，数据保留）。若弹出 SmartScreen 提示，点「更多信息 → 仍要运行」（当前版本无代码签名证书，属正常提示）
 - **macOS**（分架构包，按芯片选，选错装不上或跑不动）：
   - Apple Silicon（M1/M2/M3/M4 等 M 系列芯片）→ `Keepsake-x.y.z-arm64.dmg`
   - Intel 处理器 → `Keepsake-x.y.z-x64.dmg`
@@ -38,7 +38,7 @@
 
 | 类别 | 文件 | 用途 |
 |------|------|------|
-| 安装包（3 个，**只下 1 个**） | `Keepsake Setup x.y.z.exe`、`Keepsake-x.y.z-arm64.dmg`、`Keepsake-x.y.z-x64.dmg` | Windows / Mac 两个芯片架构的安装包，按上节选 |
+| 安装包（3 个，**只下 1 个**） | `Keepsake-Setup-x.y.z.exe`、`Keepsake-x.y.z-arm64.dmg`、`Keepsake-x.y.z-x64.dmg` | Windows / Mac 两个芯片架构的安装包，按上节选 |
 | 引擎组件（11 个） | `bili-probe-*`（B 站探针，Win/mac 双架构）、`whisper-*`（本地转写引擎）、`ffmpeg-macos-*`、`gallery-dl-macos-*` | 首启时软件按你的平台自动下载对应那一份，不用手动下。yt-dlp、Windows 版 gallery-dl/FFmpeg 直接取自各项目官方发布，所以不在此列表 |
 | whisper 动态库（11 个） | `ggml*.dll` | Windows 版 whisper 的计算库，含不同 CPU 指令集变体，软件自动选与你 CPU 匹配的，同样不用手动下 |
 | 校验清单（7 个） | `binary-manifest.json` 及各引擎的 `*-mac.json` / `*-win.json` | 记录每个引擎文件的 SHA-256 哈希，软件下载后逐个核对，防下载损坏或被篡改 |
@@ -238,7 +238,8 @@ AI 能用的工具：`library_query`（搜标题/作者/字幕全文）、`expor
 
 ## 当前版本说明
 
-功能还在持续打磨，可能有 Bug，重要资料请自行备份。
+当前最新版 v0.5.0。功能还在持续打磨，可能有 Bug，重要资料请自行备份。
+各版本更新记录见 [更新日志](docs/CHANGELOG.md)，旧版本仅供查阅，下载请始终用最新版。
 
 ## Roadmap
 

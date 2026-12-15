@@ -276,11 +276,12 @@ function download(url, dest, onProgress, opts = {}) {
     get(u);
   });
   return (async () => {
-    let lastErr = null;
+    const errs = [];
     for (const u of cands) {
-      try { return await attempt(u); } catch (e) { lastErr = e; try { fs.unlinkSync(dest + '.part'); } catch (e2) {} }
+      try { return await attempt(u); } catch (e) { errs.push(e); try { fs.unlinkSync(dest + '.part'); } catch (e2) {} }
     }
-    throw lastErr || new Error('download failed');
+    // 报首源（直连）真实错误，末源镜像 403 不掩盖首因
+    throw errs.length > 1 ? new Error(`${errs[0] && errs[0].message || errs[0]}（已试 ${errs.length} 个源，末源：${errs[errs.length-1] && errs[errs.length-1].message || errs[errs.length-1]}）`) : (errs[0] || new Error('download failed'));
   })();
 }
 
@@ -806,6 +807,14 @@ async function checkAll() {
     }
     return validateEngineUrl('yt-dlp.exe', s.url, 'stable') ? s : null;
   })();
+  // 2026-12-15 真机修复：yt-dlp 同 gallery-dl 的 2026-12-06 继承口径——实时条目
+  // （latestYtDlp）不带 sha256，稳定清单同版时继承清单哈希作 pin 锚；否则
+  // SUMS 直连一失败（镜像能下、二进制下完）就无锚拒装。mac 清单哈希对应
+  // .exe 资产不可复用，不继承（走官方 SUMS 的 yt-dlp_macos 行）。
+  if (!IS_MAC && yRemote && yUse === yRemote && stableMeta['yt-dlp.exe'] && stableMeta['yt-dlp.exe'].sha256
+      && String(yRemote.version).replace(/^v/, '') === String(stableMeta['yt-dlp.exe'].version).replace(/^v/, '')) {
+    yUse.sha256 = stableMeta['yt-dlp.exe'].sha256;
+  }
   // 2026-12-09 Mac 实锤：win 的稳定清单条目（codeberg .exe 直链）绝不能落到 mac——
   // v0.3.11 期间 latest manifest 404 → gUse 落到 stableMeta['gallery-dl.exe'] → mac 白名单拒 → 「更新失败」
   let gUse = gRemote || (!IS_MAC && stableMeta['gallery-dl.exe'] ? stableMeta['gallery-dl.exe'] : null);
@@ -904,7 +913,15 @@ function parseEngineSha(sumsText, engine) {
 // 2026-12-07 修复：仓库段从 URL 实际推导——旧版硬编码 yt-dlp/yt-dlp，master/每日构建通道
 // （yt-dlp-master-builds 仓库，tag 是日期戳）拼出 stable 仓库不存在的 tag → SUMS 恒 404 →
 // fail-closed 拒装，dev 通道引擎更新永远无法成功（用户实测踩中）
+// 2026-12-15 真机修复：gallery-dl.exe 同理——Codeberg 官方 release 带 SHA256SUMS
+// （engines_boot 首启一直直连拉它锚定），更新通道此前从不拉，只靠 stable 清单
+// sha256 继承；上游一发新版（清单滞后）expectSha 即为空，整包下载完才被
+// 「无法获得可信校验和」拒装并删暂存（用户反馈：下载完成但不自动安装）。
 function sumsUrlFor(engine, url) {
+  if (engine === 'gallery-dl.exe') {
+    const g = /^https:\/\/codeberg\.org\/(mikf\/gallery-dl)\/releases\/download\/([^/]+)\/gallery-dl\.exe$/.exec(String(url || ''));
+    return g ? 'https://codeberg.org/' + g[1] + '/releases/download/' + g[2] + '/SHA256SUMS' : null;
+  }
   if (!(engine === 'yt-dlp.exe' || (IS_MAC && engine === 'yt-dlp'))) return null;
   const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/releases\/download\/([^/]+)\//.exec(String(url || ''));
   return m ? 'https://github.com/' + m[1] + '/releases/download/' + m[2] + '/SHA2-256SUMS' : null;
@@ -962,6 +979,24 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
     }
   }
   const clearStaged = () => { try { fs.unlinkSync(tmp); } catch (e) {} try { fs.unlinkSync(tmpMeta); } catch (e) {} };
+  // R1.6 供应链 fail-closed（2026-11-29 收口）+ 2026-12-15 真机修复：可信
+  // 校验和锚必须在下载之前解析——旧实现先整包下载、后查锚，无锚时下载
+  // 进度到 100% 才拒装并删暂存，用户看到「下载完成但不自动安装」且每次
+  // 重试都重下整包。锚来源：①官方 SUMS 直连（yt-dlp SHA2-256SUMS /
+  // gallery-dl Codeberg SHA256SUMS，只许直连、镜像 SUMS 不采信 P1③）
+  // ②pin 清单 expectSha。两路皆无 → 未开始下载即拒绝（已有暂存保留，
+  // 锚恢复后重试可直接换装不重下）。
+  const sumsUrl = sumsUrlFor(engine, url);
+  let expect = null;
+  if (sumsUrl) {
+    const sumsText = await getTextImpl(sumsUrl).catch(() => null);
+    // SUMS 行名按下载资产名（mac 的 yt-dlp 二进制在官方 SUMS 里叫 yt-dlp_macos）
+    expect = sumsText ? parseEngineSha(sumsText, IS_MAC && engine === 'yt-dlp' ? 'yt-dlp_macos' : engine) : null;
+    if (!expect && !expectSha)
+      throw new Error('官方校验和文件（SUMS）直连拉取失败且无 pin 清单哈希锚定——拒绝安装未校验的引擎更新（防镜像投毒），请稍后重试（未开始下载）');
+  } else if (!expectSha) {
+    throw new Error('无法获得可信校验和（该引擎无官方 SUMS 且清单缺 sha256）——拒绝安装未校验的引擎（未开始下载），请反馈修复清单');
+  }
   // 已暂存的新版（上次下载完但没换成）且够新 → 跳过重复下载，直接进替换。
   // P3 staged 版本一致：暂存必须带 sidecar 元数据且 url/expectSha 与本次请求一致才复用——
   // 否则 30 分钟内换通道/换版本更新会把旧暂存当新版装上（哈希闸还会误报校验失败）。
@@ -987,24 +1022,9 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
     if (size < 1_000_000) { clearStaged(); throw new Error('downloaded file too small: ' + size); }
     try { fs.writeFileSync(tmpMeta, JSON.stringify({ url, expectSha: expectSha || '', targetVersion: targetVersion || '', at: Date.now() })); } catch (e) {}
   }
-  // R1.6 供应链 fail-closed（2026-11-29 收口）：校验和是硬闸不是加分项——
-  //   yt-dlp 官方 SUMS 拉不到 = 拒绝安装（不再静默跳过）；无官方 SUMS 的引擎清单必须带 sha256。
-  //   校验对暂存快路径同样执行（暂存文件可能来自中断的旧下载）
+  // 哈希硬闸（锚已在下载前解析，见上）：官方 SUMS 与清单 sha 双检，不互相覆盖；
+  // 校验对暂存快路径同样执行（暂存文件可能来自中断的旧下载）
   let hashChecked = false;
-  const sumsUrl = sumsUrlFor(engine, url);
-  let expect = null;
-  if (sumsUrl) {
-    const sumsText = await getTextImpl(sumsUrl).catch(() => null);   // P1③ 只许直连官方，镜像 SUMS 不采信
-    // SUMS 行名按下载资产名（mac 的 yt-dlp 二进制在官方 SUMS 里叫 yt-dlp_macos）
-    expect = sumsText ? parseEngineSha(sumsText, IS_MAC && engine === 'yt-dlp' ? 'yt-dlp_macos' : engine) : null;
-    if (!expect && !expectSha) {
-      // 直连 SUMS 不可得且无 pin 清单 expectSha 锚定：fail-closed。
-      // 有 expectSha（engine-stable/dev 经 pin 校验的条目哈希）时以它为
-      // 锚继续——二进制可走镜像，哈希不符在下方硬闸被拒。
-      clearStaged();
-      throw new Error('官方 SHA2-256SUMS 直连拉取失败且无 pin 清单哈希锚定——拒绝安装未校验的引擎更新（防镜像投毒），请稍后重试');
-    }
-  }
   if (expect) {
     const got = await sha256File(tmp);
     if (got !== expect) {

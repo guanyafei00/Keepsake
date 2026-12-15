@@ -29,12 +29,12 @@ const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.ma
   const au = require(path.join(APP, 'lib/autoupdate'));
   try {
     // ---------- ① 清单/哈希镜像回退 ----------
-    await ok('① mirrorCandidates：github/codeberg 展开镜像、Pages 走 jsdelivr、其他直连', () => {
+    await ok('① mirrorCandidates：github 展开镜像、codeberg 只直连（gh镜像必403）、Pages 走 jsdelivr、其他直连', () => {
       const gh = boot._mirrorCandidates('https://github.com/guanyafei00/Keepsake/releases/latest/download/whisper-win.json');
       assert.strictEqual(gh[0], 'https://github.com/guanyafei00/Keepsake/releases/latest/download/whisper-win.json', '直连第一');
       assert.ok(gh.length >= 3 && gh.slice(1).every(u => u.endsWith(gh[0])), '镜像为前缀转发');
       const cb = boot._mirrorCandidates('https://codeberg.org/mikf/gallery-dl/releases/download/v1/SHA256SUMS');
-      assert.ok(cb.length >= 3 && cb[0].startsWith('https://codeberg.org/'));
+      assert.deepStrictEqual(cb, ['https://codeberg.org/mikf/gallery-dl/releases/download/v1/SHA256SUMS']);
       assert.deepStrictEqual(boot._mirrorCandidates('https://guanyafei00.github.io/fetchie-rules/engine-stable.json'),
         ['https://guanyafei00.github.io/fetchie-rules/engine-stable.json',
          'https://cdn.jsdelivr.net/gh/guanyafei00/fetchie-rules@main/engine-stable.json']);
@@ -231,7 +231,7 @@ const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.ma
       au.configure({ binDir: eng, fallbackBinDir: null });
       let downloads = 0;
       const opts = { downloadImpl: async (u, dest) => { downloads++; fs.writeFileSync(dest, content); },
-        probeImpl: async () => ({ version: '1.0.0', error: null }), sleepImpl: async () => {},
+        probeImpl: async () => ({ version: '1.0.0', error: null }), sleepImpl: async () => {}, getTextImpl: async () => contentSha + '  gallery-dl.exe\n', // 9e3dce5 后 gallery-dl 先拉官方 SUMS，mock 注入防 CI 真联网
         targetVersion: '1.0.0', localVersion: '2.0.0' };
       await assert.rejects(au.updateEngine('gallery-dl.exe', gdlUrl, null, contentSha, opts), /拒绝降级.*2\.0\.0.*1\.0\.0/);
       assert.strictEqual(downloads, 0, '拒绝降级不得先下载');
@@ -247,7 +247,7 @@ const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.ma
       const versions = [{ version: '2.0.0', error: null }, { version: '1.0.0', error: null }];
       const r = await au.updateEngine('gallery-dl.exe', gdlUrl, null, contentSha, {
         downloadImpl: async (u, dest) => fs.writeFileSync(dest, content),
-        probeImpl: async () => versions.shift(), sleepImpl: async () => {},
+        probeImpl: async () => versions.shift(), sleepImpl: async () => {}, getTextImpl: async () => contentSha + '  gallery-dl.exe\n', // 9e3dce5 后 gallery-dl 先拉官方 SUMS，mock 注入防 CI 真联网
       });
       assert.strictEqual(r.downgradeBlocked, true);
       assert.strictEqual(r.rolledBack, true);

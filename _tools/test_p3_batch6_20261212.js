@@ -97,6 +97,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'keepsake-p3b6-'));
       'https://codeberg.org/mikf/gallery-dl/releases/download/v1.0.0/gallery-dl.exe', null, sha, {
         downloadImpl: async (u, dest) => fs.writeFileSync(dest, content),
         probeImpl: async () => probes.shift(), sleepImpl: async () => {}, localVersion: '0.9.0',
+        getTextImpl: async () => sha + '  gallery-dl.exe\n', // 9e3dce5 后 gallery-dl 先拉官方 SUMS，mock 注入防 CI 真联网
       });
     assert.strictEqual(r.newVersion, '1.0.0', '重试探到版本不回滚');
     assert.strictEqual(fs.readFileSync(path.join(eng, 'gallery-dl.exe'))[0], 'e'.charCodeAt(0));
