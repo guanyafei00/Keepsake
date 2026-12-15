@@ -126,6 +126,7 @@ function applyEngineDownloadProxy(proxy) {
     _engineFetchImpl = fetchImpl;
     enginesBoot.setFetchImpl(fetchImpl);
     autoupdate.setFetchImpl(fetchImpl);
+    asr.setFetchImpl(fetchImpl);   // 转写模型下载同吃用户/系统代理（2026-12-15 补齐：此前 https.get 直连不吃代理、fake-ip 误杀）
     autoupdate.setDownloadImpl((url, dest, onProgress, opts) => enginesBoot._dl(url, dest, onProgress, opts || {}));
   };
   // 串行化多次 apply（启动+设置变更并发时 setProxy 不互踩）；失败不

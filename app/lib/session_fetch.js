@@ -95,6 +95,11 @@ function wrapResponse(req, res, url, onDone) {
   res.on('error', e => { failure = failure || e; ended = true; wake(); if (onDone) onDone(); });
   res.on('aborted', () => { failure = failure || abortError(); ended = true; wake(); if (onDone) onDone(); });
   const body = {
+    // 背压透传（2026-12-15 模型下载 1.5GB 补齐）：队列本身无界，消费
+    // 者写盘跟不上时 pause 停数据事件、drain 后 resume，防快源+慢盘
+    // 把整包缓冲进内存。旧消费者不调用，行为不变；res 无 pause 时 no-op。
+    pause: () => { try { if (res.pause) res.pause(); } catch (e) {} },
+    resume: () => { try { if (res.resume) res.resume(); } catch (e) {} },
     cancel: async () => {
       if (cancelled) return;
       cancelled = true;
@@ -175,6 +180,8 @@ function syntheticRedirect(status, responseHeaders, url) {
     raw[k.toLowerCase()] = Array.isArray(v) ? v.join(', ') : String(v);
   }
   const body = {
+    pause: () => {},
+    resume: () => {},
     cancel: async () => {},
     getReader: () => ({ read: async () => ({ done: true, value: undefined }), cancel: async () => {}, releaseLock() {} }),
     [Symbol.asyncIterator]: async function* () {},
