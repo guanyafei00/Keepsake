@@ -2712,6 +2712,11 @@
         <span class="note">引擎下载与软件更新共用；镜像只供二进制，哈希校验不变。首启缺失引擎自动下载，进度显示在各引擎行与左下角，不单独占卡。</span>
       </div>
       <div class="row">
+        <label>镜像源状态</label>
+        <span id="mirrorStatus" class="note">检测中…</span>
+        <button class="btn-mini" onclick="probeMirrorsUI(this)">重新检测</button>
+      </div>
+      <div class="row">
         <label>本地文件安装</label>
         <select id="localEngineSel" aria-label="本地安装的引擎" style="max-width:170px"><option value="yt-dlp">yt-dlp</option><option value="gallery-dl">gallery-dl</option><option value="ffmpeg">ffmpeg</option><option value="bili-probe">bili-probe</option><option value="whisper">whisper</option></select>
         <button class="btn-mini" onclick="pickLocalEngine()">从本地文件安装引擎</button>
@@ -4612,6 +4617,7 @@ async function loadSettings() {
   loadAiConfig();
   $('engineAutoChk').checked = s.engineAutoUpdate !== false;
   document.querySelectorAll('.dlSourceSel').forEach(sel => { sel.value = ['auto','direct','mirror'].includes(s.downloadSource) ? s.downloadSource : 'auto'; });
+  if (window.keepsake.mirrorStatus) window.keepsake.mirrorStatus().then(renderMirrorStatus).catch(() => {});
   const _av = await window.keepsake.appVersion();
   $('appVer').textContent = '当前 ' + _av;
   const _abv = $('aboutVer'); if (_abv) _abv.textContent = _av;
@@ -4821,6 +4827,18 @@ async function saveDownloadSource(mode) {
   if (!r || r.ok === false) { toast((r && r.reason) || '下载源保存失败'); return; }
   document.querySelectorAll('.dlSourceSel').forEach(sel => { sel.value = r.downloadSource; });
   toast('下载源已设为：' + ({ auto: '自动（直连优先，镜像兜底）', mirror: '国内镜像优先', direct: '只直连官方' }[r.downloadSource] || r.downloadSource));
+}
+function renderMirrorStatus(st) {
+  const el = $('mirrorStatus'); if (!el || !st || !st.sources) return;
+  el.textContent = st.sources.map(x => x.name + (x.dead ? ' 不可用' : (x.latencyMs != null ? ' ' + x.latencyMs + 'ms' : ' 未检测'))).join(' · ')
+    + '（源无效或太慢自动切换）';
+}
+async function probeMirrorsUI(btn) {
+  if (btn) btn.disabled = true;
+  const el = $('mirrorStatus'); if (el) el.textContent = '检测中…';
+  try { renderMirrorStatus(await window.keepsake.probeMirrors()); }
+  catch (e) { if (el) el.textContent = '检测失败，下载时仍会自动切换可用源'; }
+  if (btn) btn.disabled = false;
 }
 async function pickLocalEngine() {
   const sel = $('localEngineSel');
