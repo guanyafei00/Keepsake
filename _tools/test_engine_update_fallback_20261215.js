@@ -22,7 +22,7 @@ async function T(name, fn) {
   catch (e) { fail++; console.log('FAIL | ' + name + ' - ' + (e && e.stack || e)); }
 }
 (async () => {
-  await T('gallery-dl 更新多源：Codeberg→GitHub官方→Keepsake副本，全过allowlist', () => {
+  await T('gallery-dl 更新多源：Codeberg官方→GitHub副本→Keepsake副本，全过allowlist', () => {
     const urls = au._engineSourceUrls('gallery-dl.exe',
       'https://codeberg.org/mikf/gallery-dl/releases/download/v1.32.22/gallery-dl.exe');
     assert.strictEqual(urls.length, 3);
@@ -84,6 +84,17 @@ async function T(name, fn) {
       'https://github.com/mikf/gallery-dl/releases/download/v1.32.22/gallery-dl.exe',
     ], dest, null, { transport, expectSha: sha });
     assert.strictEqual(fs.statSync(dest).size, payload.length);
+  });
+  await T('gallery-dl 旧 GitHub 链接防回归：文档只指 Codeberg，三源口径不变', () => {
+    for (const f of ['README.md', 'THIRD-PARTY-NOTICES.md', 'docs/BINARIES.md']) {
+      const s = fs.readFileSync(path.join(ROOT, f), 'utf8');
+      assert.ok(!s.includes('github.com/mikf/gallery-dl'), f + ' 残留 gallery-dl GitHub 旧链接');
+      assert.ok(s.includes('codeberg.org/mikf/gallery-dl'), f + ' 应指 Codeberg 官方仓');
+    }
+    const boot = fs.readFileSync(path.join(ROOT, 'app/lib/engines_boot.js'), 'utf8');
+    for (const label of ['Codeberg官方', 'KeepsakeRelease副本', 'GitHub副本'])
+      assert.ok(boot.includes(label), '首启三源缺 ' + label);
+    assert.ok(!boot.includes('GitHub官方'), 'GitHub 旧仓不得再称官方源');
   });
   console.log(`----\n${pass} PASS / ${fail} FAIL`);
   process.exit(fail ? 1 : 0);

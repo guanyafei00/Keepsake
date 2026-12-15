@@ -76,9 +76,9 @@ Release 资产（清单哈希核对），GitHub 直连不通时自动切国内�
 「从本地文件安装」手动导入已下载的 .exe/.zip。
 
 开发通道的 `gallery-dl-dev`（dev 引擎通道，可选安装）为 Keepsake 项目自建的 PyInstaller 打包：
-源码即 [gallery-dl master 分支](https://github.com/mikf/gallery-dl)（构建时点的 master，具体提交见该 dev 版本发布说明），
+源码即 [gallery-dl master 分支](https://codeberg.org/mikf/gallery-dl)（构建时点的 master，具体提交见该 dev 版本发布说明），
 以 `--onefile` 模式打包为单文件 exe，未修改任何 gallery-dl 源码；对应的官方源码与 GPL-3.0 许可证
-见 [gallery-dl 仓库](https://github.com/mikf/gallery-dl)。
+见 [gallery-dl 仓库](https://codeberg.org/mikf/gallery-dl)。
 
 ## 数据在哪、账号保护与迁移包
 
