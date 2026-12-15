@@ -114,6 +114,10 @@ const big = (dir, name, fill = 'x') => {
     const sha = crypto.createHash('sha256').update(content).digest('hex');
     const url = 'https://codeberg.org/mikf/gallery-dl/releases/download/v1.32.22/gallery-dl.exe';
     const fakeDownload = counter => async (u, dest) => { counter.n++; fs.writeFileSync(dest, content); };
+    // 2026-12-15 CI 红修复：gallery-dl.exe 自 9e3dce5 起会先直连拉 Codeberg 官方
+    // SHA256SUMS 作锚——mock 必须注入 getTextImpl，否则 CI 真联网拿到真实哈希
+    // 与 mock 内容对不上必红（本地沙箱 DNS 被 SSRF 闸拒、走 expectSha 兜底才假绿）。
+    const fakeSums = async () => sha + '  gallery-dl.exe\n';
     await ok('P2 updateEngine 探测失败无 bak：删坏新 exe 恢复随包 fallback', async () => {
       const eng = path.join(tmp, 'au-eng'), bun = path.join(tmp, 'au-bun');
       fs.mkdirSync(eng); fs.mkdirSync(bun);
@@ -123,7 +127,7 @@ const big = (dir, name, fill = 'x') => {
       const r = await au.updateEngine('gallery-dl.exe', url, null, sha, {
         downloadImpl: fakeDownload(counter),
         probeImpl: async () => ({ version: null, error: 'exit 1' }),
-        sleepImpl: async () => {},
+        sleepImpl: async () => {}, getTextImpl: fakeSums,
       });
       assert.strictEqual(r.removedBad, true);
       assert.strictEqual(r.rolledBack, false);
@@ -138,7 +142,7 @@ const big = (dir, name, fill = 'x') => {
       const r = await au.updateEngine('gallery-dl.exe', url, null, sha, {
         downloadImpl: fakeDownload({ n: 0 }),
         probeImpl: async () => ({ version: null, error: 'exit 1' }),
-        sleepImpl: async () => {},
+        sleepImpl: async () => {}, getTextImpl: fakeSums,
       });
       assert.strictEqual(r.rolledBack, true);
       assert.strictEqual(fs.readFileSync(path.join(eng, 'gallery-dl.exe'))[0], 'o'.charCodeAt(0), '旧版已恢复');
@@ -153,7 +157,7 @@ const big = (dir, name, fill = 'x') => {
       const r = await au.updateEngine('gallery-dl.exe', url, null, sha, {
         downloadImpl: fakeDownload(counter),
         probeImpl: async () => ({ version: '1.32.22', error: null }),
-        sleepImpl: async () => {},
+        sleepImpl: async () => {}, getTextImpl: fakeSums,
       });
       assert.strictEqual(counter.n, 1, 'meta 不符必须重下');
       assert.strictEqual(r.newVersion, '1.32.22');
@@ -165,7 +169,7 @@ const big = (dir, name, fill = 'x') => {
       await au.updateEngine('gallery-dl.exe', url, null, sha, {
         downloadImpl: fakeDownload(counter2),
         probeImpl: async () => ({ version: '1.32.22', error: null }),
-        sleepImpl: async () => {},
+        sleepImpl: async () => {}, getTextImpl: fakeSums,
       });
       assert.strictEqual(counter2.n, 0, 'meta 相符复用暂存');
     });
@@ -179,7 +183,7 @@ const big = (dir, name, fill = 'x') => {
         fs.writeFileSync(dest, content);
         active--;
       };
-      const opts = { downloadImpl: slowDownload, probeImpl: async () => ({ version: '1.32.22', error: null }), sleepImpl: async () => {} };
+      const opts = { downloadImpl: slowDownload, probeImpl: async () => ({ version: '1.32.22', error: null }), sleepImpl: async () => {}, getTextImpl: fakeSums };
       await Promise.all([
         au.updateEngine('gallery-dl.exe', url, null, sha, opts),
         au.updateEngine('gallery-dl.exe', url, null, sha, opts),
