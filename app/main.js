@@ -70,6 +70,28 @@ const asr = require('./lib/asr');
 const { runEngine } = require('./lib/engine_probe');
 const ai = require('./lib/ai');
 const enginesBoot = require('./lib/engines_boot');
+// 首启引擎下载走 Electron session.fetch（2026-12-15 提速根因修复）：
+// Node 全局 fetch 不读 Keepsake 代理设置、也不读系统代理，国内用户
+// 配了代理首启仍直连 GitHub 慢/挂，只能等镜像串行兜底。专用 partition
+// session 吃用户代理（无设置时 mode=system 跟系统代理）；代理连接失败
+// （响应前）回退 Node 直连再试，sha256/allowlist 闸不变。
+let _engineDlProxyWarned = false;
+function applyEngineDownloadProxy(proxy) {
+  try {
+    const { session } = require('electron');
+    const ses = session.fromPartition('engine-download');
+    const p = String(proxy || '').trim();
+    ses.setProxy(p ? { proxyRules: p, proxyBypassRules: '<local>' } : { mode: 'system' }).catch(() => {});
+    enginesBoot.setFetchImpl(async (url, init) => {
+      try { return await ses.fetch(url, { ...init, cache: 'no-store' }); }
+      catch (e) {
+        if (!p || (init && init.signal && init.signal.aborted) || /abort/i.test(String(e && e.message))) throw e;
+        if (!_engineDlProxyWarned) { _engineDlProxyWarned = true; log.warn('boot', '引擎下载经代理失败，回退直连重试: ' + String(e && e.message).slice(0, 120)); }
+        return fetch(url, init);
+      }
+    });
+  } catch (e) { /* 非 Electron 环境（单测）保持 Node fetch */ }
+}
 const macUpdate = require('./lib/mac_update');   // 夜审计⑨ Mac bundle staging 替换+真回滚
 const { runSpawn } = require('./lib/spawn_timeout');   // 夜审计⑧ spawn 超时+排空
 const { createCheckCoalescer } = require('./lib/check_coalesce');   // 夜审计⑤ 检查轮次合并
@@ -483,6 +505,7 @@ app.whenReady().then(() => {
   identify.setBinDir(binDir(), enginesDir);
   identify.setCookiePath(cookiePath);   // 登录后识别探针也带 cookie（原先断链，登录对识别无效）
   identify.setProxy(settings.get().proxy);
+  applyEngineDownloadProxy(settings.get().proxy);   // 首启引擎下载吃代理/系统代理
   strategy.configure({ stateFile: path.join(userData, 'site-state.json') });
   refreshRemoteRules();
   setInterval(refreshRemoteRules, RULES_INTERVAL_MS);
@@ -1793,7 +1816,7 @@ app.whenReady().then(() => {
           // backfillParallel/ui）均在使用点实时读 settings.get() 或渲染层
           // loadSettings 刷新，落盘即生效，无需额外 apply。
           const cur = settings.get();
-          if (p.proxy !== undefined) { configure({ proxy: cur.proxy }); identify.setProxy(cur.proxy); subs.setProxy(cur.proxy); }
+          if (p.proxy !== undefined) { configure({ proxy: cur.proxy }); identify.setProxy(cur.proxy); subs.setProxy(cur.proxy); applyEngineDownloadProxy(cur.proxy); }
           if (p.cookieBrowser !== undefined) { setCookieBrowser(cur.cookieBrowser); subs.setCookieBrowser(cur.cookieBrowser); }
           if (p.biliLine !== undefined) { setBiliLine(cur.biliLine); subs.setBiliLine(cur.biliLine); }
           if (p.autoCbz !== undefined) setAutoCbz(cur.autoCbz);
@@ -2112,6 +2135,7 @@ app.whenReady().then(() => {
     configure({ proxy: p });
     identify.setProxy(p);
     subs.setProxy(p);
+    applyEngineDownloadProxy(p);
     let _pubProxy = p, _hasAuth = false;
     try { const u = new URL(p); if (u.username || u.password) { _hasAuth = true; u.password = ''; u.username = ''; _pubProxy = u.toString(); } } catch (e) {}   // P3：仅用户名（token 式凭据）同样剥除
     return { ok: true, proxy: _pubProxy, hasProxyAuth: _hasAuth };   // 回包不带代理凭据明文
