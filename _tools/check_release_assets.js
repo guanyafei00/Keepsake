@@ -39,6 +39,23 @@ function checkReleaseAssets(dir) {
   if (dmgs.length !== 2) missing.push('dmg 应恰好双架构两份（实得 ' + dmgs.length + '）');
   const installers = names.filter(n => n.endsWith('.exe') && !ENGINE_EXES.has(n));
   if (!installers.length) missing.push('Win 安装包 *.exe');
+  // 资产名含空格会被 GitHub 上传时改名（空格→点号），SHA256SUMS 里的
+  // 原名随即对不上实际资产、校验报找不到文件（v0.5.0 实发中招）。
+  // 安装包命名靠 nsis.artifactName 显式无空格，这里再兜底断言全资产。
+  for (const n of names)
+    if (/\s/.test(n)) missing.push(n + '（资产名含空格，GitHub 上传会改名致 SHA256SUMS 对不上）');
+  // SHA256SUMS 每行条目必须对应目录里真实存在的资产名
+  for (const sums of ['SHA256SUMS.txt', 'SHA256SUMS-mac.txt']) {
+    if (!has(sums)) continue;
+    let lines = [];
+    try { lines = fs.readFileSync(path.join(dir, sums), 'utf8').split(/\r?\n/).filter(Boolean); } catch (e) {}
+    if (!lines.length) { missing.push(sums + '（无校验条目）'); continue; }
+    for (const line of lines) {
+      const m = line.match(/^[0-9a-f]{64}\s+\*?(.+)$/i);
+      if (!m) { missing.push(sums + ' 条目格式异常: ' + line); continue; }
+      if (!has(m[1].trim())) missing.push(sums + ' 条目与资产名不符: ' + m[1].trim());
+    }
+  }
   // 空文件视为缺失（上传截断的 0 字节资产挂上 Release 同样是残缺发布）
   for (const n of names) {
     if (missing.includes(n)) continue;
