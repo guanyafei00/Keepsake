@@ -13,6 +13,7 @@ let READ_ONLY = false;   // P3 夜审计持久化⑤：MCP 只读工具以 readO
 // docs/index 必须是 null 原型对象——普通对象的原型链上有 constructor/toString/hasOwnProperty，
 // 文稿内容含这些词时 reindex 写入会命中原型键、search 的 `data.index[tk]` 判断被原型污染
 let data = { version: 1, docs: Object.create(null), index: Object.create(null) };   // docs: path → { mtime, title, up, size } ; index: token → [path,...]
+let _revMap = null;   // doc → token[] 反向表（懒构建，见 removeDoc）
 
 // JSON.parse（readJson 读回）产出普通对象，必须重建为 null 原型；非对象输入给空表
 function toNullProto(obj) {
@@ -24,6 +25,7 @@ function toNullProto(obj) {
 function configure({ file, readOnly }) {
   FILE = file;
   READ_ONLY = !!readOnly;
+  _revMap = null;   // data 整体换新，反向表失效（懒重建，见 removeDoc）
   _saveDirty = false; _saveAttempts = 0;
   if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; }
   if (READ_ONLY) {
@@ -98,11 +100,28 @@ function tokenize(text) {
 // 下载目录本身是链接时 insideDir 双边 realpath 不误拒。
 function srcAllowed(src, anchorPath) {
   if (!src || !anchorPath) return false;
+  // 快路径（启动卡顿修复）：文稿与媒体同目录（.txt/.srt/note.md）或在文章
+  // 目录内（article.md）是绝大多数情形——src 是根目录的直接子文件且本身
+  // 不是符号链接时，realpath 必然落在根内，无需 insideDir 的两次
+  // realpathSync+lstatSync（每文件 3 次同步系统调用 × 万级文件 = 主进程冻结）。
+  // src 是符号链接/不在同目录时仍走完整 insideDir 闸，安全口径不变。
+  const srcDir = path.dirname(String(src));
+  if (srcDir === path.dirname(String(anchorPath)) || srcDir === String(anchorPath)) {
+    try { if (!fs.lstatSync(src).isSymbolicLink()) return true; } catch (e) { /* 落完整闸 */ }
+  }
   const roots = [path.dirname(String(anchorPath)), String(anchorPath)];
   return roots.some(r => insideDir(src, r));
 }
 
-function reindex(entries, opts = {}) {
+// 启动卡顿修复（2026-12-15）：reindex 原为全同步长循环，library:scan 在
+// 渲染层首屏即触发——万级媒体库稳态（全 skip）也要逐文件 existsSync+
+// readdirSync 全目录+realpathSync，主进程事件循环连续冻结数秒至十余秒
+// （本机模拟 1 万文件/集中目录：同步段 6.2s，Windows 杀软下更久），窗口
+// 打开即卡。现改为生成器分片：reindex() 同步排干（兼容 autotest/旧调用，
+// 语义不变），reindexAsync() 每片让出事件循环供启动后台增量；同时同目录
+// 清单每轮只读一次（消平方级 readdirSync），removeDoc 走懒构建反向表
+// （旧实现每摘一篇扫全部 token 表）。
+function* reindexGen(entries, opts = {}) {
   // P3：opts.prune=false（上游扫描不完整时）只增量更新、不做全量摘除——
   // 残缺 entries 会把没扫到但仍存在的文稿误摘；完整扫描时才 prune 清僵尸。
   let indexed = 0, skipped = 0, removed = 0;
@@ -129,14 +148,50 @@ function reindex(entries, opts = {}) {
     delete e._titles; delete e._ups;
     return e;
   });
+  // 同目录清单缓存：每目录每轮只 readdirSync 一次，同名 .txt 存在性与
+  // 字幕发现都查缓存（旧实现每文件全目录重读，目录越大越平方级慢）
+  const dirCache = new Map();   // dir -> { names, byLower, sortedLower, actualByLowerSorted }
+  const dirListing = (dir) => {
+    let hit = dirCache.get(dir);
+    if (!hit) {
+      let names = [];
+      try { names = fs.readdirSync(dir); } catch (e2) { names = []; }
+      const byLower = new Map();
+      for (const n of names) if (!byLower.has(n.toLowerCase())) byLower.set(n.toLowerCase(), n);
+      // 字幕发现按 stem 前缀二分定位：旧 listSubtitles 每文件对全目录名逐个
+      // classify，集中目录（千级文件/作者）下是平方级字符串扫描
+      const sorted = names.slice().sort((a, b) => {
+        const la = a.toLowerCase(), lb = b.toLowerCase();
+        return la < lb ? -1 : la > lb ? 1 : 0;
+      });
+      hit = { names, byLower, sorted, sortedLower: sorted.map(n => n.toLowerCase()) };
+      dirCache.set(dir, hit);
+    }
+    return hit;
+  };
+  // 同目录中以「stem.」开头的文件名（字幕候选全集，与 listSubtitles 的
+  // classify 前缀判定同口径），二分取前缀区间，不扫全目录
+  const stemSiblings = (listing, mediaPath) => {
+    const stem = path.basename(mediaPath).replace(/\.[^.]+$/, '').toLowerCase() + '.';
+    const arr = listing.sortedLower;
+    let lo = 0, hi = arr.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (arr[mid] < stem) lo = mid + 1; else hi = mid; }
+    const out = [];
+    for (let i = lo; i < arr.length && arr[i].startsWith(stem); i++) out.push(listing.sorted[i]);
+    return out;
+  };
+  let _slice = 0;
   for (const e of deduped) {
+    if (++_slice % 100 === 0) yield;   // 分片让出（reindexAsync 用；同步版排干无感）
     // 文稿源：同名 .txt 转写稿优先；无则认字幕（官方语言后缀/原始 .srt，中文优先），
     // 使只有官方字幕的视频也能进全文检索与 MCP library_query。
     let src = e.src;
     if (!src) {
       const txt = e.path.replace(/\.[^.\\/]+$/, '') + '.txt';
-      if (fs.existsSync(txt)) src = txt;
-      else { const sub = subtitles.findSubtitle(e.path); src = sub ? sub.path : txt; }
+      const listing = dirListing(path.dirname(e.path));
+      const actual = listing.byLower.get(path.basename(txt).toLowerCase());
+      if (actual) src = path.join(path.dirname(e.path), actual);
+      else { const sub = subtitles.findSubtitle(e.path, { names: stemSiblings(listing, e.path) }); src = sub ? sub.path : txt; }
     }
     const key = e.key || src;
     // P2 安全②：候选源 realpath 越界（符号链接指向界外）→ 不读正文；
@@ -173,8 +228,12 @@ function reindex(entries, opts = {}) {
     const tokens = tokenize(text);
     for (const tk of tokens) {
       const arr = data.index[tk] || (data.index[tk] = []);
-      if (!arr.includes(key)) arr.push(key);
+      // 不做 includes 全表扫：removeDoc 已摘除该 key 的全部旧 posting，
+      // 新 token 的 posting 里不可能已有 key（索引不变量；外部改坏索引
+      // 至多产生重复 posting，search 的 Set 交集与 removeDoc 均可容忍）
+      arr.push(key);
     }
+    if (_revMap) _revMap.set(key, tokens.slice());
     const rec = { mtime: st.mtimeMs, title: e.title || path.basename(key), up: e.up || '', size: st.size, tokens: tokens.length, src: (key === src || isName) ? undefined : src };
     if (isName) { rec.kind = 'filename'; rec.nameKey = text.slice(0, 500); }   // UI 标"仅文件名"；nameKey 供指纹比对语料变更
     data.docs[key] = rec;
@@ -182,21 +241,107 @@ function reindex(entries, opts = {}) {
   }
   // 媒体已删除/移动的文稿：从索引摘除（仅完整扫描 prune 时）
   if (opts.prune !== false) {
+    let _pslice = 0;
     for (const p of Object.keys(data.docs)) {
+      if (++_pslice % 500 === 0) yield;
       if (!want.has(p) || !fs.existsSync(p)) { removeDoc(p); removed++; }
     }
   }
-  const save = (indexed || removed) ? flush() : (_saveDirty ? flush() : { ok: true });
+  yield;   // flush（整索引 stringify+落盘）自成一片，不与上一片连成大冻结
+  const needSave = !!(indexed || removed || _saveDirty);
+  if (opts.deferSave) return { indexed, skipped, removed, save: null, needSave };
+  const save = needSave ? flush() : { ok: true };
   return { indexed, skipped, removed, save };
 }
 
+// 同步版：排干生成器，语义/返回与旧 reindex 完全一致（autotest/小批量调用）
+function reindex(entries, opts = {}) {
+  const gen = reindexGen(entries, opts);
+  let step = gen.next();
+  while (!step.done) step = gen.next();
+  return step.value;
+}
+
+// 异步分片版：每片（100 条）让出事件循环，启动期后台增量索引用，
+// 主进程 IPC/窗口控制不再被索引冻结；结果与同步版一致。
+async function reindexAsync(entries, opts = {}) {
+  const gen = reindexGen(entries, { ...opts, deferSave: true });
+  let step = gen.next();
+  while (!step.done) {
+    await new Promise(r => setImmediate(r));
+    step = gen.next();
+  }
+  const out = step.value;
+  // 落盘也分片：整索引 JSON.stringify 万级 doc 时单片可达数百 ms
+  out.save = out.needSave ? await flushAsync() : { ok: true };
+  delete out.needSave;
+  return out;
+}
+
+// 分片 stringify + atomicWrite 落盘（.bak/只读保护语义与 flush 完全一致，
+// 只把 stringify 拆片让出事件循环；atomicWrite 本身自成一片）
+async function flushAsync() {
+  if (READ_ONLY) return { ok: false, reason: '只读模式不落盘', readOnly: true };
+  if (!FILE) return { ok: false, reason: '索引未配置' };
+  try {
+    const parts = ['{"version":' + JSON.stringify(data.version == null ? 1 : data.version) + ',"docs":{'];
+    const docKeys = Object.keys(data.docs);
+    for (let i = 0; i < docKeys.length; i++) {
+      if (i) parts.push(',');
+      parts.push(JSON.stringify(docKeys[i]) + ':' + JSON.stringify(data.docs[docKeys[i]]));
+      if (i % 500 === 499) await new Promise(r => setImmediate(r));
+    }
+    parts.push('},"index":{');
+    const tkKeys = Object.keys(data.index);
+    for (let i = 0; i < tkKeys.length; i++) {
+      if (i) parts.push(',');
+      parts.push(JSON.stringify(tkKeys[i]) + ':' + JSON.stringify(data.index[tkKeys[i]]));
+      if (i % 200 === 199) await new Promise(r => setImmediate(r));
+    }
+    parts.push('}}');
+    await new Promise(r => setImmediate(r));
+    atomicWrite(FILE, parts.join(''));
+    _lastSaveError = null; _saveDirty = false; _saveAttempts = 0;
+    if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; }
+    return { ok: true };
+  } catch (e) {
+    _lastSaveError = e; _saveDirty = true; _saveAttempts++;
+    console.warn('[textindex] 索引落盘失败（将自动重试）:', e.message);
+    if (_onSaveError) { try { _onSaveError(e); } catch (e2) {} }
+    scheduleSaveRetry();
+    return { ok: false, reason: e.message, retrying: _saveAttempts < 8 };
+  }
+}
+
+// doc → token[] 反向表（懒构建）：旧 removeDoc 每摘一篇扫全部 token 键并
+// filter 每条 posting，200 篇变更 × 万级 token = 同步冻结数秒。现首次摘除
+// 时建一次表（稳态全 skip 永不建），之后摘除只碰该 doc 自己的 token；
+// reindex 新增同步维护，configure 换 data 时失效。
 function removeDoc(p) {
   if (!data.docs[p]) return;
-  for (const tk of Object.keys(data.index)) {
-    if (!Array.isArray(data.index[tk])) { delete data.index[tk]; continue; }
-    const arr = data.index[tk].filter(x => x !== p);
-    if (arr.length) data.index[tk] = arr; else delete data.index[tk];
+  if (!_revMap) {
+    _revMap = new Map();
+    for (const tk of Object.keys(data.index)) {
+      const arr = data.index[tk];
+      if (!Array.isArray(arr)) { delete data.index[tk]; continue; }
+      for (const key of arr) {
+        let toks = _revMap.get(key);
+        if (!toks) { toks = []; _revMap.set(key, toks); }
+        toks.push(tk);
+      }
+    }
   }
+  for (const tk of (_revMap.get(p) || [])) {
+    const arr = data.index[tk];
+    if (!Array.isArray(arr)) continue;
+    // swap-remove：posting 顺序无语义（search 结果另排序），免 filter 整表复制；
+    // 循环删净可能的重复 posting（外部改坏索引时）
+    for (let i = arr.length - 1; i >= 0; i--) {
+      if (arr[i] === p) { arr[i] = arr[arr.length - 1]; arr.pop(); }
+    }
+    if (!arr.length) delete data.index[tk];
+  }
+  _revMap.delete(p);
   delete data.docs[p];
 }
 
@@ -309,4 +454,4 @@ function search(q, limit = 30) {
 
 function stats() { return { docs: Object.keys(data.docs).length, tokens: Object.keys(data.index).length }; }
 
-module.exports = { onSaveError, lastSaveError, savePending, flush, configure, reindex, search, stats, _srcAllowed: srcAllowed };
+module.exports = { onSaveError, lastSaveError, savePending, flush, configure, reindex, reindexAsync, search, stats, _srcAllowed: srcAllowed };

@@ -743,8 +743,11 @@
   .rv-qbar b { color:var(--txt); font:600 13px ui-monospace,Consolas,monospace; }
   /* 固定页头 + 内部滚动列表（2026-12-06 主人拍板：上边横栏固定、左侧固定、列表区内滚） */
   #page-tasks.on, #page-lib.on, #page-settings.on { overflow:hidden; display:flex; flex-direction:column; }
-  #page-tasks > .rv-vhead, #page-tasks > #kpiHost, #page-tasks > .rv-bulk, #page-tasks > #p2TaskBar, #page-tasks > .hint, #page-tasks > #probeStrip, #page-tasks > .opts { flex:none; }
+  #page-tasks > .rv-vhead, #page-tasks > #kpiHost, #page-tasks > .rv-bulk, #page-tasks > #p2TaskBar, #page-tasks > #p2TaskBarHost, #page-tasks > #taskDetail, #page-tasks > .hint, #page-tasks > #probeStrip, #page-tasks > .opts { flex:none; }
   #page-tasks > .rv-tbl-wrap { flex:1; min-height:0; overflow-y:auto; }
+  /* 2026-12-15 主人拍板：任务详情移到任务页最上方（队列之前）常驻可见；队列改为内部滚动，
+     否则整页 overflow:hidden 会把队列尾部截断（此前被截断的正是页底的任务详情） */
+  #page-tasks > #rvQueueRows { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
   #page-lib > .rv-vhead, #page-lib > .lib-head, #page-lib > #subKpi, #page-lib > #rvSubTools, #page-lib > #rvLibFilters, #page-lib > .lib-footnote { flex:none; }
   #libList { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
   #page-settings > .rv-vhead, #page-settings > .rv-chiprow, #page-settings > #rvSetNavHost { flex:none; }
@@ -927,9 +930,9 @@
   }
   .libseg-item.active { color:var(--acc2);font-weight:600; }
   .libseg-item:active { transform:scale(.97); }
-  .libgrid { display:grid;grid-template-columns:repeat(auto-fill,minmax(196px,1fr));gap:20px 18px; }
+  .libgrid { display:grid;grid-template-columns:repeat(auto-fill,minmax(196px,1fr));gap:20px 18px;align-items:stretch; }   /* 真等高 */
   .lcard {
-    min-width:0;cursor:pointer;border-radius:var(--r);background:var(--panel);border:1px solid var(--line);overflow:hidden;
+    min-width:0;height:100%;display:flex;flex-direction:column;cursor:pointer;border-radius:var(--r);background:var(--panel);border:1px solid var(--line);overflow:hidden;
     transition:border-color .18s ease;
   }
   @media (hover:hover) and (pointer:fine) {
@@ -953,7 +956,8 @@
   }
   .lpill.manual { background:var(--acc); }
   .lpill.only { background:var(--yellow,#FF9500); }
-  .lcard-body { padding:10px 12px 12px; }
+  .lcard-body { padding:10px 12px 12px; flex:1; display:flex; flex-direction:column; }
+  .lcard-meta { margin-top:auto; padding-top:4px; }
   .lcard-title { font-size:14px;font-weight:600;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
   .lcard-meta { font-size:12px;line-height:1.6;color:var(--txt2);margin-top:4px;display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums; }
   .lcard-meta .sep { opacity:.45; }
@@ -1476,14 +1480,14 @@
   .anim-pagein { animation:pageIn var(--dur-2) var(--ease-out); }
   #rvDrawerFile:not([hidden]), #rvDrawerText:not([hidden]) { animation:pageIn var(--dur-2) var(--ease-out); }
   /* —— 档案库网格视图（卡片瀑布流；图片 file:// 直链封面，16:10 cover 裁切，标题两行省略） —— */
-  .lib-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:12px; align-items:start; }
-  .lib-card { position:relative; background:var(--bg-surface); border:0.5px solid var(--border-hairline); border-radius:var(--r-lg); overflow:hidden; cursor:pointer; transition:transform var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out), border-color var(--dur-1) ease; }
+  .lib-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(170px,1fr)); gap:12px; align-items:stretch; }   /* 真等高：同行拉伸底部对齐 */
+  .lib-card { position:relative; height:100%; display:flex; flex-direction:column; background:var(--bg-surface); border:0.5px solid var(--border-hairline); border-radius:var(--r-lg); overflow:hidden; cursor:pointer; transition:transform var(--dur-2) var(--ease-out), box-shadow var(--dur-2) var(--ease-out), border-color var(--dur-1) ease; }
   .lib-card:hover { transform:translateY(-2px); box-shadow:0 6px 18px rgba(0,0,0,.10); border-color:var(--border-strong); }
   .lib-card__thumb { aspect-ratio:16/10; background:var(--panel2); display:grid; place-items:center; color:var(--text-tertiary); overflow:hidden; }
   .lib-card__thumb img { width:100%; height:100%; object-fit:cover; display:block; }
-  .lib-card__body { padding:7px 10px 9px; }
+  .lib-card__body { padding:7px 10px 9px; flex:1; display:flex; flex-direction:column; }
   .lib-card__name { font-size:12.5px; font-weight:600; color:var(--text-primary); line-height:1.35; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
-  .lib-card__meta { margin-top:2px; font-size:11px; color:var(--text-tertiary); }
+  .lib-card__meta { margin-top:auto; padding-top:2px; font-size:11px; color:var(--text-tertiary); }
   /* P1④ 网格选中态：与列表行同口径（边框+底色+左上复选框），选中必须看得见 */
   .lib-card.sel { border-color:var(--acc2); box-shadow:0 0 0 1px var(--accent); background:var(--accent-soft); }
   .lib-card__sel { position:absolute; top:8px; left:8px; width:22px; height:22px; display:none; place-items:center; background:var(--bg-elevated); border:0.5px solid var(--border-hairline); border-radius:var(--r-sm); z-index:3; cursor:pointer; }
@@ -1685,9 +1689,9 @@
   .atab { font-size:13px; color:var(--text-secondary); padding:6px 0; border-bottom:2px solid transparent; }
   .atab:hover { color:var(--text-primary); }
   .atab.on { color:var(--acc2); font-weight:600; border-bottom-color:var(--acc2); }
-  .works-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; align-items:start; }
+  .works-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:14px; align-items:stretch; }   /* 真等高：同行卡片拉伸到底部对齐（旧 align-items:start 取消拉伸，底部参差） */
   .work-body .meta { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-  .work-card { min-width:0; background:var(--bg-surface); border:1px solid var(--border-hairline); border-radius:var(--r-lg); padding:8px; cursor:pointer; }
+  .work-card { min-width:0; height:100%; display:flex; flex-direction:column; background:var(--bg-surface); border:1px solid var(--border-hairline); border-radius:var(--r-lg); padding:8px; cursor:pointer; }
   .work-card:hover { border-color:var(--border-strong); }
   .work-card.sel { border-color:var(--acc2); box-shadow:0 0 0 1px var(--accent); }
   .work-cover { position:relative; aspect-ratio:16/10; border-radius:var(--r); overflow:hidden; }
@@ -1696,7 +1700,8 @@
   .work-sel input { width:15px; height:15px; margin:0; cursor:pointer; }
   .work-kind { position:absolute; top:8px; right:8px; background:rgba(0,0,0,.55); color:#fff; font-size:11px; padding:2px 8px; border-radius:999px; }
   .work-dur { position:absolute; right:8px; bottom:8px; background:rgba(0,0,0,.55); color:#fff; font-size:11px; padding:2px 7px; border-radius:var(--r-sm); font-variant-numeric:tabular-nums; }
-  .work-body { padding:8px 4px 4px; }
+  .work-body { padding:8px 4px 4px; flex:1; display:flex; flex-direction:column; }
+  .work-body .meta { margin-top:auto; padding-top:4px; }
   .work-title { font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .work-pill { margin-top:6px; }
   .bulk-bar { background:var(--bg-surface); border:1px solid var(--border-hairline); border-radius:var(--r-lg); box-shadow:var(--shadow); padding:10px 16px; }
@@ -1867,7 +1872,7 @@
   .rv-set__state { display:flex; align-items:center; gap:8px; background:var(--bg-surface); border:1px solid var(--border-hairline); border-radius:var(--r-lg); padding:12px 16px; flex-wrap:wrap; }
   .rv-set .rv-meta { }
   .plat-row { display:flex; align-items:center; gap:8px; flex-wrap:wrap; padding:7px 0; border-bottom:1px solid var(--panel2); font-size:13px; }
-  .plat-row .note { flex:1; min-width:0; }
+  .plat-row .note { flex:1 1 160px; min-width:0; }   /* 双栏窄列下说明整行换行，不挤成竖排字 */
   .plat-row:last-of-type { border-bottom:0; }
   .plat-row .plat-name { width:52px; flex:none; font-weight:600; }
   .plat-row .sp { flex:1; }
@@ -1878,7 +1883,9 @@
   #page-settings textarea { height:auto; padding:8px 10px; }
   .btn-mini { height:28px; padding:0 12px; border:1px solid var(--border-subtle); border-radius:var(--r); background:var(--bg-surface); font-size:13px; display:inline-flex; align-items:center; gap:6px; }
   .btn-mini:hover { background:var(--bg-hover); }
-  @media (max-width:1280px){ .rv-set-cols,.rv-set-col{display:contents} .rv-set-slot,.rv-set-full{order:var(--set-order,50)} .set-bottom-strip{order:99} #set-conc .setCardInner{grid-template-columns:minmax(0,1fr)} .trans-grid{grid-template-columns:1fr} }
+  /* 设置双栏断点 1100 < 默认窗 1180：默认打开即左右独立双列（旧 1280 断点默认单栏，与用户定版相悖）；窄于 1100 才单列交错。转写页断点保持 1280 不动 */
+  @media (max-width:1100px){ .rv-set-cols,.rv-set-col{display:contents} .rv-set-slot,.rv-set-full{order:var(--set-order,50)} .set-bottom-strip{order:99} #set-conc .setCardInner{grid-template-columns:minmax(0,1fr)} }
+  @media (max-width:1280px){ .trans-grid{grid-template-columns:1fr} }
 
   /* ===== 参考图复刻：引导/CmdK/状态集 ===== */
   .ob-card { width:560px; border-radius:var(--r-lg); padding:22px 24px; }
@@ -2129,10 +2136,12 @@
 <main class="main">
   <!-- 任务页（1:1 preview：标题在顶栏 viewHeading；筛选行 + queue-row 紧凑列表；粘贴框由 renderP2 注入保留） -->
   <div class="page" id="page-tasks">
+    <!-- 任务详情在最上方（2026-12-15 主人拍板）：五步时间线+错误说明+已忽略名单常驻页顶，
+         其下才是筛选/操作行与队列列表；renderTaskDetail 渲染口径不变 -->
+    <div id="taskDetail"></div>
     <div id="p2TaskBarHost"></div>
     <div class="rv-bulk" id="rvTaskBulk" hidden><b>已选 <span id="rvTaskSelected" class="rv-num">0</span> 件</b><span class="meta">全选当前筛选结果</span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" id="rvBulkRetry" onclick="bulkTasks('retry')">批量重新排队</button><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" id="rvBulkCancel" onclick="bulkTasks('cancel')">批量取消</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearTaskSelection()">取消选择</button></div>
     <div class="inset-group" id="rvQueueRows"><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:42%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:31%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:37%;margin:auto 14px"></span></div></div>
-    <div id="taskDetail"></div>
     <div id="asrQueueBar" style="display:none"></div>
     <!-- 粘贴栏已上移内嵌顶栏（#urls/#btnAdd 由 renderP2 注入），此处不再有第二个加入队列 -->
     <div id="probeStrip" data-testid="probe-strip" style="display:none;margin:8px 2px 0;font-size:12px;line-height:1.6;color:var(--txt2);padding:7px 11px;background:var(--panel);border:1px dashed var(--line);border-radius:var(--r-md)"></div>
@@ -3738,7 +3747,7 @@ window.keepsake.onAsrError(d => {
 // 任务详情（参考图06）：五步时间线 + 错误说明人话行 + 已忽略名单
 function renderTaskDetail() {
   const host = $('taskDetail'); if (!host) return;
-  const focus = items.find(t => t.id === window._taskFocusId) || items.find(t => t.status === 'downloading') || items.find(t => t.status === 'error') || items[0];   // 出现方式：任务页队列下方常驻；点任务行切换焦点，默认下载中>失败>第一条
+  const focus = items.find(t => t.id === window._taskFocusId) || items.find(t => t.status === 'downloading') || items.find(t => t.status === 'error') || items[0];   // 出现方式：任务页最上方常驻（2026-12-15 上移，队列之前）；点下方任务行切换焦点，默认下载中>失败>第一条
   const failed = items.filter(t => t.status === 'error');   // 冷却/部分成功带 error 说明文本但不是失败，不进错误说明
   const ignored = items.filter(t => t.status === 'ignored');
   if (!focus && !failed.length && !ignored.length) { host.innerHTML = '<section class="card dash-card"><div class="chead"><h2 class="sec">任务详情</h2></div><div class="trow"><span class="tt meta">暂无任务——粘贴链接或添加订阅后，这里显示五步进度与错误说明。</span></div></section>'; return; }   // P3 06 空态显形不留白
@@ -3748,7 +3757,7 @@ function renderTaskDetail() {
     focus.status === 'downloading' ? Math.round(focus.progress || 0) + '%' + (focus.speed ? ' · ' + focus.speed : '') : focus.status === 'done' ? '已完成' : focus.status === 'held' ? '冷却中，约 ' + heldMin(focus.heldRemainMs || 0) + ' 分钟后自动再试' : '等待中',
     '写入作者归档目录', '抓字幕 · 本地转写'] : [];
   const tlState = focus ? (() => { const h = taskTimeline(focus); return [...h.matchAll(/tl-s (\w+)/g)].map(m => m[1]); })() : [];
-  const tl = focus ? `<section class="card dash-card task-detail-card"><div class="chead"><h2 class="sec">任务详情 · ${esc(prettyTaskTitle(focus))}</h2><span class="tag ${focus.status==='done'?'ok':focus.status==='error'?'err':'run'}">${esc(stName[focus.status] || focus.status)}${focus.status==='downloading' ? ' ' + Math.round(focus.progress||0) + '%' : ''}</span><span class="meta">重试 ${focus.retryCount || 0}/${focus.maxRetries != null ? focus.maxRetries : '—'}${focus._subs ? ' · 带字幕' : ''}${focus._audio ? ' · 仅音频' : ''}${focus._transcribe ? ' · 转写' : ''} · 点上方任务行切换详情</span></div>
+  const tl = focus ? `<section class="card dash-card task-detail-card"><div class="chead"><h2 class="sec">任务详情 · ${esc(prettyTaskTitle(focus))}</h2><span class="tag ${focus.status==='done'?'ok':focus.status==='error'?'err':'run'}">${esc(stName[focus.status] || focus.status)}${focus.status==='downloading' ? ' ' + Math.round(focus.progress||0) + '%' : ''}</span><span class="meta">重试 ${focus.retryCount || 0}/${focus.maxRetries != null ? focus.maxRetries : '—'}${focus._subs ? ' · 带字幕' : ''}${focus._audio ? ' · 仅音频' : ''}${focus._transcribe ? ' · 转写' : ''} · 点下方任务行切换详情</span></div>
     <div class="tl5">${steps.map((lb, i) => `<div class="tl5-step ${tlState[i] || 'wait'}"><span class="tl5-dot">${tlState[i] === 'done' ? '✓' : i + 1}</span><b>${lb}</b><span class="meta">${esc(subs[i] || '')}</span></div>`).join('')}</div></section>` : '';
   const errRows = failed.slice(0, 10).map(t => {
     const e = t.errCode && ERR_UI[t.errCode];
@@ -7706,7 +7715,9 @@ window.keepsake.snapshot().then(s => { if (!_queuePushSeen) { items = s; render(
 // 侧栏角标首刷（用户反馈：不点开订阅/媒体库就看不到现有数量）
 // 订阅数立即取（读 json 秒回）；媒体库后台静默全扫一次（大目录不卡界面，扫完角标自然更新）
 window.keepsake.subsList().then(async list => { subsItems = list || []; await refreshSubsObservability(); refreshNavCounts(); renderSubs(); }).catch(() => {});
-loadLibrary(true).catch(() => {});
+// 启动卡顿修复：媒体库全扫延后到首屏安静后（首屏是巡检页，角标晚几秒无感；
+// 用户先点进媒体库时 switchPage 会立即触发扫描，此延后任务见 libData 已有即跳过）
+setTimeout(() => { if (!libData) loadLibrary(true).catch(() => {}); }, 3000);
 
 // ===== U6.5 设置页重新规划：13 张卡全部收编 + 5 组语义分组 + 搜索 =====
 // 旧版只认 10 张卡（漏了「外观」「本土平台受控浏览」），漏网的卡片一直悬在导航外 → 页面显得乱。
@@ -8066,7 +8077,8 @@ try {
   if (!_onb && !_legacy) setTimeout(obShow, 700);
 } catch (e) {}
 // C2：上手清单启动首刷（probe 要 spawn 引擎 ~1s，延迟到首屏安静后跑；后续由 loadSubs/登录钩子刷新）
-setTimeout(() => { try { renderOnboard(); } catch (e) {} }, 1800);
+// 启动卡顿修复：1.8s→6s，避开引擎引导探活/首扫窗口（引擎就绪已缓存时本就不 spawn）
+setTimeout(() => { try { renderOnboard(); } catch (e) {} }, 6000);
 // ===== 融合版骨架挂点（2026-11-22）：⌘K 万能指令面板 + 媒体库详情抽屉 + 工具栏主题/侧栏 =====
 // 纯视觉挂点适配：动作全部映射到既有函数（switchPage / p2FocusUrls / p2FocusSub / loadLibrary /
 // setLibKw / refreshRules / saveUiAppearance / renderLibrary / toggleGroup / transcribeGroup /
