@@ -10,7 +10,7 @@ const T = (name, fn) => { try { fn(); pass++; console.log('PASS |', name); } cat
 const aT = async (name, fn) => { try { await fn(); pass++; console.log('PASS |', name); } catch (e) { fail++; console.log('FAIL |', name, '-', e.message); } };
 const src = rel => fs.readFileSync(path.join(__dirname, '..', rel), 'utf-8');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'keepsake-p3v045b-'));
-const html = src('app/index.html');
+const html = src('app/index.html')+ src('app/ui.js') + src('app/ui.css')   ; // S5a：index 拆分拼接
 
 (async () => {
   T('⑮ 引擎未知态不谎报就绪（契约）', () => {

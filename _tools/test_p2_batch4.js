@@ -92,7 +92,7 @@ const src = f => fs.readFileSync(path.join(APP, f), 'utf8');
       && !JSON.stringify(col.bundle).includes('hook.example') && typeof col.bundleBytes === 'number');
     t('导入上限统一 MAX_BUNDLE_BYTES + 导出超限警告接线',
       src('main.js').includes('backup.MAX_BUNDLE_BYTES') && !src('main.js').includes('20 * 1024 * 1024')
-      && src('lib/backup.js').includes('bundleBytes > MAX_BUNDLE_BYTES') && src('index.html').includes('r.warning'));
+      && src('lib/backup.js').includes('bundleBytes > MAX_BUNDLE_BYTES') && (src('index.html') + src('ui.js')).includes('r.warning'));
     let appliedPatch = null, subsAddCalled = false;
     const ap = await backup.apply(
       { app: 'Keepsake', bundleVersion: 2, settings: { autoCbz: true, srtKeep: 'bogus', closeAction: 'exit', mcpTools: { trigger_check: false, 'bad key!': true }, notifyRemote: { enable: true, token: 'X' } },
@@ -143,7 +143,7 @@ const src = f => fs.readFileSync(path.join(APP, f), 'utf8');
     t('textindex 正文被删僵尸条目清理', re.removed >= 1 && textindex.search('甲乙丙丁').length === 0);
 
     // ---------- 渲染层契约 ----------
-    const idx = src('index.html'), main = src('main.js') + src('lib/ipc_queue.js');   // S3 B4
+    const idx = src('index.html') + src('ui.js') + src('ui.css'), main = src('main.js') + src('lib/ipc_queue.js');   // S3 B4+S5a
     t('粘贴框分工：顶栏全局下载/订阅页专用/任务页无粘贴框', idx.includes('host.dataset.kpihtml !== html')
       && idx.includes('placeholder="＋ 粘贴链接下载…"')
       && idx.includes('placeholder="粘贴主页链接订阅')

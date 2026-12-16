@@ -224,7 +224,7 @@ const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.ma
       const mainSrc = read('app/main.js');
       assert.ok(mainSrc.includes("name === 'whisper' ? 'whisper-cli.exe' : name + '.exe'"),
         'boot 进度逻辑名映射为 win 行 id');
-      assert.ok(read('app/index.html').includes("querySelector('.eng-tbl')) loadEngines()"),
+      assert.ok((read('app/index.html') + read('app/ui.js')).includes("querySelector('.eng-tbl')) loadEngines()"),
         'boot 结束刷新已渲染引擎表');
     });
     await ok('③ 镜像只供二进制：dl 只展开 github 二进制候选，codeberg 只直连（源契约）', () => {

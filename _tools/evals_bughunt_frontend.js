@@ -5,7 +5,8 @@
 const fs = require('fs');
 const path = require('path');
 const vm = require('vm');
-const src = fs.readFileSync(path.join(__dirname, '..', 'app', 'index.html'), 'utf8');
+const _html = fs.readFileSync(path.join(__dirname, '..', 'app', 'index.html'), 'utf8');
+const src = _html + fs.readFileSync(path.join(__dirname, '..', 'app', 'ui.js'), 'utf8') + fs.readFileSync(path.join(__dirname, '..', 'app', 'ui.css'), 'utf8');   // S5a
 let pass = 0, fail = 0;
 const ok = (name, cond) => { if (cond) { pass++; } else { fail++; console.log('FAIL', name); } };
 const has = (name, s) => ok(name, src.includes(s));
@@ -32,7 +33,7 @@ has('P0-1 归档按钮', 'id="btnTbAdd" onclick="addUrls(\'tb\')"');
 hasnt('P0-1 双反斜杠正则', 'https?:\\\\\\\\/');
 {
   const decode = s => s.replace(/&quot;/g, '"').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&#39;/g, "'");
-  const staticHtml = src.slice(0, src.indexOf('<script>'));
+  const staticHtml = _html;   // S5a：HTML 部分即 index.html 原文（ui.js/ui.css 拼接源里模板串会被误抽）
   const handlers = [...staticHtml.matchAll(/\son(?:click|keydown|input|change)="([^"]*)"/g)].map(m => m[1]);
   let bad = [];
   for (const h of handlers) { try { new Function('event', decode(h)); } catch (e) { bad.push(h.slice(0, 80) + ' :: ' + e.message); } }

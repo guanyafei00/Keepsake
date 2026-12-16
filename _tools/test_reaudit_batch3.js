@@ -220,7 +220,7 @@ const big = p => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeF
 
   // ---------- 13/14 渲染层静态契约 ----------
   ok('P3 addUrls 重查节点清空、secretErrors 设置页展示', () => {
-    const html = read('app/index.html');
+    const html = read('app/index.html')+ read('app/ui.js') + read('app/ui.css')   ; // S5a：index 拆分拼接
     assert.ok(html.includes('const cur = $(srcId) || srcEl;'), '清空时按 id 重查当前节点');
     assert.ok(html.includes('id="secretErrorsBanner"'), '设置页横幅容器');
     assert.ok(html.includes('s.secretErrors') && html.includes('密钥解密失败'), 'loadSettings 展示字段名');
@@ -246,7 +246,7 @@ const big = p => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeF
     out = []; ctx = { files: 5, depth: 0, maxFiles: 5, maxDepth: 12, incomplete: false, errors: 0 };
     await lib._walk(base, base, out, ctx);
     assert.strictEqual(ctx.truncatedBy, 'files', '上限截断区分标记');
-    const html = read('app/index.html');
+    const html = read('app/index.html')+ read('app/ui.js') + read('app/ui.css')   ; // S5a：index 拆分拼接
     assert.ok(html.includes('扫描不完整') && html.includes('libData.truncatedBy'), 'UI 提示扫描不完整及原因');
   });
 

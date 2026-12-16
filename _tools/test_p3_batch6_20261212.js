@@ -162,7 +162,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'keepsake-p3b6-'));
     assert.strictEqual(r.skipped, 1, '指纹未变跳过');
   });
   T('暂停+删帖文案/抽屉/确认卡（源码契约）', () => {
-    const html = src('app/index.html');
+    const html = src('app/index.html')+ src('app/ui.js') + src('app/ui.css')   ; // S5a：index 拆分拼接
     assert.ok(html.includes('paused = ui.paused'), '按钮按正交 paused 判');
     assert.ok(html.includes("subStatusFilter === 'paused' && ui.paused"), '暂停筛选含暂停+删帖');
     assert.ok(html.includes('_drawerRetryN >= 40'), '抽屉重试上限');

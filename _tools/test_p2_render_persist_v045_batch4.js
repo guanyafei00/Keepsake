@@ -12,7 +12,7 @@ const T = (name, fn) => { try { fn(); pass++; console.log('PASS |', name); } cat
 const aT = async (name, fn) => { try { await fn(); pass++; console.log('PASS |', name); } catch (e) { fail++; console.log('FAIL |', name, '-', e.stack.split('\n').slice(0,3).join(' @ ')); } };
 const src = rel => fs.readFileSync(path.join(__dirname, '..', rel), 'utf-8');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'keepsake-batch4-'));
-const idx = src('app/index.html');
+const idx = src('app/index.html')+ src('app/ui.js') + src('app/ui.css')   ; // S5a：index 拆分拼接
 const main = src('app/main.js') + src('app/lib/ipc_asr.js') + src('app/lib/ipc_settings.js');   // S3 B2：asr 域已迁模块
 
 (async () => {

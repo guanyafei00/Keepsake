@@ -27,6 +27,8 @@
       "main.js",
       "preload.js",
       "index.html",
+      "ui.js",
+      "ui.css",
       "mcp-entry.js",
       "fonts/**/*",
       "lib/**/*"

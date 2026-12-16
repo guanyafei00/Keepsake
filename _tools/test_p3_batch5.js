@@ -18,7 +18,7 @@ const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
 
 (async () => {
   // ---------- 渲染 4 ----------
-  const idx = read('app/index.html');
+  const idx = read('app/index.html')+ read('app/ui.js') + read('app/ui.css')   ; // S5a：index 拆分拼接
   const main = read('app/main.js');
   await t('渲染 page-adv 已删不再解引用', () => {
     assert.ok(!/getElementById\('page-adv'\)/.test(idx), '不得再解引用 page-adv');

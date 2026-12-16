@@ -2,7 +2,7 @@
 const fs=require('fs'),path=require('path'),assert=require('assert');
 const root=path.join(__dirname,'..');
 const main=fs.readFileSync(path.join(root,'app/main.js'),'utf8')+fs.readFileSync(path.join(root,'app/lib/ipc_subs.js'),'utf8')+fs.readFileSync(path.join(root,'app/lib/ipc_mcp.js'),'utf8')+fs.readFileSync(path.join(root,'app/lib/ipc_ai.js'),'utf8');   // S3 B3+B6
-const idx=fs.readFileSync(path.join(root,'app/index.html'),'utf8');
+const idx=fs.readFileSync(path.join(root,'app/index.html'),'utf8')+fs.readFileSync(path.join(root,'app/ui.js'),'utf8')+fs.readFileSync(path.join(root,'app/ui.css'),'utf8');   // S5a
 const pre=fs.readFileSync(path.join(root,'app/preload.js'),'utf8');
 let n=0; const ok=(c,m)=>{assert(c,m);n++;};
 // 3.1 settings DTO / AI key 不回渲染层

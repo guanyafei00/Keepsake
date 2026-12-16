@@ -175,7 +175,7 @@ const big = p => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeF
 
     // UI 透传链：settings DTO → 横幅 → IPC 处置入口
     assert.ok(/degradedFiles/.test(read('app/lib/settings.js')), 'publicGet 透传 degradedFiles');
-    assert.ok(/degradedBanner/.test(read('app/index.html')) && /recoverDegradedUi/.test(read('app/index.html')), '设置页横幅+处置按钮');
+    assert.ok(/degradedBanner/.test(read('app/index.html') + read('app/ui.js')) && /recoverDegradedUi/.test(read('app/index.html') + read('app/ui.js')), '设置页横幅+处置按钮');
     assert.ok(/settings:recoverDegraded/.test(read('app/main.js') + read('app/lib/ipc_settings.js')) && /recoverDegraded/.test(read('app/preload.js')), 'IPC 恢复入口接通');
   });
 

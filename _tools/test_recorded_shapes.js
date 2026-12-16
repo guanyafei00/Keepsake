@@ -305,7 +305,7 @@ test('info-json 录制样本（B站/YouTube）→ nfo meta 与 Emby sidecar 命�
 
 // ---- QuickLook 逻辑（vm 抽真实函数跑） ----
 test('QuickLook 逻辑：多选优先/组过滤/上下循环/缩略图跳转/目标回退', () => {
-  const html = fs.readFileSync(path.join(__dirname, '../app/index.html'), 'utf-8');
+  const html = fs.readFileSync(path.join(__dirname, '../app/index.html'), 'utf-8') + fs.readFileSync(path.join(__dirname, '../app/ui.js'), 'utf-8') + fs.readFileSync(path.join(__dirname, '../app/ui.css'), 'utf-8');   // S5a
   const start = html.indexOf('let _qpList');
   const end = html.indexOf('function isLibDrawerOpen');
   assert.ok(start > 0 && end > start, '抽取 QuickLook 函数块');

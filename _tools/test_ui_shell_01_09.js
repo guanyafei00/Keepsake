@@ -16,7 +16,7 @@ function test(name, fn) {
   return Promise.resolve().then(fn).then(() => { passed++; console.log('  PASS ' + name); })
     .catch(e => { fail++; process.exitCode = 1; console.error('  FAIL ' + name + ' :: ' + (e && e.message)); });
 }
-const html = fs.readFileSync(path.join(__dirname, '../app/index.html'), 'utf-8');
+const html = fs.readFileSync(path.join(__dirname, '../app/index.html'), 'utf-8') + fs.readFileSync(path.join(__dirname, '../app/ui.js'), 'utf-8') + fs.readFileSync(path.join(__dirname, '../app/ui.css'), 'utf-8');   // S5a
 const main = fs.readFileSync(path.join(__dirname, '../app/main.js'), 'utf-8') + fs.readFileSync(path.join(__dirname, '../app/lib/ipc_subs.js'), 'utf-8');   // S3 B3
 const preload = fs.readFileSync(path.join(__dirname, '../app/preload.js'), 'utf-8');
 

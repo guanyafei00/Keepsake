@@ -189,7 +189,7 @@ const script = (p, code) => {
       'out.needRestart = needRestart',
     ]) assert.ok(main.includes(frag), '缺 apply: ' + frag);
     assert.ok(read('app/lib/backup.js').includes('await settingsSetter(patch)'), 'backup 等异步 apply 完成');
-    assert.ok(read('app/index.html').includes('需重启生效'), 'toast 明示需重启项');
+    assert.ok((read('app/index.html') + read('app/ui.js')).includes('需重启生效'), 'toast 明示需重启项');
   });
 
   // ---------- 8 library 扫描上限标记 ----------

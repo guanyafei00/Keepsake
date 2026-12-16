@@ -77,7 +77,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-p1v045-'));
     assert.strictEqual(subs.shouldRunAutoBackfill(s, { ok: false }), false);
     const main = require('./hermetic').readSrc('app/main.js');
     assert.ok(main.includes('subs.shouldRunAutoBackfill(real, r)'), 'main 回溯触发走闸');
-    const html = require('./hermetic').readSrc(path.join(ROOT, 'app/index.html'));
+    const html = require('./hermetic').readSrc(path.join(ROOT, 'app/index.html')) + require('./hermetic').readSrc(path.join(ROOT, 'app/ui.js')) + require('./hermetic').readSrc(path.join(ROOT, 'app/ui.css'))   ; // S5a
     assert.ok(html.includes('baselineGapPending') && html.includes('中间篇待补'), 'UI gap 显形');
   });
 
@@ -182,7 +182,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-p1v045-'));
   });
 
   // ---------- ④⑤ 渲染层纯函数（从 index.html 抽取） ----------
-  const html = require('./hermetic').readSrc(path.join(ROOT, 'app/index.html'));
+  const html = require('./hermetic').readSrc(path.join(ROOT, 'app/index.html')) + require('./hermetic').readSrc(path.join(ROOT, 'app/ui.js')) + require('./hermetic').readSrc(path.join(ROOT, 'app/ui.css'))   ; // S5a
   const extractFn = (name, endMarker) => {
     const start = html.indexOf('function ' + name + '(');
     assert.ok(start >= 0, 'index.html 缺函数 ' + name);

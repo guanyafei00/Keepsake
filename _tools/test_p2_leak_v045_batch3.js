@@ -220,7 +220,7 @@ const itemsOf = ids => ids.map(id => ({ id }));
     assert.ok(main.includes('subs.recordItemFailures(subId, failed, it.error)'));
     const q = src('app/lib/queue.js');
     assert.ok(q.includes("['done', 'partial', 'error'].includes(status) && this.onTerminal"), 'held 不触发终态回调');
-    const html = src('app/index.html');
+    const html = src('app/index.html')+ src('app/ui.js') + src('app/ui.css')   ; // S5a：index 拆分拼接
     assert.ok(html.includes('failedCount'), '订阅卡失败徽章显形');
   });
 

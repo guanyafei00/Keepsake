@@ -260,7 +260,8 @@ const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.ma
       assert.strictEqual(fs.readFileSync(path.join(eng, 'gallery-dl.exe'))[0], 'o'.charCodeAt(0), '旧版已恢复');
     });
     await ok('④ 显式强制链路：渲染确认 → preload → main → updateEngine，toast 显形（源契约）', () => {
-      const html = read('app/index.html'), main = read('app/main.js'), preload = read('app/preload.js');
+      const html = read('app/index.html') + read('app/ui.js') + read('app/ui.css');   // S5a：index 拆分拼接
+      const main = read('app/main.js'), preload = read('app/preload.js');
       assert.ok(/pick\.back/.test(html) && /confirm\('这是降级回退/.test(html), '回退须显式确认');
       assert.ok(/allowDowngrade = true/.test(html) && /r\.downgraded/.test(html) && /已回退到/.test(html), '强制标记+结果显形');
       assert.ok(/allowDowngrade: allowDowngrade === true/.test(preload), 'preload 只透传显式 true');

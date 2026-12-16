@@ -12,7 +12,7 @@ let pass = 0, fail = 0;
 const T = (name, fn) => { try { fn(); pass++; console.log('PASS |', name); } catch (e) { fail++; console.log('FAIL |', name, '-', e.message); } };
 const aT = async (name, fn) => { try { await fn(); pass++; console.log('PASS |', name); } catch (e) { fail++; console.log('FAIL |', name, '-', e.message); } };
 
-const html = require('./hermetic').readSrc(path.join(__dirname, '..', 'app', 'index.html'));
+const html = require('./hermetic').readSrc(path.join(__dirname, '..', 'app', 'index.html')) + require('./hermetic').readSrc(path.join(__dirname, '..', 'app', 'ui.js')) + require('./hermetic').readSrc(path.join(__dirname, '..', 'app', 'ui.css'))   ; // S5a
 const extractFn = (name, endMarker) => {
   const start = html.indexOf('function ' + name + '(');
   assert.ok(start >= 0, '找不到 ' + name);

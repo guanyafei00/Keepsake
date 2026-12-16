@@ -4,13 +4,14 @@
 //      / #5+Geist 圆角收敛（档位盘点）/ #3 动效（reduce 保留 opacity + :active 反馈）
 //      / #13 注意力预算（辅助元数据用色盘点）
 // 输出：PASS/FAIL/WAIVED/INFO 明细（FAIL=违规需修，WAIVED=记录在案的例外）。
-// 用法：node _tools/audit_design_v2.js [app/index.html 路径]
+// 用法：node _tools/audit_design_v2.js [app/ui.css 路径]   // S5a：CSS 已拆出 index.html
 'use strict';
 const fs = require('fs');
 const path = require('path');
 
-const FILE = process.argv[2] || path.join(__dirname, '../app/index.html');
-const src = fs.readFileSync(FILE, 'utf8');
+// S5a：审计源 = ui.css（CSS 令牌/对比度）+ ui.js（SUB_COLORS 作者识别色等 JS 常量）拼接
+const APP = path.join(__dirname, '../app');
+const src = fs.readFileSync(process.argv[2] || path.join(APP, 'ui.css'), 'utf8') + '\n' + fs.readFileSync(path.join(APP, 'ui.js'), 'utf8');
 const results = [];
 const fail = (id, msg) => results.push({ id, st: 'FAIL', msg });
 const pass = (id, msg) => results.push({ id, st: 'PASS', msg });

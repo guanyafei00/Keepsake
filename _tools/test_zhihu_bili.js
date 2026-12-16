@@ -109,7 +109,7 @@ console.log('[7] embed_browser / preload / index.html 接线（源码级）');
   ok("SITES.zhihu（persist:zhihu）", emb.includes("partition: 'persist:zhihu'"));
   const pre = fs.readFileSync(path.join(__dirname, '../app/preload.js'), 'utf-8');
   ok('preload openZhihu', pre.includes("openZhihu"));
-  const idx = fs.readFileSync(path.join(__dirname, '../app/index.html'), 'utf-8');
+  const idx = fs.readFileSync(path.join(__dirname, '../app/index.html'), 'utf-8') + fs.readFileSync(path.join(__dirname, '../app/ui.js'), 'utf-8');   // S5a
   ok('SUB_KIND_LABEL 知乎', idx.includes("'zhihu-user': '知乎'"));
   ok('SUB_KIND_LABEL B站专栏', idx.includes("'bili-articles': 'B站专栏'"));
   ok('设置页打开知乎按钮', idx.includes('openZhihuWin()'));

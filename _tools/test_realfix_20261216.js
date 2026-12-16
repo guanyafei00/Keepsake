@@ -6,7 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const eb = require('../app/lib/engines_boot.js');
-const html = require('./hermetic').readSrc(path.join(__dirname, '..', 'app', 'index.html'));
+const html = require('./hermetic').readSrc(path.join(__dirname, '..', 'app', 'index.html')) + require('./hermetic').readSrc(path.join(__dirname, '..', 'app', 'ui.js')) + require('./hermetic').readSrc(path.join(__dirname, '..', 'app', 'ui.css'))   ; // S5a
 let n = 0;
 const ok = (name, fn) => Promise.resolve().then(fn).then(() => { n++; console.log('PASS', name); });
 

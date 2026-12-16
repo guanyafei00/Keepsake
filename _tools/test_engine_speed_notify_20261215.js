@@ -131,7 +131,7 @@ function makeFetch(data, rateBps, opts = {}) {
     assert.ok(Date.now() - t0 < 500, '6×120ms/3 并发应 ~240ms，实测 ' + (Date.now() - t0));
   });
   await T('⑧ 统一状态卡契约：单宿主堆叠/四状态/reduce-motion/无障碍/阻断卡不降级', () => {
-    const html = fs.readFileSync(path.join(ROOT, 'app/index.html'), 'utf8');
+    const html = fs.readFileSync(path.join(ROOT, 'app/index.html'), 'utf8') + fs.readFileSync(path.join(ROOT, 'app/ui.js'), 'utf8') + fs.readFileSync(path.join(ROOT, 'app/ui.css'), 'utf8');   // S5a
     assert.ok(html.includes('id="statusStack"'), '右下角单一状态栈宿主');
     assert.ok(!/#toast \{ position:fixed/.test(html) && !/#dlChips \{ position:fixed/.test(html),
       'toast 与下载卡不再各自 fixed 互相遮盖');

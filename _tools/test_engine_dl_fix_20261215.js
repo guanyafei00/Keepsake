@@ -420,7 +420,7 @@ const errRes = status => ({ ok: false, status, headers: { get: () => null },
   });
 
   await T('P2 通知栈契约：overflow 滚动/增量渲染/_boot_clear 只清 boot/max-flex 已修', () => {
-    const html = fs.readFileSync(path.join(ROOT, 'app/index.html'), 'utf8');
+    const html = fs.readFileSync(path.join(ROOT, 'app/index.html'), 'utf8') + fs.readFileSync(path.join(ROOT, 'app/ui.js'), 'utf8') + fs.readFileSync(path.join(ROOT, 'app/ui.css'), 'utf8');   // S5a
     assert.ok(/#statusStack \{[^}]*overflow-y:auto/.test(html), '状态栈 overflow-y:auto');
     assert.ok(html.includes('_dlChipEls'), 'dlChip DOM 节点复用');
     assert.ok(!html.includes("wrap.innerHTML = keys.map"), '不再整栈 innerHTML 重建');

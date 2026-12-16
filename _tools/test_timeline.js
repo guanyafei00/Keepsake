@@ -2,7 +2,7 @@
 'use strict';
 const fs = require('fs');
 const path = require('path');
-const IDX = path.join(__dirname, '..', 'app', 'index.html');
+const IDX = path.join(__dirname, '..', 'app', 'ui.js');   // S5a：JS 已拆出 index.html
 const src = fs.readFileSync(IDX, 'utf8');
 
 // 提取 TL_STEPS 常量与 taskTimeline 函数源码
@@ -74,7 +74,7 @@ t('识别done em 引擎名', /<em>B站<\/em>/.test(taskTimeline({ status: 'downl
 STUB.asrStates['y'] = { state: 'running', pct: 10 };
 t('后处理running em 转写中', /<em>转写中<\/em>/.test(taskTimeline({ status: 'downloading', engine: 'bili', progress: 100, filePath: 'y', _transcribe: true })));
 // 18. skip 点虚线样式存在
-t('skip CSS 存在', /\.tl-s\.skip/.test(src));
+t('skip CSS 存在', /\.tl-s\.skip/.test(fs.readFileSync(path.join(__dirname, '..', 'app', 'ui.css'), 'utf8')));   // S5a：CSS 已拆出
 
 console.log(`\n${pass} pass, ${fail} fail`);
 process.exit(fail ? 1 : 0);

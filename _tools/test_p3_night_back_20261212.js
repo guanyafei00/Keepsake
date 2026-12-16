@@ -26,7 +26,7 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-p3back-'));
   try {
     const backup = require(path.join(APP, 'lib/backup'));
-    const html = read('app/index.html');
+    const html = read('app/index.html')+ read('app/ui.js') + read('app/ui.css')   ; // S5a：index 拆分拼接
 
     // ---------- 渲染① IPC 结果判定 ----------
     await ok('渲染① removeSub/removeTask/unignore/登出等判 IPC 结果', () => {

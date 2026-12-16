@@ -202,7 +202,7 @@ const big = tag => Buffer.alloc(300 * 1024, tag);   // 过 dlOnce minBytes
     assert.strictEqual(fetched, false);
   });
   T('① checkAll/main/UI 接线：五引擎条目+分发+upToDate', () => {
-    const auSrc = src('app/lib/autoupdate.js'), main = src('app/main.js'), idx = src('app/index.html');
+    const auSrc = src('app/lib/autoupdate.js'), main = src('app/main.js'), idx = src('app/index.html')+ src('app/ui.js') + src('app/ui.css')   ; // S5a：index 拆分拼接
     for (const k of ["extraEngineEntry('bili-probe'", "extraEngineEntry('whisper'",
       "extraEngineEntry('bili-probe.exe'", "extraEngineEntry('whisper-cli.exe'", "extraEngineEntry('ffmpeg.exe'"])
       assert.ok(auSrc.includes(k), 'checkAll 缺条目: ' + k);
