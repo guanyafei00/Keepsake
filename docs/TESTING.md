@@ -28,6 +28,7 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/test_fsync_mcp_ext_20261216.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_audit_batch2_20261216.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_frontend_manual_tasks_20261216.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_realfix_20261216.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `app/test/backend_guest_engine.test.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_guest_first_collections_20261215.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_main_download_batch_20261216.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |

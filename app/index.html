@@ -5031,7 +5031,7 @@ async function applyEngineUpdate(engine, channel, allowDowngrade) {
       if (btns) btns.style.display = '';
       return toast('引擎更新失败：' + ((r && r.reason) || '未知原因'));
     }
-    if (r.probeError) toast('引擎已换装，但启动探测失败：' + r.probeError + (r.rolledBack ? '（已回滚旧版）' : '') + '——请截图反馈给开发者');   // 2026-12-09：探测失败不再谎报成功
+    if (r.probeError) toast('引擎已换装，但启动探测失败：' + r.probeError + (r.rolledBack && !/回滚/.test(r.probeError) ? '（已回滚旧版）' : '') + '——请截图反馈给开发者');   // 2026-12-09：探测失败不再谎报成功
     else if (r.downgraded) toast(`引擎已回退到 ${r.newVersion || '旧版'}（原 ${r.fromVersion || '?'}，显式回退）✓`);   // P2 降级显形，不冒充更新
     else toast(`引擎已更新到 ${r.newVersion || '新版'} ✓ 之后的下载立即用上新引擎`);
     loadEngines();
@@ -7496,7 +7496,7 @@ function renderLibrary() {
       libVisibleItems = view;
       const vN = all.filter(it => it.f.kind === 'video').length, iN = all.filter(it => it.f.kind === 'image').length, aN = all.filter(it => it.f.kind === 'article').length;
       const ui = sub ? subUiState(sub) : null;
-      const head = `<section class="card author-head">${authorAvatar(g ? g.uploader : '', 52)}<div class="author-main"><div class="author-name">${esc(g ? g.uploader : '')} ${ui ? `<span class="tag ${ui.tone === 'ok' ? 'ok' : ui.tone === 'err' ? 'err' : ui.tone === 'warn' ? 'warn' : 'neutral'}">${esc(ui.label)}${goneN && /源站已删/.test(ui.label) ? ' ' + goneN : ''}</span>` : ''}${goneN && !(ui && /源站已删/.test(ui.label)) ? `<span class="tag gone">源站已删 ${goneN}</span>` : ''}</div><div class="meta">${esc(siteLabel(g ? g.site : ''))} · 已归档 ${all.length} 件（视频 ${vN} · 图文 ${iN} · 文章 ${aN}）${g && g.sizeText ? ' · 占用 ' + esc(g.sizeText) : ''}${weekNewN ? ' · 近 7 天新增 ' + weekNewN + ' 件' : ''}${sub && sub.lastCheck ? ' · 上次同步 ' + new Date(sub.lastCheck).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) + '（' + esc(timeAgo(sub.lastCheck)) + '）' : ''}</div></div><span class="sp"></span>${g && g.files && g.files[0] ? `<button type="button" class="ks-btn" onclick="openPath('${escAttr(g.files[0].path)}')">打开文件夹</button>` : ''}${sub ? `<button type="button" class="ks-btn" onclick="editSubOpts('${escAttr(sub.id)}')">订阅设置</button><button type="button" class="ks-btn pri" onclick="subSmartAct('${escAttr(sub.id)}',event)">同步</button>` : ''}</section>`;
+      const head = `<section class="card author-head"><button type="button" class="lib-back" onclick="backLibGroup()" title="返回订阅列表">‹ 返回</button>${authorAvatar(g ? g.uploader : '', 52)}<div class="author-main"><div class="author-name">${esc(g ? g.uploader : '')} ${ui ? `<span class="tag ${ui.tone === 'ok' ? 'ok' : ui.tone === 'err' ? 'err' : ui.tone === 'warn' ? 'warn' : 'neutral'}">${esc(ui.label)}${goneN && /源站已删/.test(ui.label) ? ' ' + goneN : ''}</span>` : ''}${goneN && !(ui && /源站已删/.test(ui.label)) ? `<span class="tag gone">源站已删 ${goneN}</span>` : ''}</div><div class="meta">${esc(siteLabel(g ? g.site : ''))} · 已归档 ${all.length} 件（视频 ${vN} · 图文 ${iN} · 文章 ${aN}）${g && g.sizeText ? ' · 占用 ' + esc(g.sizeText) : ''}${weekNewN ? ' · 近 7 天新增 ' + weekNewN + ' 件' : ''}${sub && sub.lastCheck ? ' · 上次同步 ' + new Date(sub.lastCheck).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) + '（' + esc(timeAgo(sub.lastCheck)) + '）' : ''}</div></div><span class="sp"></span>${g && g.files && g.files[0] ? `<button type="button" class="ks-btn" onclick="openPath('${escAttr(g.files[0].path)}')">打开文件夹</button>` : ''}${sub ? `<button type="button" class="ks-btn" onclick="editSubOpts('${escAttr(sub.id)}')">订阅设置</button><button type="button" class="ks-btn pri" onclick="subSmartAct('${escAttr(sub.id)}',event)">同步</button>` : ''}</section>`;
       const kindBtn = (k, lb) => `<button type="button" class="libseg-item${authorKind===k?' active':''}" aria-pressed="${authorKind===k}" data-kind="${k}" onclick="authorKind=this.dataset.kind;renderLibrary()">${lb}</button>`;
       const kindSeg = `<span class="libseg author-kind-seg" role="group" aria-label="按类型筛选">${kindBtn('all','全部')}${kindBtn('video','视频')}${kindBtn('image','图片')}${kindBtn('text','文本')}</span>`;
       const bulkBar = `<div class="bulk-bar" id="authorBulkBar" role="toolbar" aria-label="已选批量操作" style="margin-bottom:12px"><b>已选 <span id="authorBulkN" class="rv-num">${libSelSet.size}</span> 件</b><span class="meta">共 <span id="authorBulkSize">${esc(fmtBytes(all.filter(it => libSelSet.has(it.f.path)).reduce((a, it) => a + (Number(it.f.size) || 0), 0)))}</span></span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibTranscribe()">批量转写</button><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibAi()">发给 AI</button><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" onclick="bulkLibDelete()">移入回收站</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearLibSel()">取消选择</button></div>`;
@@ -7656,7 +7656,7 @@ function syncLibHead() {
   if (!t || !s2) return;
   const isSubs = libView === 'subs';
   // 1:1 preview：标题只在顶栏 viewHeading；仅下钻组内时显示组名作层级导航
-  const tw = t.parentElement; if (tw) tw.style.display = 'none'; const lh = document.querySelector('.lib-head'); if (lh) lh.style.display = libGroup ? 'none' : '';
+  const tw = t.parentElement; if (tw) tw.style.display = libGroup ? '' : 'none'; const lh = document.querySelector('.lib-head'); if (lh) lh.style.display = '';   // 2026-12-16 真机：组内曾整块隐藏 lib-head，返回钮随之消失无路可退
   const seg = $('libKindSeg'); if (seg) seg.style.display = (isSubs && !libKw && !libGroup) ? '' : 'none';
   const bk = $('libBackBtn'); if (bk) bk.style.display = (libGroup && !libKw) ? '' : 'none';
   const subTools = $('rvSubTools'); if (subTools) subTools.style.display = (isSubs && !libGroup && !libKw) ? '' : 'none';
@@ -8056,11 +8056,11 @@ function switchSet(id, pageId, scroll=true) {
   const legacyName=id.startsWith('group:')?(id.slice(6)==='其他'?'其他设置':id.slice(6)):null;   // legacy orphan 组名映射到现行「其他设置」段
   let groupName=rvName||legacyName;
   // 10/13 同段双排版：AI 与 MCP=参考图10排，转写与 AI=参考图13排（同一批卡节点重排，不复制 ID）
-  if(groupName==='AI 与 MCP'){window._aiVariant='10';groupName='转写与 AI';}
+  if(groupName==='AI 与 MCP'){window._aiVariant='13';groupName='转写与 AI';}   // 旧入口名兼容：直达唯一段
   else if(groupName==='转写与 AI'){window._aiVariant='13';}
   // 单卡直达被变体隐藏的卡（10 隐藏转写/自动化、13 隐藏调用记录）：先切到能看见它的变体，不直达空气
   else if(id==='set-asr'||id==='set-automation')window._aiVariant='13';
-  else if(id==='set-mcplog')window._aiVariant='10';
+  else if(id==='set-mcplog')window._aiVariant='13';
   if(typeof applyAiVariant==='function')applyAiVariant(window._aiVariant||'13');
   if(!groupName&&id!=='__all__'){const host=RV_SET_GROUPS.find(g=>g.items.includes(id));if(host)groupName=host.name;}   // 单卡直达：反查所属段并切到该子页
   const group=groupName?RV_SET_GROUPS.find(g=>g.name===groupName):null;
@@ -8075,7 +8075,7 @@ function switchSet(id, pageId, scroll=true) {
   const singleCard = !groupName && id !== '__all__';
   targets.forEach(c=>{if(c.tagName==='DETAILS')c.open=true;let p=c.parentElement;while(p&&p!==page){if(p.tagName==='DETAILS')p.open=true;p=p.parentElement;}if(singleCard)c.classList.add('rv-search-hit');});
   if(singleCard&&targets.length)setTimeout(()=>targets.forEach(c=>c.classList.remove('rv-search-hit')),2000);
-  const navName=(window._aiVariant==='10'&&groupName==='转写与 AI')?'AI 与 MCP':groupName;
+  const navName=groupName;
   page.querySelectorAll('.setNavItem').forEach(d=>d.classList.toggle('on',!!groupName&&d.dataset.set==='rvgroup:'+navName));
   if(typeof syncSettingToggles==='function')syncSettingToggles();
   if(typeof syncSettingsColumns==='function')syncSettingsColumns(page);
@@ -8147,7 +8147,7 @@ function syncSettingsColumns(root){
   });
 }
 function applyAiVariant(v) {
-  window._aiVariant = v === '10' ? '10' : '13';
+  window._aiVariant = '13';   // 单一排版（旧 10 变体已撤）
   const panel = document.querySelector('[data-set-panel="转写与 AI"]');
   if (!panel) return;
   panel.dataset.aiVariant = window._aiVariant;
@@ -8158,9 +8158,9 @@ function applyAiVariant(v) {
   const strip = document.getElementById('aiBottomStrip');
   // 卡片固定在各自左右栈槽位（见 RV_SET_GROUPS.columns），变体只切换显隐，不再搬回 content 排成行网格
   const asr = document.getElementById('set-asr'), log = document.getElementById('set-mcplog'), auto = document.getElementById('set-automation');
-  if (asr) asr.style.display = window._aiVariant === '10' ? 'none' : '';
-  if (auto) auto.style.display = window._aiVariant === '10' ? 'none' : '';
-  if (log) log.style.display = window._aiVariant === '10' ? '' : 'none';
+  if (asr) asr.style.display = '';
+  if (auto) auto.style.display = '';
+  if (log) log.style.display = '';   // 调用记录与 AI 接口/MCP 同段一处全显
   if (strip) {
     content.appendChild(strip);
     if (window._aiVariant === '10') strip.innerHTML = '<b>专题总结</b><span class="meta">整组最多 20 篇文稿 AI 综述，保存路径回显</span><span class="meta">|</span><b>发给 AI</b><span class="meta">文稿 + 原文案 + 关键帧路径组装进剪贴板</span><span class="sp"></span><span class="meta">AI Key 与调用记录只存本机 · MCP 输出剥离凭据</span>';
@@ -8201,7 +8201,7 @@ function initSettingsPages() {
   navHost.appendChild(setSearch);
   const setCount=document.createElement('span');setCount.id='rvSetSearchCount';setCount.className='set-seg-hint';navHost.appendChild(setCount);
   for(const group of RV_SET_GROUPS){const chip=document.createElement('button');chip.className='setNavItem';chip.type='button';chip.dataset.set='rvgroup:'+group.name;chip.textContent=group.name;chip.onclick=()=>switchSet('rvgroup:'+group.name,'page-settings',false);nav.appendChild(chip);
-    if(group.name==='下载与引擎'){const c2=document.createElement('button');c2.className='setNavItem';c2.type='button';c2.dataset.set='rvgroup:AI 与 MCP';c2.textContent='AI 与 MCP';c2.onclick=()=>switchSet('rvgroup:AI 与 MCP','page-settings',false);nav.appendChild(c2);}}
+}   // 2026-12-16 真机：AI 接口曾在「AI 与 MCP」「转写与 AI」两入口重复出现，撤独立入口只留一处
   _setGroupIds['page-settings']={};
   for(const group of RV_SET_GROUPS){
     const primary=!group.ext,{panel,content}=_setPanel(group,primary);
