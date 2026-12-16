@@ -4,6 +4,11 @@
 [GitHub Releases](https://github.com/guanyafei00/Keepsake/releases)，
 始终下最新版（Latest）即可，旧版本仅供查阅记录。
 
+## v0.5.5
+
+任务页粘贴栏置顶与三按钮恢复、取消任务详情区（错误/已忽略队列条内展开）、博主主页返回钮、AI 接口去重、引擎探测退避重试。
+详见 [release-notes/v0.5.5.md](release-notes/v0.5.5.md)。
+
 ## v0.5.4
 
 手动下载恢复、收藏夹游客态保号、引擎更新落盘修复、MCP 多客户端配置、浏览器插件随发布页提供。

@@ -146,7 +146,7 @@ ok('P2 nfo 正常参数保留', medialib.cleanSourceUrl('https://www.bilibili.co
 
   // ---- P3 规范轴/空态/双列/02/11 ----
   has('P3 01 空态上手入口', '还没有订阅，也没有归档');
-  has('P3 06 空态显形', '暂无任务——粘贴链接或添加订阅后');
+  has('P3 06 空态显形（详情区已取消，空态在队列）', '队列空空如也');
   has('P3 10/13 双列行向序', "columns:[['set-asr','set-ai','set-mcplog'],['set-automation','set-mcp','set-bridge']]");
   has('P3 02 空订阅显本地归档', '本地已有 ${localN} 件归档');
   has('P3 11 小红书口径冲突标注', '口径冲突·标注保留');

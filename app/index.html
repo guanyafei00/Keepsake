@@ -743,17 +743,22 @@
   .rv-qbar b { color:var(--txt); font:600 13px ui-monospace,Consolas,monospace; }
   /* 固定页头 + 内部滚动列表（2026-12-06 主人拍板：上边横栏固定、左侧固定、列表区内滚） */
   #page-tasks.on, #page-lib.on, #page-settings.on { overflow:hidden; display:flex; flex-direction:column; }
-  #page-tasks > .rv-vhead, #page-tasks > #kpiHost, #page-tasks > .rv-bulk, #page-tasks > #p2TaskBar, #page-tasks > #p2TaskBarHost, #page-tasks > #taskDetail, #page-tasks > .hint, #page-tasks > #probeStrip, #page-tasks > .opts { flex:none; }
+  #page-tasks > .rv-vhead, #page-tasks > #kpiHost, #page-tasks > .rv-bulk, #page-tasks > #p2TaskBar, #page-tasks > #p2TaskBarHost, #page-tasks > #taskBanner, #page-tasks > .hint, #page-tasks > #probeStrip, #page-tasks > .opts { flex:none; }
   #page-tasks > .rv-tbl-wrap { flex:1; min-height:0; overflow-y:auto; }
-  /* 2026-12-15 主人拍板：任务详情移到任务页最上方（队列之前）常驻可见；队列改为内部滚动，
-     否则整页 overflow:hidden 会把队列尾部截断（此前被截断的正是页底的任务详情） */
-  #page-tasks > #rvQueueRows { flex:1; min-height:180px; overflow-y:auto; overscroll-behavior:contain; }   /* 队列保底 180px：详情再高也不把队列挤没 */
-  /* 任务详情限高内滚（2026-12-16 前端批）：详情含时间线+错误+忽略+转写队列，
-     flex:none 不限高时会把队列挤到只剩一条甚至出屏；限 40vh 内滚保队列可见 */
-  #page-tasks > #taskDetail { max-height:28vh; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; }   /* 详情限 28vh 且恢复可见滚动条（藏条曾让人以为内容就这么多） */
-  #page-tasks > #taskDetail::-webkit-scrollbar { width:8px; height:8px; }
-  #page-tasks > #taskDetail::-webkit-scrollbar-thumb { background:var(--line); border-radius:var(--r-xs); }
-  #page-tasks > #taskManualBar { flex:none; max-width:none; margin-bottom:12px; }
+  /* 2026-12-16 主人拍板：粘贴栏在任务页最上方；取消独立任务详情区，
+     错误说明/已忽略/五步时间线改在队列条内展开；队列内部滚动防整页截断 */
+  #page-tasks > #rvQueueRows { flex:1; min-height:180px; overflow-y:auto; overscroll-behavior:contain; }
+  #page-tasks > #taskManualBar { flex:none; max-width:none; margin-bottom:8px; }
+  .task-opts-row { flex:none; display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:12px; }
+  #page-tasks > #kpiHost { padding:0; }
+  .taskrow.expanded { align-items:flex-start; }
+  .taskrow.expanded .task-thumb { margin-top:2px; }
+  .task-expand { margin-top:8px; padding:10px 12px; border:1px solid var(--border-hairline); border-radius:var(--r-md); background:var(--bg-recessed); font-size:12px; line-height:1.6; color:var(--txt2); white-space:normal; }
+  .task-expand .tl { margin-top:0; }
+  .task-expand .tx-err { margin-top:8px; color:var(--txt); }
+  .task-expand .tx-raw { margin-top:4px; font-family:ui-monospace,Consolas,monospace; font-size:11px; color:var(--txt3); word-break:break-all; }
+  .task-expand .tx-url { margin-top:6px; word-break:break-all; color:var(--txt3); }
+  .task-expand .tx-acts { margin-top:8px; display:flex; gap:6px; flex-wrap:wrap; }
   .taskrow.flash { background:var(--accbg); box-shadow:inset 3px 0 0 var(--acc2); }   /* 新入队行高亮（令牌色，无硬编码） */
   #taskManualOnlyBtn[aria-pressed="true"] { background:var(--acc-solid); border-color:var(--acc-solid); color:var(--acc-solid-text); }
   #page-lib > .rv-vhead, #page-lib > .lib-head, #page-lib > #subKpi, #page-lib > #rvSubTools, #page-lib > #rvLibFilters, #page-lib > .lib-footnote { flex:none; }
@@ -2145,10 +2150,8 @@
 <main class="main">
   <!-- 任务页（1:1 preview：标题在顶栏 viewHeading；筛选行 + queue-row 紧凑列表；粘贴框由 renderP2 注入保留） -->
   <div class="page" id="page-tasks">
-    <!-- 任务详情在最上方（2026-12-15 主人拍板）：五步时间线+错误说明+已忽略名单常驻页顶，
-         其下才是筛选/操作行与队列列表；renderTaskDetail 渲染口径不变 -->
-    <div id="taskDetail"></div>
-    <!-- 手动下载栏（任务页常驻可见）：粘贴单条/多条链接直接入队，不必回顶栏找入口 -->
+    <!-- 粘贴栏在任务页最上方（2026-12-16 主人拍板）：粘贴单条/多条链接直接入队，
+         其下是下载选项三按钮，再下才是筛选/操作行与队列列表 -->
     <div class="rv-addbar" id="taskManualBar">
       <span><svg class="ico" style="width:15px;height:15px" aria-hidden="true"><use href="#i-link"></use></svg></span>
       <input id="taskUrl" aria-label="粘贴链接手动下载" autocomplete="off" spellcheck="false" placeholder="粘贴链接手动下载，回车或点「加入队列」" onkeydown="if(event.key==='Enter'&&!event.isComposing)addUrls('task')">
@@ -2156,11 +2159,19 @@
       <button type="button" class="rv-btn" onclick="openBatchPaste()" title="一次粘贴多条链接，逐条报数">批量</button>
       <button type="button" class="rv-btn" id="taskManualOnlyBtn" aria-pressed="false" onclick="toggleTaskManualOnly()" title="只看手动粘贴的任务（不含订阅追更）">仅看手动</button>
     </div>
+    <div class="task-opts-row" role="group" aria-label="下载选项">
+      <span class="meta">下载选项</span>
+      <button type="button" class="opt-pill" id="pickSubs" aria-pressed="false" onclick="togglePick('pickSubs')" title="点选切换，选中带颜色、未选白底黑字">带字幕</button>
+      <button type="button" class="opt-pill" id="pickAudio" aria-pressed="false" onclick="togglePick('pickAudio')" title="点选切换，选中带颜色、未选白底黑字">仅音频</button>
+      <button type="button" class="opt-pill" id="pickTrans" aria-pressed="false" onclick="togglePick('pickTrans')" title="点选切换，选中带颜色、未选白底黑字">转写</button>
+      <span class="meta">粘贴入队时按此选项下载，确认框里也可改</span>
+    </div>
+    <div id="taskBanner"></div>
     <div id="p2TaskBarHost"></div>
     <div class="rv-bulk" id="rvTaskBulk" hidden><b>已选 <span id="rvTaskSelected" class="rv-num">0</span> 件</b><span class="meta">全选当前筛选结果</span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" id="rvBulkRetry" onclick="bulkTasks('retry')">批量重新排队</button><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" id="rvBulkCancel" onclick="bulkTasks('cancel')">批量取消</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearTaskSelection()">取消选择</button></div>
     <div class="inset-group" id="rvQueueRows"><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:42%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:31%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:37%;margin:auto 14px"></span></div></div>
     <div id="asrQueueBar" style="display:none"></div>
-    <!-- 手动下载栏在详情下方常驻（#taskManualBar）；顶栏粘贴框仍是全局入口，两处共用 addUrls -->
+    <!-- 粘贴栏在任务页最上方常驻（#taskManualBar）；顶栏粘贴框仍是全局入口，两处共用 addUrls -->
     <div id="probeStrip" data-testid="probe-strip" style="display:none;margin:8px 2px 0;font-size:12px;line-height:1.6;color:var(--txt2);padding:7px 11px;background:var(--panel);border:1px dashed var(--line);border-radius:var(--r-md)"></div>
 
   </div>
@@ -3148,11 +3159,19 @@ function errLineHtml(t) {
 
 // ===== pick 胶囊选项（v0.6 纯胶囊：状态即 .on class；旧双元素模式引用了不存在的 checkbox id，曾致顶层脚本崩溃）=====
 const PICKS = [['pickSubs','subs'],['pickAudio','audio'],['pickTrans','trans']];
-// 2026-12-14 纠错：任务页常驻三选项行已删，三选项只在确认下载框内；状态改内存对象（持久化口径不变）
+// 2026-12-16 主人拍板：三选项恢复在任务页粘贴栏下方（确认框内也可改）；状态内存对象+localStorage 持久化
 let _dlOpts = { subs:false, audio:false, trans:false };
 function togglePick(pickId) {
   const key = (PICKS.find(x => x[0] === pickId) || [])[1];
-  if (key) { _dlOpts[key] = !_dlOpts[key]; saveOpts(); }
+  if (key) { _dlOpts[key] = !_dlOpts[key]; saveOpts(); syncTaskOptPills(); }
+}
+// 任务页粘贴栏下三按钮与 _dlOpts 同步（选中带颜色、未选白底黑字）
+function syncTaskOptPills() {
+  for (const [id, key] of PICKS) {
+    const b = document.getElementById(id); if (!b) continue;
+    b.classList.toggle('on', !!_dlOpts[key]);
+    b.setAttribute('aria-pressed', String(!!_dlOpts[key]));
+  }
 }
 function syncPicks() {
   let saved = {};
@@ -3168,7 +3187,7 @@ try {
   localStorage.removeItem('fetchie-opts');
   localStorage.removeItem('dgo-opts');
 } catch (e) {}
-try { syncPicks(); } catch (e) { console.warn('syncPicks fail:', e.message); }
+try { syncPicks(); syncTaskOptPills(); } catch (e) { console.warn('syncPicks fail:', e.message); }
 try { if (typeof syncSubAddOpts === 'function') syncSubAddOpts(); } catch (e) {}   // 顶层初始化防再犯：崩了也不能断掉后续绑定
 
 let _adding = false;
@@ -3410,7 +3429,7 @@ function toggleConfirmOpt(key, btn) {
   if (!_confirm) return;
   _confirm.opts = _confirm.opts || {};
   _confirm.opts[key] = !_confirm.opts[key];
-  _dlOpts[key] = !!_confirm.opts[key]; saveOpts();
+  _dlOpts[key] = !!_confirm.opts[key]; saveOpts(); syncTaskOptPills();
   if (btn) { btn.classList.toggle('on', !!_confirm.opts[key]); btn.setAttribute('aria-pressed', String(!!_confirm.opts[key])); }
 }
 let _confirmBusy = false;
@@ -3515,21 +3534,36 @@ function visibleTaskList() {
     .slice().sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
   return p2TaskViewMode === 'active' ? active : p2TaskViewMode === 'done' ? finished : active.concat(finished);
 }
-// 详情焦点：点选 > 下载中 > 最新排队的手动 > 最新排队 > 最新手动 > 最新失败 > 最新一条（不再 items[0] 老任务霸屏）
-function pickTaskDetailFocus(list, focusId) {
-  const arr = Array.isArray(list) ? list : [];
-  const byNew = ts => ts.slice().sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0))[0];
-  return arr.find(t => t.id === focusId)
-    || byNew(arr.filter(t => t.status === 'downloading'))
-    || byNew(arr.filter(t => t.status === 'queued' && isManualTask(t)))
-    || byNew(arr.filter(t => t.status === 'queued'))
-    || byNew(arr.filter(isManualTask))
-    || byNew(arr.filter(t => t.status === 'error'))
-    || byNew(arr);
-}
 function taskPill(t) {
   const tone = t.status === 'done' ? 'ok' : t.status === 'partial' ? 'warn' : ['error','canceled'].includes(t.status) ? 'err' : ['held','interrupted'].includes(t.status) ? 'warn' : ['queued','downloading'].includes(t.status) ? 'run' : t.status === 'ignored' ? 'neutral' : '';
   return `<span class="rv-pill rv-pill--${tone}">${esc(stName[t.status] || t.status || '—')}</span>`;
+}
+// 队列条内展开（2026-12-16 主人拍板取消独立任务详情区）：五步时间线+错误说明+已忽略说明都在条内
+const _expandedTaskIds = new Set();
+function toggleTaskExpand(id) {
+  const k = String(id);
+  _expandedTaskIds.has(k) ? _expandedTaskIds.delete(k) : _expandedTaskIds.add(k);
+  render();
+}
+function taskExpandHtml(t) {
+  const optsTxt = [t._subs && '带字幕', t._audio && '仅音频', t._transcribe && '转写'].filter(Boolean).join(' · ') || '默认';
+  let h = taskTimeline(t)
+    + `<div class="tx-url">${esc(stName[t.status] || t.status || '—')} · 重试 ${t.retryCount || 0}/${t.maxRetries != null ? t.maxRetries : '—'} · 选项：${esc(optsTxt)}${t.addedAt ? ' · ' + new Date(t.addedAt).toLocaleString('zh-CN') + ' 添加' : ''}</div>`
+    + (t.url ? `<div class="tx-url">${esc(t.url)}</div>` : '');
+  if (t.error || t.status === 'error' || t.status === 'partial') {
+    const e = t.errCode && ERR_UI[t.errCode];
+    const label = e ? e.title : (t.status === 'partial' ? '部分成功' : '任务失败');
+    const hint = e ? e.hint : translateError(t.error || '');
+    const act = e ? errActHtml(t, e, 'btn') : `<button type="button" class="btn-ghost" onclick="retryTask('${escAttr(t.id)}')">现在重试</button>`;
+    h += `<div class="tx-err"><b>错误说明：${esc(label)}</b>${hint ? '——' + esc(hint) : ''}</div>`
+      + (t.error ? `<div class="tx-raw">原始报错：${esc(t.error)}</div>` : '')
+      + `<div class="tx-acts">${act}</div>`;
+  }
+  if (t.status === 'ignored') {
+    h += `<div class="tx-err"><b>已忽略</b>${t.ignoredAt ? ' · ' + new Date(t.ignoredAt).toLocaleDateString('zh-CN') + ' 忽略' : ''}——订阅追新不再重推此链接</div>`
+      + `<div class="tx-acts"><button type="button" class="btn-ghost" onclick="retryTask('${escAttr(t.id)}')">解除忽略并重新排队</button><button type="button" class="btn-ghost" onclick="showIgnoredList()">全部已忽略名单 ›</button></div>`;
+  }
+  return `<div class="task-expand">${h}</div>`;
 }
 function renderTaskRow(t) {
   const openPath = t.filePath || t._destPath;
@@ -3567,7 +3601,10 @@ function renderTaskRow(t) {
   const meta2 = [t.uploader, platName].filter(Boolean).map(x => esc(x)).join(' · ') + (options ? ' · ' + options : '') + (note ? ' · ' + note : '');
   const tCover = t.coverPath && /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(t.coverPath) ? t.coverPath : null;
   const tThumb = `<span class="task-thumb a${coverHash(t.uploader || prettyTaskTitle(t))}">${tCover ? `<img loading="lazy" alt="" src="${localImgUrl(tCover)}" onerror="this.remove()">` : ico(t.engine === 'gallery-dl' ? 'image' : t.engine === 'article' ? 'doc' : 'video', 16)}</span>`;
-  return `<div class="taskrow${_flashTaskIds.has(String(t.id)) ? ' flash' : ''}" data-task-id="${escAttr(t.id)}"><input type="checkbox" class="task-check" data-task-check="${escAttr(t.id)}" ${selectedTaskIds.has(t.id)?'checked':''} aria-label="选择 ${escHtmlAttr(prettyTaskTitle(t))}">${tThumb}<div class="task-main"><div class="task-title" title="${escHtmlAttr(prettyTaskTitle(t))}${escHtmlAttr(titleTip)}">${esc(prettyTaskTitle(t))}</div><div class="meta">${meta2}</div>${t.status==='downloading' && pct>0 ? `<div class="task-prog"><i style="width:${Math.min(100,Math.max(2,pct))}%"></i></div>` : ''}</div><span class="tag ${tone}">${esc(tagTxt)}</span><span class="row-actions">${(t.status==='done'||t.status==='partial') ? folder + cbzFolder + ops : ops + folder + cbzFolder}</span></div>`;
+  const expanded = _expandedTaskIds.has(String(t.id));
+  const expandLabel = expanded ? '收起' : t.status === 'ignored' ? '已忽略 ▾' : (t.error || t.status === 'error') ? '错误说明 ▾' : '详情 ▾';
+  const expandBtn = `<button type="button" class="btn-ghost" aria-expanded="${expanded}" onclick="toggleTaskExpand('${escAttr(t.id)}')" title="在队列条内展开五步进度${t.error ? '与错误说明' : ''}${t.status === 'ignored' ? '与已忽略说明' : ''}">${expandLabel}</button>`;
+  return `<div class="taskrow${_flashTaskIds.has(String(t.id)) ? ' flash' : ''}${expanded ? ' expanded' : ''}" data-task-id="${escAttr(t.id)}"><input type="checkbox" class="task-check" data-task-check="${escAttr(t.id)}" ${selectedTaskIds.has(t.id)?'checked':''} aria-label="选择 ${escHtmlAttr(prettyTaskTitle(t))}">${tThumb}<div class="task-main"><div class="task-title" title="${escHtmlAttr(prettyTaskTitle(t))}${escHtmlAttr(titleTip)}">${esc(prettyTaskTitle(t))}</div><div class="meta">${meta2}</div>${t.status==='downloading' && pct>0 ? `<div class="task-prog"><i style="width:${Math.min(100,Math.max(2,pct))}%"></i></div>` : ''}${expanded ? taskExpandHtml(t) : ''}</div><span class="tag ${tone}">${esc(tagTxt)}</span><span class="row-actions">${expandBtn}${(t.status==='done'||t.status==='partial') ? folder + cbzFolder + ops : ops + folder + cbzFolder}</span></div>`;
 }
 // 夜审计⑩ 焦点保持：队列/转写/档案列表全量 innerHTML 重建会销毁聚焦元素、
 // 焦点打回 body（键盘用户每来一帧进度推送就丢位置）。重建前捕获聚焦元素
@@ -3649,7 +3686,8 @@ function render() {
     } else body.innerHTML = rowsHtml(list, _taskManualOnly ? list.length : 200) + truncNote();
   }
   syncTaskSelection();
-  if (onTasks) { try { renderTaskDetail(); } catch (e) {} }
+  if (onTasks) { try { renderTaskBanner(); } catch (e) {} }
+  for (const id of [..._expandedTaskIds]) if (!items.some(t => String(t.id) === id)) _expandedTaskIds.delete(id);
   try { renderP2(); } catch (e) {}
 }
 const _taskSecClosed = new Set();
@@ -3676,7 +3714,7 @@ async function bulkTasks(action) {
   } finally { _bulkBusy = false; doneIds.forEach(id => selectedTaskIds.delete(id)); try { items = await window.keepsake.snapshot(); } catch(e) {} render(); }
   toast(`批量${action==='retry'?'重新排队':'取消'}：成功 ${success} 项${failures?`，失败 ${failures} 项`:''}${skipped?`，${skipped} 项已取消勾选未执行`:''}`);
 }
-document.addEventListener('click', e => { const row = e.target.closest && e.target.closest('.taskrow[data-task-id]'); if (!row || e.target.closest('button,input,a')) return; window._taskFocusId = row.dataset.taskId; renderTaskDetail(); const d = document.querySelector('.task-detail-card'); if (d) d.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); });
+document.addEventListener('click', e => { const row = e.target.closest && e.target.closest('.taskrow[data-task-id]'); if (!row || e.target.closest('button,input,a')) return; toggleTaskExpand(row.dataset.taskId); });
 document.addEventListener('change', e=>{const box=e.target.closest('[data-task-check]');if(!box)return;box.checked?selectedTaskIds.add(box.dataset.taskCheck):selectedTaskIds.delete(box.dataset.taskCheck);syncTaskSelection();});
 // 展开的分组（key = 区分视图前缀 + 组名），点箭头切换；「粘贴的任务」默认展开、用户折叠记 _closedGroups
 const _openGroups = new Set();
@@ -3840,51 +3878,16 @@ window.keepsake.onAsrError(d => {
 });
 
 // ===== 转写队列状态条（任务页）：待转数/当前进度/暂停恢复/取消待转项 =====
-// 任务详情（参考图06）：五步时间线 + 错误说明人话行 + 已忽略名单
-let _taskDetailCollapsed = false;
-function toggleTaskDetail() { _taskDetailCollapsed = !_taskDetailCollapsed; renderTaskDetail(); }
-function renderTaskDetail() {
-  const host = $('taskDetail'); if (!host) return;
-  const focus = pickTaskDetailFocus(items, window._taskFocusId);   // 点选>下载中>最新排队/手动，不再老任务 items[0] 霸屏
-  const failed = items.filter(t => t.status === 'error');   // 冷却/部分成功带 error 说明文本但不是失败，不进错误说明
-  const ignored = items.filter(t => t.status === 'ignored');
-  if (!focus && !failed.length && !ignored.length) { host.innerHTML = '<section class="card dash-card"><div class="chead"><h2 class="sec">任务详情</h2></div><div class="trow"><span class="tt meta">暂无任务——粘贴链接或添加订阅后，这里显示五步进度与错误说明。</span></div></section><div id="asrQueueSlot"></div>'; if (window._asrQueueState) renderAsrQueue(window._asrQueueState); return; }   // P3 06 空态显形不留白；空态也带转写队列槽（无任务但有待转时不丢，2026-12-16 前端批）
-  const steps = ['识别','探测','下载','落盘','后处理'];
-  const focusPlat = focus ? (({ 'bilibili.com':'B站','xiaohongshu.com':'小红书','youtube.com':'YouTube','mp.weixin.qq.com':'公众号','x.com':'X','pixiv.net':'Pixiv','douyin.com':'抖音','kuaishou.com':'快手','zhihu.com':'知乎' })[String(focus.site || '').toLowerCase()] || siteBadgeOf(focus) || focus.site || '') : '';
-  const subs = focus ? ['链接已识别为' + engName(focus.engine) + (focusPlat ? '（' + focusPlat + '）' : ''), (focus.engine || '引擎') + ' 读取标题与分 P',
-    focus.status === 'downloading' ? Math.round(focus.progress || 0) + '%' + (focus.speed ? ' · ' + focus.speed : '') : focus.status === 'done' ? '已完成' : focus.status === 'held' ? '冷却中，约 ' + heldMin(focus.heldRemainMs || 0) + ' 分钟后自动再试' : '等待中',
-    '写入作者归档目录', '抓字幕 · 本地转写'] : [];
-  const tlState = focus ? (() => { const h = taskTimeline(focus); return [...h.matchAll(/tl-s (\w+)/g)].map(m => m[1]); })() : [];
-  const tl = focus ? `<section class="card dash-card task-detail-card"><div class="chead"><h2 class="sec">任务详情 · ${esc(prettyTaskTitle(focus))}</h2><span class="tag ${focus.status==='done'?'ok':focus.status==='error'?'err':'run'}">${esc(stName[focus.status] || focus.status)}${focus.status==='downloading' ? ' ' + Math.round(focus.progress||0) + '%' : ''}</span><span class="meta">重试 ${focus.retryCount || 0}/${focus.maxRetries != null ? focus.maxRetries : '—'}${focus._subs ? ' · 带字幕' : ''}${focus._audio ? ' · 仅音频' : ''}${focus._transcribe ? ' · 转写' : ''} · 点下方任务行切换详情</span><span class="sp"></span><button type="button" class="btn-ghost" onclick="toggleTaskDetail()" aria-expanded="true">折叠详情</button></div>
-    <div class="tl5">${steps.map((lb, i) => `<div class="tl5-step ${tlState[i] || 'wait'}"><span class="tl5-dot">${tlState[i] === 'done' ? '✓' : i + 1}</span><b>${lb}</b><span class="meta">${esc(subs[i] || '')}</span></div>`).join('')}</div></section>` : '';
-  const errMore = failed.length > 10 ? `<div class="trow"><span class="tt meta">还有 ${failed.length - 10} 条失败未显示——在下方队列切到「已完成 · 失败」查看全部</span></div>` : '';
-  const errRows = failed.slice(0, 10).map(t => {
-    const e = t.errCode && ERR_UI[t.errCode];
-    const label = e ? e.title : '任务失败';
-    const hint = e ? e.hint : translateError(t.error || '');
-    const act = e ? errActHtml(t, e, 'btn') : `<button type="button" class="btn-ghost" onclick="retryTask('${escAttr(t.id)}')">现在重试</button>`;
-    return `<div class="trow"><span class="tag ${e && e.tone === 'red' ? 'err' : 'warn'}">${esc(label)}</span><span class="tt" title="${escHtmlAttr(t.error || '')}">${esc(prettyTaskTitle(t))} · ${esc(hint)}</span>${act}</div>`;
-  }).join('');
-  const ignMore = ignored.length > 6 ? `<div class="trow"><span class="tt meta">还有 ${ignored.length - 6} 条忽略未显示——点「全部」查看</span></div>` : '';
-  const ignRows = ignored.slice(0, 6).map(t => `<div class="trow"><span class="tt" title="${escHtmlAttr(t.url || '')}">${esc(prettyTaskTitle(t))}${t.uploader ? ' · ' + esc(t.uploader) : ''}</span><span class="meta">${t.ignoredAt ? new Date(t.ignoredAt).toLocaleDateString('zh-CN') + ' 忽略' : t.addedAt ? new Date(t.addedAt).toLocaleDateString('zh-CN') + ' 添加' : ''}</span><button type="button" class="btn-ghost" onclick="retryTask('${escAttr(t.id)}')">解除</button></div>`).join('');
-  const interruptedN = items.filter(t => t.status === 'interrupted').length;
-  const banner = interruptedN ? `<div class="banner-strip warn"><div style="display:flex;align-items:center;gap:8px;"><span class="tag warn">崩溃恢复</span><span>上次异常退出，有 ${interruptedN} 个任务未完成，已下载的部分保留，恢复后从断点继续</span></div><div style="display:flex;gap:6px;"><button type="button" class="ks-btn" onclick="dismissInterrupted()">忽略</button><button type="button" class="ks-btn pri" onclick="resumeInterrupted()">一键恢复</button></div></div>` : '';
-  if (_taskDetailCollapsed) {
-    host.innerHTML = banner + `<section class="card dash-card task-detail-card"><div class="chead"><h2 class="sec">任务详情${focus ? ' · ' + esc(prettyTaskTitle(focus)) : ''}</h2><span class="meta">已折叠${failed.length ? ' · ' + failed.length + ' 条失败' : ''}</span><span class="sp"></span><button type="button" class="btn-ghost" onclick="toggleTaskDetail()" aria-expanded="false">展开详情</button></div></section><div id="asrQueueSlot"></div>`;
-    if (window._asrQueueState) renderAsrQueue(window._asrQueueState);
-    return;
-  }
-  host.innerHTML = banner + tl + `<div class="dash-grid2">
-    <section class="card dash-card"><div class="chead"><h2 class="sec">错误说明</h2><span class="meta">人话在前，下一步明确；原始报错悬停可见</span></div>${errRows ? errRows + errMore : '<div class="trow"><span class="tag ok">正常</span><span class="tt">暂无失败任务</span></div>'}</section>
-    <div><section class="card dash-card"><div class="chead"><h2 class="sec">已忽略名单</h2><span class="meta">追新不再重推</span><span class="sp"></span><button type="button" class="btn-ghost" onclick="showIgnoredList()">全部 ›</button></div>${ignRows ? ignRows + ignMore : '<div class="trow"><span class="tt meta">暂无忽略项</span></div>'}</section><div id="asrQueueSlot"></div></div>
-  </div>`;
-  if (window._asrQueueState) renderAsrQueue(window._asrQueueState);
+// 崩溃恢复横幅（原任务详情区内，现独立挂在粘贴栏下方；错误/已忽略已改队列条内展开）
+function renderTaskBanner() {
+  const host = $('taskBanner'); if (!host) return;
+  const n = items.filter(t => t.status === 'interrupted').length;
+  host.innerHTML = n ? `<div class="banner-strip warn"><div style="display:flex;align-items:center;gap:8px;"><span class="tag warn">崩溃恢复</span><span>上次异常退出，有 ${n} 个任务未完成，已下载的部分保留，恢复后从断点继续</span></div><div style="display:flex;gap:6px;"><button type="button" class="ks-btn" onclick="dismissInterrupted()">忽略</button><button type="button" class="ks-btn pri" onclick="resumeInterrupted()">一键恢复</button></div></div>` : '';
 }
 function renderAsrQueue(st) {
   window._asrQueueState = st;
   if (window._aiVariant !== '10' && document.getElementById('aiBottomStrip') && typeof applyAiVariant === 'function') applyAiVariant('13');
-  const bar = $('asrQueueSlot') || $('asrQueueBar'); if (!bar || !st) return;
-  const legacy = $('asrQueueBar'); if (legacy && legacy !== bar) { legacy.style.display = 'none'; legacy.innerHTML = ''; }
+  const bar = $('asrQueueBar'); if (!bar || !st) return;
   const cur = st.current, pend = st.pending || [];
   if (!cur && !pend.length && !st.paused) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
   bar.style.display = 'block';
@@ -4479,6 +4482,9 @@ function mountP2Layer() {
     const k = document.createElement('div'); k.id = 'kpiHost';
     main.insertBefore(k, $('p2Top').nextSibling);
   }
+  // 粘贴栏在任务页最上方：队列策略条（kpiHost）挪进任务页、排在粘贴栏+三按钮+横幅之后
+  const _tp = $('page-tasks'), _kh = $('kpiHost');
+  if (_tp && _kh && _kh.parentNode !== _tp) _tp.insertBefore(_kh, $('p2TaskBarHost'));
   // 2026-12-06 主人拍板：任务选项（带字幕/仅音频/转写）放粘贴框正下方——静态容器，kpiHost 15s 重建不销毁节点
   if (!$('optsHost')) {
     const o = document.createElement('div'); o.id = 'optsHost';
@@ -4542,7 +4548,7 @@ function renderP2() {
     refreshEngineState();
     const engTxt = !_engState ? '引擎状态检测中…'
       : _engState.ready ? '引擎就绪' : `<span style="color:var(--sem-warn);font-weight:600" role="button" tabindex="0" onclick="_gotoSettingsCard('set-engines')" title="点击去引擎设置">引擎缺失：${esc((_engState.missing || []).join(' / '))}</span>`;
-    // 崩溃恢复横幅只在任务详情区出现一处（renderTaskDetail），此处不再重复
+    // 崩溃恢复横幅只在任务页粘贴栏下方出现一处（renderTaskBanner），此处不再重复
     html = `<div class="card strategy-bar"><b>队列策略</b><span class="meta">最大并发 ${_queueConcurrency == null ? '—' : _queueConcurrency} · 回溯并发 ${_backfillParallel == null ? '—' : _backfillParallel} · ${engTxt}${fail.length ? ' · 失败 ' + fail.length : ''} · ${_gracefulStop ? '已暂停接新' : '未暂停接新'}</span><span class="sp"></span><button type="button" class="btn-ghost" onclick="_gotoSettingsCard('set-conc')">调整并发策略 ›</button></div>` +
       '';   // 任务页不设粘贴框：全局入口在顶栏「粘贴链接下载」，订阅入口在订阅页
   }
@@ -5031,7 +5037,7 @@ async function applyEngineUpdate(engine, channel, allowDowngrade) {
       if (btns) btns.style.display = '';
       return toast('引擎更新失败：' + ((r && r.reason) || '未知原因'));
     }
-    if (r.probeError) toast('引擎已换装，但启动探测失败：' + r.probeError + (r.rolledBack ? '（已回滚旧版）' : '') + '——请截图反馈给开发者');   // 2026-12-09：探测失败不再谎报成功
+    if (r.probeError) toast('引擎已换装，但启动探测失败：' + r.probeError + (r.rolledBack && !/回滚/.test(r.probeError) ? '（已回滚旧版）' : '') + '——请截图反馈给开发者');   // 2026-12-09：探测失败不再谎报成功
     else if (r.downgraded) toast(`引擎已回退到 ${r.newVersion || '旧版'}（原 ${r.fromVersion || '?'}，显式回退）✓`);   // P2 降级显形，不冒充更新
     else toast(`引擎已更新到 ${r.newVersion || '新版'} ✓ 之后的下载立即用上新引擎`);
     loadEngines();
@@ -7496,7 +7502,7 @@ function renderLibrary() {
       libVisibleItems = view;
       const vN = all.filter(it => it.f.kind === 'video').length, iN = all.filter(it => it.f.kind === 'image').length, aN = all.filter(it => it.f.kind === 'article').length;
       const ui = sub ? subUiState(sub) : null;
-      const head = `<section class="card author-head">${authorAvatar(g ? g.uploader : '', 52)}<div class="author-main"><div class="author-name">${esc(g ? g.uploader : '')} ${ui ? `<span class="tag ${ui.tone === 'ok' ? 'ok' : ui.tone === 'err' ? 'err' : ui.tone === 'warn' ? 'warn' : 'neutral'}">${esc(ui.label)}${goneN && /源站已删/.test(ui.label) ? ' ' + goneN : ''}</span>` : ''}${goneN && !(ui && /源站已删/.test(ui.label)) ? `<span class="tag gone">源站已删 ${goneN}</span>` : ''}</div><div class="meta">${esc(siteLabel(g ? g.site : ''))} · 已归档 ${all.length} 件（视频 ${vN} · 图文 ${iN} · 文章 ${aN}）${g && g.sizeText ? ' · 占用 ' + esc(g.sizeText) : ''}${weekNewN ? ' · 近 7 天新增 ' + weekNewN + ' 件' : ''}${sub && sub.lastCheck ? ' · 上次同步 ' + new Date(sub.lastCheck).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) + '（' + esc(timeAgo(sub.lastCheck)) + '）' : ''}</div></div><span class="sp"></span>${g && g.files && g.files[0] ? `<button type="button" class="ks-btn" onclick="openPath('${escAttr(g.files[0].path)}')">打开文件夹</button>` : ''}${sub ? `<button type="button" class="ks-btn" onclick="editSubOpts('${escAttr(sub.id)}')">订阅设置</button><button type="button" class="ks-btn pri" onclick="subSmartAct('${escAttr(sub.id)}',event)">同步</button>` : ''}</section>`;
+      const head = `<section class="card author-head"><button type="button" class="lib-back" onclick="backLibGroup()" title="返回订阅列表">‹ 返回</button>${authorAvatar(g ? g.uploader : '', 52)}<div class="author-main"><div class="author-name">${esc(g ? g.uploader : '')} ${ui ? `<span class="tag ${ui.tone === 'ok' ? 'ok' : ui.tone === 'err' ? 'err' : ui.tone === 'warn' ? 'warn' : 'neutral'}">${esc(ui.label)}${goneN && /源站已删/.test(ui.label) ? ' ' + goneN : ''}</span>` : ''}${goneN && !(ui && /源站已删/.test(ui.label)) ? `<span class="tag gone">源站已删 ${goneN}</span>` : ''}</div><div class="meta">${esc(siteLabel(g ? g.site : ''))} · 已归档 ${all.length} 件（视频 ${vN} · 图文 ${iN} · 文章 ${aN}）${g && g.sizeText ? ' · 占用 ' + esc(g.sizeText) : ''}${weekNewN ? ' · 近 7 天新增 ' + weekNewN + ' 件' : ''}${sub && sub.lastCheck ? ' · 上次同步 ' + new Date(sub.lastCheck).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) + '（' + esc(timeAgo(sub.lastCheck)) + '）' : ''}</div></div><span class="sp"></span>${g && g.files && g.files[0] ? `<button type="button" class="ks-btn" onclick="openPath('${escAttr(g.files[0].path)}')">打开文件夹</button>` : ''}${sub ? `<button type="button" class="ks-btn" onclick="editSubOpts('${escAttr(sub.id)}')">订阅设置</button><button type="button" class="ks-btn pri" onclick="subSmartAct('${escAttr(sub.id)}',event)">同步</button>` : ''}</section>`;
       const kindBtn = (k, lb) => `<button type="button" class="libseg-item${authorKind===k?' active':''}" aria-pressed="${authorKind===k}" data-kind="${k}" onclick="authorKind=this.dataset.kind;renderLibrary()">${lb}</button>`;
       const kindSeg = `<span class="libseg author-kind-seg" role="group" aria-label="按类型筛选">${kindBtn('all','全部')}${kindBtn('video','视频')}${kindBtn('image','图片')}${kindBtn('text','文本')}</span>`;
       const bulkBar = `<div class="bulk-bar" id="authorBulkBar" role="toolbar" aria-label="已选批量操作" style="margin-bottom:12px"><b>已选 <span id="authorBulkN" class="rv-num">${libSelSet.size}</span> 件</b><span class="meta">共 <span id="authorBulkSize">${esc(fmtBytes(all.filter(it => libSelSet.has(it.f.path)).reduce((a, it) => a + (Number(it.f.size) || 0), 0)))}</span></span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibTranscribe()">批量转写</button><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibAi()">发给 AI</button><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" onclick="bulkLibDelete()">移入回收站</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearLibSel()">取消选择</button></div>`;
@@ -7656,7 +7662,7 @@ function syncLibHead() {
   if (!t || !s2) return;
   const isSubs = libView === 'subs';
   // 1:1 preview：标题只在顶栏 viewHeading；仅下钻组内时显示组名作层级导航
-  const tw = t.parentElement; if (tw) tw.style.display = 'none'; const lh = document.querySelector('.lib-head'); if (lh) lh.style.display = libGroup ? 'none' : '';
+  const tw = t.parentElement; if (tw) tw.style.display = libGroup ? '' : 'none'; const lh = document.querySelector('.lib-head'); if (lh) lh.style.display = '';   // 2026-12-16 真机：组内曾整块隐藏 lib-head，返回钮随之消失无路可退
   const seg = $('libKindSeg'); if (seg) seg.style.display = (isSubs && !libKw && !libGroup) ? '' : 'none';
   const bk = $('libBackBtn'); if (bk) bk.style.display = (libGroup && !libKw) ? '' : 'none';
   const subTools = $('rvSubTools'); if (subTools) subTools.style.display = (isSubs && !libGroup && !libKw) ? '' : 'none';
@@ -7972,7 +7978,7 @@ function refreshInterruptBanner() {
   const n = items.filter(t => t.status === 'interrupted').length;
   const el = $('interruptBanner');
   if (!el) return;
-  const onTasks = document.getElementById('page-tasks')?.classList.contains('on');   // 任务页已有详情区崩溃恢复横幅，全局条不重复出现
+  const onTasks = document.getElementById('page-tasks')?.classList.contains('on');   // 任务页已有崩溃恢复横幅，全局条不重复出现
   el.style.display = (n && !onTasks) ? 'flex' : 'none';
   if (n) $('interruptMsg').textContent = '⚠ 上次未正常退出，有 ' + n + ' 个任务未完成';
 }
@@ -7985,7 +7991,7 @@ async function dismissInterrupted() {
   const r = await window.keepsake.dismissInterrupted();
   if (r && r.ok) toast('已忽略中断任务——之后可在「已完成 / 失败」列表点 ⟳ 恢复');
 }
-window.keepsake.onInterrupted(d => { if (d && d.count) toast(document.getElementById('page-tasks')?.classList.contains('on') ? '上次未正常退出，有 ' + d.count + ' 个任务未完成——在上方详情区的崩溃恢复横幅点「一键恢复」' : '上次未正常退出，有 ' + d.count + ' 个任务未完成——点顶部横幅恢复，或去任务页详情区一键恢复'); });
+window.keepsake.onInterrupted(d => { if (d && d.count) toast(document.getElementById('page-tasks')?.classList.contains('on') ? '上次未正常退出，有 ' + d.count + ' 个任务未完成——在粘贴栏下方的崩溃恢复横幅点「一键恢复」' : '上次未正常退出，有 ' + d.count + ' 个任务未完成——点顶部横幅恢复，或去任务页一键恢复'); });
 window.keepsake.snapshot().then(s => { if (!_queuePushSeen) { items = s; render(); refreshInterruptBanner(); } });
 // 侧栏角标首刷（用户反馈：不点开订阅/媒体库就看不到现有数量）
 // 订阅数立即取（读 json 秒回）；媒体库后台静默全扫一次（大目录不卡界面，扫完角标自然更新）
@@ -8056,11 +8062,11 @@ function switchSet(id, pageId, scroll=true) {
   const legacyName=id.startsWith('group:')?(id.slice(6)==='其他'?'其他设置':id.slice(6)):null;   // legacy orphan 组名映射到现行「其他设置」段
   let groupName=rvName||legacyName;
   // 10/13 同段双排版：AI 与 MCP=参考图10排，转写与 AI=参考图13排（同一批卡节点重排，不复制 ID）
-  if(groupName==='AI 与 MCP'){window._aiVariant='10';groupName='转写与 AI';}
+  if(groupName==='AI 与 MCP'){window._aiVariant='13';groupName='转写与 AI';}   // 旧入口名兼容：直达唯一段
   else if(groupName==='转写与 AI'){window._aiVariant='13';}
   // 单卡直达被变体隐藏的卡（10 隐藏转写/自动化、13 隐藏调用记录）：先切到能看见它的变体，不直达空气
   else if(id==='set-asr'||id==='set-automation')window._aiVariant='13';
-  else if(id==='set-mcplog')window._aiVariant='10';
+  else if(id==='set-mcplog')window._aiVariant='13';
   if(typeof applyAiVariant==='function')applyAiVariant(window._aiVariant||'13');
   if(!groupName&&id!=='__all__'){const host=RV_SET_GROUPS.find(g=>g.items.includes(id));if(host)groupName=host.name;}   // 单卡直达：反查所属段并切到该子页
   const group=groupName?RV_SET_GROUPS.find(g=>g.name===groupName):null;
@@ -8075,7 +8081,7 @@ function switchSet(id, pageId, scroll=true) {
   const singleCard = !groupName && id !== '__all__';
   targets.forEach(c=>{if(c.tagName==='DETAILS')c.open=true;let p=c.parentElement;while(p&&p!==page){if(p.tagName==='DETAILS')p.open=true;p=p.parentElement;}if(singleCard)c.classList.add('rv-search-hit');});
   if(singleCard&&targets.length)setTimeout(()=>targets.forEach(c=>c.classList.remove('rv-search-hit')),2000);
-  const navName=(window._aiVariant==='10'&&groupName==='转写与 AI')?'AI 与 MCP':groupName;
+  const navName=groupName;
   page.querySelectorAll('.setNavItem').forEach(d=>d.classList.toggle('on',!!groupName&&d.dataset.set==='rvgroup:'+navName));
   if(typeof syncSettingToggles==='function')syncSettingToggles();
   if(typeof syncSettingsColumns==='function')syncSettingsColumns(page);
@@ -8147,7 +8153,7 @@ function syncSettingsColumns(root){
   });
 }
 function applyAiVariant(v) {
-  window._aiVariant = v === '10' ? '10' : '13';
+  window._aiVariant = '13';   // 单一排版（旧 10 变体已撤）
   const panel = document.querySelector('[data-set-panel="转写与 AI"]');
   if (!panel) return;
   panel.dataset.aiVariant = window._aiVariant;
@@ -8158,9 +8164,9 @@ function applyAiVariant(v) {
   const strip = document.getElementById('aiBottomStrip');
   // 卡片固定在各自左右栈槽位（见 RV_SET_GROUPS.columns），变体只切换显隐，不再搬回 content 排成行网格
   const asr = document.getElementById('set-asr'), log = document.getElementById('set-mcplog'), auto = document.getElementById('set-automation');
-  if (asr) asr.style.display = window._aiVariant === '10' ? 'none' : '';
-  if (auto) auto.style.display = window._aiVariant === '10' ? 'none' : '';
-  if (log) log.style.display = window._aiVariant === '10' ? '' : 'none';
+  if (asr) asr.style.display = '';
+  if (auto) auto.style.display = '';
+  if (log) log.style.display = '';   // 调用记录与 AI 接口/MCP 同段一处全显
   if (strip) {
     content.appendChild(strip);
     if (window._aiVariant === '10') strip.innerHTML = '<b>专题总结</b><span class="meta">整组最多 20 篇文稿 AI 综述，保存路径回显</span><span class="meta">|</span><b>发给 AI</b><span class="meta">文稿 + 原文案 + 关键帧路径组装进剪贴板</span><span class="sp"></span><span class="meta">AI Key 与调用记录只存本机 · MCP 输出剥离凭据</span>';
@@ -8201,7 +8207,7 @@ function initSettingsPages() {
   navHost.appendChild(setSearch);
   const setCount=document.createElement('span');setCount.id='rvSetSearchCount';setCount.className='set-seg-hint';navHost.appendChild(setCount);
   for(const group of RV_SET_GROUPS){const chip=document.createElement('button');chip.className='setNavItem';chip.type='button';chip.dataset.set='rvgroup:'+group.name;chip.textContent=group.name;chip.onclick=()=>switchSet('rvgroup:'+group.name,'page-settings',false);nav.appendChild(chip);
-    if(group.name==='下载与引擎'){const c2=document.createElement('button');c2.className='setNavItem';c2.type='button';c2.dataset.set='rvgroup:AI 与 MCP';c2.textContent='AI 与 MCP';c2.onclick=()=>switchSet('rvgroup:AI 与 MCP','page-settings',false);nav.appendChild(c2);}}
+}   // 2026-12-16 真机：AI 接口曾在「AI 与 MCP」「转写与 AI」两入口重复出现，撤独立入口只留一处
   _setGroupIds['page-settings']={};
   for(const group of RV_SET_GROUPS){
     const primary=!group.ext,{panel,content}=_setPanel(group,primary);
