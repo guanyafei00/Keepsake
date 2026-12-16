@@ -6,7 +6,7 @@
 // ④ main 自定义更新源 prefixOf null 跳过记账
 // ⑤ pixivauth 代理凭据严格 host/port 匹配删兜底
 // ⑥ login collect 返回值 _cr.errors 显形
-// ⑧ README 游客口径（空夹/7 天复探）+ 插件下版起
+// ⑧ README 游客口径（空夹/7 天复探）+ 插件随发布页附件
 'use strict';
 const fs = require('fs');
 const os = require('os');
@@ -140,8 +140,8 @@ T('⑧ README 游客口径与插件下载口径', () => {
   assert.ok(!/即可全程游客态/.test(readme), '不得承诺设公开即全程游客态');
   assert.ok(/空收藏夹/.test(readme) && /登录态核实/.test(readme), '须写清空夹游客读空会登录态核实');
   assert.ok(/7 天/.test(readme) && /复探/.test(readme), '须写清已确认私密 7 天复探');
-  assert.ok(/下一版起/.test(readme) && /Keepsake-Extension-\*\.zip/.test(readme),
-    '插件须注明下版起随附件（当前 Latest 无附件不承诺已有）');
+  assert.ok(/插件包随发布页附件提供/.test(readme) && /Keepsake-Extension-\*\.zip/.test(readme) && !/下一版起/.test(readme),
+    '插件须注明随发布页附件提供（v0.5.4 起已有附件，不得再写下一版）');
 });
 
 console.log(`----\naudit_batch2: ${pass} PASS / ${fail} FAIL`);
