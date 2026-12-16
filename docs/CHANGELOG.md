@@ -4,6 +4,11 @@
 [GitHub Releases](https://github.com/guanyafei00/Keepsake/releases)，
 始终下最新版（Latest）即可，旧版本仅供查阅记录。
 
+## v0.5.4
+
+手动下载恢复、收藏夹游客态保号、引擎更新落盘修复、MCP 多客户端配置、浏览器插件随发布页提供。
+详见 [release-notes/v0.5.4.md](release-notes/v0.5.4.md)。
+
 ## v0.5.3
 
 引擎更新修复、启动卡顿修复、任务详情置顶、设置页默认双栏、网格真等高。
