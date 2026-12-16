@@ -277,17 +277,23 @@ const big = tag => Buffer.alloc(300 * 1024, tag);   // 过 dlOnce minBytes
     const dir = path.join(tmp, 'assets'); fs.mkdirSync(dir, { recursive: true });
     const all = [...MAC_BINARIES, ...MANIFESTS, ...WHISPER_WIN, 'bili-probe.exe',
       'SHA256SUMS.txt', 'SHA256SUMS-mac.txt', 'Keepsake-0.4.6-x64.dmg', 'Keepsake-0.4.6-arm64.dmg',
-      'Keepsake-Setup-0.4.6.exe', 'Keepsake-Extension-0.1.0.zip'];
+      'Keepsake-Setup-0.4.6.exe',
+      'Keepsake-Extension-' + JSON.parse(src('extension/manifest.json')).version + '.zip'];
     for (const n of all) fs.writeFileSync(path.join(dir, n), 'x');
-    const H = 'a'.repeat(64);
-    fs.writeFileSync(path.join(dir, 'SHA256SUMS.txt'), H + '  Keepsake-Setup-0.4.6.exe\n');
-    fs.writeFileSync(path.join(dir, 'SHA256SUMS-mac.txt'),
-      H + '  Keepsake-0.4.6-x64.dmg\n' + H + '  Keepsake-0.4.6-arm64.dmg\n');
+    // SUMS 双向校验（资产→条目+哈希一致）：条目须含安装包+插件 zip/双 dmg 且哈希为真
+    const sumLine = n => require('crypto').createHash('sha256').update(fs.readFileSync(path.join(dir, n))).digest('hex') + '  ' + n + '\n';
+    const writeSums = () => {
+      fs.writeFileSync(path.join(dir, 'SHA256SUMS.txt'),
+        sumLine('Keepsake-Setup-0.4.6.exe') + sumLine('Keepsake-Extension-' + JSON.parse(src('extension/manifest.json')).version + '.zip'));
+      fs.writeFileSync(path.join(dir, 'SHA256SUMS-mac.txt'),
+        sumLine('Keepsake-0.4.6-x64.dmg') + sumLine('Keepsake-0.4.6-arm64.dmg'));
+    };
+    writeSums();
     assert.strictEqual(checkReleaseAssets(dir).ok, true);
     // v0.5.0 回归：SHA 条目空格名与实际资产点号名不符 → 拒绝
-    fs.writeFileSync(path.join(dir, 'SHA256SUMS.txt'), H + '  Keepsake Setup 0.4.6.exe\n');
+    fs.writeFileSync(path.join(dir, 'SHA256SUMS.txt'), 'a'.repeat(64) + '  Keepsake Setup 0.4.6.exe\n');
     assert.strictEqual(checkReleaseAssets(dir).ok, false, 'SHA 条目与资产名不符须拒绝');
-    fs.writeFileSync(path.join(dir, 'SHA256SUMS.txt'), H + '  Keepsake-Setup-0.4.6.exe\n');
+    writeSums();
     // 资产名含空格（GitHub 上传会改名）→ 拒绝
     fs.writeFileSync(path.join(dir, 'Keepsake Setup 0.4.6.exe'), 'x');
     assert.strictEqual(checkReleaseAssets(dir).ok, false, '资产名含空格须拒绝');

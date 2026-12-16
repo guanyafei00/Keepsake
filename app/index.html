@@ -748,6 +748,10 @@
   /* 2026-12-15 主人拍板：任务详情移到任务页最上方（队列之前）常驻可见；队列改为内部滚动，
      否则整页 overflow:hidden 会把队列尾部截断（此前被截断的正是页底的任务详情） */
   #page-tasks > #rvQueueRows { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
+  /* 任务详情限高内滚（2026-12-16 前端批）：详情含时间线+错误+忽略+转写队列，
+     flex:none 不限高时会把队列挤到只剩一条甚至出屏；限 40vh 内滚保队列可见 */
+  #page-tasks > #taskDetail { max-height:40vh; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:none; -ms-overflow-style:none; }
+  #page-tasks > #taskDetail::-webkit-scrollbar { display:none; width:0; height:0; }
   #page-lib > .rv-vhead, #page-lib > .lib-head, #page-lib > #subKpi, #page-lib > #rvSubTools, #page-lib > #rvLibFilters, #page-lib > .lib-footnote { flex:none; }
   #libList { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
   #page-settings > .rv-vhead, #page-settings > .rv-chiprow, #page-settings > #rvSetNavHost { flex:none; }
@@ -957,9 +961,10 @@
   .lpill.manual { background:var(--acc); }
   .lpill.only { background:var(--yellow,#FF9500); }
   .lcard-body { padding:10px 12px 12px; flex:1; display:flex; flex-direction:column; }
-  .lcard-meta { margin-top:auto; padding-top:4px; }
   .lcard-title { font-size:14px;font-weight:600;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
-  .lcard-meta { font-size:12px;line-height:1.6;color:var(--txt2);margin-top:4px;display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums; }
+  /* margin-top:auto 把 meta 钉卡底（真等高时各卡 meta 对齐）；旧实现后一条
+     margin-top:4px 覆盖 auto，meta 跟标题走、卡底参差（2026-12-16 前端批修） */
+  .lcard-meta { font-size:12px;line-height:1.6;color:var(--txt2);margin-top:auto;padding-top:4px;display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums; }
   .lcard-meta .sep { opacity:.45; }
   .side-cnt { margin-left:auto; font-size:12px; font-weight:600; color:var(--txt3); font-variant-numeric:tabular-nums; }
   .side-sub { display:flex; align-items:center; gap:8px; height:32px; padding:0 10px; border-radius:var(--r-sm); cursor:pointer; color:var(--txt2); font-size:12px; white-space:nowrap; overflow:hidden; transition:background 150ms var(--ease-out),color 150ms var(--ease-out); }
@@ -2657,10 +2662,10 @@
               <option value="claudeCode">Claude Code（命令行）</option>
             </select>
           </div>
-          <div id="mcpClientHint" style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:6px">在 Claude Desktop → 设置 → 开发者 → 编辑配置的 <code style="font-family:Consolas,monospace">claude_desktop_config.json</code> 里加：</div>
+          <div id="mcpClientHint" style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:6px">在 Claude Desktop → 设置 → 开发者 → 编辑配置（<code style="font-family:Consolas,monospace">claude_desktop_config.json</code>）：文件为空就整段粘贴；已有内容则把 keepsake 一项合并进现有的 mcpServers 里，不要整段嵌套。</div>
           <textarea id="mcpConfBox" readonly rows="5" style="width:100%;font-family:Consolas,monospace;font-size:12px;background:#1D1D1F;color:#F5F5F7;border:1px solid #1D1D1F;border-radius:var(--r-md);padding:10px;box-sizing:border-box"></textarea>
           <button class="btn-mini" onclick="copyMcpConf()" style="margin-top:6px">复制配置</button>
-          <span id="mcpExePath" style="font-size:12px;line-height:1.6;color:var(--txt2);margin-left:8px"></span>
+          <span id="mcpExePath" style="font-size:12px;line-height:1.6;color:var(--txt2);margin-left:8px;word-break:break-all"></span>
         </div>
       </div>
       <div class="tool-caps" role="group" aria-label="MCP 工具开关">
@@ -2694,7 +2699,7 @@
           <button class="btn-mini" onclick="bridgeRevokeNow()" style="margin-top:8px">撤销已配对的浏览器</button>
         </div>
       </div>
-      <div class="note" style="margin:6px 0 0">插件叫「<b>Keepsake 收藏按钮</b>」，不在 Chrome 商店上架：到 GitHub 发布页下载附件 <code style="font-family:Consolas,monospace">Keepsake-Extension-*.zip</code> 并解压，Chrome 打开 <code style="font-family:Consolas,monospace">chrome://extensions</code>（Edge：<code style="font-family:Consolas,monospace">edge://extensions</code>）→ 开「开发者模式」→「加载解压缩的扩展」选解压出的文件夹，再回这里生成配对码粘进插件。「插件做了什么」看本机 <code style="font-family:Consolas,monospace">bridge-calls.jsonl</code>。</div>
+      <div class="note" style="margin:6px 0 0">插件「<b>Keepsake 收藏按钮</b>」不在 Chrome 商店上架，下载安装与配对步骤见 <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="window.keepsake.openExternal('https://github.com/guanyafei00/Keepsake#教程浏览器插件keepsake-收藏按钮')">浏览器插件教程</button>；调用审计看本机 <code style="font-family:Consolas,monospace">bridge-calls.jsonl</code>。</div>
     </div>
 
     <div class="card">
@@ -2915,6 +2920,9 @@ function toast(msg, opts) {
   _toastQ.push(entry);
   while (_toastQ.length > 5) { const old = _toastQ.find(q => !q.isErr) || _toastQ[0]; old.dismiss(); }
   host.appendChild(card);
+  // 栈内滚动时新卡在底部：append 后滚到底，否则新提示藏在可视区外（2026-12-16 前端批）
+  const stack = $('statusStack');
+  if (stack) requestAnimationFrame(() => { stack.scrollTop = stack.scrollHeight; });
 }
 // P2 第四批①：设置保存统一闸——IPC 抛错/回 {ok:false} 都显形失败，
 // 成功才报成功（旧一批 save* 无条件 toast 成功，落盘失败用户全无感知，
@@ -3549,23 +3557,31 @@ function render() {
     const n = b.dataset.v === 'all' ? items.length : b.dataset.v === 'active' ? active.length : items.length - active.length;
     b.textContent = (b.dataset.v === 'all' ? '全部 ' : b.dataset.v === 'active' ? '进行中 ' : '已完成 · 失败 ') + n;
   });
-  if (body) {
+  // 非任务页跳过列表 DOM（2026-12-16 前端批）：进度推送在其他页也触发 render，
+  // 全量重建不可见的队列纯浪费；计数/侧栏脉冲上面已更新，切回任务页时 switchPage 补 render
+  const onTasks = document.getElementById('page-tasks')?.classList.contains('on');
+  if (body && onTasks) {
     _captureFocus(body);   // 夜审计⑩：队列推送全量重建不打回键盘焦点
+    // 渲染截断 200 行（组头/段头计数仍报全量）：千级任务全量 innerHTML 卡顿，
+    // 超出部分显形提示用筛选定位，不静默消失
+    let _rowBudget = 200;
+    const rowsHtml = ts => { const take = ts.slice(0, Math.max(0, _rowBudget)); _rowBudget -= take.length; return take.map(renderTaskRow).join(''); };
+    const truncNote = () => (list.length > 200 && _rowBudget <= 0) ? `<div class="rv-state"><div class="rv-state__desc">仅显示前 200 条（共 ${list.length} 条）——用上方状态筛选缩小范围查看其余任务。</div></div>` : '';
     if (!list.length) body.innerHTML = `<div class="rv-state"><div class="rv-state__title">${items.length?'当前筛选下没有任务':'队列空空如也'}</div><div class="rv-state__desc">${items.length?'切换上方状态筛选查看其他任务。':'粘贴链接，或添加订阅自动追更。'}</div><div class="rv-state__actions"><button class="rv-btn rv-btn--primary" onclick="focusPasteBox()">粘贴链接</button><button class="rv-btn" onclick="libViewGo('subs')">去添加订阅</button></div></div>`;
     else if (_taskGrouped) {
       const groups = new Map(); list.forEach(t=>{const g=taskGroupOf(t);if(!groups.has(g))groups.set(g,[]);groups.get(g).push(t);});
-      body.innerHTML = [...groups].map(([g,ts])=>{const open=_openGroups.has('rv|'+g),withPath=ts.find(t=>t.filePath||t._destPath),dir=withPath?(withPath.filePath||withPath._destPath).replace(/[\\/][^\\/]+$/,''):'';if(dir)_groupDirMap.set('rv|'+g,dir);return `<div class="ks-row" style="height:36px;cursor:pointer;background:var(--bg-recessed)" onclick="toggleTaskGroup('rv','${escAttr(g)}')" aria-expanded="${open}"><span class="row-title" style="font-weight:600">${open?'▾':'▸'} ${esc(g)}</span><span class="row-meta">${ts.length} 个任务</span><span class="row-gone"></span><span class="row-status"></span><span class="row-actions">${dir?`<button type="button" class="ks-btn" onclick="event.stopPropagation();openGroupFolder('rv','${escAttr(g)}')">打开组文件夹</button>`:''}</span></div>`+(open?ts.map(renderTaskRow).join(''):'');}).join('');
+      body.innerHTML = [...groups].map(([g,ts])=>{const open=_openGroups.has('rv|'+g),withPath=ts.find(t=>t.filePath||t._destPath),dir=withPath?(withPath.filePath||withPath._destPath).replace(/[\\/][^\\/]+$/,''):'';if(dir)_groupDirMap.set('rv|'+g,dir);return `<div class="ks-row" style="height:36px;cursor:pointer;background:var(--bg-recessed)" onclick="toggleTaskGroup('rv','${escAttr(g)}')" aria-expanded="${open}"><span class="row-title" style="font-weight:600">${open?'▾':'▸'} ${esc(g)}</span><span class="row-meta">${ts.length} 个任务</span><span class="row-gone"></span><span class="row-status"></span><span class="row-actions">${dir?`<button type="button" class="ks-btn" onclick="event.stopPropagation();openGroupFolder('rv','${escAttr(g)}')">打开组文件夹</button>`:''}</span></div>`+(open?rowsHtml(ts):'');}).join('') + truncNote();
     } else if (p2TaskViewMode === 'all') {
       const act = list.filter(t => ['queued','downloading','held'].includes(t.status));
       const fin = list.filter(t => !['queued','downloading','held'].includes(t.status));
       const secHead = (key, lb, n, note) => { const open = !_taskSecClosed.has(key); return `<div class="task-sec" role="button" tabindex="0" aria-expanded="${open}" style="cursor:pointer" data-sec="${key}" onclick="toggleTaskSec(this.dataset.sec)" onkeydown="if(event.key==='Enter'){this.click()}">${open ? '▾' : '▸'} <span class="adot a5"></span><b>${lb}</b><span class="meta">${n} 件 · ${note}${open ? '' : ' · 已折叠，点开查看'}</span></div>`; };
       body.innerHTML =
-        (act.length ? secHead('act', '进行中', act.length, '冷却任务不占并发名额') + (_taskSecClosed.has('act') ? '' : act.map(renderTaskRow).join('')) : '') +
-        (fin.length ? secHead('fin', '已结束', fin.length, '清除记录不会删除磁盘文件') + (_taskSecClosed.has('fin') ? '' : fin.map(renderTaskRow).join('')) : '');
-    } else body.innerHTML = list.map(renderTaskRow).join('');
+        (act.length ? secHead('act', '进行中', act.length, '冷却任务不占并发名额') + (_taskSecClosed.has('act') ? '' : rowsHtml(act)) : '') +
+        (fin.length ? secHead('fin', '已结束', fin.length, '清除记录不会删除磁盘文件') + (_taskSecClosed.has('fin') ? '' : rowsHtml(fin)) : '') + truncNote();
+    } else body.innerHTML = rowsHtml(list) + truncNote();
   }
   syncTaskSelection();
-  try { renderTaskDetail(); } catch (e) {}
+  if (onTasks) { try { renderTaskDetail(); } catch (e) {} }
   try { renderP2(); } catch (e) {}
 }
 const _taskSecClosed = new Set();
@@ -3759,7 +3775,7 @@ function renderTaskDetail() {
   const focus = items.find(t => t.id === window._taskFocusId) || items.find(t => t.status === 'downloading') || items.find(t => t.status === 'error') || items[0];   // 出现方式：任务页最上方常驻（2026-12-15 上移，队列之前）；点下方任务行切换焦点，默认下载中>失败>第一条
   const failed = items.filter(t => t.status === 'error');   // 冷却/部分成功带 error 说明文本但不是失败，不进错误说明
   const ignored = items.filter(t => t.status === 'ignored');
-  if (!focus && !failed.length && !ignored.length) { host.innerHTML = '<section class="card dash-card"><div class="chead"><h2 class="sec">任务详情</h2></div><div class="trow"><span class="tt meta">暂无任务——粘贴链接或添加订阅后，这里显示五步进度与错误说明。</span></div></section>'; return; }   // P3 06 空态显形不留白
+  if (!focus && !failed.length && !ignored.length) { host.innerHTML = '<section class="card dash-card"><div class="chead"><h2 class="sec">任务详情</h2></div><div class="trow"><span class="tt meta">暂无任务——粘贴链接或添加订阅后，这里显示五步进度与错误说明。</span></div></section><div id="asrQueueSlot"></div>'; if (window._asrQueueState) renderAsrQueue(window._asrQueueState); return; }   // P3 06 空态显形不留白；空态也带转写队列槽（无任务但有待转时不丢，2026-12-16 前端批）
   const steps = ['识别','探测','下载','落盘','后处理'];
   const focusPlat = focus ? (({ 'bilibili.com':'B站','xiaohongshu.com':'小红书','youtube.com':'YouTube','mp.weixin.qq.com':'公众号','x.com':'X','pixiv.net':'Pixiv','douyin.com':'抖音','kuaishou.com':'快手','zhihu.com':'知乎' })[String(focus.site || '').toLowerCase()] || siteBadgeOf(focus) || focus.site || '') : '';
   const subs = focus ? ['链接已识别为' + engName(focus.engine) + (focusPlat ? '（' + focusPlat + '）' : ''), (focus.engine || '引擎') + ' 读取标题与分 P',
@@ -4009,6 +4025,7 @@ function switchPage(p) {
   // 2026-12-08 主人反馈「点订阅/档案总卡一会」：不再每次切换都全库重扫磁盘（骨架屏→扫描→重渲染必然卡顿）。
   // 有缓存直接渲染；只有脏标记（任务完成推送/回收站删除）或首次进入才扫描。数据新鲜度由 onLibraryRefresh 推送保障。
   if (p === 'lib') { if (libDirty) { libDirty = false; loadLibrary(true); } else loadLibrary(false); }
+  if (p === 'tasks') { try { render(); } catch (e) {} }   // 非任务页 render 跳过列表 DOM，切回补渲染
   if (p === 'settings') { refreshSettingsCards(); }
   if (p === 'dash') { try { renderDash(); } catch (e) {} }
   if (p === 'trans') { try { renderTrans(); loadAsr().then(()=>renderTrans()).catch(()=>{}); } catch (e) {} }
@@ -4543,9 +4560,31 @@ function refreshSettingsCards() {
   try { initMcpCard(); } catch (e) {}
   try { refreshBridgeCard(); } catch (e) {}
 }
+// ===== 设置回填守卫（2026-12-16 前端批）=====
+// seq：并发 load* 只有最新一轮能回填，旧轮晚到不覆盖新值。
+// active/dirty：正在编辑（聚焦）或有未保存改动（dataset.dirty）的文本框跳过回填，
+// 刷新不吞用户输入；回填值与现值一致时清 dirty（已保存/已导入同值）。
+// 下拉/开关改完即时保存，不标 dirty——保存失败的回滚回填必须能落到它们身上。
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (!t || !t.matches || !t.closest || !t.closest('#page-settings')) return;
+  const textLike = t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && ['', 'text', 'password', 'number', 'url', 'search'].includes((t.type || '').toLowerCase()));
+  if (textLike) t.dataset.dirty = '1';
+});
+function _fillSkip(el) { return !el || document.activeElement === el || el.dataset.dirty === '1'; }
+function _setVal(id, v) {
+  const el = $(id); if (!el) return;
+  if (String(el.value) === String(v)) { delete el.dataset.dirty; return; }
+  if (_fillSkip(el)) return;
+  el.value = v;
+}
+function _setChk(id, v) { const el = $(id); if (el && document.activeElement !== el) el.checked = !!v; }
 // ===== 设置：下载目录 =====
+let _loadSettingsSeq = 0;
 async function loadSettings() {
+  const seq = ++_loadSettingsSeq;
   const s = await window.keepsake.settingsGet();
+  if (seq !== _loadSettingsSeq) return;   // 已有更新一轮在飞，本轮结果作废
   // 复审第三批 P3：secretErrors 渲染层不展示——解密失败字段（跨机迁移/
   // 换用户后密文解不开）此前只进主进程日志，用户只看到密钥「消失」。
   // 设置页顶部横幅点名字段并指路重填（只显示字段名+原因，不含密钥本体）。
@@ -4590,53 +4629,54 @@ async function loadSettings() {
     }
   }
   currentUi = s.ui || currentUi; applyUiAppearance(currentUi);
-  $('uiThemeSel').value = currentUi.theme || 'light';
-  $('uiAccentSel').value = currentUi.accent || 'brand';
-  if ($('uiMotionReduce')) $('uiMotionReduce').checked = !!currentUi.motionReduce;
-  if ($('uiOpacitySolid')) $('uiOpacitySolid').checked = !!currentUi.opacitySolid;
-  $('outDirInput').value = s.outDir;
-  $('proxyInput').value = s.proxy || '';
-  $('updateUrlInput').value = s.updateUrl || '';
-  $('notifyChk').checked = s.notifyDone !== false;
-  $('notifyModeSel').value = s.notifyMode === 'batch' ? 'batch' : 'each';
+  _setVal('uiThemeSel', currentUi.theme || 'light');
+  _setVal('uiAccentSel', currentUi.accent || 'brand');
+  _setChk('uiMotionReduce', !!currentUi.motionReduce);
+  _setChk('uiOpacitySolid', !!currentUi.opacitySolid);
+  _setVal('outDirInput', s.outDir);
+  _setVal('proxyInput', s.proxy || '');
+  _setVal('updateUrlInput', s.updateUrl || '');
+  _setChk('notifyChk', s.notifyDone !== false);
+  _setVal('notifyModeSel', s.notifyMode === 'batch' ? 'batch' : 'each');
   {
     const nr = s.notifyRemote || {};
-    $('nrEnableChk').checked = !!nr.enable;
-    $('nrChannelSel').value = nr.channel || 'serverchan';
-    $('nrWebhookInput').value = nr.webhookUrl || '';
+    _setChk('nrEnableChk', !!nr.enable);
+    _setVal('nrChannelSel', nr.channel || 'serverchan');
+    _setVal('nrWebhookInput', nr.webhookUrl || '');
     $('nrTokenInput').placeholder = nr.hasToken ? '已存 Token（留空不改动，填新值替换）' : (nr.channel === 'pushplus' ? 'PushPlus token（pushplus.plus 申请）' : 'Server酱 SendKey（sct.ftqq.com 申请）');
     if ($('nrTokenClearBtn')) $('nrTokenClearBtn').style.display = nr.hasToken ? '' : 'none';
     if ($('nrWebhookClearBtn')) $('nrWebhookClearBtn').style.display = nr.hasWebhook ? '' : 'none';
     const ev = nr.events || {};
-    $('nrEvGone').checked = ev.gone !== false;
-    $('nrEvSubNew').checked = ev.subNew !== false;
-    $('nrEvQueueDone').checked = ev.queueDone !== false;
-    $('nrEvSubPaused').checked = ev.subPaused !== false;
+    _setChk('nrEvGone', ev.gone !== false);
+    _setChk('nrEvSubNew', ev.subNew !== false);
+    _setChk('nrEvQueueDone', ev.queueDone !== false);
+    _setChk('nrEvSubPaused', ev.subPaused !== false);
     nrChannelUi(); nrEnableUi();
   }
-  $('autoStartChk').checked = !!s.autoStart;
-  $('minFreeInput').value = s.minFreeMB !== undefined ? s.minFreeMB : 1000; window._minFreeMB = s.minFreeMB !== undefined ? s.minFreeMB : 1000;
+  _setChk('autoStartChk', !!s.autoStart);
+  _setVal('minFreeInput', s.minFreeMB !== undefined ? s.minFreeMB : 1000); window._minFreeMB = s.minFreeMB !== undefined ? s.minFreeMB : 1000;
   { const el = $('appUpdateLast'); if (el && s.appUpdateLastCheckAt) el.textContent = '上次检查：' + new Date(s.appUpdateLastCheckAt).toLocaleString('zh-CN', { hour12: false }) + (s.appUpdateLastResult ? ' · ' + s.appUpdateLastResult : ''); }
   _queueConcurrency = Number.isFinite(+s.maxConcurrent) ? +s.maxConcurrent : null;
   _backfillParallel = Math.min(6, Math.max(1, Number(s.backfillParallel) || 3));
   try { renderP2(); } catch (e) {}
-  $('maxConcurrentSel').value = String(Math.min(5, Math.max(1, s.maxConcurrent || 2)));
-  $('rateLimitInput').value = s.rateLimitMB || 0;
-  $('cookieBrowserSel').value = s.cookieBrowser || '';
-  $('biliLineSel').value = s.biliLine || '';
-  $('backfillParallelSel').value = String(Math.min(6, Math.max(1, s.backfillParallel || 3)));
-  $('autoCbzChk').checked = !!s.autoCbz;
-  if ($('mediaLibChk')) $('mediaLibChk').checked = !!s.mediaLibMode;
-  if ($('danmakuChk')) $('danmakuChk').checked = s.biliDanmaku !== false;
-  $('autoSubtitleChk').checked = !!s.autoSubtitle;
-  if ($('srtKeepSel')) $('srtKeepSel').value = ['all','bilingual','zh','original'].includes(s.srtKeep) ? s.srtKeep : 'all';
-  $('autoSummaryChk').checked = !!s.autoSummary;
-  $('clipChk').checked = !!s.clipboardWatch;
+  _setVal('maxConcurrentSel', String(Math.min(5, Math.max(1, s.maxConcurrent || 2))));
+  _setVal('rateLimitInput', s.rateLimitMB || 0);
+  _setVal('cookieBrowserSel', s.cookieBrowser || '');
+  _setVal('biliLineSel', s.biliLine || '');
+  _setVal('backfillParallelSel', String(Math.min(6, Math.max(1, s.backfillParallel || 3))));
+  _setChk('autoCbzChk', !!s.autoCbz);
+  _setChk('mediaLibChk', !!s.mediaLibMode);
+  _setChk('danmakuChk', s.biliDanmaku !== false);
+  _setChk('autoSubtitleChk', !!s.autoSubtitle);
+  if ($('srtKeepSel')) _setVal('srtKeepSel', ['all','bilingual','zh','original'].includes(s.srtKeep) ? s.srtKeep : 'all');
+  _setChk('autoSummaryChk', !!s.autoSummary);
+  _setChk('clipChk', !!s.clipboardWatch);
   loadAiConfig();
-  $('engineAutoChk').checked = s.engineAutoUpdate !== false;
-  document.querySelectorAll('.dlSourceSel').forEach(sel => { sel.value = ['auto','direct','mirror'].includes(s.downloadSource) ? s.downloadSource : 'auto'; });
+  _setChk('engineAutoChk', s.engineAutoUpdate !== false);
+  document.querySelectorAll('.dlSourceSel').forEach(sel => { if (document.activeElement !== sel) sel.value = ['auto','direct','mirror'].includes(s.downloadSource) ? s.downloadSource : 'auto'; });
   if (window.keepsake.mirrorStatus) window.keepsake.mirrorStatus().then(renderMirrorStatus).catch(() => {});
   const _av = await window.keepsake.appVersion();
+  if (seq !== _loadSettingsSeq) return;
   $('appVer').textContent = '当前 ' + _av;
   const _abv = $('aboutVer'); if (_abv) _abv.textContent = _av;
   const _abp = $('aboutPlatform'); if (_abp) _abp.textContent = ' · ' + (/Windows NT/.test(navigator.userAgent) ? 'Windows' : /Mac OS X|Macintosh/.test(navigator.userAgent) ? 'macOS' : '桌面端');
@@ -4779,11 +4819,18 @@ function engSelChange(engine) {
   if (pick && pick.ch) sel.title = _engTip(pick.label, pick.ch);   // ch 缺失跳过（防渲染崩）
 }
 let _engRetryUsed = false;   // loadEngines 失败自动重试只用一次（渲染错误类重试无意义，防循环）
+let _loadEnginesSeq = 0;
 async function loadEngines() {
+  const seq = ++_loadEnginesSeq;
   try {
     const listRaw = await window.keepsake.checkUpdate();
+    if (seq !== _loadEnginesSeq) return;   // 旧轮晚到不覆盖新轮渲染（2026-12-16 前端批 seq 守卫）
     const list = Array.isArray(listRaw) ? listRaw : [];   // 形状守卫：后端异常返回不炸渲染
     window._engineCh = window._engineCh || {};
+    // 回填跳过 active/dirty（2026-12-16 前端批）：重渲染前记下用户已选通道与焦点，
+    // 渲染后恢复——刷新不把用户选的开发版打回稳定版、不丢键盘焦点
+    const _prevSel = {}, _prevFocusId = document.activeElement && document.activeElement.id;
+    document.querySelectorAll('[id^="engSel-"]').forEach(sel => { _prevSel[sel.id] = sel.value; });
     $('engineList').innerHTML = '<table class="eng-tbl" aria-label="下载引擎"><thead><tr><th>引擎</th><th>本地版本</th><th>远端版本</th><th>状态</th><th>通道</th><th>操作</th></tr></thead><tbody>' + list.map(u => {
       const local = u.local || '';
       const s = u.stable || { version: u.remote, url: u.url, notes: '' };
@@ -4806,10 +4853,14 @@ async function loadEngines() {
     }).join('') + '</tbody></table>' + (navigator.userAgent.includes('Mac')
       ? `<div class="d" style="opacity:.65;margin-top:4px">macOS：五个引擎均可在此更新——yt-dlp 用官方 mac 版资产（官方校验和）；其余由 Keepsake CI 构建/分发（清单 pin/签名锚定+sha256 校验，失败保留旧版）。更新进度在行内显示。</div>`
       : `<div class="d" style="opacity:.65;margin-top:4px">更新进度在行内显示（下载 MB / 百分比）· 开发版 = 上游最新代码，稳定版 = 正式发布；降级回退需显式确认。</div>`);
+    // 恢复用户已选通道（选项还在才恢复）+ 焦点，再挂悬停提示
+    document.querySelectorAll('[id^="engSel-"]').forEach(sel => { const v = _prevSel[sel.id]; if (v && [...sel.options].some(o => o.value === v)) sel.value = v; });
+    if (_prevFocusId && $(_prevFocusId)) { try { $(_prevFocusId).focus({ preventScroll: true }); } catch (e) {} }
     // 渲染完给每个下拉挂上初始悬停提示
     list.forEach(u => { if ($('engSel-' + u.engine)) engSelChange(u.engine); });
     _engRetryUsed = false;
   } catch (e) {
+    if (seq !== _loadEnginesSeq) return;   // 旧轮失败不盖新轮结果、不触发重试
     // 不再吞异常统一谎称「直连和镜像都不通」——真实错误显示出来才能对症（0.2.8 ok:true 乌龙同教训）：
     // 用户反馈设置页报失败而左下角能查成功，两入口同一 IPC，必须看到真因才能定位
     const msg = esc(String((e && e.message) || e)).slice(0, 140);
@@ -5021,85 +5072,164 @@ bindUrlsProbe();
 // 浏览器登录态来源：引擎 --cookies-from-browser 直读，改完即时生效。
 // 主进程会顺带检测浏览器状态（未安装/正在运行会被 Windows 锁 Cookie），有警告优先展示警告
 // ===== MCP 设置（功能②）：开关 + Claude Desktop 配置片段 =====
-async function saveMcpOn(on) {
-  const r = await saveCall(() => window.keepsake.mcpSet(on));
-  if (saveFailed(r)) { initMcpCard(); return; }
-  const _t = $('mcpTriggerChk'); if (_t) _t.disabled = !on;
-  document.querySelectorAll('[data-mcp-tool]').forEach(cap => { cap.disabled = !on; });
-  toast(on ? 'MCP 服务器已启用——AI 客户端连接后即可使用' : 'MCP 服务器已关闭——AI 客户端看不到任何工具');
+let _mcpBusy = false;   // MCP 开关防双击：保存未落盘前禁用相关控件，二次点击不发出反向保存
+function _mcpSetBusy(busy) {
+  _mcpBusy = busy;
+  ['mcpOnChk', 'mcpTriggerChk'].forEach(id => { const el = $(id); if (el) el.disabled = busy || (id === 'mcpTriggerChk' && !($('mcpOnChk') && $('mcpOnChk').checked)); });
+  document.querySelectorAll('[data-mcp-tool]').forEach(cap => { cap.disabled = busy || !($('mcpOnChk') && $('mcpOnChk').checked); });
+  if (typeof syncSettingToggles === 'function') syncSettingToggles();
 }
-async function saveMcpTrigger(on){ if(!window.keepsake.mcpSetTool) return toast('当前版本不支持该设置'); const r = await saveCall(() => window.keepsake.mcpSetTool('trigger_check', !!on)); if (saveFailed(r)) { initMcpCard(); return; } toast(on?'已允许 AI 触发检查':'已禁止 AI 触发检查'); }
+async function saveMcpOn(on) {
+  if (_mcpBusy) return;
+  _mcpSetBusy(true);
+  try {
+    const r = await saveCall(() => window.keepsake.mcpSet(on));
+    if (saveFailed(r)) { initMcpCard(); return; }
+    toast(on ? 'MCP 服务器已启用——AI 客户端连接后即可使用' : 'MCP 服务器已关闭——AI 客户端看不到任何工具');
+  } finally { _mcpSetBusy(false); }
+}
+async function saveMcpTrigger(on) {
+  if (_mcpBusy) return;
+  if (!window.keepsake.mcpSetTool) return toast('当前版本不支持该设置');
+  _mcpSetBusy(true);
+  try {
+    const r = await saveCall(() => window.keepsake.mcpSetTool('trigger_check', !!on));
+    if (saveFailed(r)) { initMcpCard(); return; }
+    toast(on ? '已允许 AI 触发检查' : '已禁止 AI 触发检查');
+  } finally { _mcpSetBusy(false); }
+}
 async function toggleMcpTool(btn) {
+  if (_mcpBusy || btn.disabled) return;
   const tool = btn.dataset.mcpTool, on = !btn.classList.contains('on');
-  const r = await saveCall(() => window.keepsake.mcpSetTool(tool, on));
-  if (saveFailed(r)) return;
-  btn.classList.toggle('on', on); btn.setAttribute('aria-pressed', String(on));
-  if (tool === 'trigger_check') { const t = $('mcpTriggerChk'); if (t) t.checked = on; syncSettingToggles(); }
-  toast('工具 ' + tool + (on ? ' 已启用' : ' 已单独关闭'));
+  _mcpSetBusy(true);
+  try {
+    const r = await saveCall(() => window.keepsake.mcpSetTool(tool, on));
+    if (saveFailed(r)) return;
+    btn.classList.toggle('on', on); btn.setAttribute('aria-pressed', String(on));
+    if (tool === 'trigger_check') { const t = $('mcpTriggerChk'); if (t) t.checked = on; syncSettingToggles(); }
+    toast('工具 ' + tool + (on ? ' 已启用' : ' 已单独关闭'));
+  } finally { _mcpSetBusy(false); }
 }
 let _mcpConfs = null;
 const MCP_CLIENT_HINTS = {
-  claude: '在 Claude Desktop → 设置 → 开发者 → 编辑配置的 claude_desktop_config.json 里加（粘进顶层 {} 内）：',
-  cursor: '在 Cursor → Settings → MCP → Add new MCP server，或编辑 ~/.cursor/mcp.json，加：',
-  workbuddy: '在 WorkBuddy / DSH 等工具的 MCP 设置（mcpServers 配置）里加同一段 JSON：',
+  // 配置框是完整 JSON（顶层 mcpServers）：空文件整段粘贴；已有配置只合并 keepsake 一项，
+  // 整段嵌进顶层 {} 会变成 mcpServers.mcpServers，客户端读不到（2026-12-16 前端批改对文案）
+  claude: '在 Claude Desktop → 设置 → 开发者 → 编辑配置（claude_desktop_config.json）：文件为空就整段粘贴；已有内容则把 keepsake 一项合并进现有的 mcpServers 里，不要整段嵌套。',
+  cursor: '在 Cursor → Settings → MCP → Add new MCP server，或编辑 ~/.cursor/mcp.json：空文件整段粘贴，已有配置只把 keepsake 一项合并进现有的 mcpServers。',
+  workbuddy: '在 WorkBuddy / DSH 等工具的 MCP 设置里加同一段 JSON：已有 mcpServers 时只合并 keepsake 一项，不要整段嵌套。',
   codex: '在 Codex 配置文件 ~/.codex/config.toml 末尾加：',
   claudeCode: '在终端执行这一条命令（装好后 claude mcp list 应能看到 keepsake）：',
 };
+function _mcpConfFor(v) {
+  if (!_mcpConfs) return '';
+  return (v === 'codex' || v === 'claudeCode') ? (_mcpConfs[v] || _mcpConfs.json || '') : (_mcpConfs.json || '');
+}
 function switchMcpClient(v) {
   const box = $('mcpConfBox'), hint = $('mcpClientHint');
   if (hint) hint.textContent = MCP_CLIENT_HINTS[v] || MCP_CLIENT_HINTS.claude;
-  if (box && _mcpConfs) box.value = (v === 'codex' || v === 'claudeCode') ? (_mcpConfs[v] || _mcpConfs.json) : _mcpConfs.json;
+  const val = _mcpConfFor(v);
+  if (box && val && box.value !== val) box.value = val;   // 同值不重写，保住用户在框里的选区
 }
 async function copyMcpConf() {
-  const box = $('mcpConfBox');
-  const text = box && box.value ? box.value : (await window.keepsake.mcpConf()).conf;
-  await navigator.clipboard.writeText(text); if (window.keepsake.markClipboardSelf) window.keepsake.markClipboardSelf('mcp-conf');
-  toast('配置已复制 ✓ 按上方说明粘贴后重启 AI 工具');
+  const box = $('mcpConfBox'), sel = $('mcpClientSel');
+  try {
+    let text = box && box.value ? box.value : '';
+    if (!text) {   // 框里没内容（init 失败/未加载）：按当前所选客户端现取，不默认复制 JSON
+      const r = await window.keepsake.mcpConf();
+      _mcpConfs = r.confs || { json: r.conf };
+      text = _mcpConfFor(sel ? sel.value : 'claude');
+      if (box && text) box.value = text;
+    }
+    if (!text) throw new Error('配置为空');
+    await navigator.clipboard.writeText(text);
+    if (window.keepsake.markClipboardSelf) window.keepsake.markClipboardSelf('mcp-conf');
+    toast('配置已复制 ✓ 按上方说明粘贴后重启 AI 工具');
+  } catch (e) {
+    // 剪贴板被拒/配置取不到：选中框内文本让用户手动复制，不静默失败
+    if (box && box.value) { box.focus(); box.select(); }
+    toast('复制失败：' + ((e && e.message) || '未知错误') + '——已选中配置文本，按 Ctrl+C 手动复制');
+  }
 }
-async function initMcpCard() {
-  const r = await window.keepsake.mcpConf();
-  const chk = $('mcpOnChk');
-  if (chk) chk.checked = !!r.mcpOn;
-  const tchk = $('mcpTriggerChk'); if (tchk) { tchk.checked = r.triggerCheck !== false; tchk.disabled = !r.mcpOn; }   // MCP 关闭时子开关不可操作（防死控件误导）
-  document.querySelectorAll('[data-mcp-tool]').forEach(cap => { const on = !r.mcpTools || r.mcpTools[cap.dataset.mcpTool] !== false; cap.classList.toggle('on', on); cap.setAttribute('aria-pressed', String(on)); cap.disabled = !r.mcpOn; cap.title = r.mcpOn ? (on ? '已启用，点击单独关闭' : '已单独关闭，点击启用') : '先启用 MCP 服务器'; });
-  if (typeof syncSettingToggles === 'function') syncSettingToggles();
-  _mcpConfs = r.confs || { json: r.conf };
+let _initMcpSeq = 0, _mcpRecentSeq = 0, _mcpRecentLoaded = false;
+function _mcpRecordVisible() {
+  const page = $('page-settings'), card = $('set-mcplog');
+  if (!page || !card || !page.classList.contains('on')) return false;
+  if (card.hidden || card.style.display === 'none') return false;
+  const panel = card.closest('[data-set-panel]');
+  return !panel || !panel.hidden;
+}
+async function initMcpCard(opts) {
+  const seq = ++_initMcpSeq;
   const sel = $('mcpClientSel');
-  switchMcpClient(sel ? sel.value : 'claude');
-  // C6 页化（2026-12-02 主理人拍板）：全量按天归组 + 清空/导出；>5MB 掐头提示，行数上限内渲染
+  let r = null;
+  try { r = await window.keepsake.mcpConf(); }
+  catch (e) {
+    // 取配置失败兜底：按当前所选客户端保留已有片段/说明并显形，不让卡片停在空白假状态
+    if (seq !== _initMcpSeq) return;
+    switchMcpClient(sel ? sel.value : 'claude');
+    const hint = $('mcpClientHint');
+    if (hint && !_mcpConfs) hint.textContent = '配置读取失败：' + ((e && e.message) || '未知错误') + '——重启 Keepsake 后再打开本页重试。';
+    console.warn('[mcp] initMcpCard failed:', e && e.message);
+  }
+  if (r) {
+    if (seq !== _initMcpSeq) return;   // 旧轮晚到不覆盖新轮回填
+    if (!_mcpBusy) {   // 保存进行中不回填开关，避免把用户刚拨的状态打回去
+      _setChk('mcpOnChk', !!r.mcpOn);
+      const tchk = $('mcpTriggerChk'); if (tchk) { if (document.activeElement !== tchk) tchk.checked = r.triggerCheck !== false; tchk.disabled = !r.mcpOn; }   // MCP 关闭时子开关不可操作（防死控件误导）
+      document.querySelectorAll('[data-mcp-tool]').forEach(cap => { const on = !r.mcpTools || r.mcpTools[cap.dataset.mcpTool] !== false; cap.classList.toggle('on', on); cap.setAttribute('aria-pressed', String(on)); cap.disabled = !r.mcpOn; cap.title = r.mcpOn ? (on ? '已启用，点击单独关闭' : '已单独关闭，点击启用') : '先启用 MCP 服务器'; });
+      if (typeof syncSettingToggles === 'function') syncSettingToggles();
+    }
+    _mcpConfs = r.confs || { json: r.conf };
+    switchMcpClient(sel ? sel.value : 'claude');   // 按当前所选客户端回填，不重置用户选择
+    const exe = $('mcpExePath');
+    if (exe && r.exePath) { exe.textContent = 'Keepsake 程序：' + r.exePath; exe.title = r.exePath; }
+  }
+  // 调用记录懒加载（2026-12-16 前端批）：记录卡不可见时不读日志、不渲染；
+  // 切到「AI 与 MCP」段（switchSet）或强制刷新（清空后）才加载
+  if ((opts && opts.forceRecord) || _mcpRecordVisible()) loadMcpRecent();
+  else if (!_mcpRecentLoaded) { const el = $('mcpRecent'); if (el && !el.innerHTML) el.innerHTML = '<b style="font-weight:600">AI 调用记录</b> · 打开本段时加载'; }
+}
+async function loadMcpRecent() {
+  const seq = ++_mcpRecentSeq;
+  const el = $('mcpRecent'); if (!el) return;
   try {
     const rec = await window.keepsake.mcpPage();
-    const el = $('mcpRecent');
-    if (el) {
-      if (!rec.ok) { el.textContent = '调用记录读取失败'; }
-      else if (!rec.groups.length) { el.innerHTML = '<b style="font-weight:600">AI 调用记录</b> · 暂无调用记录'; }
-      else {
-        const TOOL_CN = { library_query: '搜本地归档', subs_list: '看订阅状态', tasks_status: '看下载队列', export_paths: '导出文件路径', trigger_check: '触发订阅检查' };
-        const WRITE_TOOLS = { trigger_check: true };
-        const ST_CN = { ok: '成功', denied: '已拒绝', error: '失败', accepted: '已受理' };
-        const ARG_CN = { kw: '关键词', site: '站点', limit: '条数上限', key: '作者组', subId: '指定订阅' };
-        const stColor = s2 => (s2 === 'ok' || s2 === 'accepted') ? 'var(--acc)' : s2 === 'denied' ? 'var(--txt3)' : '#e5484d';
-        const line = c => {
-          const t = c.at ? new Date(c.at).toLocaleTimeString('zh-CN', { hour12: false }) : '';
-          const args = (c.argKeys && c.argKeys.length) ? '（' + c.argKeys.map(k => esc(ARG_CN[k] || String(k))).join('、') + '）' : '';   // P1 argKeys 是 MCP 客户端可控键名，拼 innerHTML 前必须转义
-          const who = c.client ? esc(String(c.client)) + ' ' : '';
-          return `<span style="white-space:nowrap">${t} · ${who}${esc(TOOL_CN[c.tool] || String(c.tool || '?'))}${args} <span class="tag ${WRITE_TOOLS[c.tool] ? 'warn' : 'neutral'}">${WRITE_TOOLS[c.tool] ? '写' : '只读'}</span> · <b style="color:${stColor(c.status)};font-weight:600">${esc(ST_CN[c.status] || String(c.status || '?'))}</b>${Number.isFinite(Number(c.ms)) && c.ms != null ? ' · ' + Number(c.ms) + 'ms' : ''}</span>`;
-        };
-        const todayN = (() => { const d0 = new Date(); const g = rec.groups.find(x => x.day === d0.getFullYear() + '-' + String(d0.getMonth() + 1).padStart(2, '0') + '-' + String(d0.getDate()).padStart(2, '0')); return g ? g.calls.length : 0; })();
-        el.innerHTML = '<b style="font-weight:600">AI 调用记录</b> · 今日 ' + todayN + ' 条 · 共 ' + rec.total + ' 条' + (rec.truncated ? '（文件超 5MB，只显示最近部分）' : '') +
-          '<div style="max-height:220px;overflow-y:auto;margin-top:6px;border:1px solid var(--line);border-radius:var(--r-md);padding:8px;background:var(--panel2)">' +
-          rec.groups.map(g =>
-            `<div style="font-weight:600;margin:6px 0 3px;color:var(--txt)">${esc(g.day)} · ${g.calls.length} 条</div>` +
-            g.calls.map(line).join('<br>')
-          ).join('<div style="height:4px"></div>') +
-          '</div>' +
-          '<div style="margin-top:6px;display:flex;gap:8px;align-items:center">' +
-          '<button class="btn-mini" onclick="mcpExportLog()">导出记录</button>' +
-          '<button class="btn-mini" style="color:var(--sem-err)" onclick="mcpClearLog()">清空记录</button>' +
-          '<span style="font-size:11px;color:var(--txt3)">原始日志在本机 mcp-calls.jsonl</span></div>';
-      }
+    if (seq !== _mcpRecentSeq) return;
+    _mcpRecentLoaded = true;
+    if (!rec.ok) { el.textContent = '调用记录读取失败'; }
+    else if (!rec.groups.length) { el.innerHTML = '<b style="font-weight:600">AI 调用记录</b> · 暂无调用记录'; }
+    else {
+      const TOOL_CN = { library_query: '搜本地归档', subs_list: '看订阅状态', tasks_status: '看下载队列', export_paths: '导出文件路径', trigger_check: '触发订阅检查' };
+      const WRITE_TOOLS = { trigger_check: true };
+      const ST_CN = { ok: '成功', denied: '已拒绝', error: '失败', accepted: '已受理' };
+      const ARG_CN = { kw: '关键词', site: '站点', limit: '条数上限', key: '作者组', subId: '指定订阅' };
+      const stColor = s2 => (s2 === 'ok' || s2 === 'accepted') ? 'var(--acc)' : s2 === 'denied' ? 'var(--txt3)' : '#e5484d';
+      const line = c => {
+        const t = c.at ? new Date(c.at).toLocaleTimeString('zh-CN', { hour12: false }) : '';
+        const args = (c.argKeys && c.argKeys.length) ? '（' + c.argKeys.map(k => esc(ARG_CN[k] || String(k))).join('、') + '）' : '';   // P1 argKeys 是 MCP 客户端可控键名，拼 innerHTML 前必须转义
+        const who = c.client ? esc(String(c.client)) + ' ' : '';
+        return `<span style="white-space:nowrap">${t} · ${who}${esc(TOOL_CN[c.tool] || String(c.tool || '?'))}${args} <span class="tag ${WRITE_TOOLS[c.tool] ? 'warn' : 'neutral'}">${WRITE_TOOLS[c.tool] ? '写' : '只读'}</span> · <b style="color:${stColor(c.status)};font-weight:600">${esc(ST_CN[c.status] || String(c.status || '?'))}</b>${Number.isFinite(Number(c.ms)) && c.ms != null ? ' · ' + Number(c.ms) + 'ms' : ''}</span>`;
+      };
+      const todayN = (() => { const d0 = new Date(); const g = rec.groups.find(x => x.day === d0.getFullYear() + '-' + String(d0.getMonth() + 1).padStart(2, '0') + '-' + String(d0.getDate()).padStart(2, '0')); return g ? g.calls.length : 0; })();
+      // 渲染截断 200 条（最新在前）：全量渲染长日志卡设置页；总数照报，超出显形指路导出
+      let budget = 200;
+      const groupsHtml = rec.groups.map(g => {
+        if (budget <= 0) return '';
+        const take = g.calls.slice(0, budget); budget -= take.length;
+        return `<div style="font-weight:600;margin:6px 0 3px;color:var(--txt)">${esc(g.day)} · ${g.calls.length} 条</div>` + take.map(line).join('<br>');
+      }).filter(Boolean).join('<div style="height:4px"></div>');
+      el.innerHTML = '<b style="font-weight:600">AI 调用记录</b> · 今日 ' + todayN + ' 条 · 共 ' + rec.total + ' 条' + (rec.total > 200 ? '（仅显示最近 200 条，全部记录点下方「导出记录」）' : '') + (rec.truncated ? '（文件超 5MB，只显示最近部分）' : '') +
+        '<div style="max-height:220px;overflow-y:auto;margin-top:6px;border:1px solid var(--line);border-radius:var(--r-md);padding:8px;background:var(--panel2)">' +
+        groupsHtml +
+        '</div>' +
+        '<div style="margin-top:6px;display:flex;gap:8px;align-items:center">' +
+        '<button class="btn-mini" onclick="mcpExportLog()">导出记录</button>' +
+        '<button class="btn-mini" style="color:var(--sem-err)" onclick="mcpClearLog()">清空记录</button>' +
+        '<span style="font-size:11px;color:var(--txt3)">原始日志在本机 mcp-calls.jsonl</span></div>';
     }
-  } catch (e) {}
+  } catch (e) {
+    if (seq === _mcpRecentSeq) { el.textContent = '调用记录读取失败：' + ((e && e.message) || '未知错误'); }
+  }
 }
 // C6 页化操作：导出（另存对话框）/ 清空（二次确认）
 async function mcpExportLog() {
@@ -5111,7 +5241,7 @@ async function mcpClearLog() {
   if (!confirm('确定清空全部 AI 调用记录？此操作不可恢复（建议先导出留底）。')) return;
   const r = await window.keepsake.mcpClear();
   toast(r.ok ? '调用记录已清空 ✓' : '清空失败：' + (r.reason || '未知错误'));
-  initMcpCard();
+  initMcpCard({ forceRecord: true });
 }
 initMcpCard();
 
@@ -5950,10 +6080,13 @@ async function saveKw(id) {
 }
 
 // ===== AI 文稿助理 =====
+let _loadAiConfigSeq = 0;
 async function loadAiConfig() {
+  const seq = ++_loadAiConfigSeq;
   try {
     const c = await window.keepsake.aiGetConfig();
-    $('aiUrl').value = c.url || ''; $('aiKey').value = ''; $('aiKey').placeholder = c.hasKey ? '已保存（留空不修改）' : 'sk-...'; $('aiModel').value = c.model || '';
+    if (seq !== _loadAiConfigSeq) return;   // seq 守卫：旧轮晚到不覆盖（2026-12-16 前端批）
+    _setVal('aiUrl', c.url || ''); _setVal('aiKey', ''); $('aiKey').placeholder = c.hasKey ? '已保存（留空不修改）' : 'sk-...'; _setVal('aiModel', c.model || '');
     // 复位「下拉 / 手动输入」切换态：默认隐藏下拉、显示手动输入，按已存模型回填
     $('aiModelSel').style.display = 'none';
     $('aiModel').style.display = 'block';
@@ -5967,6 +6100,7 @@ async function loadAiConfig() {
 async function saveAiConfig() {
   const r = await saveCall(() => window.keepsake.aiSaveConfig({ url: $('aiUrl').value, key: $('aiKey').value, model: $('aiModel').value }));
   if (!r || r.ok === false) { $('aiCfgState').textContent = '保存失败'; toast((r && r.reason) || 'AI 配置保存失败——检查磁盘空间与权限后重试'); return r; }
+  ['aiUrl','aiKey','aiModel'].forEach(id => { const el = $(id); if (el) delete el.dataset.dirty; });   // 已落盘，清 dirty 让回填能清掉 Key 明文框
   $('aiCfgState').textContent = ''; loadAiConfig();   // 保存后刷新徽章（标题+按钮旁），不再叠一行状态字
   toast(r.ready ? 'AI 配置已保存 ✓' : '已保存（信息不完整，暂不可用）');
   return r;
@@ -5975,7 +6109,7 @@ async function saveAiConfig() {
 async function fetchAiModels() {
   const url = $('aiUrl').value.trim();
   const key = $('aiKey').value.trim();
-  if (!url || !key) { alert('请先填写接口地址和 API Key'); return; }
+  if (!url || !key) { toast('请先填写接口地址和 API Key——填好后再拉取模型'); return; }
   // 先把 aiUrl/aiKey 落盘，确保主进程 settings 最新（ai:fetchModels 只读 settings）
   const _sv = await saveAiConfig();
   if (!_sv || _sv.ok === false) return;   // 保存失败已显形，不拿旧配置去拉模型谎报
@@ -5999,7 +6133,7 @@ async function fetchAiModels() {
       $('aiModel').style.display = 'block';
       $('aiModelHint').textContent = '该接口未返回模型列表，已切换为手动填写。';
       $('aiCfgState').textContent = '未拉到模型';
-      alert('该接口未返回模型列表，已切换为手动输入。');
+      toast('该接口未返回模型列表，已切换为手动输入');
     }
   } catch (e) {
     // 拉取失败：回退手动输入
@@ -6007,7 +6141,7 @@ async function fetchAiModels() {
     $('aiModel').style.display = 'block';
     $('aiModelHint').textContent = '拉取失败，已切换为手动填写。';
     $('aiCfgState').textContent = '拉取失败';
-    alert('拉取失败：' + (e && e.message ? e.message : String(e)));
+    toast('拉取模型失败：' + (e && e.message ? e.message : String(e)) + '——已切换为手动填写');
   }
 }
 let _aiBusy = false;
@@ -7814,7 +7948,7 @@ function switchSet(id, pageId, scroll=true) {
   if(!groupName&&id!=='__all__'){const host=RV_SET_GROUPS.find(g=>g.items.includes(id));if(host)groupName=host.name;}   // 单卡直达：反查所属段并切到该子页
   const group=groupName?RV_SET_GROUPS.find(g=>g.name===groupName):null;
   // 1:1 preview 系统视图：seg 子页制——只显示目标段 panel（未知 id 兜底显示全部，不白屏）
-  page.querySelectorAll('[data-set-panel]').forEach(p=>{p.hidden=!!group&&p.dataset.setPanel!==groupName;});
+  page.querySelectorAll('[data-set-panel]').forEach(p=>{p.hidden=!!groupName&&p.dataset.setPanel!==groupName;});   // groupName 命中但不在 RV_SET_GROUPS（如 orphan「其他设置」段）也只显该段
   const targets=[];
   if(group)group.items.forEach(x=>{const c=page.querySelector('#'+x);if(c)targets.push(c);});
   else if(id!=='__all__'){const c=page.querySelector('#'+id);if(c)targets.push(c);}
@@ -7824,9 +7958,10 @@ function switchSet(id, pageId, scroll=true) {
   targets.forEach(c=>{if(c.tagName==='DETAILS')c.open=true;let p=c.parentElement;while(p&&p!==page){if(p.tagName==='DETAILS')p.open=true;p=p.parentElement;}if(singleCard)c.classList.add('rv-search-hit');});
   if(singleCard&&targets.length)setTimeout(()=>targets.forEach(c=>c.classList.remove('rv-search-hit')),2000);
   const navName=(window._aiVariant==='10'&&groupName==='转写与 AI')?'AI 与 MCP':groupName;
-  page.querySelectorAll('.setNavItem').forEach(d=>d.classList.toggle('on',!!group&&d.dataset.set==='rvgroup:'+navName));
+  page.querySelectorAll('.setNavItem').forEach(d=>d.classList.toggle('on',!!groupName&&d.dataset.set==='rvgroup:'+navName));
   if(typeof syncSettingToggles==='function')syncSettingToggles();
   if(typeof syncSettingsColumns==='function')syncSettingsColumns(page);
+  if(typeof _mcpRecordVisible==='function'&&_mcpRecordVisible())loadMcpRecent();   // MCP 记录懒加载：切到可见段才读日志
   try{localStorage.setItem('keepsake.setSection',id);}catch(e){}
   if(scroll&&targets.length)setTimeout(()=>targets[0].scrollIntoView({block:'center',behavior:'smooth'}),50);
 }
@@ -7843,6 +7978,7 @@ function filterSetNav(q,pageId){
   const count=$('rvSetSearchCount');if(count)count.textContent=s?`匹配 ${hit} 项`:`${page.querySelectorAll('.setCard[data-set-id]').length} 项设置`;
   if(typeof syncSettingsColumns==='function')syncSettingsColumns(page);
   if(!s){const cur=page.querySelector('.setNavItem.on');if(cur&&cur.dataset.set)switchSet(cur.dataset.set,pageId,false);}
+  if(typeof _mcpRecordVisible==='function'&&_mcpRecordVisible())loadMcpRecent();   // 搜索显形记录卡时同样懒加载
   return first;
 }
 const RV_SET_GROUPS = [
@@ -7972,7 +8108,16 @@ function initSettingsPages() {
   const setScroll=document.createElement('div');setScroll.id='rvSetScroll';
   while(page.lastChild&&page.lastChild.id!=='rvSetNavHost'&&page.lastChild.id!=='rvSetEmpty')setScroll.prepend(page.lastChild);
   page.appendChild(setScroll);
-  const orphans=pool.filter(c=>!consumed.has(c));orphans.forEach(c=>c.remove());
+  // orphan 卡保留+warn（2026-12-16 前端批）：未被任何段认领的卡旧实现直接 remove，
+  // 设置项静默消失无从排查；改收进「其他设置」段保留可见，并 console.warn 点名
+  const orphans=pool.filter(c=>!consumed.has(c));
+  if(orphans.length){
+    console.warn('[settings] orphan cards retained in 其他设置:',orphans.map(c=>((c.querySelector('h3')||{}).textContent||'').trim()));
+    const {panel,content}=_setPanel({name:'其他设置',hint:'未归入上方分段的设置卡（保留可见，待归组）',items:orphans.map((c,i)=>'set-other-'+i)},true);
+    orphans.forEach((c,i)=>{c.id='set-other-'+i;c.classList.add('setCard');c.dataset.setId=c.id;c.dataset.kw=(c.textContent||'').slice(0,400).toLowerCase();content.appendChild(c);});
+    grid.appendChild(panel);
+    const chip=document.createElement('button');chip.className='setNavItem';chip.type='button';chip.dataset.set='rvgroup:其他设置';chip.textContent='其他设置';chip.onclick=()=>switchSet('rvgroup:其他设置','page-settings',false);nav.appendChild(chip);
+  }
   let last=null;try{last=localStorage.getItem('keepsake.setSection');}catch(e){}
   if(last&&[...RV_SET_GROUPS.flatMap(g=>g.items),...RV_SET_GROUPS.map(g=>'rvgroup:'+g.name),'rvgroup:AI 与 MCP'].includes(last))switchSet(last,'page-settings',false);
   else switchSet('rvgroup:'+RV_SET_GROUPS[0].name,'page-settings',false);   // 默认亮第一段

@@ -451,7 +451,11 @@ function configure({ binDir, cookiePath, file, enginesDir }) {
 // gallery-dl 启动参数前缀：配置文件先行（所有 spawn 共用）。
 // gdl-pixiv.json 只在已授权后存在 → spawn 时才查，授权即时生效不用重启
 function gdlBaseArgs(guest) {
-  const args = [];
+  // --config-ignore 只跳过默认配置（~/.config/gallery-dl 等用户自有配置
+  // 可能带 cookies/extractor 凭据，游客态会因此漏登录态、登录态也会被
+  // 外部配置污染）；显式 --config（UTF-8/Pixiv/代理凭据）是 additional
+  // 配置，不受影响、照常加载。
+  const args = ['--config-ignore'];
   if (GDL_CFG) args.push('--config', GDL_CFG);
   // 游客态（保号）：不加载 Pixiv OAuth token 配置，请求不带任何登录凭据
   if (!guest && PIXIV_CFG && fs.existsSync(PIXIV_CFG)) args.push('--config', PIXIV_CFG);
@@ -495,8 +499,15 @@ function hasAuthAvailable() {
   catch (e) { return false; }
 }
 function markAccessMode(sub, mode) {
-  if (sub.accessMode !== mode) { sub.accessMode = mode; sub.accessProbeAt = Date.now(); save(); }
-  else sub.accessProbeAt = Date.now();
+  // 复探时间必须持久化：同模式再坐实（如 auth 复探游客仍失败）只改内存
+  // 不落盘，重启后 accessProbeAt 回到旧值、每启动都复探一次游客。
+  sub.accessMode = mode;
+  sub.accessProbeAt = Date.now();
+  save();
+}
+function errText(e) {
+  if (e && typeof e.message === 'string' && e.message) return e.message;
+  try { return String(e); } catch (e2) { return '未知错误'; }
 }
 // fetchFn(url, maxItems, { guest })：guest=true 时引擎参数不带任何登录凭据
 async function fetchCollectionGuestFirst(sub, url, maxItems, fetchFn) {
@@ -509,7 +520,7 @@ async function fetchCollectionGuestFirst(sub, url, maxItems, fetchFn) {
   let guestItems = null, guestErr = null;
   try { guestItems = await fetchFn(url, maxItems, { guest: true }); }
   catch (e) { guestErr = e; }
-  const knownCount = (sub.known || []).length;
+  if (!Array.isArray(guestItems)) guestItems = null;   // 非数组返回按游客失败处理，不让 .length 崩穿
   // 游客读到非空完整清单 = 公开夹坐实，此后恒游客
   if (guestItems && guestItems.length > 0 && !guestItems.partial) {
     markAccessMode(sub, 'guest');
@@ -517,22 +528,39 @@ async function fetchCollectionGuestFirst(sub, url, maxItems, fetchFn) {
   }
   if (!hasAuthAvailable()) {
     if (guestItems) return guestItems;   // 无登录态可回落：空/残缺清单交下游冻结判定，不编造
-    throw new Error(guestErr.message + '（游客态读不到该清单，可能是私密收藏夹：设置 → Cookie 管理登录后重试）');
+    throw new Error(errText(guestErr) + '（游客态读不到该清单，可能是私密收藏夹：设置 → Cookie 管理登录后重试）');
   }
   // 游客失败/读空/残缺 → 回落登录态核实（私密夹只有登录态读得到）
   let authItems;
   try { authItems = await fetchFn(url, maxItems, { guest: false }); }
   catch (e) {
     if (guestItems) return guestItems;   // 登录态也失败：游客残缺清单仍比整轮失败强（下游 partial 冻结）
-    throw e;
+    throw e instanceof Error ? e : new Error(errText(e));   // 非 Error 异常字符串化，下游 .message 不崩
   }
-  if (guestItems && guestItems.partial && authItems.partial && guestItems.length > authItems.length)
-    return guestItems;   // 登录态没读得更全：残缺与登录无关，不因此切登录态
-  // 登录态读到内容、或存量非空而双空（夹子转私密/清空）：坐实私密，后续直走登录态
-  if (authItems.length > 0 || knownCount > 0) markAccessMode(sub, 'auth');
-  // 双空且无存量：公开空夹与私密空夹游客侧不可区分，不坐实任一模式，
-  // 下轮仍游客优先+登录核实（空夹罕见，正确性优先于多一次请求）
+  if (!Array.isArray(authItems)) authItems = [];
+  const guestLen = guestItems ? guestItems.length : 0;
+  // 游客已读到非空（残缺）而登录态读空/读得更少：游客结果不被登录空
+  // 覆盖——登录空更可能是 cookie 失效/风控，而非夹子私密；也不坐实
+  // auth（无强证据），下轮仍游客优先。
+  if (guestLen > 0 && authItems.length <= guestLen && (authItems.partial || authItems.length === 0))
+    return guestItems;
+  if (guestLen > 0 && authItems.length < guestLen)
+    return guestItems;   // 登录态完整但更短：与游客残缺更长矛盾，保留更全者、不坐实
+  // 坐实 auth 需强证据：登录态读到非空完整清单，且游客侧确实读不到
+  // （失败/读空）或只读到更少的残缺清单。双空（哪怕存量非空——夹子
+  // 清空/删除/双侧风控都长这样）、登录残缺、游客残缺不输登录态，
+  // 一律不坐实，下轮仍游客优先+登录核实。
+  if (authItems.length > 0 && !authItems.partial && authItems.length > guestLen)
+    markAccessMode(sub, 'auth');
   return authItems;
+}
+// 条目本体下载是否走游客态（保号延伸到下载层）：公开收藏夹/清单
+// （guest-first 且未坐实私密）入队时打 _guestDownload 标记，queue
+// 不带 cookies 下载；失败由 queue 回落登录态重试一次（年龄门/会员
+// 内容游客下不了）。已坐实私密（accessMode=auth）与作者订阅/私密
+// 清单（auth-only）不标记，行为不变。
+function shouldGuestDownload(sub) {
+  return collectionAccessPlan(sub) === 'guest-first' && sub.accessMode !== 'auth';
 }
 function setProxy(p) { PROXY = p || null; }
 let _lastSaveError = null;
@@ -1717,7 +1745,10 @@ function normalizeYtDlpItems(entries) {
 // YouTube 频道检查：yt-dlp flat-playlist（maxItems=0 时拉全部视频）
 function fetchViaYtDlp(url, maxItems = 5, opts = {}) {
   return new Promise((resolve, reject) => {
-    const args = ['--dump-single-json', '--flat-playlist', '--no-warnings', '--skip-download', '--encoding', 'utf-8'];
+    // --ignore-config：不加载用户/便携/系统默认 yt-dlp 配置（可能带
+    // --cookies 等登录态，游客态会漏、登录态会被污染）；显式
+    // --config-location（代理凭据文件）不受影响、照常加载。
+    const args = ['--ignore-config', '--dump-single-json', '--flat-playlist', '--no-warnings', '--skip-download', '--encoding', 'utf-8'];
     if (maxItems > 0) args.push('--playlist-items', `1-${maxItems}`);
     if (!opts.guest) {   // 游客态保号：不带登录 Cookie（公开收藏夹/播放列表）
       if (COOKIE_BROWSER) args.push('--cookies-from-browser', COOKIE_BROWSER);
@@ -2443,4 +2474,4 @@ function itemUrl(sub, it) {
   return null;
 }
 
-module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordBackfillOutcome, BACKFILL_FAIL_MAX, intervalDue, detectWindowGap, GAP_BACKFILL_KINDS, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, setCollectionFetcher, setGdlFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, judgeCollection, deriveRemovedState, listSemanticsOf, isCollectionSub, COLLECTION_KINDS, COLLECTION_DEFAULT_INTERVAL_MIN, REMOVED_CONFIRM_ROUNDS, collectionFirstPlan, parseYtDlpPlaylist, ownerGate, parseBiliCookieUid, detectListSwap, ownerIdUsable, compactLedger, recentCut, newestAtTailOf, validatedFetchUrl, REMOVED_CONFIRM_SPAN_MS, EMPTY_CONVERGE_ROUNDS, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl, parseGdlSimulate, normalizeYtDlpItems, beginBatch, endBatch, inBatch, collectionAccessPlan, fetchCollectionGuestFirst };
+module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordBackfillOutcome, BACKFILL_FAIL_MAX, intervalDue, detectWindowGap, GAP_BACKFILL_KINDS, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, setCollectionFetcher, setGdlFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, judgeCollection, deriveRemovedState, listSemanticsOf, isCollectionSub, COLLECTION_KINDS, COLLECTION_DEFAULT_INTERVAL_MIN, REMOVED_CONFIRM_ROUNDS, collectionFirstPlan, parseYtDlpPlaylist, ownerGate, parseBiliCookieUid, detectListSwap, ownerIdUsable, compactLedger, recentCut, newestAtTailOf, validatedFetchUrl, REMOVED_CONFIRM_SPAN_MS, EMPTY_CONVERGE_ROUNDS, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl, fetchViaYtDlp, parseGdlSimulate, normalizeYtDlpItems, beginBatch, endBatch, inBatch, collectionAccessPlan, fetchCollectionGuestFirst, shouldGuestDownload };

@@ -3,7 +3,7 @@
 // yt-dlp/ffmpeg/whisper）。各 spawn 点 register(child)，退出/关闭自动注销。
 const fs = require('fs');
 const path = require('path');
-const { spawn } = require('child_process');
+const { spawn, execFileSync } = require('child_process');
 
 const _live = new Map();   // pid -> child
 
@@ -24,13 +24,50 @@ function livePids() {
   return out;
 }
 
-// 杀一棵登记进程树：win taskkill /pid /T；posix 先 pkill -P 杀直接子进程再杀本体
-// （引擎的 ffmpeg 合并子进程是直接子代；孙代由子代被杀后 reparent 的风险残留，
-// 但绝不回退到按名全系统杀）。spawnImpl/killImpl 可注入（单测）。
+// POSIX 同步枚举全进程父子关系：ps -eo pid=,ppid=（macOS/Linux 通用）。
+// 失败返回 null（调用方回落 pkill -P）。execFileSyncImpl 可注入（单测）。
+function posixParentMap(opts = {}) {
+  const execImpl = opts.execFileSyncImpl || execFileSync;
+  try {
+    const out = execImpl('ps', ['-eo', 'pid=,ppid='],
+      { encoding: 'utf8', timeout: 3000, maxBuffer: 16 * 1024 * 1024, windowsHide: true });
+    const parent = new Map();
+    for (const line of String(out).split('\n')) {
+      const m = /^\s*(\d+)\s+(\d+)\s*$/.exec(line);
+      if (m) parent.set(Number(m[1]), Number(m[2]));
+    }
+    return parent.size ? parent : null;
+  } catch (e) { return null; }
+}
+// 从父子表 BFS 出 root 的全部后代（深者后列，杀时逆序先杀叶）。
+function descendantsOf(root, parent) {
+  const children = new Map();
+  for (const [pid, ppid] of parent) {
+    if (!children.has(ppid)) children.set(ppid, []);
+    children.get(ppid).push(pid);
+  }
+  const out = [], seen = new Set([root]), queue = [root];
+  while (queue.length) {
+    const cur = queue.shift();
+    for (const c of children.get(cur) || []) {
+      if (seen.has(c) || c === process.pid) continue;
+      seen.add(c); out.push(c); queue.push(c);
+    }
+  }
+  return out;
+}
+
+// 杀一棵登记进程树：win taskkill /pid /T；posix 同步枚举全部后代杀净
+// （旧实现 pkill -P 只杀直接子代，孙代 reparent 后成孤儿继续写文件）。
+// 顺序：先 SIGSTOP 冻结整树防枚举间隙再 fork → 二次枚举补漏 → 逆序
+// SIGKILL 后代 → SIGKILL 本体。绝不按名全系统杀、绝不杀进程组
+// （spawn 未 detached，-pid 会误杀自身组）。ps 不可用时回落 pkill -P。
+// spawnImpl/killImpl/execFileSyncImpl 可注入（单测）。
 function killTreePid(pid, opts = {}) {
   const spawnImpl = opts.spawnImpl || spawn;
   const killImpl = opts.killImpl || ((p, sig) => process.kill(p, sig));
   const platform = opts.platform || process.platform;
+  pid = Number(pid);
   if (!pid || pid === process.pid) return false;
   if (platform === 'win32') {
     try {
@@ -42,11 +79,24 @@ function killTreePid(pid, opts = {}) {
       return true;
     } catch (e) { try { killImpl(pid, 'SIGKILL'); } catch (e2) {} return true; }
   }
-  try {
-    const p = spawnImpl('pkill', ['-9', '-P', String(pid)], { stdio: 'ignore' });
-    if (p && p.on) p.on('error', () => {});
-    if (p && p.unref) p.unref();
-  } catch (e) {}
+  const parent = posixParentMap(opts);
+  if (!parent) {
+    try {
+      const p = spawnImpl('pkill', ['-9', '-P', String(pid)], { stdio: 'ignore' });
+      if (p && p.on) p.on('error', () => {});
+      if (p && p.unref) p.unref();
+    } catch (e) {}
+    try { killImpl(pid, 'SIGKILL'); } catch (e) {}
+    return true;
+  }
+  let tree = descendantsOf(pid, parent);
+  for (const p of [...tree, pid]) { try { killImpl(p, 'SIGSTOP'); } catch (e) {} }
+  const parent2 = posixParentMap(opts);
+  if (parent2) {
+    const again = descendantsOf(pid, parent2);
+    for (const p of again) if (!tree.includes(p)) { tree.push(p); try { killImpl(p, 'SIGSTOP'); } catch (e) {} }
+  }
+  for (const p of [...tree].reverse()) { try { killImpl(p, 'SIGKILL'); } catch (e) {} }
   try { killImpl(pid, 'SIGKILL'); } catch (e) {}
   return true;
 }
@@ -61,4 +111,5 @@ function killAllRegistered(opts = {}) {
 
 function _resetForTest() { _live.clear(); }
 
-module.exports = { register, livePids, killTreePid, killAllRegistered, _resetForTest };
+module.exports = { register, livePids, killTreePid, killAllRegistered, _resetForTest,
+  _posixParentMap: posixParentMap, _descendantsOf: descendantsOf };

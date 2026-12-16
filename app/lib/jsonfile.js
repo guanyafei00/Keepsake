@@ -15,13 +15,21 @@ function sleepSync(ms) {
   while (Date.now() < end) { /* spin */ }
 }
 
+// 已打开 fd 的 best-effort fsync 统一入口：Windows FlushFileBuffers 要求写
+// 句柄，只读 fd 必 EPERM；杀软/只读 FS 同样可能拒。fsync 失败绝不丢弃已
+// 写完的文件（数据已在 OS 缓存，rename 照常），故永不抛、返回是否真同步。
+// 调用方（engines_boot 等写句柄处）应统一走这里，勿再裸 fsyncSync。
+// 例外：credfile 凭据写 fsync 失败须严格报错保留旧文件，不走 best-effort。
+function fsyncFd(fd) {
+  try { fs.fsyncSync(fd); return true; } catch (e) { return false; }
+}
 function fsyncFile(file) {
   // P3 Win fsync 空转：Windows FlushFileBuffers 要求写权限句柄，只读 fd 上 fsync 必失败被吞——
   // 先以 r+ 打开（本模块 fsync 的都是刚写完的自有文件），失败再回落 r（只读文件尽力而为）。
   let fd = null;
   try { fd = fs.openSync(file, 'r+'); } catch (e) { try { fd = fs.openSync(file, 'r'); } catch (e2) {} }
-  if (fd === null) return;
-  try { fs.fsyncSync(fd); } catch (e) { /* 部分 FS 不支持，best effort */ }
+  if (fd === null) return false;
+  try { return fsyncFd(fd); }
   finally { try { fs.closeSync(fd); } catch (e) {} }
 }
 // BOM 容忍：记事本/外部工具存的 UTF-8 BOM JSON 是合法数据，旧实现 JSON.parse 直接抛→隔离 .bad 误判损坏
@@ -36,7 +44,7 @@ function renameRetry(from, to) {
 }
 function fsyncDir(dir) {
   let fd = null;
-  try { fd = fs.openSync(dir, 'r'); fs.fsyncSync(fd); } catch (e) { /* Windows 目录 fsync 常不支持 */ }
+  try { fd = fs.openSync(dir, 'r'); fsyncFd(fd); } catch (e) { /* Windows 目录 fsync 常不支持 */ }
   finally { if (fd !== null) { try { fs.closeSync(fd); } catch (e) {} } }
 }
 
@@ -374,4 +382,4 @@ function writeJson(file, value, pretty) {
   }
 }
 
-module.exports = { fsyncFile, atomicWrite, pruneQuarantine, readJson, readJsonEx, writeJson, isDegraded, degradedFiles, recoverDegraded, degradedMarkerPath, stripBom, recoveryEvents, clearRecoveryEvents, noteRecovery };
+module.exports = { fsyncFd, fsyncFile, atomicWrite, pruneQuarantine, readJson, readJsonEx, writeJson, isDegraded, degradedFiles, recoverDegraded, degradedMarkerPath, stripBom, recoveryEvents, clearRecoveryEvents, noteRecovery };

@@ -4,7 +4,9 @@
 // - 多个国内镜像源内置，自动检测可用性（probeMirrors 并行探活），
 //   源无效/太慢自动切换：候选按健康排序，下载竞速先过 sha256 者胜，
 //   失败源降序 10 分钟、成功源按延迟 EMA 升序。
-// - auto=直连优先、镜像兜底；direct=只直连；mirror=镜像优先、直连兜底。
+// - auto=直连带偏好参与健康排序：直连健康/未知时靠前，探活死或明显
+//   慢于镜像时真正降序到镜像之后（仍作兜底）；direct=只直连；
+//   mirror=镜像优先、直连兜底。
 // 安全口径不变：镜像只供二进制字节与 pin/签名锚定清单；上游
 // SUMS/元数据仍只直连官方（调用方 getTextDirect 不经本模块），
 // 镜像改二进制过不了锚定哈希即被拒并自动换源。
@@ -24,6 +26,13 @@ const GH_MIRRORS = [
   'https://ghproxy.net/',
 ];
 const ALL_PREFIXES = ['', ...GH_MIRRORS];   // 空串=直连官方
+// 自家 Pages 清单源：直连 + jsdelivr 多域名（同一 gh 仓库镜像的不同
+// CDN 入口，单域名被墙/故障时其余域名仍可达）。健康键用各源 base，
+// 与 github.com 直连（空串）分开记账，互不连坐。
+const PAGES_DIRECT = 'https://guanyafei00.github.io/';
+const JSDELIVR_HOSTS = ['cdn.jsdelivr.net', 'fastly.jsdelivr.net', 'gcore.jsdelivr.net', 'testingcf.jsdelivr.net'];
+const JSDELIVR_BASES = JSDELIVR_HOSTS.map(h => 'https://' + h + '/');
+const PAGES_SOURCES = [PAGES_DIRECT, ...JSDELIVR_BASES];
 
 // 健康状态：prefix -> { ok, fail, lastOkAt, lastFailAt, latencyMs }
 const _health = new Map();
@@ -35,7 +44,9 @@ function _entry(prefix) {
 }
 function prefixOf(url) {
   const u = String(url || '');
-  return GH_MIRRORS.find(p => u.startsWith(p)) || '';
+  return GH_MIRRORS.find(p => u.startsWith(p))
+    || JSDELIVR_BASES.find(p => u.startsWith(p))
+    || (u.startsWith(PAGES_DIRECT) ? PAGES_DIRECT : '');
 }
 function recordSuccess(prefix, latencyMs) {
   const h = _entry(prefix || '');
@@ -51,29 +62,35 @@ function isDead(prefix, now = Date.now()) {
   const h = _health.get(prefix || '');
   return !!(h && h.lastFailAt > h.lastOkAt && now - h.lastFailAt < DEAD_MS);
 }
-// 健康排序键：死源最后；有延迟记录按 EMA 升序；未知居中（保持注册序）
-function _healthKey(prefix, idx, now) {
+// 健康排序键：死源最后；有延迟记录按 EMA 升序；未知居中（保持注册序）。
+// directBias（auto 模式）：直连延迟打折 1200ms 参与比较——直连健康或
+// 未知时仍靠前（官方源优先），但探活明显慢于镜像（如直连 4s、镜像
+// 0.3s）时镜像真正排到直连前面，不再恒定直连第一干等超时。
+const DIRECT_BIAS_MS = 1200;
+function _isDirectKey(prefix) { return !prefix || prefix === PAGES_DIRECT; }
+function _healthKey(prefix, idx, now, directBias) {
   const h = _health.get(prefix || '');
   const dead = isDead(prefix, now) ? 1 : 0;
-  const lat = h && h.latencyMs != null ? h.latencyMs : 3000;
+  let lat = h && h.latencyMs != null ? h.latencyMs : 3000;
+  if (directBias && _isDirectKey(prefix)) lat = Math.max(0, lat - DIRECT_BIAS_MS);
   return [dead, lat, idx];
 }
-function sortByHealth(prefixes) {
+function sortByHealth(prefixes, opts = {}) {
   const now = Date.now();
-  return prefixes.map((p, i) => ({ p, k: _healthKey(p, i, now) }))
+  return prefixes.map((p, i) => ({ p, k: _healthKey(p, i, now, !!opts.directBias) }))
     .sort((a, b) => a.k[0] - b.k[0] || a.k[1] - b.k[1] || a.k[2] - b.k[2])
     .map(x => x.p);
 }
 // prefixes: ['', 'https://ghproxy…/', …]（空串=直连）。按 mode 排序/过滤。
-// 镜像段内部按健康排序（死源降序、快源靠前）；直连位置由 mode 决定：
-// auto 直连第一（镜像竞速兜底），mirror 镜像在前直连兜底，direct 只直连。
+// auto：直连与镜像一起按健康排序（直连带偏好折扣，死/慢真正降序、
+// 仍保留作兜底）；mirror 镜像在前直连兜底；direct 只直连。
 function orderPrefixes(prefixes, mode) {
-  const list = [...(prefixes && prefixes.length ? prefixes : ALL_PREFIXES)];
+  const list = [...new Set(prefixes && prefixes.length ? prefixes : ALL_PREFIXES)];
   const m = normalize(mode || _mode);
   if (m === 'direct') return [''];
   const mirrors = sortByHealth(list.filter(p => p));
   if (m === 'mirror') return [...mirrors, ''];
-  return ['', ...mirrors];
+  return sortByHealth(['', ...list.filter(p => p)], { directBias: true });
 }
 // url + 镜像前缀表 → 候选 URL 列表（仅 github.com 展开 gh 镜像；
 // codeberg 等非 GitHub 源 gh 镜像必然 403/404，只直连，避免掩盖真实错误）
@@ -82,18 +99,22 @@ function candidates(url, prefixes, mode) {
   if (!/^https:\/\/github\.com\//.test(u)) return [u];
   return orderPrefixes(prefixes, mode).map(p => p + u);
 }
-// 自家 Pages 清单候选：直连 + jsdelivr 国内 CDN 同仓库镜像。
-// 清单有签名/pin 锚，镜像只作传输；direct 模式只直连，mirror 模式
-// CDN 优先。非 fetchie-rules 的自定义更新源不展开（不猜镜像形态）。
+// 自家 Pages 清单候选：直连 + jsdelivr 多域名同仓库镜像，全部按
+// 健康排序（auto 直连带偏好、死/慢降序；mirror CDN 在前直连兜底；
+// direct 只直连）。清单有签名/pin 锚，镜像只作传输。非
+// fetchie-rules 的自定义更新源不展开（不猜镜像形态）。
 function pagesCandidates(url, mode) {
   const u = String(url || '');
   const m = /^https:\/\/guanyafei00\.github\.io\/fetchie-rules\/(.+)$/.exec(u);
   if (!m) return [u];
-  const cdn = 'https://cdn.jsdelivr.net/gh/guanyafei00/fetchie-rules@main/' + m[1];
   const md = normalize(mode || _mode);
   if (md === 'direct') return [u];
-  if (md === 'mirror') return [cdn, u];
-  return [u, cdn];
+  const byKey = new Map(PAGES_SOURCES.map(base => [base,
+    base === PAGES_DIRECT ? u : base + 'gh/guanyafei00/fetchie-rules@main/' + m[1]]));
+  const keys = md === 'mirror'
+    ? [...sortByHealth(JSDELIVR_BASES), PAGES_DIRECT]
+    : sortByHealth(PAGES_SOURCES, { directBias: true });
+  return keys.map(k => byKey.get(k));
 }
 
 // 可用性检测：并行探直连+全部镜像（Range 1 字节，拿到响应头即算通，
@@ -108,13 +129,21 @@ async function probeMirrors(fetchImpl, opts = {}) {
   if (!doFetch) return mirrorStatus();
   const timeoutMs = opts.timeoutMs || 6000;
   const probeUrl = opts.probeUrl || PROBE_URL;
+  // 探活目标：github 直连+gh 镜像（probeUrl）与 Pages 清单源
+  // （直连+jsdelivr 多域名，探 update.json 本体）一并写健康注册表，
+  // pagesCandidates 与 candidates 共用同一套死/慢降序。
+  const targets = [
+    ...ALL_PREFIXES.map(prefix => ({ key: prefix, url: prefix + probeUrl })),
+    { key: PAGES_DIRECT, url: PAGES_DIRECT + 'fetchie-rules/update.json' },
+    ...JSDELIVR_BASES.map(base => ({ key: base, url: base + 'gh/guanyafei00/fetchie-rules@main/update.json' })),
+  ];
   const run = (async () => {
-    await Promise.all(ALL_PREFIXES.map(async (prefix) => {
+    await Promise.all(targets.map(async ({ key: prefix, url: targetUrl }) => {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), timeoutMs);
       const t0 = Date.now();
       try {
-        const r = await doFetch(prefix + probeUrl, {
+        const r = await doFetch(targetUrl, {
           method: 'GET', redirect: 'manual',
           headers: { Range: 'bytes=0-0', 'User-Agent': 'Mozilla/5.0' },
           signal: ctrl.signal,
@@ -142,11 +171,11 @@ function mirrorStatus() {
   return {
     mode: _mode,
     lastProbeAt: _lastProbeAt || null,
-    sources: ALL_PREFIXES.map(p => {
+    sources: [...ALL_PREFIXES, ...PAGES_SOURCES].map(p => {
       const h = _health.get(p);
       return {
         prefix: p,
-        name: p ? p.replace(/^https:\/\//, '').replace(/\/$/, '') : '直连官方',
+        name: !p ? '直连官方' : p === PAGES_DIRECT ? 'Pages 直连' : p.replace(/^https:\/\//, '').replace(/\/$/, ''),
         ok: h ? h.ok : 0, fail: h ? h.fail : 0,
         latencyMs: h ? h.latencyMs : null,
         dead: isDead(p, now),
@@ -159,7 +188,8 @@ function mirrorStatus() {
 function _resetHealthForTest() { _health.clear(); _lastProbeAt = 0; }
 module.exports = {
   MODES, normalize, setMode, getMode, orderPrefixes, candidates,
-  GH_MIRRORS, ALL_PREFIXES, prefixOf, recordSuccess, recordFailure,
+  GH_MIRRORS, ALL_PREFIXES, PAGES_DIRECT, JSDELIVR_HOSTS, JSDELIVR_BASES, PAGES_SOURCES,
+  prefixOf, recordSuccess, recordFailure,
   isDead, sortByHealth, pagesCandidates, probeMirrors, mirrorStatus,
   PROBE_URL, _resetHealthForTest,
 };

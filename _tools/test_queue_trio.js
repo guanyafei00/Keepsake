@@ -11,7 +11,7 @@ const T = (name, cond) => { if (cond) { pass++; console.log('PASS |', name); } e
 
 // 隔离 userData（ignored-urls.json 落在 cookiePath 同目录）
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'keepsake-qtest-'));
-configure({ cookiePath: path.join(tmp, 'cookies.txt'), outDir: path.join(tmp, 'out'), maxConcurrent: 1 });
+configure({ cookiePath: path.join(tmp, 'cookies.txt'), outDir: path.join(tmp, 'out'), maxConcurrent: 1, minFreeMB: 0 }); // 沙箱磁盘余量小，关磁盘闸免 held 假红
 strategy.configure({ stateFile: path.join(tmp, 'site-state.json') });
 
 let snaps = 0;
