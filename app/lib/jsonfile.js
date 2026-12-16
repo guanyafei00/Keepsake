@@ -374,4 +374,4 @@ function writeJson(file, value, pretty) {
   }
 }
 
-module.exports = { atomicWrite, pruneQuarantine, readJson, readJsonEx, writeJson, isDegraded, degradedFiles, recoverDegraded, degradedMarkerPath, stripBom, recoveryEvents, clearRecoveryEvents, noteRecovery };
+module.exports = { fsyncFile, atomicWrite, pruneQuarantine, readJson, readJsonEx, writeJson, isDegraded, degradedFiles, recoverDegraded, degradedMarkerPath, stripBom, recoveryEvents, clearRecoveryEvents, noteRecovery };

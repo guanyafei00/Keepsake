@@ -277,7 +277,7 @@ const big = tag => Buffer.alloc(300 * 1024, tag);   // 过 dlOnce minBytes
     const dir = path.join(tmp, 'assets'); fs.mkdirSync(dir, { recursive: true });
     const all = [...MAC_BINARIES, ...MANIFESTS, ...WHISPER_WIN, 'bili-probe.exe',
       'SHA256SUMS.txt', 'SHA256SUMS-mac.txt', 'Keepsake-0.4.6-x64.dmg', 'Keepsake-0.4.6-arm64.dmg',
-      'Keepsake-Setup-0.4.6.exe'];
+      'Keepsake-Setup-0.4.6.exe', 'Keepsake-Extension-0.1.0.zip'];
     for (const n of all) fs.writeFileSync(path.join(dir, n), 'x');
     const H = 'a'.repeat(64);
     fs.writeFileSync(path.join(dir, 'SHA256SUMS.txt'), H + '  Keepsake-Setup-0.4.6.exe\n');

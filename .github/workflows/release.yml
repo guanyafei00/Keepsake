@@ -296,6 +296,13 @@ jobs:
           STATE=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name==\"$GITHUB_REF_NAME\") | .draft" | head -1)
           if [ "$STATE" = "false" ]; then echo "FAIL: $GITHUB_REF_NAME 已正式发布，拒绝重跑 publish 把它打回 draft"; exit 1; fi
           echo "publish guard OK: $GITHUB_REF_NAME state=${STATE:-not-found(draft 将新建)}" 
+      - name: Pack browser extension
+        # 插件「Keepsake 收藏按钮」zip 随 Release 发布（此前只在仓库 extension/，
+        # 用户无处下载、UI 却称在发布页附件）。确定性打包，版本号取 manifest。
+        run: |
+          node _tools/pack_extension.js
+          cp release/Keepsake-Extension-*.zip dist-all/
+          ls -la dist-all/Keepsake-Extension-*.zip
       - name: Assert release assets complete
         # P2 第五批④：建 draft 前资产全集断言（安装包/双 dmg/mac 引擎
         # 8 件/清单 7 份/win 引擎全集/双 SHA256SUMS），缺一不建 draft
@@ -325,3 +332,4 @@ jobs:
             dist-all/binary-manifest.json
             dist-all/SHA256SUMS.txt
             dist-all/SHA256SUMS-mac.txt
+            dist-all/Keepsake-Extension-*.zip

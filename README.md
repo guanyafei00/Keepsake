@@ -200,7 +200,15 @@ Keepsake 内置 MCP 服务，本地 AI 助手（如 WorkBuddy、DSH、Claude Cod
    }
    ```
 
-   Claude Desktop 在「设置 → 开发者 → 编辑配置」里粘贴；Cursor 等工具在各自的 MCP 设置里加同一条 stdio 命令。
+   设置卡片顶部可切换客户端，配置片段随之变化，照抄即可：
+
+   | 客户端 | 粘贴位置 | 格式 |
+   |---|---|---|
+   | Claude Desktop | 设置 → 开发者 → 编辑配置（`claude_desktop_config.json` 顶层） | JSON（`mcpServers`） |
+   | Cursor | Settings → MCP，或 `~/.cursor/mcp.json` | JSON（同上） |
+   | WorkBuddy / DSH 等 | 各自的 MCP 设置（`mcpServers` 配置） | JSON（同上） |
+   | Codex | `~/.codex/config.toml` 末尾 | TOML（`[mcp_servers.keepsake]`，卡片里选 Codex 复制） |
+   | Claude Code | 终端执行卡片里给出的 `claude mcp add …` 命令 | 命令行 |
 3. 重启 AI 工具后，对它说「用 Keepsake 查一下我最近归档了什么」验证连接。
 
 AI 能用的工具：`library_query`（搜标题/作者/字幕全文）、`export_paths`（列出某作者全部文件路径）、`subs_list`（订阅状态）、`tasks_status`（任务队列）。另有一个写操作 `trigger_check`：AI 可请求 Keepsake 立即检查订阅（仍走站点错峰限流，AI 无法绕过；需 Keepsake 主程序正在运行）。不放心可在同一卡片关掉「允许 AI 触发检查」，关掉后 AI 只能查看。无论开关如何，AI 都不能删除或修改你的归档文件，也永远拿不到 Cookie 等登录凭据；每次调用都记入本机审计日志，设置卡片里可查看/导出。
@@ -209,6 +217,17 @@ AI 能用的工具：`library_query`（搜标题/作者/字幕全文）、`expor
 
 云端 AI 助手不在你的电脑上，无法直连本地归档，可把导出的文字稿文件发给它处理。一键连接（自动检测本机 AI 助手并写入配置）、知识库文件夹导出与整理模板正在开发中，见 Roadmap。
 
+
+## 教程：浏览器插件「Keepsake 收藏按钮」
+
+在 Chrome / Edge 里刷到视频、图集、文章，右键「保存到 Keepsake」一键推进归档队列。插件只推链接：不读页面内容、不碰 Cookie，只连本机 Keepsake（127.0.0.1）。
+
+插件不在 Chrome 商店上架，下载与安装：
+
+1. 到 [GitHub 发布页](https://github.com/guanyafei00/Keepsake/releases/latest) 下载附件 `Keepsake-Extension-*.zip` 并解压。
+2. Chrome 地址栏打开 `chrome://extensions`（Edge：`edge://extensions`），打开「开发者模式」，点「加载解压缩的扩展」，选择解压出的文件夹。
+3. Keepsake → 设置 → 浏览器插件，打开「启用浏览器插件桥」，点「生成配对码」；点浏览器工具栏的 Keepsake 图标，把配对码粘进去配对（10 分钟有效、只能用一次）。
+4. 之后网页或链接上右键 →「保存到 Keepsake」即可。
 
 ## 教程：收藏夹、稍后再看与播放列表订阅（v0.5.0 新增）
 

@@ -9,7 +9,8 @@ const crypto = require('crypto');
 const manifestPin = require('./manifest_pin');   // P1② 清单 pin 锚（签名优先、未签名必须与随包 pin 一致）
 const { withEngineLock } = require('./engine_lock');   // P2 per-engine 互斥（与首启下载/手动导入共用）
 const { runSpawn } = require('./spawn_timeout');   // 夜审计⑧ spawn 超时+排空管道
-const netguard = require('./netguard');   // bug hunt P2 安全①：引擎/更新每跳 SSRF 校验+钉 IP
+const netguard = require('./netguard');
+const { fsyncFile } = require('./jsonfile');   // Win 只读 fd fsync 必 EPERM，统一 r+ best-effort   // bug hunt P2 安全①：引擎/更新每跳 SSRF 校验+钉 IP
 
 let BIN = null;          // 可写引擎目录（userData/engines）：更新落这里（装到 Program Files 时 resources/bin 只读）
 let FALLBACK_BIN = null; // 随包目录（resources/bin）：本地版本探测的回退位
@@ -330,7 +331,7 @@ function download(url, dest, onProgress, opts = {}) {
           res.pipe(file);
           file.on('finish', () => file.close(() => {
             if (settled) return;
-            try { const fd = fs.openSync(part, 'r'); fs.fsyncSync(fd); fs.closeSync(fd); fs.renameSync(part, dest); succeed(dest); }
+            try { fsyncFile(part); fs.renameSync(part, dest); succeed(dest); }
             catch (e) { try { fs.unlinkSync(part); } catch (e2) {} fail(e); }
           }));
             file.on('error', e => { try { fs.unlinkSync(part); } catch (e2) {} fail(e); });
@@ -1183,7 +1184,7 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
   }
   // 替换（含占用重试）：unlink 成功但 rename 失败的窗口里必须回滚旧版——
   // 留空档期会让正在跑的下载任务 ENOENT（引擎文件凭空消失）
-  try { const fd = fs.openSync(tmp, 'r'); fs.fsyncSync(fd); fs.closeSync(fd); if (process.platform !== 'win32') fs.chmodSync(tmp, 0o755); } catch (e) {}
+  try { fsyncFile(tmp); if (process.platform !== 'win32') fs.chmodSync(tmp, 0o755); } catch (e) {}
   let swapped = false, lastErr = null;
   for (let i = 0; i < 12 && !swapped; i++) {
     try {

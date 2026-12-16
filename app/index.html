@@ -2646,9 +2646,18 @@
         <span style="font-size:12px;line-height:1.6;color:var(--txt2)">关闭时 AI 连上后也看不到任何工具</span>
       </div>
       <div class="row" style="margin-bottom:0">
-        <label>Claude Desktop 配置</label>
+        <label>客户端配置</label>
         <div style="flex:1">
-          <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:6px">在 Claude Desktop → 设置 → 开发者 → 编辑配置的 <code style="font-family:Consolas,monospace">claude_desktop_config.json</code> 里加：</div>
+          <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">
+            <select id="mcpClientSel" onchange="switchMcpClient(this.value)" style="font-size:12px;padding:4px 8px;border-radius:var(--r-sm);border:1px solid var(--line);background:var(--panel2);color:var(--txt)">
+              <option value="claude">Claude Desktop</option>
+              <option value="cursor">Cursor</option>
+              <option value="workbuddy">WorkBuddy / DSH 等（通用 JSON）</option>
+              <option value="codex">Codex（TOML）</option>
+              <option value="claudeCode">Claude Code（命令行）</option>
+            </select>
+          </div>
+          <div id="mcpClientHint" style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:6px">在 Claude Desktop → 设置 → 开发者 → 编辑配置的 <code style="font-family:Consolas,monospace">claude_desktop_config.json</code> 里加：</div>
           <textarea id="mcpConfBox" readonly rows="5" style="width:100%;font-family:Consolas,monospace;font-size:12px;background:#1D1D1F;color:#F5F5F7;border:1px solid #1D1D1F;border-radius:var(--r-md);padding:10px;box-sizing:border-box"></textarea>
           <button class="btn-mini" onclick="copyMcpConf()" style="margin-top:6px">复制配置</button>
           <span id="mcpExePath" style="font-size:12px;line-height:1.6;color:var(--txt2);margin-left:8px"></span>
@@ -2662,7 +2671,7 @@
         <button type="button" class="tool-cap on" data-mcp-tool="trigger_check" onclick="toggleMcpTool(this)">trigger_check</button>
         <span class="meta">逐工具可单独关</span>
       </div>
-      <div class="note" style="margin:6px 0 0">Cursor 用户在 MCP 设置里加同一条 stdio 命令即可。触发检查需主程序正在运行（30 秒内被取走执行）。</div>
+      <div class="note" style="margin:6px 0 0">各客户端都是同一条本地 stdio 命令，只是配置文件格式不同；粘贴后重启该 AI 工具生效。触发检查需主程序正在运行（30 秒内被取走执行）。</div>
     </div>
 
     <div class="card">
@@ -2685,7 +2694,7 @@
           <button class="btn-mini" onclick="bridgeRevokeNow()" style="margin-top:8px">撤销已配对的浏览器</button>
         </div>
       </div>
-      <div class="note" style="margin:6px 0 0">插件包（zip，开发者模式加载）在发布页附件。「插件做了什么」看本机 <code style="font-family:Consolas,monospace">bridge-calls.jsonl</code>。</div>
+      <div class="note" style="margin:6px 0 0">插件叫「<b>Keepsake 收藏按钮</b>」，不在 Chrome 商店上架：到 GitHub 发布页下载附件 <code style="font-family:Consolas,monospace">Keepsake-Extension-*.zip</code> 并解压，Chrome 打开 <code style="font-family:Consolas,monospace">chrome://extensions</code>（Edge：<code style="font-family:Consolas,monospace">edge://extensions</code>）→ 开「开发者模式」→「加载解压缩的扩展」选解压出的文件夹，再回这里生成配对码粘进插件。「插件做了什么」看本机 <code style="font-family:Consolas,monospace">bridge-calls.jsonl</code>。</div>
     </div>
 
     <div class="card">
@@ -5028,10 +5037,24 @@ async function toggleMcpTool(btn) {
   if (tool === 'trigger_check') { const t = $('mcpTriggerChk'); if (t) t.checked = on; syncSettingToggles(); }
   toast('工具 ' + tool + (on ? ' 已启用' : ' 已单独关闭'));
 }
+let _mcpConfs = null;
+const MCP_CLIENT_HINTS = {
+  claude: '在 Claude Desktop → 设置 → 开发者 → 编辑配置的 claude_desktop_config.json 里加（粘进顶层 {} 内）：',
+  cursor: '在 Cursor → Settings → MCP → Add new MCP server，或编辑 ~/.cursor/mcp.json，加：',
+  workbuddy: '在 WorkBuddy / DSH 等工具的 MCP 设置（mcpServers 配置）里加同一段 JSON：',
+  codex: '在 Codex 配置文件 ~/.codex/config.toml 末尾加：',
+  claudeCode: '在终端执行这一条命令（装好后 claude mcp list 应能看到 keepsake）：',
+};
+function switchMcpClient(v) {
+  const box = $('mcpConfBox'), hint = $('mcpClientHint');
+  if (hint) hint.textContent = MCP_CLIENT_HINTS[v] || MCP_CLIENT_HINTS.claude;
+  if (box && _mcpConfs) box.value = (v === 'codex' || v === 'claudeCode') ? (_mcpConfs[v] || _mcpConfs.json) : _mcpConfs.json;
+}
 async function copyMcpConf() {
-  const r = await window.keepsake.mcpConf();
-  await navigator.clipboard.writeText(r.conf); if (window.keepsake.markClipboardSelf) window.keepsake.markClipboardSelf('mcp-conf');
-  toast('配置已复制 ✓ 粘贴进 claude_desktop_config.json 的顶层 {} 内');
+  const box = $('mcpConfBox');
+  const text = box && box.value ? box.value : (await window.keepsake.mcpConf()).conf;
+  await navigator.clipboard.writeText(text); if (window.keepsake.markClipboardSelf) window.keepsake.markClipboardSelf('mcp-conf');
+  toast('配置已复制 ✓ 按上方说明粘贴后重启 AI 工具');
 }
 async function initMcpCard() {
   const r = await window.keepsake.mcpConf();
@@ -5040,8 +5063,9 @@ async function initMcpCard() {
   const tchk = $('mcpTriggerChk'); if (tchk) { tchk.checked = r.triggerCheck !== false; tchk.disabled = !r.mcpOn; }   // MCP 关闭时子开关不可操作（防死控件误导）
   document.querySelectorAll('[data-mcp-tool]').forEach(cap => { const on = !r.mcpTools || r.mcpTools[cap.dataset.mcpTool] !== false; cap.classList.toggle('on', on); cap.setAttribute('aria-pressed', String(on)); cap.disabled = !r.mcpOn; cap.title = r.mcpOn ? (on ? '已启用，点击单独关闭' : '已单独关闭，点击启用') : '先启用 MCP 服务器'; });
   if (typeof syncSettingToggles === 'function') syncSettingToggles();
-  const box = $('mcpConfBox');
-  if (box) box.value = r.conf;
+  _mcpConfs = r.confs || { json: r.conf };
+  const sel = $('mcpClientSel');
+  switchMcpClient(sel ? sel.value : 'claude');
   // C6 页化（2026-12-02 主理人拍板）：全量按天归组 + 清空/导出；>5MB 掐头提示，行数上限内渲染
   try {
     const rec = await window.keepsake.mcpPage();
