@@ -1,0 +1,101 @@
+// 本地转写（Whisper）+ 字幕域 IPC（S3 B2 从 main.js 原样迁出，2026-12-16）。
+// asr:* 11 条 + srt:* 2 条通道 + 下载防并发状态 _asrDownloading/_asrCanceling
+// （原 main.js 669-670 闭包 Set，仅在 handler 内读写——迁为模块内部状态）。
+// 依赖：asr/settings/ai/fs 直 require；win/settingsSaveResult/insideOutDir/
+// enqueueTranscribe/enqueueTranslate/enqueueBurn/asrQueue/toastMsg 走惰性 ctx（同 ipc_backfill 模式）。
+'use strict';
+const asr = require('./asr');
+const settings = require('./settings');
+const ai = require('./ai');
+const fs = require('fs');
+
+let _getCtx = null;
+function configure(getCtx) { _getCtx = getCtx; }
+function ctx() {
+  if (!_getCtx) throw new Error('ipc_asr 未 configure（main.js 启动序错误）');
+  return _getCtx();
+}
+
+// 模型下载防双击并发状态（原 main.js 669-670）
+const _asrDownloading = new Set();
+const _asrCanceling = new Set();   // cancelDownload 关闭时 stream / 清理 .part 时被占用
+
+function registerIpc(ipcMain) {
+  const { win, settingsSaveResult, asrQueue, toastMsg } = ctx();
+  ipcMain.handle('asr:models', () => ({ models: asr.listModels(), mirrors: asr.MIRRORS, mirror: asr.getMirror(), activeModel: asr.anyModel(), engineReady: asr.engineReady() }));
+  ipcMain.handle('asr:setMirror', (e, { id }) => { const _prev = asr.getMirror(); asr.setMirror(id); const _sr = settings.set({ asrMirror: asr.getMirror() }); if (_sr._saveOk === false) { asr.setMirror(_prev); return settingsSaveResult(_sr); } return { ok: true, mirror: asr.getMirror() }; });   // 镜像选择持久化，重启不再退回默认；落盘失败回滚运行时不谎报
+  // 设默认转写模型（已下载的模型可互相切换）
+  ipcMain.handle('asr:setModel', (e, { id }) => {
+    const ok = asr.setActive(id);
+    return ok ? { ok: true, activeModel: asr.anyModel() } : { ok: false, reason: '该模型尚未下载或不存在' };
+  });
+  ipcMain.handle('asr:deleteModel', (e, { id }) => asr.deleteModel(id));
+  ipcMain.handle('asr:download', (e, { id }) => {
+    // 防双击并发下载（同一模型同时只允许一个下载任务
+    if (_asrDownloading.has(id) || _asrCanceling.has(id)) return { ok: false, reason: '该模型正在下载或取消中' };
+    _asrDownloading.add(id);
+    return asr.downloadModel(id, pct => {
+      if (win && !win.isDestroyed()) win.webContents.send('asr:downloadProgress', { id, pct });
+    }).finally(() => _asrDownloading.delete(id));
+  });
+  ipcMain.handle('asr:cancelDownload', async (e, { id }) => {
+    if (_asrCanceling.has(id)) return { ok: false };
+    _asrCanceling.add(id);   // 必须先锁住同 id；downloadModel 的 Promise rejection 会先触发 finally 删除 downloading
+    try {
+      const ok = await asr.cancelDownload(id);
+      _asrDownloading.delete(id);
+      return { ok };
+    } finally {
+      _asrCanceling.delete(id);   // 文件流已 close 且 .part 已清理后，才允许重新下载
+    }
+  });
+  ipcMain.handle('asr:transcribe', (e, { filePath }) => {
+    const { insideOutDir, enqueueTranscribe } = ctx();
+    const resolved = insideOutDir(filePath);   // 只许转写下载目录内的媒体（防任意文件读取/CPU 滥用）
+    if (!resolved) return { ok: false, reason: '只允许转写下载目录内的文件' };
+    if (!fs.existsSync(resolved)) return { ok: false, reason: '文件不存在' };
+    enqueueTranscribe(resolved, 'manual');
+    return { ok: true };
+  });
+  // 阶段一：全组批量转写——组内每个未转写的音视频入串行队列（已有 .srt 的跳过）
+  ipcMain.handle('asr:batch', (e, { paths }) => {
+    const { insideOutDir, enqueueTranscribe } = ctx();
+    let added = 0, skipped = 0;
+    for (const p of (Array.isArray(paths) ? paths : [])) {
+      const resolved = insideOutDir(p);
+      if (!resolved || !fs.existsSync(resolved)) continue;
+      if (!/\.(mp4|mkv|webm|mov|avi|flv|m4a|mp3|wav)$/i.test(resolved)) continue;
+      if (asr.hasSubtitle(resolved)) { skipped++; continue; }   // 官方语言后缀字幕也算已有
+      enqueueTranscribe(resolved, 'batch');
+      added++;
+    }
+    if (added) toastMsg(`已加入批量转写队列：${added} 个文件（${skipped} 个已有字幕跳过），逐个处理中`);
+    else toastMsg(skipped ? '该组全部文件都已有字幕' : '没有可转写的媒体文件');
+    return { ok: true, added, skipped };
+  });
+  // 转写队列状态/控制：待转数、当前文件与进度；取消只作用于待转项，暂停不中断正在转的
+  ipcMain.handle('asr:queueState', () => asrQueue.state());
+  ipcMain.handle('asr:queuePause', (e, { paused }) => ({ ok: true, paused: asrQueue.setPaused(!!paused), state: asrQueue.state() }));
+  ipcMain.handle('asr:queueCancel', (e, { id }) => ({ ok: asrQueue.cancel(Number(id)), state: asrQueue.state() }));
+  // 阶段一：双语字幕——无 SRT 自动先转写，再分块翻译合成中英对照（走用户已配置的 AI key）
+  ipcMain.handle('srt:translate', (e, { filePath }) => {
+    const { insideOutDir, enqueueTranslate } = ctx();
+    const resolved = insideOutDir(filePath);
+    if (!resolved) return { ok: false, reason: '只允许处理下载目录内的文件' };
+    if (!fs.existsSync(resolved)) return { ok: false, reason: '文件不存在' };
+    if (!ai.ready()) return { ok: false, reason: '请先在设置页配置 AI 接口（翻译用），转写不受影响' };
+    enqueueTranslate(resolved);
+    return { ok: true };
+  });
+  // 阶段一：烧字幕——ffmpeg 硬字幕，优先双语版
+  ipcMain.handle('srt:burn', (e, { filePath }) => {
+    const { insideOutDir, enqueueBurn } = ctx();
+    const resolved = insideOutDir(filePath);
+    if (!resolved) return { ok: false, reason: '只允许处理下载目录内的文件' };
+    if (!fs.existsSync(resolved)) return { ok: false, reason: '文件不存在' };
+    enqueueBurn(resolved);
+    return { ok: true };
+  });
+}
+
+module.exports = { configure, registerIpc };

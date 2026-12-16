@@ -666,8 +666,6 @@ app.whenReady().then(() => {
   require('./lib/download_source').setMode(settings.get().downloadSource);   // 恢复引擎/更新下载源选择
 
   // 转写串行队列：同一时间只跑一个 whisper，避免 CPU 打爆；状态经 asr:queue 事件暴露，可暂停/取消待转项
-  const _asrDownloading = new Set();
-  const _asrCanceling = new Set();   // cancelDownload 关闭旧 stream / 清理 .part 时禁止同 id 重新启动下载
   const asrQueue = asr.createTranscribeQueue(async (item, setProgress) => {
     const mediaPath = item.mediaPath, source = item.source;
     // 字幕优先：自动转写（订阅/全局兜底/批量）已有同名 .srt 直接跳过；手动点转写 force 重转
@@ -835,6 +833,10 @@ const backfillMod = require('./lib/ipc_backfill');
 backfillMod.configure(() => ({ queue, win, toastMsg, subStillActive, kwMatch, engineForFeedItem, enqueueXhsNote, xhsDate, _wereadGate }));
 
   queue = new DownloadQueue(snapshot => {
+const wereadMod = require('./lib/ipc_weread');
+wereadMod.configure(() => ({ win, checkAllSubs, _wereadGate }));
+const asrMod = require('./lib/ipc_asr');
+asrMod.configure(() => ({ win, settingsSaveResult, insideOutDir, enqueueTranscribe, enqueueTranslate, enqueueBurn, asrQueue, toastMsg }));
     if (win && !win.isDestroyed()) win.webContents.send('queue:snapshot', snapshot);
     { const sig = snapshot.map(t => t.status).join(','); if (sig !== queue._traySig) { queue._traySig = sig; if (_refreshTray) _refreshTray(); } }
     store.save(snapshot);          // 每次状态变化持久化
@@ -2807,7 +2809,6 @@ backfillMod.configure(() => ({ queue, win, toastMsg, subStillActive, kwMatch, en
   const _goneNotified = new Map();   // subId -> Set<goneId>
   const _goneEverNotified = new Map();   // subId -> Set<goneId>；避免 gone 清空后旧条目再次出现时重复通知
   // M-A5 公众号登录失效提示去重：同批次多公众号订阅失效只弹一次托盘，重新登录成功后复位
-  let _wereadExpiredToasted = false;
   let _xhsExpiredToasted = false;   // 小红书登录失效提示只弹一次（打开受控窗重新扫码后复位）
   let _ksExpiredToasted = false;    // 快手登录失效提示只弹一次（同语义）
   let _zhihuExpiredToasted = false; // 知乎登录/风控失效提示只弹一次（同语义）
@@ -2904,9 +2905,9 @@ backfillMod.configure(() => ({ queue, win, toastMsg, subStillActive, kwMatch, en
           let wst = null;
           try { wst = await weread.wereadState(); } catch (e2) { wst = { loggedIn: false, expired: false }; }
           if (!wst.loggedIn || wst.expired) {
-            if (!_wereadExpiredToasted) {
+            if (!wereadMod.toastState.expiredToasted) {
               notifyTray('公众号追更 · 需要重新登录', sub.name + ' 的检查已跳过，请到订阅页重新扫码登录');
-              _wereadExpiredToasted = true;
+              wereadMod.toastState.expiredToasted = true;
             }
             results.push({ id: sub.id, name: sub.name, ok: false, reason: wst.expired ? '登录已过期，请重新扫码' : '未登录，请先扫码登录' });
             continue;
@@ -3118,9 +3119,9 @@ backfillMod.configure(() => ({ queue, win, toastMsg, subStillActive, kwMatch, en
           // M-A5：公众号登录会话在检查中途失效（fetchForSub 抛 e.wereadExpired）——
           // 与上方预检同语义：不计 failStreak、不自动暂停，等重新扫码后自然恢复
           if (e && e.wereadExpired) {
-            if (!_wereadExpiredToasted) {
+            if (!wereadMod.toastState.expiredToasted) {
               notifyTray('公众号追更 · 登录已过期', sub.name + ' 请到订阅页重新扫码登录');
-              _wereadExpiredToasted = true;
+              wereadMod.toastState.expiredToasted = true;
             }
             results.push({ id: sub.id, name: sub.name, ok: false, reason: '登录已过期，请重新扫码' });
             continue;
@@ -3360,69 +3361,7 @@ backfillMod.configure(() => ({ queue, win, toastMsg, subStillActive, kwMatch, en
     return settings.get().wereadEnabled === false
       ? { ok: false, reason: '公众号追更功能已关闭（设置页可开启）' } : null;
   }
-  ipcMain.handle('weread:login', async () => {
-    const g = _wereadGate(); if (g) return g;
-    const r = await weread.openLoginWindow();
-    if (r.ok) {
-      _wereadExpiredToasted = false;   // 重新登录成功：失效托盘提示去重复位
-      weread.clearExpired();           // 双保险：清除失效标记（openLoginWindow 内已复位）
-      checkAllSubs().catch(() => {});  // 登录成功立即跑一轮：失效中的公众号订阅当场恢复检查
-    }
-    return r;
-  });
-  ipcMain.handle('weread:state', async () => {
-    const g = _wereadGate(); if (g) return { ...g, loggedIn: false, expired: false };
-    return weread.wereadState();
-  });
-  ipcMain.handle('weread:logout', async () => {
-    const g = _wereadGate(); if (g) return g;
-    return weread.logout();
-  });
-  ipcMain.handle('weread:search', async (e, { keyword }) => {
-    const g = _wereadGate(); if (g) return { ...g, candidates: [] };
-    return weread.mpSearch(String(keyword || ''));
-  });
-  // 添加公众号订阅：贴文章链接路径（extractBiz → bizToBookId 直接算出 mpId）；UI 传入 mpId 的候选路径仍可直加。
-  // 2026-11 端点校准：/web/mp/search、/web/mp/subscribe 是 404 死链，网页端也搜不到公众号，
-  // 故不再搜索定位、不再发关注请求——bookId 从 __biz 离线算出，首检由 /api/mp/cover 打底。
-  // 微信短链（/s/<token>）不带 ?__biz=：页内 var biz 可抓，fetchArticleMeta 一次请求同时拿 biz + 昵称。
-  ipcMain.handle('weread:add', async (e, { mpId, url, name }) => {
-    const g = _wereadGate(); if (g) return g;
-    try {
-      let theMpId = String(mpId || '').trim();
-      let biz = null;
-      let displayName = String(name || '').trim();
-      if (!theMpId && url) {
-        biz = weread.extractBiz(url);
-        let meta = null;
-        if (!biz) {
-          meta = await weread.fetchArticleMeta(url);   // 非白名单 URL 内部直接返回 null，不发请求
-          biz = meta && meta.biz;
-        }
-        if (!biz) return { ok: false, reason: weread.NO_BIZ_REASON };
-        theMpId = weread.bizToBookId(biz);
-        // 昵称抓不到不拒加：subs.addWeread 会用链接派生名兜底并打 _auto，cover 真名随后可覆盖
-        if (!displayName) {
-          displayName = (meta && meta.nickname) || (meta ? '' : (await weread.fetchArticleNickname(url)) || '');
-        }
-      }
-      if (!theMpId) return { ok: false, reason: '缺少公众号标识（请粘贴该公众号的一篇文章链接）' };
-      const r = subs.addWeread({ mpId: theMpId, biz, url: url || null, name: displayName });
-      if (!r.ok) return r;
-      if (win && !win.isDestroyed()) win.webContents.send('subs:changed', subs.list());
-      checkAllSubs(r.sub.id).catch(() => {});   // 添加即首检：立即建立已知文章基线
-      return { ok: true, sub: r.sub };
-    } catch (e2) {
-      return { ok: false, reason: String(e2.message || e2).slice(0, 120) };
-    }
-  });
-  // 用户手动确认已重新登录（UI 提示条上的按钮）：清失效标记并立即补一轮检查（m2：补齐 wereadEnabled 守卫，与其余 5 个 weread IPC 一致）
-  ipcMain.handle('weread:clearExpired', () => {
-    const g = _wereadGate(); if (g) return g;
-    weread.clearExpired();
-    checkAllSubs().catch(() => {});
-    return { ok: true };
-  });
+  wereadMod.registerIpc(ipcMain);
   backfillMod.registerIpc(ipcMain);
   ipcMain.handle('subs:backfill', async (e, { id }) => {
     const real = subs.get(id);
@@ -3474,76 +3413,7 @@ backfillMod.configure(() => ({ queue, win, toastMsg, subStillActive, kwMatch, en
   setInterval(checkBiliCookie, 24 * 3600 * 1000);
 
   // ===== 本地转写（Whisper，照 VidBee 方法：模型自选下载 + 镜像切换）=====
-  ipcMain.handle('asr:models', () => ({ models: asr.listModels(), mirrors: asr.MIRRORS, mirror: asr.getMirror(), activeModel: asr.anyModel(), engineReady: asr.engineReady() }));
-  ipcMain.handle('asr:setMirror', (e, { id }) => { const _prev = asr.getMirror(); asr.setMirror(id); const _sr = settings.set({ asrMirror: asr.getMirror() }); if (_sr._saveOk === false) { asr.setMirror(_prev); return settingsSaveResult(_sr); } return { ok: true, mirror: asr.getMirror() }; });   // 镜像选择持久化，重启不再退回默认；落盘失败回滚运行时不谎报
-  // 设默认转写模型（已下载的模型可互相切换）
-  ipcMain.handle('asr:setModel', (e, { id }) => {
-    const ok = asr.setActive(id);
-    return ok ? { ok: true, activeModel: asr.anyModel() } : { ok: false, reason: '该模型尚未下载或不存在' };
-  });
-  ipcMain.handle('asr:deleteModel', (e, { id }) => asr.deleteModel(id));
-  ipcMain.handle('asr:download', (e, { id }) => {
-    // 防双击并发下载（同一模型同时只允许一个下载任务
-    if (_asrDownloading.has(id) || _asrCanceling.has(id)) return { ok: false, reason: '该模型正在下载或取消中' };
-    _asrDownloading.add(id);
-    return asr.downloadModel(id, pct => {
-      if (win && !win.isDestroyed()) win.webContents.send('asr:downloadProgress', { id, pct });
-    }).finally(() => _asrDownloading.delete(id));
-  });
-  ipcMain.handle('asr:cancelDownload', async (e, { id }) => {
-    if (_asrCanceling.has(id)) return { ok: false };
-    _asrCanceling.add(id);   // 必须先锁住同 id；downloadModel 的 Promise rejection 会先触发 finally 删除 downloading
-    try {
-      const ok = await asr.cancelDownload(id);
-      _asrDownloading.delete(id);
-      return { ok };
-    } finally {
-      _asrCanceling.delete(id);   // 文件流已 close 且 .part 已清理后，才允许重新下载
-    }
-  });
-  ipcMain.handle('asr:transcribe', (e, { filePath }) => {
-    const resolved = insideOutDir(filePath);   // 只许转写下载目录内的媒体（防任意文件读取/CPU 滥用）
-    if (!resolved) return { ok: false, reason: '只允许转写下载目录内的文件' };
-    if (!fs.existsSync(resolved)) return { ok: false, reason: '文件不存在' };
-    enqueueTranscribe(resolved, 'manual');
-    return { ok: true };
-  });
-  // 阶段一：全组批量转写——组内每个未转写的音视频入串行队列（已有 .srt 的跳过）
-  ipcMain.handle('asr:batch', (e, { paths }) => {
-    let added = 0, skipped = 0;
-    for (const p of (Array.isArray(paths) ? paths : [])) {
-      const resolved = insideOutDir(p);
-      if (!resolved || !fs.existsSync(resolved)) continue;
-      if (!/\.(mp4|mkv|webm|mov|avi|flv|m4a|mp3|wav)$/i.test(resolved)) continue;
-      if (asr.hasSubtitle(resolved)) { skipped++; continue; }   // 官方语言后缀字幕也算已有
-      enqueueTranscribe(resolved, 'batch');
-      added++;
-    }
-    if (added) toastMsg(`已加入批量转写队列：${added} 个文件（${skipped} 个已有字幕跳过），逐个处理中`);
-    else toastMsg(skipped ? '该组全部文件都已有字幕' : '没有可转写的媒体文件');
-    return { ok: true, added, skipped };
-  });
-  // 转写队列状态/控制：待转数、当前文件与进度；取消只作用于待转项，暂停不中断正在转的
-  ipcMain.handle('asr:queueState', () => asrQueue.state());
-  ipcMain.handle('asr:queuePause', (e, { paused }) => ({ ok: true, paused: asrQueue.setPaused(!!paused), state: asrQueue.state() }));
-  ipcMain.handle('asr:queueCancel', (e, { id }) => ({ ok: asrQueue.cancel(Number(id)), state: asrQueue.state() }));
-  // 阶段一：双语字幕——无 SRT 自动先转写，再分块翻译合成中英对照（走用户已配置的 AI key）
-  ipcMain.handle('srt:translate', (e, { filePath }) => {
-    const resolved = insideOutDir(filePath);
-    if (!resolved) return { ok: false, reason: '只允许处理下载目录内的文件' };
-    if (!fs.existsSync(resolved)) return { ok: false, reason: '文件不存在' };
-    if (!ai.ready()) return { ok: false, reason: '请先在设置页配置 AI 接口（翻译用），转写不受影响' };
-    enqueueTranslate(resolved);
-    return { ok: true };
-  });
-  // 阶段一：烧字幕——ffmpeg 硬字幕，优先双语版
-  ipcMain.handle('srt:burn', (e, { filePath }) => {
-    const resolved = insideOutDir(filePath);
-    if (!resolved) return { ok: false, reason: '只允许处理下载目录内的文件' };
-    if (!fs.existsSync(resolved)) return { ok: false, reason: '文件不存在' };
-    enqueueBurn(resolved);
-    return { ok: true };
-  });
+  asrMod.registerIpc(ipcMain);
   // 媒体库删除：移入系统回收站（可恢复），只许删下载目录内的文件
   ipcMain.handle('lib:trash', async (e, { filePath }) => {
     const resolved = insideOutDir(filePath);

@@ -13,7 +13,7 @@ const aT = async (name, fn) => { try { await fn(); pass++; console.log('PASS |',
 const src = rel => fs.readFileSync(path.join(__dirname, '..', rel), 'utf-8');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'keepsake-batch4-'));
 const idx = src('app/index.html');
-const main = src('app/main.js');
+const main = src('app/main.js') + src('app/lib/ipc_asr.js');   // S3 B2：asr 域已迁模块
 
 (async () => {
   const jsonfile = require('../app/lib/jsonfile');
