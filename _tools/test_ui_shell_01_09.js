@@ -94,12 +94,14 @@ const preload = fs.readFileSync(path.join(__dirname, '../app/preload.js'), 'utf-
     assert.ok(html.includes('只下载这一条'));
     assert.ok(!html.includes('回溯并发 1 ·'));
     assert.ok(html.includes('function toggleTaskSec'));
-    // 2026-12-15：任务详情在任务页最上方（队列列表之前），队列内部滚动防整页截断
-    const detailAt = html.indexOf('<div id="taskDetail">');
+    // 2026-12-16：粘贴栏在任务页最上方（筛选行与队列之前）；取消任务详情区，错误/已忽略进队列条展开
+    const pasteAt = html.indexOf('id="taskManualBar"');
     const queueAt = html.indexOf('<div class="inset-group" id="rvQueueRows">');
-    assert.ok(detailAt > 0 && queueAt > detailAt, '任务详情须在队列列表之前');
+    assert.ok(pasteAt > 0 && queueAt > pasteAt && pasteAt < html.indexOf('id="p2TaskBarHost"'), '粘贴栏须在任务页最上方');
+    assert.ok(!html.includes('id="taskDetail"') && !html.includes('function renderTaskDetail()'), '任务详情区已取消');
+    for (const id of ['pickSubs', 'pickAudio', 'pickTrans']) assert.ok(html.includes('id="' + id + '"'), '下载选项按钮 ' + id);
+    assert.ok(html.includes('function taskExpandHtml(t)') && html.includes('错误说明：') && html.includes('解除忽略并重新排队'), '错误/已忽略在队列条内展开');
     assert.ok(html.includes('#page-tasks > #rvQueueRows { flex:1; min-height:180px; overflow-y:auto;'), '队列内部滚动');
-    assert.ok(html.includes('点下方任务行切换详情') && !html.includes('点上方任务行切换详情'), '详情提示方向与新位置一致');
     for (const label of ['打开站点验证', '查看本地副本', '检查代理', '重新粘贴', '等待冷却', '去登录'])
       assert.ok(html.includes(label), label);
   });

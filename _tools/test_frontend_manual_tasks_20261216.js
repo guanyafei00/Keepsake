@@ -23,7 +23,7 @@ function extract(name) {
 }
 const ctx = { items: [], p2TaskViewMode: 'all', _taskManualOnly: false, _openGroups: new Set(), _closedGroups: new Set() };
 vm.createContext(ctx);
-vm.runInContext(['isManualTask', 'taskRowBudget', 'visibleTaskList', 'pickTaskDetailFocus', 'accessModeBadge', 'isTaskGroupOpen'].map(extract).join('\n'), ctx);
+vm.runInContext(['isManualTask', 'taskRowBudget', 'visibleTaskList', 'accessModeBadge', 'isTaskGroupOpen'].map(extract).join('\n'), ctx);
 
 // ---- 1 手动任务藏匿：降序 + 预算 + 首屏 ----
 const subFin = Array.from({ length: 250 }, (_, i) => ({ id: 'sub' + i, status: 'done', _subId: 's1', addedAt: 1000 + i }));
@@ -62,10 +62,25 @@ has('分组粘贴组置顶', "a[0]==='粘贴的任务'?0:1");
 has('截断提示仅看手动入口', `onclick="toggleTaskManualOnly(true)">仅看手动</button>`);
 has('手动筛选开关实现', 'function toggleTaskManualOnly(force)');
 has('队列 min-height 180', '#page-tasks > #rvQueueRows { flex:1; min-height:180px;');
-has('详情限 28vh', '#page-tasks > #taskDetail { max-height:28vh;');
-has('详情滚动条恢复', '#page-tasks > #taskDetail::-webkit-scrollbar { width:8px;');
-hasnt('详情藏滚动条已撤', '#page-tasks > #taskDetail { max-height:40vh');
-has('详情可折叠', 'function toggleTaskDetail()');
+// 2026-12-16 改版：粘贴栏最上方 + 三按钮恢复 + 取消任务详情区 + 错误/已忽略进队列条展开
+hasnt('任务详情区已取消', 'id="taskDetail"');
+hasnt('renderTaskDetail 已删', 'function renderTaskDetail()');
+ok('粘贴栏在队列与筛选行之前', src.indexOf('id="taskManualBar"') > 0 && src.indexOf('id="taskManualBar"') < src.indexOf('id="p2TaskBarHost"') && src.indexOf('id="taskManualBar"') < src.indexOf('id="rvQueueRows"'));
+has('带字幕按钮', `id="pickSubs" aria-pressed="false" onclick="togglePick('pickSubs')"`);
+has('仅音频按钮', `id="pickAudio" aria-pressed="false" onclick="togglePick('pickAudio')"`);
+has('转写按钮', `id="pickTrans" aria-pressed="false" onclick="togglePick('pickTrans')"`);
+has('三按钮同步 _dlOpts', 'function syncTaskOptPills()');
+has('togglePick 同步按钮态', 'saveOpts(); syncTaskOptPills();');
+has('队列条展开切换', 'function toggleTaskExpand(id)');
+has('队列条内展开渲染', 'function taskExpandHtml(t)');
+has('展开含错误说明', '<b>错误说明：${esc(label)}</b>');
+has('展开含已忽略说明', '<b>已忽略</b>');
+has('展开含原始报错', '原始报错：${esc(t.error)}');
+has('行内展开按钮错误态', "'错误说明 ▾'");
+has('行内展开按钮忽略态', "'已忽略 ▾'");
+has('点行切换展开', 'toggleTaskExpand(row.dataset.taskId)');
+has('崩溃横幅挂粘贴栏下', 'function renderTaskBanner()');
+has('队列策略条挪到粘贴栏下方', "_tp.insertBefore(_kh, $('p2TaskBarHost'))");
 has('任务页手动栏输入', 'id="taskUrl"');
 has('任务页手动栏加入队列', `id="btnTaskAdd" onclick="addUrls('task')"`);
 has('任务页手动栏批量', 'id="taskManualBar"');
@@ -74,20 +89,6 @@ has('addUrls 适配 taskUrl', "fromId === 'task' ? 'taskUrl'");
 has('accepted 切任务页', "if (fromId !== 'subPage') switchPage('tasks')");
 has('入队高亮滚动', 'function _afterEnqueued(ids, urls)');
 has('新行 flash 类', "_flashTaskIds.has(String(t.id)) ? ' flash' : ''");
-{
-  const focus = ctx.pickTaskDetailFocus([
-    { id: 'old', status: 'done', _subId: 's', addedAt: 1 },
-    { id: 'q-sub', status: 'queued', _subId: 's', addedAt: 500 },
-    { id: 'q-manual', status: 'queued', _subId: null, addedAt: 400 },
-  ], null);
-  ok('详情焦点优先最新排队手动而非 items[0]', focus.id === 'q-manual');
-  const focus2 = ctx.pickTaskDetailFocus([
-    { id: 'old', status: 'done', _subId: 's', addedAt: 1 },
-    { id: 'm-new', status: 'done', _subId: null, addedAt: 900 },
-  ], null);
-  ok('详情焦点无排队时最新手动', focus2.id === 'm-new');
-}
-
 // ---- 2 设置回滚 focus 守卫 ----
 has('select 不守卫', "if (el.tagName === 'SELECT') return false;");
 has('checkbox 回滚必落', 'function _setChk(id, v) { const el = $(id); if (el) el.checked = !!v; }');
@@ -105,7 +106,7 @@ has('搜索 debounce', 'function _setSearchDebounced(v, pageId)');
 has('搜索接 debounce', "setSearch.oninput=()=>_setSearchDebounced(setSearch.value,'page-settings')");
 
 // ---- 4 通知/文案 ----
-has('中断 toast 任务页指详情区', '在上方详情区的崩溃恢复横幅点「一键恢复」');
+has('中断 toast 任务页指粘贴栏下横幅', '在粘贴栏下方的崩溃恢复横幅点「一键恢复」');
 hasnt('左下角文案清零', '左下角');
 has('进度右下角', '进度显示在各引擎行与右下角状态卡');
 has('镜像按可用性/速度', '自动（按可用性/速度选源）');
@@ -116,7 +117,7 @@ has('状态行上次检测', "st.lastProbeAt ? ' · 上次检测 '");
 // ---- 5 orphan/截断/z-index ----
 hasnt('orphan 非法选择器已撤', "page.querySelector('#'+id)");
 has('orphan 段不拼选择器', 'else if(!groupName&&id!==\'__all__\'){const c=document.getElementById(id);');
-has('详情错误还有N条', '还有 ${failed.length - 10} 条失败未显示');
+has('展开解除忽略', '解除忽略并重新排队');
 has('状态栈 z 低于模态', '#statusStack { position:fixed; right:12px; bottom:12px; z-index:90;');
 has('模态 z99', 'id="modal" style="display:none;position:fixed;inset:0;background:var(--scrim);z-index:99;');
 
