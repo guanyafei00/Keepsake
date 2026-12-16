@@ -63,7 +63,7 @@ has('P1 CmdK 回填保选中', 'renderCmdk(cmdkInput.value, true)');
 has('P1 CmdK 按键恢复选中', 'cmdkResults.findIndex(r => _cmdkKey(r) === prevKey)');
 ok('P1 _cmdkKey file', ctx._cmdkKey({ type: 'file', f: { path: '/a' } }) === 'f:/a');
 hasnt('P1 CmdK sel 硬编码0', "ck-item${i === 0 ? ' sel' : ''}");
-has('P1 变体隐藏卡直达', "else if(id==='set-mcplog')window._aiVariant='10';");
+has('P1 变体隐藏卡直达', "else if(id==='set-mcplog')window._aiVariant='13';");
 has('P1 变体 asr 直达', "else if(id==='set-asr'||id==='set-automation')window._aiVariant='13';");
 
 // P2 前端 14
