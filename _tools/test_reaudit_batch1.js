@@ -154,7 +154,7 @@ async function aok(name, fn) { await fn(); pass++; console.log('PASS', name); }
     assert.ok(read('app/main.js').includes('stripBom(fs.readFileSync(_bak'), 'main .bak 核查剥 BOM');
   });
   ok('P2 推送 token 三层语义：renderer 不传未改动、main 空串保留、清除按钮显式', () => {
-    const idx = read('app/index.html'); const main = read('app/main.js');
+    const idx = read('app/index.html'); const main = read('app/main.js') + read('app/lib/ipc_settings.js');
     assert.ok(idx.includes('if (_tok) cfg.token = _tok'), 'renderer 未改动不传 token');
     assert.ok(idx.includes('clearToken:true') && idx.includes('nrTokenClearBtn'), '显式清除按钮');
     assert.ok(!/token:\s*\$\('nrTokenInput'\)/.test(idx), '不再无条件传空串 token');

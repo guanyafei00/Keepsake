@@ -1,0 +1,236 @@
+// 设置域 IPC（S3 B5b 从 main.js 原样迁出，2026-12-16）。
+// settings:* 26 条（除 export/import 两条迁移包大块留守 main.js）+ app:outDir + notify:testPush = 28 条。
+// 各 setter 的子系统联动：queue 模块级 configure/setCookieBrowser/setAutoCbz/setMediaLibMode/
+// setDanmaku、subs 热更、backfillMod 补位、autostart login item——均直 require 或 ctx。
+// 依赖：settings/queue/notify/secure/library/source/subs/credfile degradeds 直 require；
+// win/dialog/userData/toastMsg/settingsSaveResult/settingsDto/applyClipboardWatch/
+// setCookieBrowser/applyEngineDownloadProxy/_engineProxyReady/_engineFetchImpl/STORE_DRIVER/queue 实例走 ctx。
+'use strict';
+const settings = require('./settings');
+const { configure, setBiliLine, setCookieBrowser, setAutoCbz, setMediaLibMode, setDanmaku } = require('./queue');
+const { degradedFiles, recoverDegraded } = require('./jsonfile');
+const notify = require('./notify');
+const secure = require('./secure');
+const library = require('./library');
+const source = require('./source');
+const subs = require('./subs');
+const backfillMod = require('./ipc_backfill');
+const { app } = require('electron');
+const fs = require('fs');
+const path = require('path');
+
+let _getCtx = null;
+function configure2(getCtx) { _getCtx = getCtx; }
+function ctx() {
+  if (!_getCtx) throw new Error('ipc_settings 未 configure（main.js 启动序错误）');
+  return _getCtx();
+}
+
+// 开机自启动（用户反馈）：settings.autoStart → 系统 login item。
+// dev 下 process.execPath 是 electron.exe，注册了也没意义 → 只记设置不注册（诚实返回）
+function applyAutoStart() {
+  if (!app.isPackaged) return;
+  try { app.setLoginItemSettings({ openAtLogin: !!settings.get().autoStart, path: process.execPath, args: [] }); }
+  catch (e) { console.warn('[autostart]', e.message); }
+}
+
+function registerIpc(ipcMain) {
+  const { win, dialog, userData, settingsSaveResult, settingsDto, applyClipboardWatch, toastMsg, queue, _engineProxyReady, _engineFetchImpl, STORE_DRIVER } = ctx();
+  // 更新源配置（只许写 updateUrl 字段，防 renderer 被攻破时改其它配置）
+  ipcMain.handle('settings:setUpdateUrl', (e, { url }) => {
+    const u = String(url || '').trim();
+    // P2：updateUrl 只收 https（http 仅 localhost），与迁移包导入同口径；空串=清空回预置源
+    if (u && !settings.isHttpsOrLocalhost(u)) return { ok: false, reason: '更新源须为 https 地址（http 仅限 localhost），未保存' };
+    return settingsSaveResult(settings.set({ updateUrl: u }));
+  });
+  ipcMain.handle('settings:setEngineAuto', (e, { on }) => settingsSaveResult(settings.set({ engineAutoUpdate: !!on })));
+  // 下载源选择（引擎下载+软件更新共用）：auto 直连优先镜像兜底 / direct 只直连 / mirror 国内镜像优先
+  ipcMain.handle('settings:setDownloadSource', (e, { mode }) => {
+    const ds = require('./download_source');
+    const m = ds.normalize(mode);
+    const r = settingsSaveResult(settings.set({ downloadSource: m }));
+    if (r && r.ok !== false) ds.setMode(m);
+    return { ...r, downloadSource: m };
+  });
+  // 下载源可用性（设置页展示+手动检测）：三通道共用健康注册表
+  ipcMain.handle('settings:mirrorStatus', () => require('./download_source').mirrorStatus());
+  ipcMain.handle('settings:probeMirrors', async () => {
+    await _engineProxyReady.catch(() => {});
+    return require('./download_source').probeMirrors(_engineFetchImpl);
+  });
+  applyAutoStart();
+  ipcMain.handle('settings:setAutoStart', (e, { on }) => {
+    const _sr = settings.set({ autoStart: !!on });
+    if (_sr._saveOk === false) return settingsSaveResult(_sr);
+    applyAutoStart();
+    if (!app.isPackaged) return { ok: true, openAtLogin: false, dev: true };
+    const cur = app.getLoginItemSettings();
+    return { ok: cur.openAtLogin === !!on, openAtLogin: cur.openAtLogin };
+  });
+  // 通知设置：on=是否弹下载完成通知；mode=each 单项即通知 / batch 全部完成后统一通知
+  ipcMain.handle('settings:setNotify', (e, { on, mode }) => {
+    return settingsSaveResult(settings.set({ notifyDone: on !== false, notifyMode: mode === 'batch' ? 'batch' : 'each' }));
+  });
+  // 远程推送设置（2026-12-04 通知渠道增强）：token/webhookUrl 由 settings 落盘加密（enc:v1:），内存明文
+  ipcMain.handle('settings:setNotifyRemote', (e, cfg = {}) => {
+    const cur = settings.get().notifyRemote || {};
+    const next = {
+      enable: !!cfg.enable,
+      channel: ['serverchan', 'pushplus', 'webhook'].includes(cfg.channel) ? cfg.channel : cur.channel || 'serverchan',
+      // 复审 P2：token 输入不回显——空串/未传=未改动保留现值（及 settings 保留密文），
+      // 只有显式 clearToken 才传 null 真正清空；webhook 同理（掩码/空串保留，clearWebhook 清空）
+      token: cfg.clearToken ? null : (typeof cfg.token === 'string' && cfg.token.trim() ? cfg.token.trim() : (cur.token || '')),
+      webhookUrl: cfg.clearWebhook ? null : ((typeof cfg.webhookUrl === 'string' && cfg.webhookUrl.trim() && !cfg.webhookUrl.includes('…')) ? cfg.webhookUrl.trim() : (cur.webhookUrl || '')),
+      events: { ...(cur.events || {}) },
+    };
+    for (const k of ['gone', 'subNew', 'queueDone', 'subPaused']) if (cfg.events && cfg.events[k] !== undefined) next.events[k] = !!cfg.events[k];
+    return settingsSaveResult(settings.set({ notifyRemote: next }));
+  });
+  ipcMain.handle('notify:testPush', () => notify.testPush({ settings, secure, log: require('./log') }));
+  // #70① 磁盘挂起阈值设置（0=关闭检测）
+  ipcMain.handle('settings:setMinFree', (e, { mb }) => {
+    const mbN = Math.max(0, Math.floor(Number(mb) || 0));
+    const _sr = settings.set({ minFreeMB: mbN });
+    if (_sr._saveOk === false) return settingsSaveResult(_sr);   // 落盘失败不热生效，运行时与磁盘保持一致
+    configure({ minFreeMB: mbN });   // 热更新必须调模块级 configure——DownloadQueue 实例没有 reconfigure 方法
+    return { ok: true, minFreeMB: mbN };
+  });
+  // 并发数/限速设置（v0.1.9：队列参数进设置页，外部
+  // 浏览器登录态：设了浏览器 → 引擎 --cookies-from-browser 直读（免导出 cookies.txt）；清空回落 cookies.txt
+  ipcMain.handle('settings:setCookieBrowser', (e, { b }) => {
+    const r = settings.set({ cookieBrowser: String(b || '') });
+    if (r._saveOk === false) return settingsSaveResult(r);   // P2 落盘失败不热生效（运行时与磁盘保持一致）
+    setCookieBrowser(r.cookieBrowser);
+    subs.setCookieBrowser(r.cookieBrowser);
+    // 选了未安装/正在运行的浏览器 → 立刻口头提醒（切完等下载才暴露就太晚了）
+    const warning = r.cookieBrowser ? require('./browsercookies').cookieBrowserWarning(r.cookieBrowser) : null;
+    if (warning) toastMsg(warning);
+    return { ok: true, cookieBrowser: r.cookieBrowser, warning: warning || undefined };
+  });
+  // B站 线路/CDN 手动选线（#15）：热更新进下载参数（前向兼容钩子，待 yt-dlp 支持 cdn extractor-arg 生效）
+  ipcMain.handle('settings:setBiliLine', (e, { line }) => {
+    const r = settings.set({ biliLine: String(line || '') });
+    if (r._saveOk === false) return settingsSaveResult(r);   // P2 落盘失败不热生效
+    setBiliLine(r.biliLine);
+    subs.setBiliLine(r.biliLine);
+    return settingsSaveResult(r, { biliLine: r.biliLine });
+  });
+  // 图站任务完成后自动打包 CBZ（漫画归档）
+  ipcMain.handle('settings:setCbz', (e, { on }) => {
+    const r = settings.set({ autoCbz: !!on });
+    if (r._saveOk === false) return settingsSaveResult(r);   // P2 落盘失败不热生效
+    setAutoCbz(r.autoCbz);
+    return settingsSaveResult(r, { autoCbz: r.autoCbz });
+  });
+  // 媒体库兼容模式（批次⑥）：开→新下载带 info-json，完成后写 nfo/poster/fanart
+  ipcMain.handle('settings:setMediaLib', (e, { on }) => {
+    const r = settings.set({ mediaLibMode: !!on });
+    if (r._saveOk === false) return settingsSaveResult(r);   // P2 落盘失败不热生效
+    setMediaLibMode(r.mediaLibMode);
+    return settingsSaveResult(r, { mediaLibMode: r.mediaLibMode });
+  });
+  // B站弹幕转 ASS（批次⑦，默认开：弹幕不可补采）
+  ipcMain.handle('settings:setDanmaku', (e, { on }) => {
+    const r = settings.set({ biliDanmaku: !!on });
+    if (r._saveOk === false) return settingsSaveResult(r);   // P2 落盘失败不热生效
+    setDanmaku(r.biliDanmaku);
+    return settingsSaveResult(r, { biliDanmaku: r.biliDanmaku });
+  });
+  // 自动字幕总开关（S2）：开→新下载默认抓官方字幕，下载后无字幕则本地转写兜底
+  ipcMain.handle('settings:setAutoSubtitle', (e, { on }) => {
+    const r = settings.set({ autoSubtitle: !!on });
+    return settingsSaveResult(r, { autoSubtitle: r.autoSubtitle });
+  });
+  // 归档后自动 AI 总结（2026-12-02 立项，默认关）：开→新归档有文本源时自动生成 .ai.md
+  // 双语字幕保留选项（all/bilingual/zh/original，默认 all 不删文件）
+  ipcMain.handle('settings:setSrtKeep', (e, { keep }) => {
+    const r = settings.set({ srtKeep: String(keep || 'all') });
+    return settingsSaveResult(r, { srtKeep: r.srtKeep });
+  });
+  ipcMain.handle('settings:setAutoSummary', (e, { on }) => {
+    const r = settings.set({ autoSummary: !!on });
+    return settingsSaveResult(r, { autoSummary: r.autoSummary });
+  });
+  // U6 外观设置（theme/accent；layout 留给 U6.2）。渲染层负责即时生效，主进程只持久化
+  ipcMain.handle('settings:setUi', (e, ui) => {
+    const r = settings.set({ ui: ui || {} });
+    return settingsSaveResult(r, { ui: r.ui });
+  });
+  // ★★#5 剪贴板监听开关（热启停：开=启动轮询，关=停止并丢弃实例）
+  ipcMain.handle('settings:setClipboard', (e, { on }) => {
+    const r = settings.set({ clipboardWatch: !!on });
+    if (r._saveOk === false) return settingsSaveResult(r);   // P2 落盘失败不热生效
+    applyClipboardWatch(r.clipboardWatch);
+    return settingsSaveResult(r, { clipboardWatch: r.clipboardWatch });
+  });
+  ipcMain.handle('settings:setQueue', (e, { max, rate }) => {
+    const maxN = Math.min(5, Math.max(1, Math.floor(Number(max) || 2)));
+    const rateN = Math.min(100, Math.max(0, Math.floor(Number(rate) || 0)));
+    const _sr = settings.set({ maxConcurrent: maxN, rateLimitMB: rateN });
+    if (_sr._saveOk === false) return settingsSaveResult(_sr);
+    configure({ maxConcurrent: maxN, rateLimitMB: rateN });
+    try { queue.tick(); } catch (er) {}   // 调大并发立即补位启动排队任务（调小由 tick 自然收敛）
+    return { ok: true, maxConcurrent: maxN, rateLimitMB: rateN };
+  });
+  // 回溯并发数设置（#30：设置页可调，持久化；范围 1-6，默认 3；回溯时实时读取 settings，无需模块级热更新）
+  ipcMain.handle('settings:setBackfillParallel', (e, { n }) => {
+    const parsed = Number(n);
+    const nN = Math.min(6, Math.max(1, Number.isFinite(parsed) ? Math.floor(parsed) : 3));
+    const _sr = settings.set({ backfillParallel: nN });
+    if (_sr._saveOk === false) return settingsSaveResult(_sr);
+    try { backfillMod.drainBackfills(); } catch (er) {}   // 调大后立刻补位，无需等待其他回溯结束或下载队列变化
+    return { ok: true, backfillParallel: nN };
+  });
+  ipcMain.handle('app:outDir', () => settings.get().outDir);
+  ipcMain.handle('settings:get', () => settingsDto());
+  // P2 degraded 处置入口：逐个尝试恢复只读保护的数据文件（主文件可读/恢复 .bak，
+  // 现场另存 .bad），全部成功后重启重新加载——重启前写保护保持，退出刷盘不会
+  // 把 fallback 空值覆盖刚恢复的数据。任一失败不重启、如实回报原因。
+  ipcMain.handle('settings:recoverDegraded', async () => {
+    const list = degradedFiles();
+    if (!list.length) return { ok: true, results: [], reason: '无只读保护中的数据文件' };
+    const results = list.map(x => ({ file: x.file, ...recoverDegraded(x.file) }));
+    const failed = results.filter(r => !r.ok);
+    if (failed.length) return { ok: false, results, reason: failed.map(r => r.reason).join('；') };
+    require('./log').warn('boot', 'degraded 数据文件已恢复（' + results.map(r => r.action).join(',') + '），重启重新加载');
+    setTimeout(() => { try { app.relaunch(); } catch (e) {} app.quit(); }, 800);
+    return { ok: true, restarting: true, results };
+  });
+  ipcMain.handle('settings:pickDir', async () => {
+    // 不绑主窗口（窗口可能处于托盘隐藏状态导致对话框弹不出），用顶层对话框
+    if (win && !win.isDestroyed()) { win.show(); win.focus(); }
+    const r = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'], title: '选择下载保存目录', defaultPath: settings.get().outDir });
+    if (r.canceled || !r.filePaths.length) return { ok: false, reason: '已取消' };
+    const dir = r.filePaths[0];
+    const v = settings.validateDir(dir);
+    if (!v.ok) return { ok: false, reason: '目录不可写：' + v.reason };
+    const _oldDir = settings.get().outDir; const s = settings.set({ outDir: dir }); if (s._saveOk === false) return { ok: false, reason: '保存失败: ' + s._saveError };
+    // 即时切换新任务的输出目录（运行中任务沿用开始时的目录）。
+    // 注意：必须调模块级 configure（支持 outDir/proxy/minFreeMB 热更新），不能调实例 queue.configure/reconfigure——DownloadQueue 没有实例方法
+    configure({ outDir: dir });
+    library.configure({ outDir: dir, sourceGet: p => source.get(p), cacheFile: path.join(userData, 'library-cache.db'), driver: STORE_DRIVER }); try { source.remapOutDir(_oldDir, dir); } catch(e) {}
+    return { ok: true, outDir: s.outDir };
+  });
+  // 网络代理（YouTube 等被墙站点必需）：即时生效于探针/下载引擎/订阅检查
+  ipcMain.handle('settings:setProxy', async (e, { proxy }) => {
+    const { applyEngineDownloadProxy } = ctx();
+    let p = String(proxy || '').trim();
+    try { const nu = new URL(p), ou = new URL(settings.get().proxy || '');
+      if (p && !nu.username && ou.username && nu.host === ou.host) { nu.username = ou.username; nu.password = ou.password; p = nu.toString(); } } catch (e) {}
+    if (p && !/^https?:\/\/\S+|^socks5:\/\/\S+/i.test(p)) return { ok: false, reason: '格式示例：http://127.0.0.1:7890 或 socks5://127.0.0.1:7890' };
+    const _sr = settings.set({ proxy: p });
+    if (_sr._saveOk === false) return settingsSaveResult(_sr);   // 落盘失败不热生效（旧实现运行时改了、重启又变回去且 toast 谎报）
+    configure({ proxy: p });
+    require('./identify').setProxy(p);
+    subs.setProxy(p);
+    await applyEngineDownloadProxy(p);   // setProxy 落地后才回报生效
+    let _pubProxy = p, _hasAuth = false;
+    try { const u = new URL(p); if (u.username || u.password) { _hasAuth = true; u.password = ''; u.username = ''; _pubProxy = u.toString(); } } catch (e) {}   // P3：仅用户名（token 式凭据）同样剥除
+    return { ok: true, proxy: _pubProxy, hasProxyAuth: _hasAuth };   // 回包不带代理凭据明文
+  });
+  // ===== MCP 设置（功能②；conf/recent/page/clear/export 五条读通道在 ipc_mcp.js）=====
+  ipcMain.handle('settings:setMcp', (e, { on }) => settingsSaveResult(settings.set({ mcpOn: !!on }), { on: !!on }));
+  ipcMain.handle('settings:setMcpTool', (e, { tool, on }) => { const name = String(tool || ''); if (!require('./mcp').TOOLS.some(t => t.name === name)) return { ok: false, reason: '未知 MCP 工具：' + name }; const tools = { ...(settings.get().mcpTools || {}), [name]: !!on }; return settingsSaveResult(settings.set({ mcpTools: tools }), { mcpTools: tools }); });
+}
+
+module.exports = { configure: configure2, registerIpc };
