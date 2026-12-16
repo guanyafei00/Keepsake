@@ -187,7 +187,7 @@ const partial = (...ids) => { const it = items(...ids); it.partial = true; retur
     assert.ok(q.buildArgs({ engine: 'yt-dlp', url: 'https://www.youtube.com/watch?v=x' }).args.includes('--ignore-config'));
     assert.ok(q.buildArgs({ engine: 'gallery-dl', url: 'https://x.com/alice' }).args.includes('--config-ignore'));
     assert.ok(q.buildArgs({ engine: 'yt-dlp', url: 'https://www.douyin.com/video/1', _infoJson: path.join(tmp, 'i.json') }).args.includes('--ignore-config'));
-    for (const [f, flag] of [['app/lib/identify.js', '--ignore-config'], ['app/main.js', '--ignore-config'],
+    for (const [f, flag] of [['app/lib/identify.js', '--ignore-config'], ['app/lib/ipc_cookie.js', '--ignore-config']   // S3 B5a：cookie:readBrowser 已迁模块,
       ['app/lib/engine_probe.js', '--config-ignore'], ['app/lib/autoupdate.js', '--config-ignore'],
       ['app/lib/engines_boot.js', '--config-ignore']]) {
       assert.ok(fs.readFileSync(path.join(ROOT, f), 'utf8').includes(flag), f + ' 缺默认配置隔离 ' + flag);
