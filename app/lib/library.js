@@ -8,11 +8,37 @@ const fs = require('fs');
 const fsp = fs.promises;   // #22：全量改用 Promise 版 fs，彻底避免同步 IO 阻塞 IPC 主线程
 const path = require('path');
 const subtitles = require('./subtitles');
+const sstore = require('./sqlite_store');   // S2 增量扫描：目录签名缓存持久化（openRows）
 
 let OUTDIR = null;
 let SOURCE_GET = null;   // 来源索引 getter（main.js 注入）：path → { url, via, subId, title }，可空
+// S2 目录签名缓存（审计 S2 增量扫描）：dirPath → { mtimeMs, sig, files: [条目...], articleDirs: [路径...], articleFp: {路径: meta指纹} }。
+// sig = 子项「类型+名」签名；签名与目录 mtime 双重一致才复用（媒体产出=新建/改名/删除，均会动目录 mtime）。
+// ⚠️ 已知边界（如实）：同目录内同名文件原地改写内容（size/mtime 变、目录 mtime 不变）本次不感知——
+// 媒体文件落盘后不变更，属罕见路径；scan({force:true)} 可强制全量。complete=false 不持久化缓存。
+// 持久化：library-cache.db（rows API，k=dirPath），扫描成功后单事务对账；DB 不可用退化为纯内存缓存。
+let CACHE_FILE = null;
+let _rows = null;
+let _dirCache = new Map();
 
-function configure({ outDir, sourceGet }) { OUTDIR = outDir; if (sourceGet !== undefined) SOURCE_GET = sourceGet; }
+function configure({ outDir, sourceGet, cacheFile, driver }) {
+  const outChanged = OUTDIR !== null && outDir !== undefined && outDir !== OUTDIR;
+  OUTDIR = outDir;
+  if (sourceGet !== undefined) SOURCE_GET = sourceGet;
+  if (cacheFile !== undefined) CACHE_FILE = cacheFile;
+  if (outChanged) _dirCache = new Map();   // outDir 变了 → 旧路径键全部失配，清内存（DB 旧行由下次对账清掉）
+  if (_rows) { try { _rows.close(); } catch (e) {} _rows = null; }
+  if (driver === 'sqlite' && CACHE_FILE && sstore.sqliteAvailable()) {
+    try {
+      _rows = sstore.openRows(CACHE_FILE, { table: 'library_dirs' });
+      if (_rows.count() && _dirCache.size === 0) {
+        for (const [k, v] of _rows.rowsOut()) {
+          if (v && typeof v === 'object' && typeof v.sig === 'string' && Array.isArray(v.files)) _dirCache.set(k, v);
+        }
+      }
+    } catch (e) { _rows = null; console.warn('[library] 缓存 DB 打开失败，仅内存缓存:', e.message); }
+  }
+}
 
 const VIDEO_EXT = new Set(['.mp4', '.mkv', '.webm', '.mov', '.avi', '.flv', '.m4a', '.mp3']);
 const IMG_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.avif']);
@@ -110,9 +136,45 @@ async function walk(dir, base, out, ctx) {
     if (hasMedia) { ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'depth'; }
     return;
   }
+  // S2 增量：目录签名（子项类型+名）+ 目录 mtime 双重一致 → 整目录复用缓存条目，
+  // 跳过逐文件 stat 与文章 meta 读（10k 文件热点路径 460ms → 预期 <40ms）。
+  // 子目录仍须递归（父目录 mtime 不感知子孙目录变化），文章目录按缓存清单跳过。
+  const dst = await fsp.stat(dir).catch(() => null);
+  const sig = entries.map(e => (e.isDirectory() ? 'd' : e.isSymbolicLink() ? 'l' : 'f') + e.name).join('\u0000');
+  const cached = ctx.incremental !== false && dst && _dirCache.get(dir);
+  if (cached && cached.mtimeMs === dst.mtimeMs && cached.sig === sig) {
+    ctx.cachedDirs = (ctx.cachedDirs || 0) + 1;
+    for (const f of cached.files) { out.push(f); ctx.files++; }
+    for (const ent of entries) {
+      if (!ent.isDirectory() || ent.name === '.keepsake') continue;
+      const full = path.join(dir, ent.name);
+      if (cached.articleDirs && cached.articleDirs.includes(full)) {
+        // recheck 会原地写回 meta.json（不改目录 mtime）——文章目录按 meta 指纹复验，
+        // 指纹未变才复用缓存条目；变了落到下方全量识别重算（article/broken 状态刷新）
+        let fp = null;
+        try { const ms = await fsp.stat(path.join(full, 'meta.json')); fp = ms.mtimeMs + ':' + ms.size; } catch (e) {}
+        if (fp !== null && (cached.articleFp || {})[full] === fp) continue;
+      }
+      // 非文章子目录也要过一次文章识别：缓存建立后才出现的 index.html+meta.json
+      // （用户自存网页/文章归档新落盘）靠这里检出；readArticleEntry 对无 index.html
+      // 的目录是单次 access(ENOENT)，子目录数远小于文件数，增量收益不受影响
+      const art = await readArticleEntry(full, path.relative(base, full));
+      if (art && !art.broken) { out.push(art); ctx.files++; ctx.rescannedArticles = (ctx.rescannedArticles || 0) + 1; continue; }
+      if (art && art.broken) {
+        ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'article'; ctx.errors = (ctx.errors || 0) + 1;
+      }
+      ctx.depth++;
+      await walk(full, base, out, ctx);
+      ctx.depth--;
+    }
+    return;
+  }
   // U2：同目录文本源清单（note.md / 同名 .txt/.srt/.md），零额外 IO——复用这次 readdir 结果。
   // 渲染层据此给小红书笔记的图片条目也挂 ✨（否则 AI 按钮只挂视频，笔记图组没入口）。
   const textNames = new Set(entries.filter(e => e.isFile() && /\.(md|txt|srt)$/i.test(e.name)).map(e => e.name.toLowerCase()));
+  const here = [];   // S2：本目录产出条目（成功走完后进缓存）
+  const artDirs = [];
+  const artFp = {};
   for (const ent of entries) {
     // 复审第二批 P2：循环内达上限同样标 incomplete——旧实现静默 return，
     // 上层拿残缺清单做全量对账会误摘没扫到的文稿索引
@@ -138,7 +200,11 @@ async function walk(dir, base, out, ctx) {
       if (ent.name === '.keepsake') continue;   // 封面缓存目录（.keepsake/covers）：不是归档内容，不进媒体库计数
       // 文章归档目录：整目录一个条目，不再深入（assets 图不拆散）
       const art = await readArticleEntry(full, path.relative(base, full));
-      if (art && !art.broken) { out.push(art); ctx.files++; continue; }
+      if (art && !art.broken) {
+        out.push(art); here.push(art); artDirs.push(full);
+        try { const ms = await fsp.stat(path.join(full, 'meta.json')); artFp[full] = ms.mtimeMs + ':' + ms.size; } catch (e) {}
+        ctx.files++; continue;
+      }
       if (art && art.broken) {   // 损坏文章目录：深入保可见性，但扫描不完整、不摘索引
         ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'article'; ctx.errors = (ctx.errors || 0) + 1;
       }
@@ -155,7 +221,7 @@ async function walk(dir, base, out, ctx) {
       ctx.files++;
       if (ctx.files % 200 === 0) await new Promise(r => setImmediate(r));   // 每 200 个文件让出主线程，IPC 不冻结
       const rel = path.relative(base, full);
-      out.push({
+      const entry = {
         name: ent.name,
         path: full,
         rel,
@@ -169,21 +235,30 @@ async function walk(dir, base, out, ctx) {
           return textNames.has('note.md') || textNames.has(stem.toLowerCase() + '.txt') || textNames.has(stem.toLowerCase() + '.md')
             || [...textNames].some(n => { const c = subtitles.classifySubtitleName(stem, n); return c && c.kind !== 'danmaku' && c.kind !== 'ass'; });   // 弹幕 ASS 不是文本源（批次⑦）
         })()
-      });
+      };
+      out.push(entry); here.push(entry);
     }
   }
+  // S2：本目录完整走完（无上限截断中断）→ 写入目录缓存（ctx.incomplete 是全局标记，
+  // 单目录条目本身仍有效；scan 末尾按全局 incomplete 决定是否持久化）
+  if (dst) _dirCache.set(dir, { mtimeMs: dst.mtimeMs, sig, files: here, articleDirs: artDirs, articleFp: artFp });
 }
 
 // 扫描并聚合：rel 第一段=站点、第二段=UP主；不足两段的归入「未分类」（async：IPC 层自动等待）
-async function scan() {
+// S2：opts.force=true 强制全量（忽略目录缓存，仍会重建缓存）；返回值新增 cachedDirs（可观测性）
+async function scan(opts = {}) {
   // complete=false 表示本次扫描不完整（目录不可达/读失败/超上限截断）：调用方不得据此做全量摘除对账
   if (!OUTDIR) return { groups: [], totalFiles: 0, totalSize: 0, scannedAt: Date.now(), complete: false };
   try { await fsp.access(OUTDIR); } catch { return { groups: [], totalFiles: 0, totalSize: 0, scannedAt: Date.now(), complete: false }; }
   const files = [];
-  const ctx = { files: 0, depth: 0, maxFiles: 50000, maxDepth: 12, incomplete: false, errors: 0 };
+  const ctx = { files: 0, depth: 0, maxFiles: 50000, maxDepth: 12, incomplete: false, errors: 0, incremental: !(opts && opts.force) };
   await walk(OUTDIR, OUTDIR, files, ctx);
   // 恰好达上限也无法证明扫全（上限外可能还有文件）→ 一律 incomplete，不摘索引
   if (ctx.files >= ctx.maxFiles) { ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'files'; }
+  // S2：扫描完整才持久化目录缓存——残缺扫描缓存会给下次增量埋误摘雷
+  if (!ctx.incomplete && _rows) {
+    try { _rows.reconcile([..._dirCache.entries()].map(([k, v]) => [k, v])); } catch (e) { console.warn('[library] 缓存持久化失败:', e.message); }
+  }
 
   const map = new Map(); // key: site|uploader
   for (const f of files) {
@@ -232,7 +307,8 @@ async function scan() {
     scannedAt: Date.now(),
     complete: !ctx.incomplete,
     truncatedBy: ctx.truncatedBy || null,   // 'files'|'depth'|'errors'|null：UI 提示扫描不完整的原因
-    scanErrors: ctx.errors
+    scanErrors: ctx.errors,
+    cachedDirs: ctx.cachedDirs || 0   // S2：本次复用缓存的目录数（0 = 全量扫描）
   };
 }
 

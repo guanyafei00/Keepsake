@@ -652,7 +652,7 @@ app.whenReady().then(() => {
     } else if (!on && clipWatcher) { clipWatcher.stop(); clipWatcher = null; }
   }
   applyClipboardWatch(!!settings.get().clipboardWatch);
-  library.configure({ outDir, sourceGet: p => source.get(p) });
+  library.configure({ outDir, sourceGet: p => source.get(p), cacheFile: path.join(userData, 'library-cache.db'), driver: STORE_DRIVER });   // S2 增量扫描：目录签名缓存持久化
   textindex.configure({ file: path.join(userData, 'text-index.json'), driver: STORE_DRIVER });   // #70③：文稿全文检索索引（S1 第一增量已双驱动，此处切默认）
   source.configure({ file: path.join(userData, 'source-index.json'), manifestFile: path.join(userData, 'archive-manifest.json'), outDir, driver: STORE_DRIVER });
   try { weread.onSaveError(e => log.warn('weread', '状态保存失败: ' + e.message)); mpadmin.onSaveError(e => log.warn('mpadmin', '状态保存失败: ' + e.message)); textindex.onSaveError(e => log.warn('textindex', '索引保存失败: ' + e.message)); } catch(e) {}
@@ -1913,7 +1913,7 @@ app.whenReady().then(() => {
           // 换目录即时生效（对齐 settings:pickDir：模块级 configure 更新 OUTDIR + library 重挂 outDir）
           if (p.outDir !== undefined) {
             configure({ outDir: p.outDir });
-            library.configure({ outDir: p.outDir, sourceGet: pp => source.get(pp) });
+            library.configure({ outDir: p.outDir, sourceGet: pp => source.get(pp), cacheFile: path.join(userData, 'library-cache.db'), driver: STORE_DRIVER });
             try { if (_oldOutDir && _oldOutDir !== p.outDir) source.remapOutDir(_oldOutDir, p.outDir); } catch(e) {}
           }
           // 复审第二批 P2：导入设置逐项热生效——旧实现 proxy/cookieBrowser/biliLine/
@@ -2229,7 +2229,7 @@ app.whenReady().then(() => {
     // 即时切换新任务的输出目录（运行中任务沿用开始时的目录）。
     // 注意：必须调模块级 configure（支持 outDir/proxy/minFreeMB 热更新），不能调实例 queue.configure/reconfigure——DownloadQueue 没有实例方法
     configure({ outDir: dir });
-    library.configure({ outDir: dir, sourceGet: p => source.get(p) }); try { source.remapOutDir(_oldDir, dir); } catch(e) {}
+    library.configure({ outDir: dir, sourceGet: p => source.get(p), cacheFile: path.join(userData, 'library-cache.db'), driver: STORE_DRIVER }); try { source.remapOutDir(_oldDir, dir); } catch(e) {}
     return { ok: true, outDir: s.outDir };
   });
   // 网络代理（YouTube 等被墙站点必需）：即时生效于探针/下载引擎/订阅检查

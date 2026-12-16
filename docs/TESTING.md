@@ -101,6 +101,7 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/bench_phase0.js` | manual | 否 | 否 | 临时目录（10k 文件/1000 文稿/500 订阅 fixture） | 全平台 | ~20s | 否 |
 | `_tools/test_sqlite_store.js` | unit | 否 | 否 | 临时目录 | 全平台（需 node:sqlite：node≥22/Electron45） | 秒级 | 是 |
 | `_tools/test_sqlite_rows.js` | unit | 否 | 否 | 临时目录 | 全平台（需 node:sqlite：node≥22/Electron45） | 秒级 | 是 |
+| `_tools/test_library_cache.js` | unit | 否 | 否 | 临时目录（含 10k 文件基准 fixture） | 全平台 | ~10s | 是 |
 | `_tools/test_urlnorm.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_zhihu_bili.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `app/test/secure.test.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
