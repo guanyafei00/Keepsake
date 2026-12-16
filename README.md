@@ -71,8 +71,9 @@
 联网后重启软件会再次自动下载，下载完成后自动恢复全功能。
 
 下载内置了多源容错与 SHA-256 校验：yt-dlp 取自官方发布（官方校验和文件核对），
-gallery-dl 取自 Codeberg 官方发布，FFmpeg 走 gyan.dev，B 站探针与 whisper 取自 Keepsake
-Release 资产（清单哈希核对），GitHub 直连不通时自动切国内镜像。若仍失败，也可在设置 →
+gallery-dl 取自 Codeberg 官方发布（同 tag 的 GitHub 副本为第二源、自动展开国内镜像），
+FFmpeg 走 gyan.dev，B 站探针与 whisper 取自 Keepsake Release 资产（清单哈希核对），
+GitHub 直连不通时自动切国内镜像。若仍失败，也可在设置 →
 「从本地文件安装」手动导入已下载的 .exe/.zip。
 
 开发通道的 `gallery-dl-dev`（dev 引擎通道，可选安装）为 Keepsake 项目自建的 PyInstaller 打包：

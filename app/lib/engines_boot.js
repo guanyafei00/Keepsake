@@ -21,10 +21,10 @@ const { execFile, spawn } = require('child_process');
 const autoupdate = require('./autoupdate');   // 1.2 boot/update 共用 ENGINE_ALLOW
 const { withEngineLock } = require('./engine_lock');   // P2 per-engine 互斥（与更新/手动导入共用）
 const { runSpawn } = require('./spawn_timeout');   // 夜审计⑧ spawn 超时+排空管道
-const manifestPin = require('./manifest_pin');
-const downloadSource = require('./download_source');
-const netguard = require('./netguard');
-const { fsyncFile } = require('./jsonfile');   // Win 只读 fd fsync 必 EPERM，统一 r+ best-effort   // bug hunt P2 安全①：引擎下载每跳 SSRF 校验   // 下载源选择（auto/direct/mirror，用户规格12）   // P1② 清单 pin 锚（签名优先、未签名必须与随包 pin 一致）
+const manifestPin = require('./manifest_pin');   // P1② 清单 pin 锚（签名优先、未签名必须与随包 pin 一致）
+const downloadSource = require('./download_source');   // 下载源选择（auto/direct/mirror，用户规格12）
+const netguard = require('./netguard');   // bug hunt P2 安全①：引擎下载每跳 SSRF 校验
+const { fsyncFile, fsyncFd } = require('./jsonfile');   // Win 只读 fd fsync 必 EPERM，统一 r+ best-effort
 
 const HDRS = { headers: { 'User-Agent': 'Keepsake/0.1 (github release bootstrap)' } };
 
@@ -350,9 +350,11 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
     } else if (res.ok) {
       // 源忽略 Range 或未启用分片：单流（旧路径）
       total = parseInt((res.headers && res.headers.get && res.headers.get('content-length')) || '0', 10) || 0;
-      if (total > 1024 * 1024 * 1024) { await discard(res); throw new Error('下载大小异常（' + total + ' 字节）'); }
+      if (total < 0 || total > 1024 * 1024 * 1024) { await discard(res); throw new Error('下载大小异常（' + total + ' 字节）'); }
       fd = fs.openSync(part, 'w', 0o755);
-      await consume(res, 0, 0, 'main');
+      // 单流超声明长度即中止（consume 内 expectLen 闸，超限 chunk 不落盘）：
+      // 旧实现 expectLen=0，谎报小 content-length 的源可灌满 1GB 才被发现。
+      await consume(res, 0, total, 'main');
       if (!total) total = received;
       if (total && received !== total) throw new Error('响应不完整（' + received + '/' + total + ' 字节）');
     } else {
@@ -360,7 +362,7 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
       await discard(res);
       throw new Error('HTTP ' + status);
     }
-    try { fs.fsyncSync(fd); } catch (e) { /* fsync best-effort，Win EPERM 不丢已下载文件 */ }
+    fsyncFd(fd);
     fs.closeSync(fd); fd = null;
   } catch (e) {
     if (fd !== null) { try { fs.closeSync(fd); } catch (e2) {} }
@@ -572,6 +574,8 @@ async function readCappedBody(r, ctrl, maxBytes) {
       const buf = Buffer.isBuffer(c) ? c : Buffer.from(c);
       size += buf.length;
       if (size > maxBytes) { try { ctrl.abort(); } catch (e) {} throw new Error('响应过大（>' + Math.round(maxBytes / 1024 / 1024) + 'MB），已中止'); }
+      // 单流超声明长度即中止：谎报小 content-length 不得灌到上限才停
+      if (declared > 0 && size > declared) { try { ctrl.abort(); } catch (e) {} throw new Error('响应长度超出声明（' + size + '/' + declared + ' 字节），已中止'); }
       chunks.push(buf);
     }
     return Buffer.concat(chunks).toString('utf8');
@@ -678,8 +682,16 @@ async function fetchStableEntry(key, fetchImpl, opts = {}) {
 
 // gallery-dl 官方 sha256 pin（版本→exe 哈希，抄自 Codeberg SHA256SUMS；离线可用，新版本靠 gdlExpected 拉 SHA256SUMS 自校验）
 const GDL_PIN = { '1.32.15': 'd6c8ac8ffdc9194e90787225e70d0a7c9eeed23dd41c9574e235632b6f9593a4' };
-// 自家 Release 兜底源（官方 gallery-dl.exe 原样上传到 Keepsake Release 资产即生效；github.com URL 自动吃镜像链）
-const SELF_GDL_URL = (manifestPin.releaseBase() || 'https://github.com/guanyafei00/Keepsake/releases/latest/download') + '/gallery-dl.exe';   // 哈希另有官方 SHA256SUMS 硬闸
+// gallery-dl Win 真实两源（顺序锁定，首启/更新同口径）：①Codeberg 官方
+// ②GitHub 同 tag 副本（github.com URL 在 dl() 里自动展开国内镜像竞速）。
+// 旧第三源「Keepsake Release 副本」已删：发布流水线从不产 gallery-dl.exe
+// 资产，该源恒 404 是死源，只会拖慢竞速/误导排障。
+function gdlSources(tag) {
+  return [
+    { label: 'Codeberg官方', url: `https://codeberg.org/mikf/gallery-dl/releases/download/${tag}/gallery-dl.exe` },
+    { label: 'GitHub副本', url: `https://github.com/mikf/gallery-dl/releases/download/${tag}/gallery-dl.exe` },
+  ];
+}
 
 // 期望哈希 fail-closed——pin 表优先，否则拉 Codeberg 官方 SHA256SUMS（覆盖未来新版本，无需发版更新 pin 表）
 const _sumsCache = {};   // tag → sha256
@@ -758,18 +770,16 @@ async function resolveGdlBoot({ fetchImpl, pins } = {}) {
   try {
     const tag = await gdlTag(fetchImpl);
     const expect = await gdlExpected(tag, fetchImpl);   // pin 表命中免网络；否则直连 SUMS
-    return { version: tag, expectSha: expect, source: 'upstream-direct', sources: [
-      { label: 'Codeberg官方', url: `https://codeberg.org/mikf/gallery-dl/releases/download/${tag}/gallery-dl.exe` },
-      { label: 'KeepsakeRelease副本', url: SELF_GDL_URL },
-      { label: 'GitHub副本', url: `https://github.com/mikf/gallery-dl/releases/download/${tag}/gallery-dl.exe` },
-    ] };
+    return { version: tag, expectSha: expect, source: 'upstream-direct', sources: gdlSources(tag) };
   } catch (directErr) {
     try {
       const c = await fetchStableEntry('gallery-dl.exe', fetchImpl, { pins });
-      return { version: c.version, expectSha: c.sha256, source: 'pinned-stable', sources: [
-        { label: 'pin清单', url: c.url },
-        { label: 'KeepsakeRelease副本', url: SELF_GDL_URL },
-      ] };
+      // pin 清单条目同两源口径：从条目 URL 抽 tag 展开 Codeberg→GitHub
+      // （顺序锁定）；条目指向非两源（如已删的 Keepsake 副本死源）则
+      // validateStableEntry 的 allowlist 已先行拒绝，此处抽不到 tag 同样拒。
+      const m = /^https:\/\/(?:codeberg\.org|github\.com)\/mikf\/gallery-dl\/releases\/download\/([^/]+)\/gallery-dl\.exe$/.exec(c.url);
+      if (!m) throw new Error('pin 清单 gallery-dl.exe 条目不在真实两源内: ' + c.url);
+      return { version: c.version, expectSha: c.sha256, source: 'pinned-stable', sources: gdlSources(m[1]) };
     } catch (e) {
       throw new Error('无法获取可信 gallery-dl 校验和（直连官方 API/SUMS 不通且 pin 清单无 gallery-dl.exe 条目），'
         + '拒绝下载以防镜像投毒；可稍后重启重试，或在设置页「从本地文件安装」手动导入'
@@ -783,7 +793,13 @@ async function resolveGdlBoot({ fetchImpl, pins } = {}) {
 // 全押在解压器行为上——解压前先解析 zip 中央目录逐条校验：拒绝对路径/
 // 盘符/.. 段/NUL/符号链接条目（unix 外部属性），任一命中整包拒绝。
 // 只 seek 读尾部+中央目录，不整包入内存（ffmpeg zip ~100MB）。
-function validateZipEntries(zipPath) {
+// 解压总量上限（zip bomb 防护）：中央目录声明的 uncompressed 总和超
+// 2GiB 整包拒绝（ffmpeg essentials 解压含 doc 约数百 MB，2GiB 余量足）；
+// 声明值可谎报，Expand-Archive 实际写盘仍靠 staging+超时兜底，但声明
+// 超限的包在解压前就拦下，不给它灌盘机会。opts.maxUncompressedBytes 供单测。
+const ZIP_MAX_UNCOMPRESSED = 2 * 1024 * 1024 * 1024;
+function validateZipEntries(zipPath, opts = {}) {
+  const maxUncompressed = opts.maxUncompressedBytes > 0 ? opts.maxUncompressedBytes : ZIP_MAX_UNCOMPRESSED;
   let fd = null;
   try {
     const st = fs.statSync(zipPath);
@@ -827,7 +843,7 @@ function validateZipEntries(zipPath) {
     if (cdSize > 64 * 1024 * 1024 || cdOffset + cdSize > st.size) return { ok: false, reason: 'zip 中央目录大小异常' };
     const cd = readAt(cdSize, cdOffset);
     if (!cd) return { ok: false, reason: 'zip 中央目录读取失败' };
-    let pos = 0, seen = 0;
+    let pos = 0, seen = 0, totalUncompressed = 0;
     while (pos + 46 <= cdSize) {
       if (cd.readUInt32LE(pos) !== 0x02014b50) return { ok: false, reason: 'zip 中央目录结构损坏' };
       const nameLen = cd.readUInt16LE(pos + 28);
@@ -842,11 +858,38 @@ function validateZipEntries(zipPath) {
         || name.split(/[/\\]/).includes('..')
         || (((extAttr >>> 16) & 0o170000) === 0o120000);   // unix 符号链接条目
       if (bad) return { ok: false, reason: 'zip 含越界条目（Zip Slip 防护），已拒绝解压: ' + name.slice(0, 120) };
+      // uncompressed 声明量累计（ZIP64 占位 0xffffffff 时真值在 extra
+      // 0x0001 块，按 uncomp/comp/offset 顺序只出现占位字段）
+      let uncomp = cd.readUInt32LE(pos + 24);
+      const comp = cd.readUInt32LE(pos + 20);
+      const localOff = cd.readUInt32LE(pos + 42);
+      if (uncomp === 0xffffffff || comp === 0xffffffff || localOff === 0xffffffff) {
+        let found = null;
+        for (let ep = nameEnd; ep + 4 <= nameEnd + extraLen;) {
+          const id = cd.readUInt16LE(ep), len = cd.readUInt16LE(ep + 2);
+          if (ep + 4 + len > nameEnd + extraLen) return { ok: false, reason: 'zip 中央目录结构损坏' };
+          if (id === 0x0001) { found = { at: ep + 4, len }; break; }
+          ep += 4 + len;
+        }
+        if (!found) return { ok: false, reason: 'zip64 条目缺 extra 尺寸，已拒绝解压: ' + name.slice(0, 120) };
+        let at = found.at;
+        const take64 = () => {
+          if (at + 8 > found.at + found.len) return null;
+          const v = Number(cd.readBigUInt64LE(at)); at += 8; return v;
+        };
+        if (uncomp === 0xffffffff) { uncomp = take64(); if (uncomp === null) return { ok: false, reason: 'zip64 条目尺寸损坏，已拒绝解压' }; }
+        if (comp === 0xffffffff && take64() === null) return { ok: false, reason: 'zip64 条目尺寸损坏，已拒绝解压' };
+        if (localOff === 0xffffffff && take64() === null) return { ok: false, reason: 'zip64 条目尺寸损坏，已拒绝解压' };
+      }
+      if (!Number.isSafeInteger(uncomp) || uncomp < 0) return { ok: false, reason: 'zip 条目解压尺寸异常，已拒绝解压' };
+      totalUncompressed += uncomp;
+      if (totalUncompressed > maxUncompressed)
+        return { ok: false, reason: 'zip 解压总量超上限（声明 ' + totalUncompressed + ' 字节 > ' + maxUncompressed + '），已拒绝解压' };
       seen++;
       pos = nameEnd + extraLen + commentLen;
     }
     if (seen !== count) return { ok: false, reason: 'zip 条目数与中央目录不符' };
-    return { ok: true, entries: seen };
+    return { ok: true, entries: seen, totalUncompressed };
   } catch (e) {
     return { ok: false, reason: 'zip 校验失败: ' + String((e && e.message) || e) };
   } finally { if (fd !== null) { try { fs.closeSync(fd); } catch (e) {} } }
@@ -924,7 +967,7 @@ async function macHarden(p) {
   await runSpawn('codesign', ['--force', '-s', '-', p], { timeoutMs: 60000 });
 }
 
-const PROBE_ARGS = { 'yt-dlp': ['--version'], 'gallery-dl': ['--version'], 'ffmpeg': ['-version'], 'bili-probe': ['--version'], 'whisper': ['--help'] };
+const PROBE_ARGS = { 'yt-dlp': ['--ignore-config', '--version'], 'gallery-dl': ['--config-ignore', '--version'], 'ffmpeg': ['-version'], 'bili-probe': ['--version'], 'whisper': ['--help'] };
 // 平台引擎清单：win/mac 均五件套首启下载（安装包不带任何引擎二进制）
 function platformEngines(platform) {
   return (platform === 'darwin' || platform === 'win32')
@@ -976,7 +1019,7 @@ function writeWhisperBaseline(binDir, version, files) {
   const body = JSON.stringify({ version: version || '', at: new Date().toISOString(),
     files: files.map(f => ({ asset: f.asset, sha256: String(f.sha256).toLowerCase(), size: Number(f.size) || 0 })) });
   const fd = fs.openSync(part, 'w');
-  try { fs.writeFileSync(fd, body); try { fs.fsyncSync(fd); } catch (e) { /* fsync best-effort，EPERM 不阻断 */ } } finally { fs.closeSync(fd); }
+  try { fs.writeFileSync(fd, body); fsyncFd(fd); } finally { fs.closeSync(fd); }
   fs.renameSync(part, dest);
 }
 // 当前盘上全集的哈希清单（迁移/手动导入采信现有整套时建基线用）
@@ -1300,7 +1343,7 @@ function recordEngineVersion(binDir, base, version, sha256) {
     j[base] = { version: String(version || ''), sha256: String(sha256 || '').toLowerCase(), at: new Date().toISOString() };
     const part = file + '.part';
     const fd = fs.openSync(part, 'w');
-    try { fs.writeFileSync(fd, JSON.stringify(j, null, 2)); try { fs.fsyncSync(fd); } catch (e) {} } finally { fs.closeSync(fd); }
+    try { fs.writeFileSync(fd, JSON.stringify(j, null, 2)); fsyncFd(fd); } finally { fs.closeSync(fd); }
     fs.renameSync(part, file);
   } catch (e) { /* 记录失败不阻断已装好的引擎，哈希同一性仍可判 upToDate */ }
 }
@@ -1593,7 +1636,7 @@ async function ensureEngines(binDir, onProgress, opts = {}) {
           for (const s of sources) {
             if (!autoupdate.validateEngineUrl('gallery-dl.exe', s.url, 'stable')) throw new Error('来源不在 allowlist: ' + s.label);
           }
-          // 三源（Codeberg/自家 Release/GitHub+镜像展开）对冲竞速，先过哈希者胜
+          // 两源（Codeberg官方→GitHub副本，GitHub 侧展开镜像）对冲竞速，先过哈希者胜
           const won = await dl(sources.map(s => s.url), dest,
             (rc, tt) => onProgress && onProgress(n, rc, tt), { expectSha: expect, fetchImpl: opts.fetchImpl });
           const used = (sources.find(s => won.url.endsWith(s.url)) || {}).label || '竞速源';
@@ -1848,4 +1891,4 @@ function manifestExpect(m, arch, prefix) {
   if (ent && ent.asset === prefix + arch && ent.sha256 && m.version) return { sha: ent.sha256, ver: m.version, asset: ent.asset };
   return null;
 }
-module.exports = { ensureEngines, setFetchImpl, _runPool: runPool, DL_SEGMENTS, DL_SEGMENT_MIN, updateManifestEngine, recordEngineVersion, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, MIGRATE_MARKER, _migrateFingerprint: migrateFingerprint, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce, _mirrorCandidates: mirrorCandidates, _fetchTextDirect: fetchTextDirect, _fetchCandidate: fetchCandidate, FETCH_CANDIDATE_MAX_BYTES, _backupEngineFiles: backupEngineFiles, _resolveYtDlpBoot: resolveYtDlpBoot, _resolveGdlBoot: resolveGdlBoot, _raceCandidates: raceCandidates, _pruneBadCopies: pruneBadCopies, _gdlTag: gdlTag, _gdlExpected: gdlExpected, _whisperSetOk: whisperSetOk, _writeWhisperBaseline: writeWhisperBaseline, _whisperDiskFiles: whisperDiskFiles, WHISPER_BASELINE, _validateZipEntries: validateZipEntries, _pruneStaleEngineTmp: pruneStaleEngineTmp, _setDlConnectionBudget: setDlConnectionBudget, _dlConnStats: () => ({ inUse: _dlConnInUse, budget: _dlConnBudget, waiters: _dlConnWaiters.length }) };
+module.exports = { ensureEngines, setFetchImpl, _runPool: runPool, DL_SEGMENTS, DL_SEGMENT_MIN, updateManifestEngine, recordEngineVersion, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, MIGRATE_MARKER, _migrateFingerprint: migrateFingerprint, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce, _mirrorCandidates: mirrorCandidates, _fetchTextDirect: fetchTextDirect, _fetchCandidate: fetchCandidate, FETCH_CANDIDATE_MAX_BYTES, _backupEngineFiles: backupEngineFiles, _resolveYtDlpBoot: resolveYtDlpBoot, _resolveGdlBoot: resolveGdlBoot, _raceCandidates: raceCandidates, _pruneBadCopies: pruneBadCopies, _gdlTag: gdlTag, _gdlExpected: gdlExpected, _whisperSetOk: whisperSetOk, _writeWhisperBaseline: writeWhisperBaseline, _whisperDiskFiles: whisperDiskFiles, WHISPER_BASELINE, _validateZipEntries: validateZipEntries, ZIP_MAX_UNCOMPRESSED, _gdlSources: gdlSources, _pruneStaleEngineTmp: pruneStaleEngineTmp, _setDlConnectionBudget: setDlConnectionBudget, _dlConnStats: () => ({ inUse: _dlConnInUse, budget: _dlConnBudget, waiters: _dlConnWaiters.length }) };

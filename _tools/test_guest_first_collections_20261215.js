@@ -136,12 +136,39 @@ const items = (...ids) => ids.map(id => ({ id }));
     assert.strictEqual(r.length, 0);
   });
 
-  await T('引擎参数游客闸：yt-dlp/gallery-dl 游客态不带 cookie/token 参数', () => {
+  await T('引擎参数游客闸行为：假 gallery-dl 实测 argv 游客零凭据、登录态带齐', async () => {
+    // 旧断言只查源码字符串（改名/死代码都假绿）。现真 spawn 假引擎记录 argv：
+    // 游客态不得出现 --cookies/cookies.txt 路径/Pixiv token 配置，登录态须带齐
+    // （正对照，防假引擎没跑通时游客断言空过）。yt-dlp 路径未导出，仍留字符串兜底。
+    subs.configure({ binDir: tmp, cookiePath: cookieFile, file: path.join(tmp, 'subs.json') });
+    subs.setCookieBrowser('');
+    const pixivCfg = path.join(tmp, 'gdl-pixiv.json');
+    fs.writeFileSync(pixivCfg, JSON.stringify({ extractor: { pixiv: { 'refresh-token': 'x' } } }));
+    assert.ok(!subs.gdlBaseArgs(true).some(a => String(a).includes('gdl-pixiv')), '游客 gdlBaseArgs 带 Pixiv token 配置');
+    assert.ok(subs.gdlBaseArgs(false).some(a => String(a).includes('gdl-pixiv')), '登录态 gdlBaseArgs 应带 Pixiv 配置（正对照）');
+    if (process.platform !== 'win32') {
+      const argvOut = path.join(tmp, 'gdl-argv.json');
+      const fake = path.join(tmp, 'gallery-dl');
+      fs.writeFileSync(fake, "#!/usr/bin/env node\nrequire('fs').writeFileSync(process.env.KS_ARGV_OUT, JSON.stringify(process.argv.slice(2)));\nconsole.log('# item1');\n");
+      fs.chmodSync(fake, 0o755);
+      process.env.KS_ARGV_OUT = argvOut;
+      try {
+        const guestItems = await subs.fetchViaGdl('https://example.com/board', 5, { guest: true });
+        assert.strictEqual(guestItems.length, 1, '假引擎游客调用应跑通');
+        const guestArgv = JSON.parse(fs.readFileSync(argvOut, 'utf-8'));
+        assert.ok(!guestArgv.includes('--cookies') && !guestArgv.includes('--cookies-from-browser'),
+          '游客 argv 带 cookie 参数: ' + guestArgv.join(' '));
+        assert.ok(!guestArgv.some(a => String(a).includes(cookieFile) || String(a).includes('gdl-pixiv')),
+          '游客 argv 带凭据文件路径: ' + guestArgv.join(' '));
+        await subs.fetchViaGdl('https://example.com/board', 5, { guest: false });
+        const authArgv = JSON.parse(fs.readFileSync(argvOut, 'utf-8'));
+        assert.ok(authArgv.includes('--cookies') && authArgv.includes(cookieFile),
+          '登录态 argv 应带 --cookies <file>（正对照）: ' + authArgv.join(' '));
+        assert.ok(authArgv.some(a => String(a).includes('gdl-pixiv')), '登录态 argv 应带 Pixiv 配置（正对照）');
+      } finally { delete process.env.KS_ARGV_OUT; }
+    }
     const src = fs.readFileSync(path.join(ROOT, 'app/lib/subs.js'), 'utf-8');
-    assert.ok(src.includes('if (!opts.guest) {   // 游客态保号：不带登录 Cookie'));
-    assert.ok(src.includes('if (!opts.guest) args.push(...cookieArgs())'));
-    assert.ok(src.includes('gdlBaseArgs(!!opts.guest)'));
-    assert.ok(src.includes('if (!guest && PIXIV_CFG'));
+    assert.ok(src.includes('if (!opts.guest) {   // 游客态保号：不带登录 Cookie'), 'yt-dlp 游客闸（未导出，字符串兜底）');
   });
 
   console.log(`----\nguest-first: ${pass} PASS / ${fail} FAIL`);
