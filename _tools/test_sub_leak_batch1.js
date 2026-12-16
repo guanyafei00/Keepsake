@@ -78,10 +78,10 @@ const t = (name, cond) => { if (cond) { pass++; console.log('PASS ' + name); } e
       rec(['twitter/user/123_标题: test.jpeg'], ['D:\\out\\twitter\\user\\123_标题_ test.jpg']).length === 1);
     t('P1-5 无产出记录不记 known（下轮重试，防漂移漏下）', rec(['a.jpg'], []).length === 0);
 
-    // parseOutput：gdl 新下文件绝对路径行须捕获（对账前提）
+    // parseOutput：gdl 新下文件绝对路径行须捕获（对账前提）；🔴#5 修复后 fileCount 只计新下载（跳过行不计），_files 仍三条全收
     const fake = { engine: 'gallery-dl', status: 'downloading', _files: [], fileCount: 0, progress: 0, error: null };
     q.parseOutput(fake, '/tmp/out/alice/1.jpg\n# /tmp/out/alice/2.jpg\nD:\\Downloads\\alice\\3.mp4\nERROR boom\n');
-    t('P1-5 gdl 产出行捕获（新下/跳过/win 路径）', fake._files.length === 3 && fake.fileCount === 3);
+    t('P1-5 gdl 产出行捕获（新下/跳过/win 路径）', fake._files.length === 3 && fake.fileCount === 2);
 
     // ---------- subs：P1-6 基线 / 知乎频率 / restoreIncrement ----------
     const subsFile = path.join(tmp, 'subs.json');

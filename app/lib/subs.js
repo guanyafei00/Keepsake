@@ -667,6 +667,24 @@ function markKnown(id, ids) {
   if (n || dn || cleared) { s.known = [...set]; s.doneIds = [...done]; save(); }
   return { ok: true, added: n };
 }
+// 🔴#10 partial 多嫌疑死局修复：failedIdsToRecord 对多条未产出一律不记账（口径=下轮缩小
+// 批次隔离坏条目），但两条嫌疑同时持续失败时批次永远缩不小 → 永远无失败账 → itemRetryGate
+// 永远放行 → 每轮检查无限 fresh 重推且退避账不累加。此处按「同一批未产出条目连续
+// PARTIAL_STALE_MAX 轮集合不变」累计 partStale，达限返回这批条目让调用方记失败
+//（宁可多记触发退避也不无限循环；手动重试仍可绕过）。状态挂 sub 账本随 save 持久化。
+const PARTIAL_STALE_MAX = 3;
+function notePartialStale(id, ids, nowMs) {
+  const s = get(id); if (!s || !Array.isArray(ids) || !ids.length) return null;
+  const now = nowMs || Date.now();
+  const sig = ids.filter(Boolean).sort().join('\u0000');
+  if (!sig) return null;
+  const prev = s.partialStale || { sig: null, n: 0 };
+  const n = prev.sig === sig ? (Number(prev.n) || 0) + 1 : 1;
+  if (n < PARTIAL_STALE_MAX) { s.partialStale = { sig, n, lastAt: now }; return null; }
+  s.partialStale = { sig: null, n: 0, lastAt: now };   // 达限记账后清零，重新观察
+  return ids.filter(Boolean);
+}
+
 function recordItemFailures(id, ids, error, nowMs) {
   const s = get(id); if (!s || !Array.isArray(ids) || !ids.length) return { ok: false, recorded: 0 };
   const now = nowMs || Date.now();
@@ -2519,4 +2537,4 @@ function itemUrl(sub, it) {
   return null;
 }
 
-module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordBackfillOutcome, BACKFILL_FAIL_MAX, intervalDue, detectWindowGap, GAP_BACKFILL_KINDS, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, setCollectionFetcher, setGdlFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, judgeCollection, deriveRemovedState, listSemanticsOf, isCollectionSub, COLLECTION_KINDS, COLLECTION_DEFAULT_INTERVAL_MIN, REMOVED_CONFIRM_ROUNDS, collectionFirstPlan, parseYtDlpPlaylist, ownerGate, parseBiliCookieUid, detectListSwap, ownerIdUsable, compactLedger, recentCut, newestAtTailOf, validatedFetchUrl, REMOVED_CONFIRM_SPAN_MS, EMPTY_CONVERGE_ROUNDS, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl, fetchViaYtDlp, parseGdlSimulate, normalizeYtDlpItems, beginBatch, endBatch, inBatch, collectionAccessPlan, fetchCollectionGuestFirst, shouldGuestDownload, classifyGuestFailure: guestFallback.classifyGuestFailure, _markAccessMode: markAccessMode, ACCESS_EMPTY_VERIFY_MS };
+module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordBackfillOutcome, BACKFILL_FAIL_MAX, intervalDue, detectWindowGap, GAP_BACKFILL_KINDS, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, setCollectionFetcher, setGdlFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, judgeCollection, deriveRemovedState, listSemanticsOf, isCollectionSub, COLLECTION_KINDS, COLLECTION_DEFAULT_INTERVAL_MIN, REMOVED_CONFIRM_ROUNDS, collectionFirstPlan, parseYtDlpPlaylist, ownerGate, parseBiliCookieUid, detectListSwap, ownerIdUsable, compactLedger, recentCut, newestAtTailOf, validatedFetchUrl, REMOVED_CONFIRM_SPAN_MS, EMPTY_CONVERGE_ROUNDS, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl, fetchViaYtDlp, parseGdlSimulate, normalizeYtDlpItems, beginBatch, endBatch, inBatch, collectionAccessPlan, fetchCollectionGuestFirst, shouldGuestDownload, classifyGuestFailure: guestFallback.classifyGuestFailure, _markAccessMode: markAccessMode, ACCESS_EMPTY_VERIFY_MS, notePartialStale, PARTIAL_STALE_MAX };

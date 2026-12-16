@@ -86,7 +86,7 @@ function errCodeOf(msg) {
   return null;
 }
 
-function configure({ binDir, cookiePath, outDir, userDataDir, proxy, minFreeMB, enginesDir, watchdogTotalMin, watchdogStallMin, maxConcurrent, rateLimitMB }) {
+function configure({ binDir, cookiePath, outDir, userDataDir, proxy, minFreeMB, enginesDir, watchdogTotalMin, watchdogStallMin, maxConcurrent, rateLimitMB, dyingStepMs, dyingMaxMs }) {
   if (binDir) BIN = binDir;
   _resolver.configure({ bundledDir: BIN, enginesDir: enginesDir || ENGINES });
   if (cookiePath) COOKIE = cookiePath;
@@ -101,6 +101,8 @@ function configure({ binDir, cookiePath, outDir, userDataDir, proxy, minFreeMB, 
   // 并发热更新：调小立即生效（tick 读模块级值）；调大需外层触发 tick 补位
   if (maxConcurrent !== undefined) MAX_CONCURRENT = Math.min(5, Math.max(1, Math.floor(Number(maxConcurrent) || 2)));
   if (rateLimitMB !== undefined) RATE_LIMIT = Math.min(100, Math.max(0, Math.floor(Number(rateLimitMB) || 0))) * 1024 * 1024;
+  if (dyingStepMs !== undefined && Number(dyingStepMs) > 0) DYING_FALLBACK_STEP_MS = Number(dyingStepMs);   // 🔴#1 测试注入用
+  if (dyingMaxMs !== undefined && Number(dyingMaxMs) > 0) DYING_FALLBACK_MAX_MS = Number(dyingMaxMs);
   try {
     GDL_CFG = path.join(path.dirname(COOKIE), 'gdl-utf8.json');
     fs.writeFileSync(GDL_CFG, JSON.stringify({ output: {
@@ -226,6 +228,9 @@ function killTree(child) {
 let WATCHDOG_TOTAL_MIN = 240;   // 下载总时长上限（分钟）：超时杀进程标 error，任务可重试；0=关闭（外部
 let WATCHDOG_STALL_MIN = 15;    // 连续无输出判定（分钟）：引擎网络挂死防永久占用队列；0=关闭
 const WATCHDOG_MAX_RETRIES = 2;   // 看门狗触发后自动重试上限：真挂死最多重试 2 次，仍失败才最终标 error（不误杀正常长任务）
+// 🔴#1 _dying 兜底参数（configure 可调，测试用短步长）：步长=单次重臂等待，上限=硬释放墙钟
+let DYING_FALLBACK_STEP_MS = 60 * 1000;
+let DYING_FALLBACK_MAX_MS = 10 * 60 * 1000;
 
 // 引擎解析（P1-10 统一口径，见 lib/engine_paths）：userData/engines 优先，随包回退
 function pick(name) { return _resolver.pick(name); }
@@ -284,15 +289,31 @@ function coverArgs(outDir) {
 }
 // 封面目录有界：只增不减会无限膨胀。保留最新 maxFiles 张（UI 缺图回退抽帧），
 // configure 时修剪一次；纯函数可测。删除失败静默（占用中等下次）。
-function pruneCovers(outDir, maxFiles = 3000) {
+function pruneCovers(outDir, maxWorks = 6000) {
   try {
     const dir = path.join(outDir, '.keepsake', 'covers');
     const names = fs.readdirSync(dir).filter(n => isCoverFilePath(path.join(dir, n)));
-    if (names.length <= maxFiles) return 0;
-    const stat = names.map(n => { const f = path.join(dir, n); let m = 0; try { m = fs.statSync(f).mtimeMs; } catch (e) {} return { f, m }; })
-      .sort((a, b) => b.m - a.m);
+    // 🔴#7 修复（queue-bugs 报告）：从「按文件数修剪」改为「按作品数修剪」。B 站长分P
+    // 系列每个分P一张封面（文件名 _pN 结尾），按文件数 3000 修剪会让旧分P 封面被反复
+    // 删又反复重建，用户看到「封面随机丢失」。作品键 = 去扩展名再去 _pN 后缀；
+    // 无 _pN 后缀的封面每个文件自成一件作品（行为与旧实现一致）。保留最新 maxWorks 件
+    // 作品的全部封面（UI 缺图回退抽帧）；configure 时修剪一次；删除失败静默（占用中等下次）。
+    const workKey = n => n.replace(/\.[a-z0-9]+$/i, '').replace(/_p\d+$/i, '');
+    const works = new Map();   // workKey → { m: 最新mtime, files: [路径] }
+    for (const n of names) {
+      const f = path.join(dir, n);
+      let m = 0; try { m = fs.statSync(f).mtimeMs; } catch (e) {}
+      const k = workKey(n);
+      const w = works.get(k);
+      if (w) { w.files.push({ f, m }); if (m > w.m) w.m = m; }
+      else works.set(k, { m, files: [{ f, m }] });
+    }
+    if (works.size <= maxWorks) return 0;
+    const ordered = [...works.values()].sort((a, b) => b.m - a.m);
     let removed = 0;
-    for (const x of stat.slice(maxFiles)) { try { fs.unlinkSync(x.f); removed++; } catch (e) {} }
+    for (const w of ordered.slice(maxWorks)) {
+      for (const x of w.files) { try { fs.unlinkSync(x.f); removed++; } catch (e) {} }
+    }
     return removed;
   } catch (e) { return 0; }
 }
@@ -429,11 +450,16 @@ function knownIdsToMark(it, ids, outputFiles) {
 // 口径：error（无产出/整体失败）未记账者全记；partial 仅当未记账者恰剩
 // 一条（唯一嫌疑）才记——多条时不记，下轮 fresh 以更小批次/逐条重试，
 // 坏条目终会被隔离成单条 error 或 partial 唯一未产出而记账，退避不失效。
-function failedIdsToRecord(it, ids, outputFiles) {
+// 未产出条目集（error/partial）：knownIdsToMark 命中者视为已产出，其余为未产出。
+// 抽出纯函数，供 failedIdsToRecord 与 main 的 partial 多嫌疑死局修复（🔴#10）共用一套口径。
+function unproducedIds(it, ids, outputFiles) {
   const list = (Array.isArray(ids) ? ids : []).filter(Boolean);
   if (!it || !['error', 'partial'].includes(it.status)) return [];
   const marked = new Set(knownIdsToMark(it, list, outputFiles));
-  const failed = list.filter(x => !marked.has(x));
+  return list.filter(x => !marked.has(x));
+}
+function failedIdsToRecord(it, ids, outputFiles) {
+  const failed = unproducedIds(it, ids, outputFiles);
   if (it.status === 'partial' && failed.length !== 1) return [];
   return failed;
 }
@@ -568,9 +594,23 @@ class DownloadQueue {
     };
     child.once('close', clear);
     child.once('exit', clear);
-    // 兜底：close/exit 都不来（句柄泄漏）时 60s 后释放占位，防同 URL 永久卡死
-    const t = setTimeout(clear, 60 * 1000);
-    if (t.unref) t.unref();
+    // 🔴#1 修复（queue-bugs 报告）：兜底从「60s 一刀切强释」改为「活进程重臂」——
+    // 60s 到点时进程若还没退出（杀软扫描大文件 / yt-dlp→ffmpeg 树收尾慢），强释占位
+    // 会让新任务与未死透的旧进程同写同一路径，正是本机制要消灭的场景。改为：到点
+    // 先查 exitCode，仍活着就再等一个步长，真退出才释放；硬上限 DYING_FALLBACK_MAX_MS
+    // （10 分钟）后强制释放，防句柄泄漏进程把同 URL 永久卡死。
+    let waited = 0;
+    const arm = () => {
+      const t = setTimeout(() => {
+        let alive = true;
+        try { alive = child.exitCode === null || child.exitCode === undefined; } catch (e) {}
+        waited += DYING_FALLBACK_STEP_MS;
+        if (!alive || waited >= DYING_FALLBACK_MAX_MS) { clear(); return; }
+        arm();
+      }, DYING_FALLBACK_STEP_MS);
+      if (t.unref) t.unref();
+    };
+    arm();
   }
   _hasDying(x) { const s = this._dying.get(typeof x === 'string' ? x : taskIdentity(x)); return !!(s && s.size); }
 
@@ -642,10 +682,10 @@ class DownloadQueue {
         && ((it._intentEngine || it.engine) || 'unknown') === (meta.engine || 'unknown');
       // xsec_token 轮换时页面 URL 身份对不上：direct 单条 knownId 相同即同条目
       // （同订阅或同页面 host 才认，防跨站 id 撞名误合并）
-      const hostOf = u => { try { return new URL(u).hostname; } catch (e) { return ''; } };
+      const hostOf = u => { try { return new URL(u).hostname || null; } catch (e) { return null; } };   // 🔴#6 解析失败返回 null（原 '' 会让两个非法 URL 判成同源）
       const sameKnownDirect = meta.engine === 'direct' && Array.isArray(meta._knownIds) && meta._knownIds.length === 1
         && Array.isArray(it._knownIds) && it._knownIds.includes(meta._knownIds[0])
-        && ((meta._subId && it._subId === meta._subId) || (meta._pageUrl && hostOf(taskIdentity(it)) === hostOf(meta._pageUrl)));
+        && ((meta._subId && it._subId === meta._subId) || (meta._pageUrl && hostOf(taskIdentity(it)) && hostOf(taskIdentity(it)) === hostOf(meta._pageUrl)));   // 🔴#6 双方都解析成功且同 host 才算同源
       if ((sameTaskIdentity(it, u, meta) || sameKnownDirect) && ['queued', 'downloading', 'held'].includes(it.status)
         && (sameDownloadIntent(it, meta) || samePageDirect || sameKnownDirect)) {
         // duplicate 身份合并：后来者明确要登录态（私密夹/作者订阅同条目）
@@ -896,7 +936,7 @@ class DownloadQueue {
       // _runSeq 是 run 序号（内部幂等标记），_directPayload 是内嵌归档载荷（含媒体直链/UA，不外泄渲染层）；
       // _directReq 是下载中挂着的 http.ClientRequest（含 TLSSocket 循环引用）：不剔除会导致
       // JSON.stringify 抛 circular structure（store 落盘全断）+ IPC 结构化克隆失败（UI 停更）——均不得泄漏
-      const { _child, _wasActive, _files, _diskTimer, _diskHeld, _runSeq, _articleCtl, _directPayload, _directPayloadAt, _directReq, _removed, _lineBufs, _infoJson, _infoPlaylist, _coverFiles, _infoFiles, _metaById, _spdT, _spdB, ...rest } = this.items.get(id);   // 夜审计④ _infoJson 是带时效的捕获文件，落盘重启复用必过期——不入快照，恢复后重新捕获
+      const { _child, _wasActive, _files, _diskTimer, _diskHeld, _runSeq, _articleCtl, _directPayload, _directPayloadAt, _directReq, _removed, _lineBufs, _infoJson, _infoPlaylist, _coverFiles, _infoFiles, _metaById, _spdT, _spdB, _probing, _rateBytes, _ratePaused, _directFinalPath, _watchdogRetries, _watchdogRetry, _lastOutput, _startedAt, _lastOutSize, ...rest } = this.items.get(id);   // 夜审计④ _infoJson 是带时效的捕获文件，落盘重启复用必过期——不入快照，恢复后重新捕获；🔴#12 补运行态字段：_probing 落盘会让重启恢复的任务恒显「正在读取视频信息」，_rateBytes/_ratePaused/_directFinalPath/_watchdogRetries/_watchdogRetry/_lastOutput/_startedAt/_lastOutSize 均为单次 run 内的瞬时值
       // 3.5 产出文件增量持久化：_files 本体不入快照，但 outputFiles 随 tasks.json 落盘，
       // 启动对账（collectOutputs）据此补 source/manifest
       rest.outputFiles = producedFiles([...new Set([...(Array.isArray(_files) ? _files : []), ...(Array.isArray(rest.outputFiles) ? rest.outputFiles : [])])]);   // P1① 临时分片名不落盘记账
@@ -981,6 +1021,19 @@ class DownloadQueue {
   }
 
   // 看门狗判定（独立方法便于单测）：返回 null 或终止原因文本
+  // 🔴#4 看门狗误杀防护：极低限速 / ffmpeg 后期合并阶段 stdout 可能长期安静，但目标
+  // 文件仍在增长——体积变化视为「活着」，刷新 _lastOutput 基准。文件不存在/读不到时
+  // 不动基准（维持原判定，绝不把读不到误当活信号）。
+  _touchOutputIfGrew(it, filePath) {
+    if (!it || !filePath) return false;
+    let size = 0;
+    try { size = fs.statSync(filePath).size; } catch (e) { return false; }
+    const grew = it._lastOutSize !== undefined && size > it._lastOutSize;
+    it._lastOutSize = size;
+    if (grew) it._lastOutput = Date.now();
+    return grew;
+  }
+
   _watchdogReason(it) {
     const now = Date.now();
     if (WATCHDOG_TOTAL_MIN > 0 && it._startedAt && now - it._startedAt > WATCHDOG_TOTAL_MIN * 60000)
@@ -1006,6 +1059,7 @@ class DownloadQueue {
       it.status = 'queued';
       it.error = null;
       it.progress = 0;
+      it.fileCount = 0;   // 🔴#5：gallery-dl 计数随尝试重置，retryEx 已清、这里补齐自动重试路径（防跨尝试累加）
       it._watchdogRetry = true;   // 经 tick 排队：熔断/优雅停止（预算只挡检查）照常生效，不再直跑绕过
       this.tick();
       this.push();
@@ -1116,6 +1170,8 @@ class DownloadQueue {
     // 外部同一定时器顺带跑看门狗——总时长超限/连续无输出即杀进程标 error，防引擎挂死永久占用队列
     it._diskTimer = setInterval(() => {
       if (seq !== it._runSeq || it.status !== 'downloading') { clearInterval(it._diskTimer); it._diskTimer = null; return; }
+      // 🔴#4：spawn 路径先查目标文件是否仍在增长（限速/后期合并的「无声干活」期）
+      this._touchOutputIfGrew(it, it._destPath || it.filePath);
       const wdReason = this._watchdogReason(it);
       if (wdReason) { this._watchdogFail(it, wdReason, seq, () => killTree(child)); return; }
       if (diskLow()) {
@@ -1910,11 +1966,23 @@ class DownloadQueue {
         // 新下载文件是无前缀绝对路径行（P1-5 对账须捕获，否则 _files 只有跳过项、实物核对失真）
         const absPath = (/^[A-Za-z]:\\/.test(line) || line.startsWith('/')) && /\.[a-z0-9]{2,5}$/i.test(line) ? line : null;
         if (line.startsWith('# ') || line.startsWith('./') || absPath) {
-          it.fileCount++;
-          it.filePath = line.startsWith('# ') ? line.slice(2).trim() : (absPath || path.join(OUTDIR, line.slice(2)));
+          // 🔴#5 三重失真修复：①「# 」已存在跳过行不再计入 fileCount（fileCount=本次
+          // 新下载数，任务卡「已完成 N 个文件」不再虚高；_files 仍收录跳过项供对账，
+          // P1-5 口径不变）；②进度分母优先用 knownIds 真实条目数（已知要下多少就不
+          // 猜每文件 10%），未知才回退 fileCount*10 估算；③watchdog 自动重试路径
+          // 同样重置 fileCount（见 _watchdogFail，retryEx 已清）。
+          const skipped = line.startsWith('# ');
+          if (!skipped) it.fileCount++;
+          it.filePath = skipped ? line.slice(2).trim() : (absPath || path.join(OUTDIR, line.slice(2)));
           if (!it._files.includes(it.filePath)) it._files.push(it.filePath);
           recordProduced(it, it.filePath);   // 产出↔条目映射即时记录（对账据，不等 done）
-          it.progress = Math.min(99, it.fileCount * 10);
+          const knownTotal = Array.isArray(it._knownIds) && it._knownIds.length ? it._knownIds.length : 0;
+          if (knownTotal) {
+            const doneN = Math.min(knownTotal, (Array.isArray(it._producedIds) ? new Set(it._producedIds).size : 0) + it.fileCount);
+            it.progress = Math.min(99, Math.floor(doneN / knownTotal * 100));
+          } else {
+            it.progress = Math.min(99, it.fileCount * 10);
+          }
           it._probing = false;
         }
         if (/^ERROR/i.test(line)) it.error = line;
@@ -1962,4 +2030,4 @@ function engineState() {
   return { ready: missing.length === 0, missing };
 }
 
-module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setMediaLibMode, setDanmaku, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, knownIdsToMark, failedIdsToRecord, isTempOutputFile, producedFiles, taskIdentity, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash, coverArgs, pruneCovers, isCoverFilePath, matchCoverForFile, infoJsonArgs, isInfoFilePath, matchInfoForFile, metaPrintArgs, parseMetaLine, metaForFile, guestDownloadActive, guestFallbackEligible, classifyGuestFailure: guestFallback.classifyGuestFailure, hasAuthAvailable };   // isRateLimitError：#46③ 词边界单测用
+module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setMediaLibMode, setDanmaku, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, knownIdsToMark, failedIdsToRecord, unproducedIds, isTempOutputFile, producedFiles, taskIdentity, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash, coverArgs, pruneCovers, isCoverFilePath, matchCoverForFile, infoJsonArgs, isInfoFilePath, matchInfoForFile, metaPrintArgs, parseMetaLine, metaForFile, guestDownloadActive, guestFallbackEligible, classifyGuestFailure: guestFallback.classifyGuestFailure, hasAuthAvailable };   // isRateLimitError：#46③ 词边界单测用

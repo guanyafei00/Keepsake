@@ -45,7 +45,7 @@ if (process.env.KEEPSAKE_CAPTURE) {
 
 const identify = require('./lib/identify');
 const { ClipWatcher, classifyNotifiable, withinDedupe, DEDUPE_WINDOW_MS } = require('./lib/clipwatch');
-const { DownloadQueue, configure, setBiliLine, engineState: queueEngine, knownIdsToMark, failedIdsToRecord, collectOutputs, matchCoverForFile, metaForFile, matchInfoForFile } = require('./lib/queue');
+const { DownloadQueue, configure, setBiliLine, engineState: queueEngine, knownIdsToMark, failedIdsToRecord, unproducedIds, collectOutputs, matchCoverForFile, metaForFile, matchInfoForFile } = require('./lib/queue');
 const { EmbedBrowserManager } = require('./lib/embed_browser');   // #32 视频号/小红书受控内嵌浏览器
 const strategy = require('./lib/strategy');
 const observability = require('./lib/observability');
@@ -1117,7 +1117,15 @@ app.whenReady().then(() => {
       // P3 夜审计①：partial 未产出者不一律记失败（没轮到/对账未命中者会被
       // 退避耗尽）——口径收敛到 queue.failedIdsToRecord（partial 仅唯一未
       // 记账者记，error 全记），多条未产出下轮 fresh 缩小批次隔离坏条目。
-      const failed = failedIdsToRecord(it, ids, outFiles);
+      let failed = failedIdsToRecord(it, ids, outFiles);
+      // 🔴#10 partial 多嫌疑死局修复：failedIdsToRecord 不记账时，把未产出集合
+      // 交给 subs 账本观察——同一批条目连续 3 轮集合不变说明批次缩不小（两嫌疑
+      // 同时持续失败），此时按多嫌疑记账触发退避，打破「无限 fresh 重推」。
+      // 口径来源仍是一套：queue.unproducedIds（knownIdsToMark 命中=已产出）。
+      if (!failed.length && it.status === 'partial' && Array.isArray(ids)) {
+        const stale = subs.notePartialStale(subId, unproducedIds(it, ids, outFiles));
+        if (stale && stale.length) failed = stale;
+      }
       if (failed.length) { try { subs.recordItemFailures(subId, failed, it.error); } catch (e) {} }
     };
     record(it._subId, it._knownIds);

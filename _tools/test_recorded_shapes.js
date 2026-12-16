@@ -219,7 +219,9 @@ test('gallery-dl stdout 录制行：# 跳过/新下载/限流等待/ERROR', () =
   it._knownIds = ['alice/1.jpg', 'alice/2.jpg'];
   dq.parseOutput(it, '# /dl/pinterest/alice/1.jpg\n/dl/pinterest/alice/2.jpg\n' +
     '[pinterest][info] Waiting for 2 minutes (rate limit)\n');
-  assert.strictEqual(it.fileCount, 2);
+  // 🔴#5 修复后口径：fileCount 只计本次新下载（跳过行不计，防「已完成 N 个文件」虚高）；
+  // _producedIds 仍双条都记（对账口径不变）
+  assert.strictEqual(it.fileCount, 1);
   assert.deepStrictEqual(it._producedIds.sort(), ['alice/1.jpg', 'alice/2.jpg']);
   assert.ok(/站点限流/.test(it.error));
 });
