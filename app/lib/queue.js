@@ -15,6 +15,7 @@ const { ytDlpProxyArgs, gdlProxyArgs } = require('./proxyargs');   // 带凭据�
 const procreg = require('./procregistry');   // 退出只杀登记 PID（P2）
 const { createResolver } = require('./engine_paths');   // P1-10 统一 pick 优先级（engines 优先、随包回退）
 const netguard = require('./netguard');   // 复审 P1：直链下载每跳 SSRF 闸（协议/host/DNS/钉 IP）
+const guestFallback = require('./guest_fallback');   // 游客回落分类器+按站 hasAuth（与 subs 共用口径）
 const _resolver = createResolver();
 
 let BIN = path.join(__dirname, '..', 'resources', 'bin');
@@ -150,11 +151,34 @@ function translateCookieError(text) {
   if (!locked) return null;
   return '无法读取浏览器登录态（浏览器正在运行，Windows 锁定了 Cookie 文件）——请完全退出该浏览器后重试，或改用手动导入的 cookies.txt｜原始报错：' + s.slice(0, 120);
 }
-// gallery-dl 启动参数前缀（所有 spawn 共用）
-function gdlBaseArgs() {
-  const args = GDL_CFG ? ['--config', GDL_CFG] : [];
-  if (PIXIV_CFG && fs.existsSync(PIXIV_CFG)) args.push('--config', PIXIV_CFG);
+// gallery-dl 启动参数前缀（所有 spawn 共用）；游客态不加载 Pixiv
+// OAuth token 配置（同 subs.gdlBaseArgs 保号口径）
+function gdlBaseArgs(guest) {
+  // --config-ignore 隔离用户默认 gallery-dl 配置（可能带 cookies/凭据，
+  // 游客态漏登录态）；显式 --config（UTF-8/Pixiv/代理）照常加载。
+  const args = ['--config-ignore', ...(GDL_CFG ? ['--config', GDL_CFG] : [])];
+  if (!guest && PIXIV_CFG && fs.existsSync(PIXIV_CFG)) args.push('--config', PIXIV_CFG);
   return args;
+}
+
+// 公开清单条目游客态下载（保号延伸到本体）：入队标记
+// _guestDownload 的任务不带 cookies/token 下载；失败只对私密/年龄门/
+// 会员/需登录/403 登录墙回落登录态重试一次（_guestFallbackUsed 置位
+// 后带登录态）；限流 429/412/-352/captcha/blocked/网络/404/引擎缺失
+// 不回落（与 subs 清单共用 guest_fallback 分类器）——游客已被限流时
+// 立刻带登录态重打等于把账号送进风控面。duplicate 升级置的
+// _forceAuthRetry 可放宽未知类错误，但风控硬拒绝类仍不回落。
+function guestDownloadActive(it) { return !!(it && it._guestDownload && !it._guestFallbackUsed); }
+function guestFallbackEligible(it, msg, hasAuth) {
+  return guestDownloadActive(it) && !!hasAuth
+    && guestFallback.guestFallbackAllowed(msg, { forceAuth: !!(it && it._forceAuthRetry) });
+}
+// hasAuth 按站点判：cookie 文件须含目标站域名；Pixiv OAuth 只算
+// pixiv.net；浏览器直读无法预判站点视为有。无 url 时退化为任一登录态。
+function hasAuthAvailable(url) {
+  return guestFallback.hasAuthForUrl(url, {
+    cookieBrowser: COOKIE_BROWSER, cookiePath: COOKIE, pixivCfgPath: PIXIV_CFG,
+  });
 }
 
 // 引擎错误分类：识别风控/限流信号（词边界防误判：避免匹配到文件大小「412MB」之类）
@@ -588,6 +612,7 @@ class DownloadQueue {
         _subId: meta._subId || null, _knownIds: Array.isArray(meta._knownIds) ? meta._knownIds : null, _pageUrl: meta._pageUrl || null,
         _knownExtra: Array.isArray(meta._knownExtra) ? meta._knownExtra : null,
         _backfill: !!meta._backfill, _backfillAuto: !!meta._backfillAuto,
+        _guestDownload: !!meta._guestDownload, _guestFallbackUsed: !!meta._guestFallbackUsed, _forceAuthRetry: !!meta._forceAuthRetry,
         _directPayload: meta._directPayload || null,
         _directPayloadAt: meta._directPayload ? (meta._directPayloadAt || Date.now()) : null,
         _directFingerprint: directPayloadFingerprint(meta._directPayload) || meta._directFingerprint || null,
@@ -623,6 +648,17 @@ class DownloadQueue {
         && ((meta._subId && it._subId === meta._subId) || (meta._pageUrl && hostOf(taskIdentity(it)) === hostOf(meta._pageUrl)));
       if ((sameTaskIdentity(it, u, meta) || sameKnownDirect) && ['queued', 'downloading', 'held'].includes(it.status)
         && (sameDownloadIntent(it, meta) || samePageDirect || sameKnownDirect)) {
+        // duplicate 身份合并：后来者明确要登录态（私密夹/作者订阅同条目）
+        // 时把游客任务升级为登录态——年龄门/会员内容不能因先到者是
+        // 游客标记就注定失败；手动入队无此字段（undefined）不升级。
+        // 排队/挂起态还没 spawn，直接摘游客标记；downloading 态进程已
+        // 按游客参数启动，摘标记只会取消失败回落（本轮注定失败且不再
+        // 重试）——改置强制登录重试标志：本轮游客跑完，失败后登录态
+        // 重跑一次（guestFallbackEligible 认 _forceAuthRetry）。
+        if (meta._guestDownload === false && meta._subId && it._guestDownload && !it._guestFallbackUsed) {
+          if (it.status === 'downloading') it._forceAuthRetry = true;
+          else it._guestDownload = false;
+        }
         // duplicate 合并订阅记账：活跃任务成功后须替后来者 markKnown，否则该条目下轮重复/漏记
         if (meta._subId && Array.isArray(meta._knownIds) && meta._knownIds.length) {
           if (!it._subId) { it._subId = meta._subId; it._knownIds = [...meta._knownIds]; }
@@ -656,6 +692,9 @@ class DownloadQueue {
       _directPayloadAt: meta._directPayload ? (meta._directPayloadAt || Date.now()) : null,   // 夜审计④ 载荷时效戳：过期不用旧签名链
       _directFingerprint: directPayloadFingerprint(meta._directPayload) || meta._directFingerprint || null,   // P2 载荷指纹随快照落盘（本体不落盘）；重启恢复透传（夜审计④）
       _gapBackfill: !!meta._gapBackfill,   // 夜审计② 断档补回溯整页任务标记（终态清 gapPending）
+      _guestDownload: !!meta._guestDownload,   // 公开清单游客态下载标记（不带 cookies，失败回落登录态一次）
+      _guestFallbackUsed: !!meta._guestFallbackUsed,
+      _forceAuthRetry: !!meta._forceAuthRetry,   // duplicate 升级强制登录重试（downloading 态置位）
       _producedIds: Array.isArray(meta._producedIds) ? [...meta._producedIds] : [],   // gdl 产出↔条目映射（对账记 known 的据，随快照落盘）
       _outputMap: (meta._outputMap && typeof meta._outputMap === 'object') ? { ...meta._outputMap } : {},
       outputFiles: Array.isArray(meta.outputFiles) ? [...meta.outputFiles] : [],
@@ -752,6 +791,10 @@ class DownloadQueue {
     it.progress = 0;
     it.fileCount = 0;
     it._watchdogRetries = 0;   // 手动重试 = 重置看门狗额度，给用户一个干净的重跑机会
+    // 手动重试回到游客态优先（保号），失败再回落登录态一次；但已置
+    // 强制登录重试（duplicate 明示要登录态）的直接登录态跑，不再游客空转
+    it._guestFallbackUsed = !!it._forceAuthRetry;
+    it._forceAuthRetry = false;
     it._diskHeld = false;   // 手动重试 = 用户确认空间已处理，清磁盘挂起标记
     this.tick(); this.push();
     return { ok: true, status: it.status };
@@ -879,7 +922,12 @@ class DownloadQueue {
   }
 
   pruneFinished() {
-    const finished = this.order.filter(id => FINISHED_STATUSES.includes(this.items.get(id).status));
+    // 只淘汰订阅任务（有 _subId）：手动任务（无 _subId）是用户亲自
+    // 入队的，记录豁免淘汰——订阅洪水不该把手动下载记录挤出列表。
+    const finished = this.order.filter(id => {
+      const it = this.items.get(id);
+      return FINISHED_STATUSES.includes(it.status) && it._subId;
+    });
     if (finished.length > 200) {
       for (const id of finished.slice(0, finished.length - 200)) this.items.delete(id);
       this.order = this.order.filter(id => this.items.has(id));
@@ -1051,7 +1099,7 @@ class DownloadQueue {
     // 浏览器登录态预警：选了浏览器且（未安装/正在运行）就提前口头提示——
     // 未装的任务照样会失败，正在运行 gallery-dl 会静默回落游客态，都等引擎报错就太晚了。
     // 放在 spawn 之前但不阻塞热路径（检测是一次 tasklist，几十毫秒）；direct/article 不用 cookieArgs 不检测
-    if (COOKIE_BROWSER) {
+    if (COOKIE_BROWSER && !guestDownloadActive(it)) {   // 游客态不读浏览器登录态，无需预警
       const cbw = cookieBrowserWarning(COOKIE_BROWSER);
       if (cbw && warnOnce(cbw) && this.onWarn) { try { this.onWarn(cbw); } catch (e) {} }
     }
@@ -1102,6 +1150,19 @@ class DownloadQueue {
       if (code === 0) {
         strategy.reportSuccess(it.url);
         done('done', { progress: 100, filePath: it.filePath });
+      } else if (guestFallbackEligible(it, it.error, hasAuthAvailable(it.url))) {
+        // 游客态失败 → 回落登录态重试一次（年龄门/会员/私密条目）：
+        // 不喂熔断、不落终态账，产出保留（引擎跳过已存在文件续下）；
+        // 登录态再失败才走下方常规终态处置。
+        it._guestFallbackUsed = true;
+        it._forceAuthRetry = false;   // 强制标志已兑现为登录态重跑
+        it.status = 'queued';
+        it.error = null;
+        it.progress = 0;
+        this.active = Math.max(0, this.active - 1);
+        it._wasActive = false;
+        this.tick();
+        this.push();
       } else {
         const rate = isRateLimitError(it.error);
         const st = feedBreaker(it.url, it.error);   // P2：非风控失败（删帖/404）不喂熔断
@@ -1192,7 +1253,7 @@ class DownloadQueue {
       const dest = danmaku.assPathFor(v);
       if (fs.existsSync(dest)) continue;
       const page = danmaku.pageOf(path.basename(v)) || danmaku.pageOf(it.url) || 1;
-      const r = await danmaku.fetchDanmakuAss({ bvid, page, cookiePath: COOKIE });
+      const r = await danmaku.fetchDanmakuAss({ bvid, page, cookiePath: guestDownloadActive(it) ? null : COOKIE });   // 游客态任务弹幕也不带登录 cookie（保号）
       if (!r || !r.ass) { console.warn('[queue] danmaku skip:', bvid, 'p' + page, (r && r.reason) || ''); it._danmakuErrors = (it._danmakuErrors || []).concat([{ bvid, page, error: (r && r.reason) || '弹幕拉取失败' }]); continue; }
       try { fs.writeFileSync(dest, r.ass, 'utf-8'); }
       catch (e) {   // P2 写盘失败逐文件隔离显形，不抛穿整批、不静默当成功
@@ -1220,6 +1281,7 @@ class DownloadQueue {
       // 图集 playlist 不传 -f/-S（图片 entry 无 av 格式可选，加了反而报错），视频照常组合选档
       if (it._infoJson) {
         const argsIj = [
+          '--ignore-config',   // 隔离用户默认 yt-dlp 配置（cookies 等）；显式 --config-location 代理文件照常
           ...(it._infoPlaylist ? [] : ['-f', it._audio ? 'bestaudio/best' : (!hasFfmpeg ? 'b' : 'bv*[vcodec^=avc1]+ba[acodec^=mp4a]/bv*+ba/b'),
             '-S', it._audio ? 'abr' : 'res:1080',
             '--merge-output-format', 'mp4']),
@@ -1240,6 +1302,7 @@ class DownloadQueue {
         return { exe: ytdlp, args: argsIj };
       }
     const args = [
+        '--ignore-config',   // 隔离用户默认 yt-dlp 配置（cookies 等，游客态漏登录态）；显式 --config-location 照常
         '-f', it._audio ? 'bestaudio/best' : (!hasFfmpeg ? 'b' : 'bv*[vcodec^=avc1]+ba[acodec^=mp4a]/bv*+ba/b'),
         '-S', it._audio ? 'abr' : 'res:1080',
         '--merge-output-format', 'mp4',
@@ -1266,7 +1329,7 @@ class DownloadQueue {
       // 下载限速（设置页可调，0=不限）；--limit-rate 接受 4.2M 这类后缀
       if (RATE_LIMIT > 0) args.push('--limit-rate', Math.floor(RATE_LIMIT / (1024 * 1024)) + 'M');
       args.push(...ytDlpProxyArgs(PROXY, COOKIE ? path.dirname(COOKIE) : null));   // YouTube 等被墙站点走用户代理（带凭据走配置文件不进 argv）
-      args.push(...cookieArgs());
+      if (!guestDownloadActive(it)) args.push(...cookieArgs());   // 公开收藏夹游客态：不带登录 cookie
       // B站 线路/CDN 手动选线（#15）：选中非自动时透传 --extractor-args "bilibili:cdn=<线路>"。
       // 当前 yt-dlp(2026.08.19) 的 bilibili 提取器未注册 cdn extractor-arg，属前向兼容钩子——
       // 引擎仅告警忽略、不影响下载；待上游/分支支持后无需改码即生效。
@@ -1276,14 +1339,14 @@ class DownloadQueue {
     }
     if (it.engine === 'gallery-dl') {
       const st = strategy.forUrl(it.url);
-      const args = [...gdlBaseArgs(), '-d', OUTDIR, '--windows-filenames'];
+      const args = [...gdlBaseArgs(guestDownloadActive(it)), '-d', OUTDIR, '--windows-filenames'];
       // 归档文本化 S2：X(twitter/x.com) 任务额外写 metadata json（含 content 正文），
       // done 后由 _writeXNoteMd 汇总成目录级 note.md 接入全文索引/AI。其他站点不开，避免 json 噪音。
       if (/twitter\.com|x\.com/i.test(it.url)) args.push('--write-metadata');
       if (st.sleep > 0) args.push('--sleep', String(st.sleep));
       if (it._range) args.push('--range', it._range);
       args.push(...gdlProxyArgs(PROXY, COOKIE ? path.dirname(COOKIE) : null));
-      args.push(...cookieArgs());
+      if (!guestDownloadActive(it)) args.push(...cookieArgs());   // 公开收藏夹游客态：不带登录 cookie/token
       args.push(it.url);
       return { exe: gdl, args };
     }
@@ -1899,4 +1962,4 @@ function engineState() {
   return { ready: missing.length === 0, missing };
 }
 
-module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setMediaLibMode, setDanmaku, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, knownIdsToMark, failedIdsToRecord, isTempOutputFile, producedFiles, taskIdentity, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash, coverArgs, pruneCovers, isCoverFilePath, matchCoverForFile, infoJsonArgs, isInfoFilePath, matchInfoForFile, metaPrintArgs, parseMetaLine, metaForFile };   // isRateLimitError：#46③ 词边界单测用
+module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setMediaLibMode, setDanmaku, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, knownIdsToMark, failedIdsToRecord, isTempOutputFile, producedFiles, taskIdentity, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash, coverArgs, pruneCovers, isCoverFilePath, matchCoverForFile, infoJsonArgs, isInfoFilePath, matchInfoForFile, metaPrintArgs, parseMetaLine, metaForFile, guestDownloadActive, guestFallbackEligible, classifyGuestFailure: guestFallback.classifyGuestFailure, hasAuthAvailable };   // isRateLimitError：#46③ 词边界单测用

@@ -10,6 +10,7 @@ const manifestPin = require('./manifest_pin');   // P1② 清单 pin 锚（签�
 const { withEngineLock } = require('./engine_lock');   // P2 per-engine 互斥（与首启下载/手动导入共用）
 const { runSpawn } = require('./spawn_timeout');   // 夜审计⑧ spawn 超时+排空管道
 const netguard = require('./netguard');   // bug hunt P2 安全①：引擎/更新每跳 SSRF 校验+钉 IP
+const { fsyncFile } = require('./jsonfile');   // Win 只读 fd fsync 必 EPERM，统一 r+ best-effort
 
 let BIN = null;          // 可写引擎目录（userData/engines）：更新落这里（装到 Program Files 时 resources/bin 只读）
 let FALLBACK_BIN = null; // 随包目录（resources/bin）：本地版本探测的回退位
@@ -330,7 +331,7 @@ function download(url, dest, onProgress, opts = {}) {
           res.pipe(file);
           file.on('finish', () => file.close(() => {
             if (settled) return;
-            try { const fd = fs.openSync(part, 'r'); fs.fsyncSync(fd); fs.closeSync(fd); fs.renameSync(part, dest); succeed(dest); }
+            try { fsyncFile(part); fs.renameSync(part, dest); succeed(dest); }
             catch (e) { try { fs.unlinkSync(part); } catch (e2) {} fail(e); }
           }));
             file.on('error', e => { try { fs.unlinkSync(part); } catch (e2) {} fail(e); });
@@ -356,7 +357,9 @@ function download(url, dest, onProgress, opts = {}) {
             throw new Error('sha256 校验失败（期望 ' + String(opts.expectSha).slice(0, 12) + '…），已丢弃换源');
           }
         }
-        downloadSource.recordSuccess(downloadSource.prefixOf(u), Date.now() - t0);
+        // 下载成功只记 ok/耗时/速率，不污染探活 latencyMs（分账）
+        downloadSource.recordSuccess(downloadSource.prefixOf(u),
+          { durationMs: Date.now() - t0, bytes: (() => { try { return fs.statSync(dest).size; } catch (e) { return 0; } })() });
         return r;
       } catch (e) {
         downloadSource.recordFailure(downloadSource.prefixOf(u));
@@ -389,9 +392,9 @@ const ENGINE_ALLOW = {
     /^https:\/\/codeberg\.org\/mikf\/gallery-dl\/releases\/download\//,             // 稳定版
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/gallery-dl-dev\.exe$/,  // 自建开发版（2026-11-19 起改为固定 tag 直链，正则必须带 tag 段——11-19 后 dev 通道一直被误拒）
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/gallery-dl-dev\.exe$/,  // latest 跳转
-    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/gallery-dl\.exe$/,      // 自家 Release 副本（boot 降级链）
-    /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/gallery-dl\.exe$/,     // 同上版本化 tag（pin releaseBase，P1③ 补：此前 SELF_GDL_URL 过不了 allowlist）
-    /^https:\/\/github\.com\/mikf\/gallery-dl\/releases\/download\//                                    // GitHub official
+    // 注：Keepsake Release 的 gallery-dl.exe 副本不在 allowlist——发布流水线
+    // 从不产该资产（恒 404 死源），真实两源只有 Codeberg 官方 + GitHub 副本。
+    /^https:\/\/github\.com\/mikf\/gallery-dl\/releases\/download\//                                    // GitHub 副本（上游已迁 Codeberg，此源仅作同 tag 字节兜底，哈希锚不变）
   ],
   // mac ffmpeg（2026-12-09 设置页补卡）：上游无官方 mac 发行源（evermeet.cx 已 410 下线），
   // 用 Keepsake CI 分发的 ffmpeg-static per-arch 静态构建（GPL-3.0），哈希走受信清单（fail-closed）
@@ -399,7 +402,7 @@ const ENGINE_ALLOW = {
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/ffmpeg-macos(-x64|-arm64)?$/,          // latest 跳转（无 tag 段）
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/ffmpeg-macos(-x64|-arm64)?$/            // 固定 tag 直链
   ],
-  // 1.2 boot 共用 allowlist：bili-probe mac 自建、win ffmpeg 官方源、gallery-dl 自家副本
+  // 1.2 boot 共用 allowlist：bili-probe mac 自建、win ffmpeg 官方源
   'bili-probe': [
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/latest\/download\/bili-probe-macos(-x64|-arm64)?$/,
     /^https:\/\/github\.com\/guanyafei00\/Keepsake\/releases\/download\/[^\/]+\/bili-probe-macos(-x64|-arm64)?$/
@@ -763,7 +766,10 @@ function probeEngine(engine, timeoutMs = 20000) {
     if (!fs.existsSync(exe)) return resolve({ version: null, error: '文件不存在' });
     // ffmpeg 只认单横线选项（--version 会 Unrecognized option 报错退出 1）；
     // whisper-cli 无 --version，--help exit 0 即活（版本靠安装记录/哈希同一性）
-    const probeArgs = /ffmpeg/i.test(engine) ? ['-version'] : /whisper/i.test(engine) ? ['--help'] : ['--version'];
+    // yt-dlp/gallery-dl 探活也隔离用户默认配置（坏配置/cookies 不污染探活）
+    const probeArgs = /ffmpeg/i.test(engine) ? ['-version'] : /whisper/i.test(engine) ? ['--help']
+      : /gallery-dl/i.test(engine) ? ['--config-ignore', '--version']
+      : /yt-dlp/i.test(engine) ? ['--ignore-config', '--version'] : ['--version'];
     let child;
     try { child = spawn(exe, probeArgs, { windowsHide: true }); }
     catch (e) { return resolve({ version: null, error: 'spawn 异常 ' + (e.code || e.message || e) }); }
@@ -1034,18 +1040,18 @@ function pinnedEngineSha(engine, url, targetVersion) {
 }
 // 更新下载多源（同上真机根因二）：gallery-dl 官方源在 Codeberg，
 // gh 镜像代理不了 codeberg，旧更新通道只有 Codeberg 直连单源——
-// 直连不通即更新失败，而首启有 Codeberg→Keepsake 副本→GitHub
-// 官方三源兜底。更新通道对齐首启：同 tag 三源全过 allowlist、
-// 同一锚哈希硬闸，github 源自动展开国内镜像竞速。
+// 直连不通即更新失败。真实两源（顺序锁定，与首启 engines_boot.gdlSources
+// 同口径）：①Codeberg 官方 ②GitHub 同 tag 副本（自动展开国内镜像竞速）。
+// 旧第三源 Keepsake Release 副本已删（流水线不产该资产、恒 404 死源）。
+// 同一锚哈希硬闸，两源全过 allowlist。
 function engineSourceUrls(engine, url) {
   const u = String(url || '');
   if (engine === 'gallery-dl.exe') {
-    const m = /^https:\/\/codeberg\.org\/mikf\/gallery-dl\/releases\/download\/([^/]+)\/gallery-dl\.exe$/.exec(u);
+    const m = /^https:\/\/(?:codeberg\.org|github\.com)\/mikf\/gallery-dl\/releases\/download\/([^/]+)\/gallery-dl\.exe$/.exec(u);
     if (m) {
-      const selfBase = manifestPin.releaseBase() || 'https://github.com/guanyafei00/Keepsake/releases/latest/download';
-      return [u,
+      return [
+        'https://codeberg.org/mikf/gallery-dl/releases/download/' + m[1] + '/gallery-dl.exe',
         'https://github.com/mikf/gallery-dl/releases/download/' + m[1] + '/gallery-dl.exe',
-        selfBase + '/gallery-dl.exe',
       ].filter(x => validateEngineUrl(engine, x, 'stable'));
     }
   }
@@ -1183,7 +1189,7 @@ async function updateEngineInner(engine, url, onProgress, expectSha, opts = {}) 
   }
   // 替换（含占用重试）：unlink 成功但 rename 失败的窗口里必须回滚旧版——
   // 留空档期会让正在跑的下载任务 ENOENT（引擎文件凭空消失）
-  try { const fd = fs.openSync(tmp, 'r'); fs.fsyncSync(fd); fs.closeSync(fd); if (process.platform !== 'win32') fs.chmodSync(tmp, 0o755); } catch (e) {}
+  try { fsyncFile(tmp); if (process.platform !== 'win32') fs.chmodSync(tmp, 0o755); } catch (e) {}
   let swapped = false, lastErr = null;
   for (let i = 0; i < 12 && !swapped; i++) {
     try {

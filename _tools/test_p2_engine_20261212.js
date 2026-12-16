@@ -35,9 +35,10 @@ const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.ma
       assert.ok(gh.length >= 3 && gh.slice(1).every(u => u.endsWith(gh[0])), '镜像为前缀转发');
       const cb = boot._mirrorCandidates('https://codeberg.org/mikf/gallery-dl/releases/download/v1/SHA256SUMS');
       assert.deepStrictEqual(cb, ['https://codeberg.org/mikf/gallery-dl/releases/download/v1/SHA256SUMS']);
-      assert.deepStrictEqual(boot._mirrorCandidates('https://guanyafei00.github.io/fetchie-rules/engine-stable.json'),
-        ['https://guanyafei00.github.io/fetchie-rules/engine-stable.json',
-         'https://cdn.jsdelivr.net/gh/guanyafei00/fetchie-rules@main/engine-stable.json']);
+      const pg = boot._mirrorCandidates('https://guanyafei00.github.io/fetchie-rules/engine-stable.json');
+      assert.ok(pg.includes('https://guanyafei00.github.io/fetchie-rules/engine-stable.json'), 'Pages 直连在候选');
+      for (const h of ['cdn.jsdelivr.net','fastly.jsdelivr.net','gcore.jsdelivr.net','testingcf.jsdelivr.net'])
+        assert.ok(pg.includes('https://'+h+'/gh/guanyafei00/fetchie-rules@main/engine-stable.json'), 'jsdelivr 多域名 '+h);
       assert.deepStrictEqual(boot._mirrorCandidates('https://www.gyan.dev/x.zip'), ['https://www.gyan.dev/x.zip']);
     });
     await ok('① fetchManifestJson：直连 403 → 镜像清单成功；直连挂死超时换镜像', async () => {
@@ -110,7 +111,7 @@ const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.ma
       // autoupdate 经 pagesCandidates 取候选（直连+CDN，mode 生效）
       assert.ok(src.includes('downloadSource.pagesCandidates(DEV_META_URL)'), 'dev 清单走统一镜像候选');
       const dsSrc = read('app/lib/download_source.js');
-      assert.ok(dsSrc.includes('cdn.jsdelivr.net/gh/guanyafei00/fetchie-rules@main/'), '注册表含 jsdelivr CDN 镜像');
+      assert.ok(dsSrc.includes('JSDELIVR_HOSTS') && dsSrc.includes('cdn.jsdelivr.net'), '注册表含 jsdelivr 多域名 CDN 镜像');
       const bootSrc = read('app/lib/engines_boot.js');
       assert.ok(bootSrc.includes('SUMS 只许直连'), 'boot SUMS 直连锚定');
       assert.ok(!bootSrc.includes('fetchTextMirrored'), 'boot 镜像 SUMS 拉取已删除');

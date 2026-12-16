@@ -296,6 +296,21 @@ jobs:
           STATE=$(gh api --paginate "repos/$GITHUB_REPOSITORY/releases?per_page=100" --jq ".[] | select(.tag_name==\"$GITHUB_REF_NAME\") | .draft" | head -1)
           if [ "$STATE" = "false" ]; then echo "FAIL: $GITHUB_REF_NAME 已正式发布，拒绝重跑 publish 把它打回 draft"; exit 1; fi
           echo "publish guard OK: $GITHUB_REF_NAME state=${STATE:-not-found(draft 将新建)}" 
+      - name: Pack browser extension
+        # 插件「Keepsake 收藏按钮」zip 随 Release 发布（此前只在仓库 extension/，
+        # 用户无处下载、UI 却称在发布页附件）。确定性打包，按 manifest 版本
+        # 钉名恰好一份（release/ 旧版 zip 并存时通配 cp 会两份都挂附件），
+        # 并追加进 SHA256SUMS.txt 纳入校验口径（此前不进任何 SUMS）。
+        run: |
+          set -euo pipefail
+          node _tools/pack_extension.js
+          VER=$(node -p "require('./extension/manifest.json').version")
+          ZIP="Keepsake-Extension-$VER.zip"
+          cp "release/$ZIP" dist-all/
+          test "$(ls dist-all/Keepsake-Extension-*.zip | wc -l | tr -d ' ')" = "1" || { echo "FAIL: dist-all 插件 zip 应恰好一份"; ls dist-all/Keepsake-Extension-*.zip; exit 1; }
+          (cd dist-all && sha256sum "$ZIP" >> SHA256SUMS.txt)
+          grep -F "  $ZIP" dist-all/SHA256SUMS.txt
+          ls -la "dist-all/$ZIP"
       - name: Assert release assets complete
         # P2 第五批④：建 draft 前资产全集断言（安装包/双 dmg/mac 引擎
         # 8 件/清单 7 份/win 引擎全集/双 SHA256SUMS），缺一不建 draft
@@ -325,3 +340,4 @@ jobs:
             dist-all/binary-manifest.json
             dist-all/SHA256SUMS.txt
             dist-all/SHA256SUMS-mac.txt
+            dist-all/Keepsake-Extension-*.zip

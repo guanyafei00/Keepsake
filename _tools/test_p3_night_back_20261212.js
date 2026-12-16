@@ -59,10 +59,10 @@ const sleep = ms => new Promise(r => setTimeout(r, ms));
 
     // ---------- 渲染③ 确认卡保链接 ----------
     await ok('渲染③ 入队失败/全无效保留 _confirm 恢复链接', () => {
-      assert.ok(html.includes('return { added: n, duplicates: dup, invalid: inv };'), '_doAddTasks 回传计数');
-      assert.ok(html.includes('if (_r.added || _r.duplicates) _confirm = null;'), '仅成功清 _confirm');
+      assert.ok(html.includes('return { added: n, duplicates: dup, invalid: inv, addedIds:'), '_doAddTasks 回传计数');
+      assert.ok(html.includes('if (_r.added || _r.duplicates) { _confirm = null;'), '仅成功清 _confirm');
       assert.ok(!/_confirm = null;\s*\n\s*try \{ await _doAddTasks/.test(html), '不得入队前先清 _confirm');
-      assert.ok(html.includes('if (_mr.added || _mr.duplicates) accepted();'), '多链接全无效不清空输入框');
+      assert.ok(html.includes('if (_mr.added || _mr.duplicates) { accepted();'), '多链接全无效不清空输入框');
     });
 
     // ---------- 渲染④ churn ----------

@@ -330,6 +330,7 @@ const { isFeedUrl } = require('./identify');   // feed 链接识别（单一事�
 const { cookieBrowserWarning } = require('./browsercookies');   // 浏览器登录态预警（Windows 文件锁根因见该文件头注释）
 const { ytDlpProxyArgs, gdlProxyArgs } = require('./proxyargs');   // 带凭据代理不进 argv（P3）
 const procreg = require('./procregistry');   // 退出只杀登记 PID（P2）
+const guestFallback = require('./guest_fallback');   // 游客回落分类器+按站 hasAuth（与 queue 共用口径）
 
 // 订阅名清洗（审查第二批 P2 路径穿越）：名字会被拼进下载子目录路径（openFolder/
 // goneFilesOf），恶意 RSS 标题/导入名如 ..\..\evil.exe 可越界。剥路径分隔符与控制符、
@@ -450,10 +451,15 @@ function configure({ binDir, cookiePath, file, enginesDir }) {
 }
 // gallery-dl 启动参数前缀：配置文件先行（所有 spawn 共用）。
 // gdl-pixiv.json 只在已授权后存在 → spawn 时才查，授权即时生效不用重启
-function gdlBaseArgs() {
-  const args = [];
+function gdlBaseArgs(guest) {
+  // --config-ignore 只跳过默认配置（~/.config/gallery-dl 等用户自有配置
+  // 可能带 cookies/extractor 凭据，游客态会因此漏登录态、登录态也会被
+  // 外部配置污染）；显式 --config（UTF-8/Pixiv/代理凭据）是 additional
+  // 配置，不受影响、照常加载。
+  const args = ['--config-ignore'];
   if (GDL_CFG) args.push('--config', GDL_CFG);
-  if (PIXIV_CFG && fs.existsSync(PIXIV_CFG)) args.push('--config', PIXIV_CFG);
+  // 游客态（保号）：不加载 Pixiv OAuth token 配置，请求不带任何登录凭据
+  if (!guest && PIXIV_CFG && fs.existsSync(PIXIV_CFG)) args.push('--config', PIXIV_CFG);
   return args;
 }
 function setCookieBrowser(b) { COOKIE_BROWSER = ['', 'chrome', 'edge', 'firefox', 'brave'].includes(b) ? b : ''; }
@@ -469,6 +475,137 @@ function cookieArgs() {
 // Pixiv 是否已 OAuth 授权（gallery-dl 的 Pixiv 通道只认 refresh-token，2026-10-17 实测）
 function pixivAuthorized() {
   try { return !!JSON.parse(fs.readFileSync(PIXIV_AUTH, 'utf-8')).refresh_token; } catch (e) { return false; }
+}
+
+// ===== 收藏夹游客态优先（保号，2026-12-15 用户定版）=====
+// 能公开读的收藏夹/清单走游客态（不带登录 Cookie/token），平台看到的
+// 是匿名访客；登录态只留给私密内容（稍后再看、WL/LL、书签/已保存、
+// Pixiv 收藏——引擎本身要 OAuth token）。游客读失败/读空（疑似私密）
+// 才回落登录态，并记住 accessMode：私密夹后续直走登录态（7 天后复探
+// 一次游客，夹子转公开能自动切回）；公开夹后续恒游客，零登录态请求。
+const GUEST_FIRST_FORMS = new Set(['pinterest-board', 'deviantart-favourites',
+  'flickr-favorites', 'flickr-album', 'tumblr-likes']);
+const ACCESS_REPROBE_MS = 7 * 24 * 3600 * 1000;
+function collectionAccessPlan(sub) {
+  if (!sub) return 'auth-only';
+  if (sub.kind === 'bili-favorites' || sub.kind === 'bili-collection') return 'guest-first';
+  if (sub.kind === 'youtube-playlist')
+    return (sub.subtype === 'watchlater' || sub.subtype === 'liked') ? 'auth-only' : 'guest-first';
+  if (sub.gdlForm && GUEST_FIRST_FORMS.has(sub.gdlForm) && !sub.manualOnly) return 'guest-first';
+  return 'auth-only';   // bili-watchlater / x-bookmarks / x-likes / instagram-saved / pixiv-bookmarks 等私密清单
+}
+// hasAuth 按站点判：cookie 文件里有目标站域名才算有登录态可回落
+// （只有 B站 cookie 时对 YouTube 夹回落只是再打一次游客、还误坐实）。
+function hasAuthAvailable(url) {
+  return guestFallback.hasAuthForUrl(url, {
+    cookieBrowser: COOKIE_BROWSER, cookiePath: COOKIE,
+    pixivCfgPath: PIXIV_CFG, pixivAuthPath: PIXIV_AUTH,
+  });
+}
+function markAccessMode(sub, mode) {
+  // 模式未变不落盘：公开夹每轮检查都坐实 guest，旧实现每轮全量
+  // stringify+atomicWrite 写 subs.json。probe 时间只更新内存——代价是
+  // auth 复探同模式再坐实后重启会再复探一次游客（7 天一探、可接受），
+  // 换每轮检查零冗余落盘。模式变化才 save。
+  const changed = sub.accessMode !== mode;
+  sub.accessMode = mode;
+  sub.accessProbeAt = Date.now();
+  if (changed) save();
+  return changed;
+}
+// guest 空夹降频：游客空+登录空（双空）连续 ≥2 轮后，登录核实降到
+// 24h 一次——真空夹/已删夹每轮双打（游客+登录）纯浪费风控面；夹子
+// 转私密且有内容时最迟 24h 内核实发现。计数/时间戳落 sub 持久化。
+const ACCESS_EMPTY_VERIFY_MS = 24 * 3600 * 1000;
+function noteDoubleEmpty(sub, now) {
+  sub.accessEmptyStreak = (Number(sub.accessEmptyStreak) || 0) + 1;
+  sub.accessEmptyAt = now;
+  save();
+}
+function clearEmptyStreak(sub) {
+  if (sub.accessEmptyStreak || sub.accessEmptyAt) {
+    sub.accessEmptyStreak = 0;
+    sub.accessEmptyAt = null;
+    save();
+  }
+}
+function errText(e) {
+  if (e && typeof e.message === 'string' && e.message) return e.message;
+  try { return String(e); } catch (e2) { return '未知错误'; }
+}
+// fetchFn(url, maxItems, { guest })：guest=true 时引擎参数不带任何登录凭据
+async function fetchCollectionGuestFirst(sub, url, maxItems, fetchFn) {
+  if (collectionAccessPlan(sub) !== 'guest-first')
+    return fetchFn(url, maxItems, { guest: false });
+  const now = Date.now();
+  // 已确认私密：直走登录态，7 天复探一次游客（转公开自动切回保号）
+  if (sub.accessMode === 'auth' && now - (Number(sub.accessProbeAt) || 0) < ACCESS_REPROBE_MS)
+    return fetchFn(url, maxItems, { guest: false });
+  let guestItems = null, guestErr = null;
+  try { guestItems = await fetchFn(url, maxItems, { guest: true }); }
+  catch (e) { guestErr = e; }
+  if (!Array.isArray(guestItems)) guestItems = null;   // 非数组返回按游客失败处理，不让 .length 崩穿
+  // 游客读到非空完整清单 = 公开夹坐实，此后恒游客
+  if (guestItems && guestItems.length > 0 && !guestItems.partial) {
+    clearEmptyStreak(sub);
+    markAccessMode(sub, 'guest');
+    return guestItems;
+  }
+  // 回落分类（与 queue 共用 guest_fallback）：游客报错只对私密/年龄门/
+  // 会员/需登录/403 登录墙回落；限流 429/412/-352/captcha/blocked/
+  // 网络/404/引擎缺失不回落、不坐实 auth——原样抛游客错误，下轮再试。
+  // 游客读空/残缺（无报错）是疑似私密的弱信号，仍回落登录核实；
+  // partialReason 明示风控类时同样不回落（残缺清单交下游冻结判定）。
+  if (guestErr && !guestFallback.guestFallbackAllowed(errText(guestErr)))
+    throw guestErr instanceof Error ? guestErr : new Error(errText(guestErr));
+  if (!guestErr && guestItems && guestItems.partial && guestItems.partialReason
+      && guestFallback.classifyGuestFailure(guestItems.partialReason) === 'hard-no')
+    return guestItems;
+  if (!hasAuthAvailable(url || sub.url)) {
+    if (guestItems) return guestItems;   // 无该站登录态可回落：空/残缺清单交下游冻结判定，不编造
+    throw new Error(errText(guestErr) + '（游客态读不到该清单，可能是私密收藏夹：设置 → Cookie 管理登录后重试）');
+  }
+  // 双空降频：连续双空 ≥2 轮后 24h 内不再登录核实，直接交游客空清单
+  // （下游 emptyFreeze 冻结删帖判定，不误判）。游客残缺非空不吃降频。
+  const guestEmpty = !guestErr && guestItems && guestItems.length === 0;
+  if (guestEmpty && (Number(sub.accessEmptyStreak) || 0) >= 2
+      && now - (Number(sub.accessEmptyAt) || 0) < ACCESS_EMPTY_VERIFY_MS)
+    return guestItems;
+  // 游客失败（登录类）/读空/残缺 → 回落登录态核实（私密夹只有登录态读得到）
+  let authItems;
+  try { authItems = await fetchFn(url, maxItems, { guest: false }); }
+  catch (e) {
+    if (guestItems) return guestItems;   // 登录态也失败：游客残缺清单仍比整轮失败强（下游 partial 冻结）
+    throw e instanceof Error ? e : new Error(errText(e));   // 非 Error 异常字符串化，下游 .message 不崩
+  }
+  if (!Array.isArray(authItems)) authItems = [];
+  const guestLen = guestItems ? guestItems.length : 0;
+  if (guestEmpty && authItems.length === 0) noteDoubleEmpty(sub, now);
+  else if (authItems.length > 0 || guestLen > 0) clearEmptyStreak(sub);
+  // 游客已读到非空（残缺）而登录态读空/读得更少：游客结果不被登录空
+  // 覆盖——登录空更可能是 cookie 失效/风控，而非夹子私密；也不坐实
+  // auth（无强证据），下轮仍游客优先。
+  if (guestLen > 0 && authItems.length <= guestLen && (authItems.partial || authItems.length === 0))
+    return guestItems;
+  if (guestLen > 0 && authItems.length < guestLen)
+    return guestItems;   // 登录态完整但更短：与游客残缺更长矛盾，保留更全者、不坐实
+  // 坐实 auth 需强证据：登录态读到非空完整清单，且游客侧确实读不到
+  // （失败/读空）或只读到更少的残缺清单。双空（哪怕存量非空——夹子
+  // 清空/删除/双侧风控都长这样）、登录残缺、游客残缺不输登录态，
+  // 一律不坐实，下轮仍游客优先+登录核实（双空连续后降频，见上）。
+  if (authItems.length > 0 && !authItems.partial && authItems.length > guestLen)
+    markAccessMode(sub, 'auth');
+  return authItems;
+}
+// 条目本体下载是否走游客态（保号延伸到下载层）：公开清单
+// （guest-first 且未坐实私密）入队时打 _guestDownload 标记，queue
+// 不带 cookies 下载；失败由 queue 回落登录态重试一次（年龄门/会员
+// 内容游客下不了）。例外 B站收藏/合集：清单仍游客优先，但条目本体
+// 不走游客——B站游客态画质静默降档（未登录最高 480P 且不报错），
+// 本体必须带登录态拿原画质。已坐实私密与 auth-only 不标记。
+function shouldGuestDownload(sub) {
+  if (!sub || sub.kind === 'bili-favorites' || sub.kind === 'bili-collection') return false;
+  return collectionAccessPlan(sub) === 'guest-first' && sub.accessMode !== 'auth';
 }
 function setProxy(p) { PROXY = p || null; }
 let _lastSaveError = null;
@@ -1651,12 +1788,17 @@ function normalizeYtDlpItems(entries) {
 }
 
 // YouTube 频道检查：yt-dlp flat-playlist（maxItems=0 时拉全部视频）
-function fetchViaYtDlp(url, maxItems = 5) {
+function fetchViaYtDlp(url, maxItems = 5, opts = {}) {
   return new Promise((resolve, reject) => {
-    const args = ['--dump-single-json', '--flat-playlist', '--no-warnings', '--skip-download', '--encoding', 'utf-8'];
+    // --ignore-config：不加载用户/便携/系统默认 yt-dlp 配置（可能带
+    // --cookies 等登录态，游客态会漏、登录态会被污染）；显式
+    // --config-location（代理凭据文件）不受影响、照常加载。
+    const args = ['--ignore-config', '--dump-single-json', '--flat-playlist', '--no-warnings', '--skip-download', '--encoding', 'utf-8'];
     if (maxItems > 0) args.push('--playlist-items', `1-${maxItems}`);
-    if (COOKIE_BROWSER) args.push('--cookies-from-browser', COOKIE_BROWSER);
-    else if (fs.existsSync(COOKIE)) args.push('--cookies', COOKIE);
+    if (!opts.guest) {   // 游客态保号：不带登录 Cookie（公开收藏夹/播放列表）
+      if (COOKIE_BROWSER) args.push('--cookies-from-browser', COOKIE_BROWSER);
+      else if (fs.existsSync(COOKIE)) args.push('--cookies', COOKIE);
+    }
     // B站 线路/CDN 手动选线（#15）：bilibili URL 透传 --extractor-args "bilibili:cdn=<线路>"（前向兼容钩子）
     if (BILI_LINE && /bilibili\.com/i.test(url)) args.push('--extractor-args', 'bilibili:cdn=' + BILI_LINE);
     args.push(...ytDlpProxyArgs(PROXY, COOKIE ? path.dirname(COOKIE) : null));
@@ -1739,10 +1881,10 @@ function parseGdlSimulate(out, code, err) {
 }
 
 // gallery-dl 通用订阅检查：--simulate 拉清单（`# 文件名` 行，顺序=页面枚举顺序），文件名作 known id
-function fetchViaGdl(url, maxItems = 20) {
+function fetchViaGdl(url, maxItems = 20, opts = {}) {
   return new Promise((resolve, reject) => {
-    const args = [...gdlBaseArgs(), '--simulate', '--range', `1-${maxItems}`];
-    args.push(...cookieArgs());
+    const args = [...gdlBaseArgs(!!opts.guest), '--simulate', '--range', `1-${maxItems}`];
+    if (!opts.guest) args.push(...cookieArgs());   // 游客态保号：不带登录 Cookie/token
     args.push(...gdlProxyArgs(PROXY, COOKIE ? path.dirname(COOKIE) : null));
     args.push(url);
     const dec = new TolerantDecoder();   // 配置文件已强制 gallery-dl 输出 UTF-8；GBK 回退保险（#46⑤）
@@ -1829,9 +1971,9 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
     // 窗口扩到 100——基线 known 覆盖更深，头部条目移出后尾部旧条目
     // 重新入窗时已在 known、不再误报 fresh；仍拉满窗口时 warning 显形
     // 「只观察最近 100 条」，不假装全量。普通时间线维持 20（风控面）。
-    items = await (_gdlFetch || fetchViaGdl)(fetchUrl, sub.gdlForm ? 100 : 20);
+    items = await fetchCollectionGuestFirst(sub, fetchUrl, sub.gdlForm ? 100 : 20, _gdlFetch || fetchViaGdl);
   }
-  else if (sub.kind === 'gdl') items = await (_gdlFetch || fetchViaGdl)(fetchUrl, sub.gdlForm ? 100 : 20);
+  else if (sub.kind === 'gdl') items = await fetchCollectionGuestFirst(sub, fetchUrl, sub.gdlForm ? 100 : 20, _gdlFetch || fetchViaGdl);
   else if (sub.kind === 'youtube') items = await fetchViaYtDlp(fetchUrl, 25);
   // RSS/Atom：HTTP 直拉 XML（公开内容，不需要浏览器窗口/cookie），解析后与 known 比对增量
   else if (sub.kind === 'rss') items = await fetchFeedItems(fetchUrl);
@@ -1872,7 +2014,7 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
   // 合集订阅：flat-playlist 全量秒回（实测 119 项几秒），必须拉全量——合集按时间正序追加，
   // 只看前 N 条永远看不到新集（新内容在尾部）；known 集合本身有去重，全量不炸
   else if (sub.kind === 'bili-collection' || sub.kind === 'bili-favorites' || sub.kind === 'bili-watchlater' || sub.kind === 'youtube-playlist') {
-    try { items = await (_collectionFetch || fetchViaYtDlp)(fetchUrl, 0); }   // 清单全量 diff（任意排序/中间插入不漏）；只读拉取，绝不调写接口
+    try { items = await fetchCollectionGuestFirst(sub, fetchUrl, 0, _collectionFetch || fetchViaYtDlp); }   // 清单全量 diff；公开夹游客态优先（保号），私密才回落登录态
     catch (e) {
       // YouTube 私有清单 cookie 失效文案（批次④）：明确报登录态、不判整夹移除
       if (sub.kind === 'youtube-playlist' && (sub.subtype === 'watchlater' || sub.subtype === 'liked'))
@@ -2263,10 +2405,10 @@ async function backfill(id, onItem, opts = {}) {   // opts.force：手动回溯�
   // 回溯拉全量：B站一直翻到没有更多动态；YouTube 拉频道全部视频；X 时间线拉最近 200 条媒体推文
   // （X 全量易触发限流且混入大量转推，200 条是速度与覆盖的平衡点）
   if (sub.kind === 'bilibili') items = await fetchBiliDynamic(sub.uid, 'all');
-  else if (sub.kind === 'bili-collection' || sub.kind === 'bili-favorites' || sub.kind === 'bili-watchlater' || sub.kind === 'youtube-playlist') items = await (_collectionFetch || fetchViaYtDlp)(fetchUrl, 0);   // 清单回溯=全量清单（flat 秒回）
+  else if (sub.kind === 'bili-collection' || sub.kind === 'bili-favorites' || sub.kind === 'bili-watchlater' || sub.kind === 'youtube-playlist') items = await fetchCollectionGuestFirst(sub, fetchUrl, 0, _collectionFetch || fetchViaYtDlp);   // 清单回溯=全量清单；公开夹游客态优先（保号）
   else if (sub.kind === 'x') items = [];   // X 回溯由 main.js 的一个 gdl range 任务完成（yt-dlp 无时间线提取器，见 checkSub 注释）
   else if (sub.kind === 'youtube') items = await fetchViaYtDlp(fetchUrl, 0);
-  else if (sub.kind === 'gdl') items = await (_gdlFetch || fetchViaGdl)(fetchUrl, 200);   // gallery-dl 型回溯：最近 200 项清单
+  else if (sub.kind === 'gdl') items = await fetchCollectionGuestFirst(sub, fetchUrl, 200, _gdlFetch || fetchViaGdl);   // gallery-dl 型回溯：最近 200 项清单；收藏形态游客态优先（保号）
   else if (sub.kind === 'rss') items = await fetchFeedItems(fetchUrl);   // feed 本身只保留最新若干条，「全部内容」= feed 现存全部条目（不猜历史归档，诚实边界）
   else if (sub.kind === 'xhs-user') {
     // 小红书回溯：与检查共用一页窗口（~10-20 条，诚实边界）
@@ -2377,4 +2519,4 @@ function itemUrl(sub, it) {
   return null;
 }
 
-module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordBackfillOutcome, BACKFILL_FAIL_MAX, intervalDue, detectWindowGap, GAP_BACKFILL_KINDS, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, setCollectionFetcher, setGdlFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, judgeCollection, deriveRemovedState, listSemanticsOf, isCollectionSub, COLLECTION_KINDS, COLLECTION_DEFAULT_INTERVAL_MIN, REMOVED_CONFIRM_ROUNDS, collectionFirstPlan, parseYtDlpPlaylist, ownerGate, parseBiliCookieUid, detectListSwap, ownerIdUsable, compactLedger, recentCut, newestAtTailOf, validatedFetchUrl, REMOVED_CONFIRM_SPAN_MS, EMPTY_CONVERGE_ROUNDS, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl, parseGdlSimulate, normalizeYtDlpItems, beginBatch, endBatch, inBatch };
+module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordBackfillOutcome, BACKFILL_FAIL_MAX, intervalDue, detectWindowGap, GAP_BACKFILL_KINDS, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, setCollectionFetcher, setGdlFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, judgeCollection, deriveRemovedState, listSemanticsOf, isCollectionSub, COLLECTION_KINDS, COLLECTION_DEFAULT_INTERVAL_MIN, REMOVED_CONFIRM_ROUNDS, collectionFirstPlan, parseYtDlpPlaylist, ownerGate, parseBiliCookieUid, detectListSwap, ownerIdUsable, compactLedger, recentCut, newestAtTailOf, validatedFetchUrl, REMOVED_CONFIRM_SPAN_MS, EMPTY_CONVERGE_ROUNDS, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl, fetchViaYtDlp, parseGdlSimulate, normalizeYtDlpItems, beginBatch, endBatch, inBatch, collectionAccessPlan, fetchCollectionGuestFirst, shouldGuestDownload, classifyGuestFailure: guestFallback.classifyGuestFailure, _markAccessMode: markAccessMode, ACCESS_EMPTY_VERIFY_MS };
