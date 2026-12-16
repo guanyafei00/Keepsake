@@ -23,7 +23,8 @@ const { withEngineLock } = require('./engine_lock');   // P2 per-engine 互斥�
 const { runSpawn } = require('./spawn_timeout');   // 夜审计⑧ spawn 超时+排空管道
 const manifestPin = require('./manifest_pin');
 const downloadSource = require('./download_source');
-const netguard = require('./netguard');   // bug hunt P2 安全①：引擎下载每跳 SSRF 校验   // 下载源选择（auto/direct/mirror，用户规格12）   // P1② 清单 pin 锚（签名优先、未签名必须与随包 pin 一致）
+const netguard = require('./netguard');
+const { fsyncFile } = require('./jsonfile');   // Win 只读 fd fsync 必 EPERM，统一 r+ best-effort   // bug hunt P2 安全①：引擎下载每跳 SSRF 校验   // 下载源选择（auto/direct/mirror，用户规格12）   // P1② 清单 pin 锚（签名优先、未签名必须与随包 pin 一致）
 
 const HDRS = { headers: { 'User-Agent': 'Keepsake/0.1 (github release bootstrap)' } };
 
@@ -359,7 +360,7 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
       await discard(res);
       throw new Error('HTTP ' + status);
     }
-    fs.fsyncSync(fd);
+    try { fs.fsyncSync(fd); } catch (e) { /* fsync best-effort，Win EPERM 不丢已下载文件 */ }
     fs.closeSync(fd); fd = null;
   } catch (e) {
     if (fd !== null) { try { fs.closeSync(fd); } catch (e2) {} }
@@ -878,7 +879,7 @@ function winExpand(zipPath, destDir, opts = {}) {
         if (!(code === 0 && out.includes('OK') && fs.existsSync(part)))
           throw new Error('Expand-Archive 失败 code=' + code + (timedOut ? '（超时已终止）' : '') + (err ? '：' + String(err).trim().slice(-160) : ''));
         if (opts.exeSha256 && sha256File(part) !== String(opts.exeSha256).toLowerCase()) throw new Error('ffmpeg.exe sha256 与 pin 不符，已丢弃');
-        const fd = fs.openSync(part, 'r'); fs.fsyncSync(fd); fs.closeSync(fd);
+        fsyncFile(part);
         fs.renameSync(part, path.join(destDir, 'ffmpeg.exe'));
         if (!opts.keepSource) { try { if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath); } catch (e) {} }   // keepSource：用户自选的原 zip 绝不删（P2）
         cleanup();
@@ -975,7 +976,7 @@ function writeWhisperBaseline(binDir, version, files) {
   const body = JSON.stringify({ version: version || '', at: new Date().toISOString(),
     files: files.map(f => ({ asset: f.asset, sha256: String(f.sha256).toLowerCase(), size: Number(f.size) || 0 })) });
   const fd = fs.openSync(part, 'w');
-  try { fs.writeFileSync(fd, body); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  try { fs.writeFileSync(fd, body); try { fs.fsyncSync(fd); } catch (e) { /* fsync best-effort，EPERM 不阻断 */ } } finally { fs.closeSync(fd); }
   fs.renameSync(part, dest);
 }
 // 当前盘上全集的哈希清单（迁移/手动导入采信现有整套时建基线用）
@@ -1198,7 +1199,7 @@ function migrateBundledEngines({ fromDir, toDir, platform = process.platform, pr
       }
       const part = dest + '.part';
       fs.copyFileSync(src, part);
-      const fd = fs.openSync(part, 'r'); fs.fsyncSync(fd); fs.closeSync(fd);
+      fsyncFile(part);
       fs.renameSync(part, dest);
       moved.push(n);
     } catch (e) { failed = true; try { fs.unlinkSync(dest + '.part'); } catch (e2) {} }
@@ -1215,7 +1216,7 @@ function migrateBundledEngines({ fromDir, toDir, platform = process.platform, pr
       for (const f of WIN_WHISPER_FILES) {
         const part = path.join(destDir, f + '.part');
         fs.copyFileSync(path.join(srcDir, f), part);
-        const fd = fs.openSync(part, 'r'); fs.fsyncSync(fd); fs.closeSync(fd);
+        fsyncFile(part);
         fs.renameSync(part, path.join(destDir, f));
       }
       // 迁移源是安装目录随包整套（同版出厂），以其哈希建基线——否则刚搬完
@@ -1276,7 +1277,7 @@ async function installWinReleaseEngine(engine, binDir, onProgress, opts = {}) {
       const dest = path.join(destDir, f.asset);
       const part = dest + '.part';
       fs.copyFileSync(path.join(staging, f.asset), part);
-      const fd = fs.openSync(part, 'r'); fs.fsyncSync(fd); fs.closeSync(fd);
+      fsyncFile(part);
       fs.renameSync(part, dest);
     }
   } finally {
@@ -1299,7 +1300,7 @@ function recordEngineVersion(binDir, base, version, sha256) {
     j[base] = { version: String(version || ''), sha256: String(sha256 || '').toLowerCase(), at: new Date().toISOString() };
     const part = file + '.part';
     const fd = fs.openSync(part, 'w');
-    try { fs.writeFileSync(fd, JSON.stringify(j, null, 2)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    try { fs.writeFileSync(fd, JSON.stringify(j, null, 2)); try { fs.fsyncSync(fd); } catch (e) {} } finally { fs.closeSync(fd); }
     fs.renameSync(part, file);
   } catch (e) { /* 记录失败不阻断已装好的引擎，哈希同一性仍可判 upToDate */ }
 }
@@ -1422,7 +1423,7 @@ async function updateManifestEngineInner(engine, base, entry, binDir, onProgress
         fs.mkdirSync(path.dirname(dest), { recursive: true });
         const part = dest + '.part';
         fs.copyFileSync(path.join(staging, t.asset), part);
-        const fd = fs.openSync(part, 'r'); fs.fsyncSync(fd); fs.closeSync(fd);
+        fsyncFile(part);
         if (!isWin) { try { fs.chmodSync(part, 0o755); } catch (e) {} }
         fs.renameSync(part, dest);
       }

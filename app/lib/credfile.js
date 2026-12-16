@@ -52,7 +52,7 @@ function atomicWrite0600(file, data) {
   const tmp = file + '.tmp-' + process.pid + '-' + crypto.randomBytes(6).toString('hex');
   try {
     const fd = fs.openSync(tmp, 'w', 0o600);
-    try { fs.writeFileSync(fd, data); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    try { fs.writeFileSync(fd, data); try { fs.fsyncSync(fd); } catch (e) { /* fsync best-effort */ } } finally { fs.closeSync(fd); }
     fs.renameSync(tmp, file);
     try { fs.chmodSync(file, 0o600); } catch (e) {}
   } catch (e) {

@@ -2345,7 +2345,14 @@ app.whenReady().then(() => {
   ipcMain.handle('mcp:conf', () => {
     const exePath = process.execPath;   // 打包态=Keepsake.exe；开发态=electron.exe（配置里带 env KEEPSAKE_MCP=1）
     const conf = JSON.stringify({ mcpServers: { keepsake: { command: exePath, args: [], env: { KEEPSAKE_MCP: '1' } } } }, null, 2);
-    return { conf, exePath, mcpOn: !!settings.get().mcpOn, mcpTools: settings.get().mcpTools || {}, triggerCheck: (settings.get().mcpTools || {}).trigger_check !== false };
+    // 多客户端配置（2026-12-16 用户反馈只显示 Claude）：同一 stdio 命令，各家格式不同
+    const tomlPath = exePath.replace(/\\/g, '\\\\');
+    const confs = {
+      json: conf,
+      codex: '[mcp_servers.keepsake]\ncommand = "' + tomlPath + '"\nargs = []\n\n[mcp_servers.keepsake.env]\nKEEPSAKE_MCP = "1"',
+      claudeCode: 'claude mcp add keepsake -e KEEPSAKE_MCP=1 -- "' + exePath + '"',
+    };
+    return { conf, confs, exePath, mcpOn: !!settings.get().mcpOn, mcpTools: settings.get().mcpTools || {}, triggerCheck: (settings.get().mcpTools || {}).trigger_check !== false };
   });
   // C6 降级版（2026-12-01 主理人拍板）：设置卡「最近调用」读审计日志尾部。
   // 页化等 AI 总结解锁（U1/U2/U3）落地、调用暴增再立项——现阶段几张行就够。

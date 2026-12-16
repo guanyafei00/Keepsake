@@ -47,7 +47,7 @@ fs.writeFileSync(pyFile, [
   "        z.writestr(info, open(os.path.join(root, f), 'rb').read())",
   "print('packed')",
 ].join('\n'), 'utf8');
-execSync('python "' + pyFile + '"', { stdio: 'inherit' });
+execSync((process.platform === 'win32' ? 'python' : 'python3') + ' "' + pyFile + '"', { stdio: 'inherit' });
 fs.unlinkSync(pyFile);
 
 const buf = fs.readFileSync(outZip);
@@ -63,7 +63,7 @@ fs.writeFileSync(vFile, [
   "mf = json.loads(z.read('" + pre + "manifest.json'))",
   'print(json.dumps({"entries": len(names), "version": mf["version"], "mv3": mf["manifest_version"], "has_key": bool(mf.get("key")), "has_bg": ' + JSON.stringify(pre) + ' + "background.js" in names, "has_popup": ' + JSON.stringify(pre) + ' + "popup.html" in names, "has_icons": any("icon128" in n for n in names)}))',
 ].join('\n'), 'utf8');
-const check = JSON.parse(execSync('python "' + vFile + '"', { encoding: 'utf8' }));
+const check = JSON.parse(execSync((process.platform === 'win32' ? 'python' : 'python3') + ' "' + vFile + '"', { encoding: 'utf8' }));
 fs.unlinkSync(vFile);
 
 console.log('zip:', outZip);

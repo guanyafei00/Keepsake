@@ -37,6 +37,7 @@ function checkReleaseAssets(dir) {
   if (!dmgs.some(n => n.endsWith('-x64.dmg'))) missing.push('*-x64.dmg');
   if (!dmgs.some(n => n.endsWith('-arm64.dmg'))) missing.push('*-arm64.dmg');
   if (dmgs.length !== 2) missing.push('dmg 应恰好双架构两份（实得 ' + dmgs.length + '）');
+  if (!names.some(n => /^Keepsake-Extension-.+\.zip$/.test(n))) missing.push('Keepsake-Extension-*.zip（浏览器插件包）');
   const installers = names.filter(n => n.endsWith('.exe') && !ENGINE_EXES.has(n));
   if (!installers.length) missing.push('Win 安装包 *.exe');
   // 资产名含空格会被 GitHub 上传时改名（空格→点号），SHA256SUMS 里的

@@ -119,3 +119,7 @@ app/tools/article-out/
 __pycache__/
 *.pyc
 _tools/_tl_sandbox.js
+
+# 浏览器插件图标须入库（manifest 引用）
+!extension/icons/
+!extension/icons/*.png
