@@ -12,6 +12,7 @@ const { atomicWrite, readJson } = require('./jsonfile');
 const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
+const sstore = require('./sqlite_store');
 
 let FILE = null;
 let map = Object.create(null);   // P2 安全组② 空原型：迁移包键 __proto__ 不得污染 Object.prototype
@@ -19,6 +20,11 @@ const MAX = 20000;
 let MFILE = null;
 let OUTDIR = null;
 let manifests = Object.create(null);   // 同上
+// S1 第二增量：driver='sqlite' 时 source-index/manifests 行级落 SQLite（同一 DB 两表，k=索引键/archiveId）。
+// JSON 文件只读保留为回滚快照（显式 flushJsonSnapshot() 刷新：before-quit/备份前）。
+// 迁移口径：表空且 JSON 有货 → 无损导入；表非空 → DB 是主存储（JSON 视为过期快照不读）。失败如实回落 JSON。
+let _dbIdx = null;
+let _dbMan = null;
 const MAX_ARCHIVES = 2000;
 const MAX_FILES_PER_ARCHIVE = 5000;
 let _evictedIndex = 0;
@@ -91,7 +97,7 @@ function archiveIdOf(meta) {
   return normalizeArchiveUrl(meta && meta.url);
 }
 
-function configure({ file, manifestFile, outDir, debounceMs }) {
+function configure({ file, manifestFile, outDir, debounceMs, driver }) {
   flush();   // 切换/重读前先落盘 pending，防防抖丢写
   if (debounceMs !== undefined) _debounceMs = Math.max(0, Number(debounceMs) || 0);
   FILE = file;
@@ -101,6 +107,39 @@ function configure({ file, manifestFile, outDir, debounceMs }) {
   }
   if (outDir !== undefined) OUTDIR = outDir;
   map = toNullProto(FILE ? readJson(FILE, {}, v => v && typeof v === 'object' && !Array.isArray(v)) : {});
+  // S1 双驱动：JSON 读入后、条目清洗前决定主存储——DB 非空则整表覆盖内存（JSON 是过期快照），
+  // DB 空则把 JSON 迁入；清洗/修 fixed 逻辑对最终态统一生效，两条路径行为一致。
+  // 重开前关旧连接（Windows 文件锁 + 连接泄漏）
+  const _oldIdx = _dbIdx, _oldMan = _dbMan;
+  _dbIdx = null; _dbMan = null;
+  if (_oldIdx) { try { _oldIdx.close(); } catch (e) {} }
+  if (_oldMan) { try { _oldMan.close(); } catch (e) {} }
+  if (driver === 'sqlite') {
+    if (!sstore.sqliteAvailable()) console.warn('[source] driver=sqlite 但 node:sqlite 不可用，回落 JSON');
+    else {
+      try {
+        const dbPath = String(FILE || '').replace(/\.[^.\\/]+$/, '') + '.db';
+        const rowsIdx = sstore.openRows(dbPath, { table: 'source_index' });
+        const rowsMan = sstore.openRows(dbPath, { table: 'manifests' });
+        if (rowsIdx.count() === 0) {
+          const entries = Object.entries(map);
+          if (entries.length) rowsIdx.reconcile(entries);
+        } else {
+          map = toNullProto(Object.fromEntries(rowsIdx.rowsOut()));
+        }
+        if (rowsMan.count() === 0) {
+          const entries = Object.entries(manifests);
+          if (entries.length) rowsMan.reconcile(entries);
+        } else {
+          manifests = toNullProto(Object.fromEntries(rowsMan.rowsOut()));
+        }
+        _dbIdx = rowsIdx; _dbMan = rowsMan;
+      } catch (e) {
+        _dbIdx = null; _dbMan = null;
+        console.warn('[source] SQLite 打开/迁移失败，回落 JSON:', e.message);
+      }
+    }
+  }
   // P3 条目级清洗：顶层是对象不代表条目合法——null/数组/字符串条目会让 _writeIndex 排序、
   // recordArchive 合并直接 TypeError。坏条目剔除（文件本身另有 .bak 兜底），好条目原样保留。
   for (const k of Object.keys(map)) {
@@ -148,6 +187,13 @@ function _writeIndex() {
       for (const k of drop) delete map[k];
       _evictedIndex += drop.length;
     }
+    if (_dbIdx) {
+      // 行级对账：淘汰已从内存摘除，reconcile 单事务同步删除对应行
+      const r = _dbIdx.reconcile(Object.entries(map));
+      _dirtyIndex = false;
+      _lastSaveError = null;
+      return { ok: true, evictedIndex: _evictedIndex, rows: r.rows };
+    }
     atomicWrite(FILE, JSON.stringify(map));
     _dirtyIndex = false;
     _lastSaveError = null;
@@ -164,10 +210,23 @@ function _writeManifests() {
       for (const k of drop) delete manifests[k];
       _evictedArchives += drop.length;
     }
+    if (_dbMan) {
+      const r = _dbMan.reconcile(Object.entries(manifests));
+      _dirtyManifest = false;
+      return { ok: true, evictedArchives: _evictedArchives, rows: r.rows };
+    }
     atomicWrite(MFILE, JSON.stringify(manifests));
     _dirtyManifest = false;
     return { ok: true, evictedArchives: _evictedArchives };
   } catch (e) { return _reportSaveError(e); }
+}
+// 回滚锚点：DB 模式下把内存态写回 JSON 文件（before-quit/备份前调用；JSON 模式下 save 已是同一动作）
+function flushJsonSnapshot() {
+  const out = { ok: true };
+  if (!FILE) return out;
+  try { atomicWrite(FILE, JSON.stringify(map)); } catch (e) { out.ok = false; out.reason = e.message; }
+  if (MFILE) { try { atomicWrite(MFILE, JSON.stringify(manifests)); } catch (e) { out.ok = false; out.reason = e.message; } }
+  return out;
 }
 // 立即落盘（显式调用语义不变）
 function save() { return _writeIndex(); }
@@ -442,4 +501,4 @@ function restoreManifests(obj) {
 }
 
 module.exports = { configure, record, get, size, updateSnap, restoreAll, recordArchive, archiveGet, archiveByPath, archiveCount, restoreManifests,
-  save, saveManifests, flush, stats, verifyArchive, remapOutDir, normalizeArchiveUrl, cleanStoredUrl, archiveIdOf, expandFiles, onSaveError, lastSaveError, isSafeRp };
+  save, saveManifests, flush, flushJsonSnapshot, stats, verifyArchive, remapOutDir, normalizeArchiveUrl, cleanStoredUrl, archiveIdOf, expandFiles, onSaveError, lastSaveError, isSafeRp };

@@ -578,8 +578,11 @@ app.whenReady().then(() => {
   deferBoot(() => refreshRemoteRules(), 1000);   // 远程规则延后 1s：首屏先用内置/上次策略
   setInterval(refreshRemoteRules, RULES_INTERVAL_MS);
   autoupdate.configure({ binDir: enginesDir, fallbackBinDir: binDir() });   // 更新写 userData/engines（可写），本地版本探测回退随包目录
-  store.configure({ userData });
-  subs.configure({ binDir: binDir(), enginesDir, cookiePath, file: path.join(userData, 'subs.json') });
+  // S1 第二增量：存储驱动统一开关——默认 SQLite（WAL 行级写），node:sqlite 不可用/打开失败各模块
+  // 自动回落 JSON；env KEEPSAKE_STORE_DRIVER=json 可强制 JSON（回滚/对比用）。JSON 文件保留为回滚快照。
+  const STORE_DRIVER = process.env.KEEPSAKE_STORE_DRIVER === 'json' ? 'json' : 'sqlite';
+  store.configure({ userData, driver: STORE_DRIVER });
+  subs.configure({ binDir: binDir(), enginesDir, cookiePath, file: path.join(userData, 'subs.json'), driver: STORE_DRIVER });
   subs.setXhsFetcher(sub => xhs.fetchPosted(sub.uid));   // B 落地：小红书主页订阅清单抓取（受控会话隐藏窗口）
   subs.setKsFetcher(sub => kuaishou.fetchProfile(sub.uid));   // 快手主页订阅清单抓取（persist:kuaishou 隐藏窗，与受控浏览器共享登录态）
   subs.setZhihuFetcher(sub => zhihu.fetchProfile(sub.uid));   // 知乎用户订阅清单抓取（persist:zhihu 隐藏窗真实渲染，与受控浏览器共享登录态）
@@ -650,8 +653,8 @@ app.whenReady().then(() => {
   }
   applyClipboardWatch(!!settings.get().clipboardWatch);
   library.configure({ outDir, sourceGet: p => source.get(p) });
-  textindex.configure({ file: path.join(userData, 'text-index.json') });   // #70③：文稿全文检索索引
-  source.configure({ file: path.join(userData, 'source-index.json'), manifestFile: path.join(userData, 'archive-manifest.json'), outDir });
+  textindex.configure({ file: path.join(userData, 'text-index.json'), driver: STORE_DRIVER });   // #70③：文稿全文检索索引（S1 第一增量已双驱动，此处切默认）
+  source.configure({ file: path.join(userData, 'source-index.json'), manifestFile: path.join(userData, 'archive-manifest.json'), outDir, driver: STORE_DRIVER });
   try { weread.onSaveError(e => log.warn('weread', '状态保存失败: ' + e.message)); mpadmin.onSaveError(e => log.warn('mpadmin', '状态保存失败: ' + e.message)); textindex.onSaveError(e => log.warn('textindex', '索引保存失败: ' + e.message)); } catch(e) {}
   try { source.onSaveError(r => log.warn('source', '保存失败: ' + (r.reason || ''))); subs.onSaveError(r => { log.warn('subs', '保存失败: ' + (r.reason || '')); toastMsg('订阅保存失败：' + (r.reason || '')); }); strategy.onSaveError(r => log.warn('strategy', '保存失败: ' + (r.reason || ''))); } catch(e) {}   // 来源索引+归档清单（A2）持久化（此前从未接线：重启清零导致手动下载判定全丢、订阅角标消失）
   asr.configure({
@@ -1839,7 +1842,7 @@ app.whenReady().then(() => {
         filters: [{ name: 'Keepsake 迁移包', extensions: ['json'] }],
       });
       if (r.canceled || !r.filePath) return { ok: false, reason: '已取消' };
-      const bundle = backup.collect({ liveSettings: settings.get(), flushBefore: () => { try { source.flush(); } catch (e) {} }, includeSourceIndex: opts.includeSourceIndex !== false, settingsFile: path.join(app.getPath('userData'), 'settings.json'), subsFile: path.join(app.getPath('userData'), 'subs.json'), sourceIndexFile: path.join(app.getPath('userData'), 'source-index.json'), manifestFile: path.join(app.getPath('userData'), 'archive-manifest.json') });
+      const bundle = backup.collect({ liveSettings: settings.get(), flushBefore: () => { try { source.flush(); } catch (e) {} try { source.flushJsonSnapshot(); } catch (e) {} try { subs.flushJsonSnapshot(); } catch (e) {} }, includeSourceIndex: opts.includeSourceIndex !== false, settingsFile: path.join(app.getPath('userData'), 'settings.json'), subsFile: path.join(app.getPath('userData'), 'subs.json'), sourceIndexFile: path.join(app.getPath('userData'), 'source-index.json'), manifestFile: path.join(app.getPath('userData'), 'archive-manifest.json') });
       if (!bundle.ok) return bundle;
       atomicWrite(r.filePath, backup.serializeBundle(bundle.bundle));   // 与 collect 体积估算同一序列化口径   // tmp+rename，磁盘满不再留半截 JSON
       log.info('backup', `导出迁移包 → ${r.filePath}（${bundle.counts.subs} 个订阅）`);
@@ -4226,6 +4229,11 @@ app.on('before-quit', () => {
   try { const r = source.flush(); if (r && r.ok === false) flushOk = false; } catch (e) { flushOk = false; }
   try { const r = subs.save(); if (r && r.ok === false) flushOk = false; } catch (e) { flushOk = false; }
   try { const r = store.flushNow(); if (r && r.ok === false) flushOk = false; } catch (e) { flushOk = false; }
+  // S1 双驱动：JSON 快照刷新（删 .db 回滚的锚点）。JSON 模式下与上面 save 重复但幂等且退出仅一次；
+  // SQLite 模式下这是 JSON 快照落后于 DB 的补齐点（备份前另有 flushBefore 同步刷）。
+  try { const r = source.flushJsonSnapshot(); if (r && r.ok === false) flushOk = false; } catch (e) { flushOk = false; }
+  try { const r = subs.flushJsonSnapshot(); if (r && r.ok === false) flushOk = false; } catch (e) { flushOk = false; }
+  try { store.snapshot(); } catch (e) {}
   // #39 干净退出标记：仅真实运行过的实例写（booted=false 的重复启动
   // 实例不写，防把常驻实例误报成异常退出）；刷盘全成功才写。
   try {

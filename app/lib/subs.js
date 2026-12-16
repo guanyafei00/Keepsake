@@ -325,6 +325,7 @@ function exe(n) { return process.platform === 'win32' ? n + '.exe' : n; }
 const https = require('https');
 const { spawn } = require('child_process');
 const { atomicWrite, readJson } = require('./jsonfile');
+const sstore = require('./sqlite_store');
 const { TolerantDecoder } = require('./dec');   // #46⑤ 引擎输出 UTF-8 优先、GBK 回退容错解码
 const { isFeedUrl } = require('./identify');   // feed 链接识别（单一事实源，与 identify.js 共用同一套模式）
 const { cookieBrowserWarning } = require('./browsercookies');   // 浏览器登录态预警（Windows 文件锁根因见该文件头注释）
@@ -357,6 +358,10 @@ let PIXIV_CFG = null;    // gdl-pixiv.json：gallery-dl 的 refresh-token 配置
 let COOKIE_BROWSER = ''; // 浏览器登录态来源（''=用 cookies.txt；chrome/edge/firefox/brave=引擎 --cookies-from-browser 直读，主程序经 setCookieBrowser 热更）
 let BILI_LINE = ''; // B站 CDN/线路手动选线（''=自动；baidu/tencent/aliyun/wscloud/huawei=国内 CDN 线路枚举，经 --extractor-args "bilibili:cdn=<值>" 透传，主程序经 setBiliLine 热更）
 let subs = [];
+// S1 第二增量：driver='sqlite' 时订阅行级落 SQLite（subs 表，k=sub.id，seq 保序）。
+// subs.json 只读保留为回滚快照（显式 flushJsonSnapshot() 刷新：before-quit/备份前）。
+// 迁移口径：表空且 JSON 有货 → 无损导入；表非空 → DB 是主存储（JSON 视为过期快照不读）。失败如实回落 JSON。
+let _rows = null;
 
 // M-A5 公众号追更：weread 抓取器由 main.js 注入（subs.js 不硬依赖 electron 侧 weread 模块，
 // 保持离线可测；签名 fetcher(sub, pages) → Promise<items[{id,type:'feed',text,url}]>）
@@ -376,11 +381,30 @@ function setCollectionFetcher(fn) { _collectionFetch = typeof fn === 'function' 
 let _gdlFetch = null;
 function setGdlFetcher(fn) { _gdlFetch = typeof fn === 'function' ? fn : null; }
 
-function configure({ binDir, cookiePath, file, enginesDir }) {
+function configure({ binDir, cookiePath, file, enginesDir, driver }) {
   BIN = binDir; COOKIE = cookiePath; FILE = file;
   _resolver.configure({ bundledDir: binDir, enginesDir: enginesDir || null });
   subs = readJson(FILE, [], Array.isArray).filter(s => s && typeof s === 'object' && !Array.isArray(s));
   for (const s of subs) { if (!Array.isArray(s.known)) s.known = []; }
+  // S1 双驱动：JSON 读入后、迁移清洗前决定主存储——DB 非空则整表覆盖内存（JSON 是过期快照），
+  // DB 空则把 JSON 迁入；后续 ID 修复/间隔/基线/形态迁移对最终态统一生效，两条路径行为一致。
+  if (_rows) { try { _rows.close(); } catch (e) {} }   // 重开前关旧连接（Windows 文件锁 + 连接泄漏）
+  _rows = null;
+  if (driver === 'sqlite') {
+    if (!sstore.sqliteAvailable()) console.warn('[subs] driver=sqlite 但 node:sqlite 不可用，回落 JSON');
+    else {
+      try {
+        _rows = sstore.openRows(String(FILE || '').replace(/\.[^.\\/]+$/, '') + '.db', { table: 'subs' });
+        if (_rows.count() === 0) {
+          const entries = subs.filter(s => s && s.id).map(s => [String(s.id), s]);
+          if (entries.length) _rows.reconcile(entries);
+        } else {
+          subs = _rows.rowsOut().map(([, s]) => s).filter(s => s && typeof s === 'object' && !Array.isArray(s));
+          for (const s of subs) { if (!Array.isArray(s.known)) s.known = []; }
+        }
+      } catch (e) { _rows = null; console.warn('[subs] SQLite 打开/迁移失败，回落 JSON:', e.message); }
+    }
+  }
   // 小红书订阅检查频率下限迁移（旧数据 intervalMin=0 → 30）：小红书检查走隐藏窗加载页面，
   // 10 分钟一轮风控风险高（报告评估 2026-11-19），与 weread 读书接口同红线待遇
   let migrated = false;
@@ -630,13 +654,27 @@ function inBatch() { return _batchDepth > 0; }
 function save() {
   if (_batchDepth > 0) { _batchDirty = true; return { ok: true, deferred: true }; }
   if (!FILE) return { ok: false, reason: '未配置 subs 文件' };
-  try { atomicWrite(FILE, JSON.stringify(subs, null, 2)); _lastSaveError = null; return { ok: true }; }
-  catch (e) {
+  try {
+    if (_rows) {
+      // 行级对账：单事务把内存态全量同步进 DB（DB 恒等于内存态，正确性可对账证明）。
+      // subs.json 不在此刷新——每次变更整文件 stringify 正是审计要消掉的写放大，快照走 flushJsonSnapshot()。
+      const r = _rows.reconcile(subs.filter(s => s && s.id).map(s => [String(s.id), s]));
+      _lastSaveError = null;
+      return { ok: true, rows: r.rows };
+    }
+    atomicWrite(FILE, JSON.stringify(subs, null, 2)); _lastSaveError = null; return { ok: true };
+  } catch (e) {
     _lastSaveError = e;
     console.warn('[subs] save fail:', e.message);
     if (_onSaveError) { try { _onSaveError(e); } catch (e2) {} }
     return { ok: false, error: e, reason: e.message };
   }
+}
+// 回滚锚点：DB 模式下把内存态写回 subs.json（before-quit/备份前调用；JSON 模式下 save 已是同一动作）
+function flushJsonSnapshot() {
+  if (!FILE) return { ok: true, noop: true };
+  try { atomicWrite(FILE, JSON.stringify(subs, null, 2)); return { ok: true }; }
+  catch (e) { return { ok: false, reason: e.message }; }
 }
 // 1.4 ID 唯一：UUID（同毫秒批量导入不撞）；存量重复 ID 在 configure 时修复
 function newSubId() { return 's' + crypto.randomUUID(); }
@@ -2537,4 +2575,4 @@ function itemUrl(sub, it) {
   return null;
 }
 
-module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordBackfillOutcome, BACKFILL_FAIL_MAX, intervalDue, detectWindowGap, GAP_BACKFILL_KINDS, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, setCollectionFetcher, setGdlFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, judgeCollection, deriveRemovedState, listSemanticsOf, isCollectionSub, COLLECTION_KINDS, COLLECTION_DEFAULT_INTERVAL_MIN, REMOVED_CONFIRM_ROUNDS, collectionFirstPlan, parseYtDlpPlaylist, ownerGate, parseBiliCookieUid, detectListSwap, ownerIdUsable, compactLedger, recentCut, newestAtTailOf, validatedFetchUrl, REMOVED_CONFIRM_SPAN_MS, EMPTY_CONVERGE_ROUNDS, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl, fetchViaYtDlp, parseGdlSimulate, normalizeYtDlpItems, beginBatch, endBatch, inBatch, collectionAccessPlan, fetchCollectionGuestFirst, shouldGuestDownload, classifyGuestFailure: guestFallback.classifyGuestFailure, _markAccessMode: markAccessMode, ACCESS_EMPTY_VERIFY_MS, notePartialStale, PARTIAL_STALE_MAX };
+module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordBackfillOutcome, BACKFILL_FAIL_MAX, intervalDue, detectWindowGap, GAP_BACKFILL_KINDS, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, setCollectionFetcher, setGdlFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, judgeCollection, deriveRemovedState, listSemanticsOf, isCollectionSub, COLLECTION_KINDS, COLLECTION_DEFAULT_INTERVAL_MIN, REMOVED_CONFIRM_ROUNDS, collectionFirstPlan, parseYtDlpPlaylist, ownerGate, parseBiliCookieUid, detectListSwap, ownerIdUsable, compactLedger, recentCut, newestAtTailOf, validatedFetchUrl, REMOVED_CONFIRM_SPAN_MS, EMPTY_CONVERGE_ROUNDS, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl, fetchViaYtDlp, parseGdlSimulate, normalizeYtDlpItems, beginBatch, endBatch, inBatch, collectionAccessPlan, fetchCollectionGuestFirst, shouldGuestDownload, classifyGuestFailure: guestFallback.classifyGuestFailure, _markAccessMode: markAccessMode, ACCESS_EMPTY_VERIFY_MS, flushJsonSnapshot, notePartialStale, PARTIAL_STALE_MAX };

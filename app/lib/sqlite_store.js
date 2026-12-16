@@ -106,4 +106,60 @@ function exportJson(db) {
   return { version: 1, docs, index };
 }
 
-module.exports = { sqliteAvailable, openDb, ensureSchema, importJson, exportJson };
+// ---- 通用行级 JSON 存储（S1 第二增量：subs/source-index/manifests/tasks）----
+// 表结构：k 业务主键（sub.id/source 键/task.id）、seq 序号（数组型数据的稳定顺序，加载 ORDER BY seq）、
+// v = 记录整对象 JSON。行级 UPSERT 代替整文件 stringify+rename：写入代价 O(变更行) 而非 O(全量字节)。
+// 写入口统一 reconcile（全量对账单事务）：语义是「DB 恒等于内存态」，正确性可全量对账证明；
+// 千级行单事务毫秒级，先正确后极致（后续如需可加脏行增量写，接口不变）。
+// 回滚口径与 textindex 一致：JSON 快照在显式 flush 点刷新（quit/备份前），删 .db 即回落最近快照。
+function openRows(dbPath, { table, readOnly = false } = {}) {
+  if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(table || ''))) throw new Error('rows 表名非法: ' + table);
+  const db = openDb(dbPath, { readOnly });
+  const T = '"' + table + '"';
+  db.exec(`CREATE TABLE IF NOT EXISTS ${T} (k TEXT PRIMARY KEY, seq INTEGER NOT NULL DEFAULT 0, v TEXT NOT NULL)`);
+  const qAll = db.prepare(`SELECT k, v FROM ${T} ORDER BY seq, rowid`);
+  const qCount = db.prepare(`SELECT COUNT(*) AS c FROM ${T}`);
+  const qKeys = db.prepare(`SELECT k FROM ${T}`);
+  const get1 = db.prepare(`SELECT v FROM ${T} WHERE k = ?`);
+  const up1 = db.prepare(`INSERT OR REPLACE INTO ${T} (k, seq, v) VALUES (?, ?, ?)`);
+  const del1 = db.prepare(`DELETE FROM ${T} WHERE k = ?`);
+
+  // [k, obj] 有序数组（seq 序；坏行 JSON.parse 失败跳过——与 readJson 容错口径一致，不中断整体）
+  function rowsOut() {
+    const out = [];
+    for (const r of qAll.iterate()) {
+      try { out.push([r.k, JSON.parse(r.v)]); } catch (e) {}
+    }
+    return out;
+  }
+  function get(k) {
+    const r = get1.get(String(k || ''));
+    if (!r) return undefined;
+    try { return JSON.parse(r.v); } catch (e) { return undefined; }
+  }
+  // 全量对账写入：entries = Array<[k, obj]>，顺序即 seq；不在 entries 里的存量行删除。
+  function reconcile(entries) {
+    if (readOnly) throw new Error('rows 只读模式不可写');
+    db.exec('BEGIN');
+    try {
+      const keep = new Set();
+      let i = 0;
+      for (const [k, obj] of entries) {
+        if (typeof k !== 'string' || !k) throw new Error('rows 键非法: ' + JSON.stringify(k));
+        up1.run(k, i++, JSON.stringify(obj));
+        keep.add(k);
+      }
+      // 先收集后删除：同一事务内边扫边删同表行为未定义，先取快照再删
+      const stale = [];
+      for (const r of qKeys.iterate()) if (!keep.has(r.k)) stale.push(r.k);
+      for (const k of stale) del1.run(k);
+      db.exec('COMMIT');
+      return { rows: keep.size, removed: stale.length };
+    } catch (e) { try { db.exec('ROLLBACK'); } catch (e2) {} throw e; }
+  }
+  function count() { return qCount.get().c; }
+  function close() { try { db.close(); } catch (e) {} }
+  return { db, rowsOut, get, reconcile, count, close };
+}
+
+module.exports = { sqliteAvailable, openDb, ensureSchema, importJson, exportJson, openRows };
