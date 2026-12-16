@@ -16,7 +16,8 @@ async function ok(name, fn) {
   try { await fn(); console.log('  PASS', name); pass++; }
   catch (e) { console.log('  FAIL', name, '::', e.message); fail++; }
 }
-const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
+const HM = require('./hermetic');
+const read = p => require('./hermetic').readSrc(p);
 const big = (dir, name, fill = 'x') => {
   const p = path.join(dir, name);
   fs.mkdirSync(path.dirname(p), { recursive: true });
@@ -70,8 +71,8 @@ const big = (dir, name, fill = 'x') => {
       const script = (name, code) => {
         const p = path.join(dir, name);
         fs.mkdirSync(path.dirname(p), { recursive: true });
-        fs.writeFileSync(p, '#!/bin/sh\nexit ' + code + '\n' + '#'.repeat(600 * 1024));
-        fs.chmodSync(p, 0o755);
+        fs.writeFileSync(p, HM.execFixture(code));   // hermetic：win32 用 node 可跑的 JS fixture
+        if (!HM.isWin()) fs.chmodSync(p, 0o755);
       };
       script('gallery-dl.exe', 0); script('ffmpeg.exe', 0);
       script('yt-dlp.exe', 0); script('bili-probe.exe', 0);
@@ -80,11 +81,11 @@ const big = (dir, name, fill = 'x') => {
       // 正是「DLL 缺失不自愈」的 bug 形态）
       for (const f of boot.WIN_WHISPER_FILES.slice(1)) fs.writeFileSync(path.join(dir, 'whisper', f), Buffer.alloc(2048, f.length));
       boot._writeWhisperBaseline(dir, 'test', boot._whisperDiskFiles(dir));
-      assert.deepStrictEqual(await boot._needEngines(dir, 'win32'), [], '五件好→fresh（已有不重复下载）');
+      assert.deepStrictEqual(await boot._needEngines(dir, 'win32', HM.probeOpts(boot)), [], '五件好→fresh（已有不重复下载）');
       script('gallery-dl.exe', 1);
-      assert.deepStrictEqual(await boot._needEngines(dir, 'win32'), ['gallery-dl'], '损坏→重装名单');
+      assert.deepStrictEqual(await boot._needEngines(dir, 'win32', HM.probeOpts(boot)), ['gallery-dl'], '损坏→重装名单');
       fs.writeFileSync(path.join(dir, 'ffmpeg.exe'), 'tiny');
-      assert.deepStrictEqual((await boot._needEngines(dir, 'win32')).sort(), ['ffmpeg', 'gallery-dl']);
+      assert.deepStrictEqual((await boot._needEngines(dir, 'win32', HM.probeOpts(boot))).sort(), ['ffmpeg', 'gallery-dl']);
     });
 
     // ---------- P2 per-engine 互斥锁 ----------
@@ -195,9 +196,9 @@ const big = (dir, name, fill = 'x') => {
     await ok('P1-10 installLocalEngine 落 destDir（engines）+ sha 回传', async () => {
       // 复审第二批 P2：导入先探测——源文件须是真能跑的二进制（脚本+填充过大小闸）
       const src = path.join(tmp, 'my-gallery-dl.exe');
-      fs.writeFileSync(src, '#!/bin/sh\nexit 0\n' + '#'.repeat(600 * 1024)); fs.chmodSync(src, 0o755);
+      fs.writeFileSync(src, HM.execFixture(0)); if (!HM.isWin()) fs.chmodSync(src, 0o755);
       const destDir = path.join(tmp, 'import-engines');
-      const r = await boot.installLocalEngine({ engine: 'gallery-dl', src, destDir, platform: 'win32' });
+      const r = await boot.installLocalEngine(Object.assign({ engine: 'gallery-dl', src, destDir, platform: 'win32' }, HM.probeOpts(boot)));
       assert.strictEqual(r.ok, true);
       assert.strictEqual(r.dest, path.join(destDir, 'gallery-dl.exe'));
       assert.ok(/^[0-9a-f]{64}$/.test(r.sha256));

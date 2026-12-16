@@ -75,9 +75,9 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-p1v045-'));
     assert.strictEqual(subs.shouldRunAutoBackfill(s, { ok: true }), true);
     assert.strictEqual(subs.shouldRunAutoBackfill({ autoBackfill: false }, { ok: true }), false);
     assert.strictEqual(subs.shouldRunAutoBackfill(s, { ok: false }), false);
-    const main = fs.readFileSync(path.join(ROOT, 'app/main.js'), 'utf8');
+    const main = require('./hermetic').readSrc('app/main.js');
     assert.ok(main.includes('subs.shouldRunAutoBackfill(real, r)'), 'main 回溯触发走闸');
-    const html = fs.readFileSync(path.join(ROOT, 'app/index.html'), 'utf8');
+    const html = require('./hermetic').readSrc(path.join(ROOT, 'app/index.html'));
     assert.ok(html.includes('baselineGapPending') && html.includes('中间篇待补'), 'UI gap 显形');
   });
 
@@ -175,14 +175,14 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-p1v045-'));
     const legacy = { version: '0.4.6', url: 'https://example.com/setup.exe', sha256: H, notes: 'n', page: 'p' };
     legacy.sig = crypto.sign(null, Buffer.from(`0.4.6|${legacy.url}|${H}|n|p`), privateKey).toString('base64');
     assert.strictEqual(updateSign.verify(legacy, { publicKey }), true, 'legacy canonical 兼容');
-    const main = fs.readFileSync(path.join(ROOT, 'app/main.js'), 'utf8');
+    const main = require('./hermetic').readSrc('app/main.js');
     assert.ok(main.includes("selectUpdateBuild(j, process.platform === 'darwin' ? process.arch : null)"), 'main 客户端 arch 闸');
     const signTool = fs.readFileSync(path.join(ROOT, '_tools/sign_mac_manifest.js'), 'utf8');
     assert.ok(signTool.includes('--arm64-url') && signTool.includes('--x64-url'), '生成侧双架构条目');
   });
 
   // ---------- ④⑤ 渲染层纯函数（从 index.html 抽取） ----------
-  const html = fs.readFileSync(path.join(ROOT, 'app/index.html'), 'utf8');
+  const html = require('./hermetic').readSrc(path.join(ROOT, 'app/index.html'));
   const extractFn = (name, endMarker) => {
     const start = html.indexOf('function ' + name + '(');
     assert.ok(start >= 0, 'index.html 缺函数 ' + name);

@@ -5,15 +5,16 @@
 const assert = require('assert');
 const fs = require('fs'); const os = require('os'); const path = require('path');
 const ROOT = path.join(__dirname, '..');
-const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
+const HM = require('./hermetic');
+const read = p => require('./hermetic').readSrc(p);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-reaudit2-'));
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('PASS', name); }
 async function aok(name, fn) { await fn(); pass++; console.log('PASS', name); }
 const script = (p, code) => {
   fs.mkdirSync(path.dirname(p), { recursive: true });
-  fs.writeFileSync(p, '#!/bin/sh\nexit ' + code + '\n' + '#'.repeat(600 * 1024));
-  fs.chmodSync(p, 0o755);
+  fs.writeFileSync(p, HM.execFixture(code));   // hermetic：win32 用 node 可跑的 JS fixture
+  if (!HM.isWin()) fs.chmodSync(p, 0o755);
 };
 
 (async () => {
@@ -24,7 +25,7 @@ const script = (p, code) => {
     script(path.join(dest, 'yt-dlp.exe'), 0);
     const before = fs.readFileSync(path.join(dest, 'yt-dlp.exe'), 'utf8');
     const bad = path.join(tmp, 'bad-yt-dlp.exe'); script(bad, 1);
-    let r = await eb.installLocalEngine({ engine: 'yt-dlp', src: bad, destDir: dest, platform: 'win32' });
+    let r = await eb.installLocalEngine(Object.assign({ engine: 'yt-dlp', src: bad, destDir: dest, platform: 'win32' }, HM.probeOpts(eb)));
     assert.strictEqual(r.ok, false, '跑不动拒');
     assert.ok(/未覆盖现有引擎/.test(r.reason));
     assert.strictEqual(fs.readFileSync(path.join(dest, 'yt-dlp.exe'), 'utf8'), before, '现有引擎原样保留');
@@ -32,7 +33,7 @@ const script = (p, code) => {
     r = await eb.installLocalEngine({ engine: 'yt-dlp', src: tiny, destDir: dest, platform: 'win32' });
     assert.strictEqual(r.ok, false, '过小拒');
     const good = path.join(tmp, 'good-yt-dlp.exe'); script(good, 0);
-    r = await eb.installLocalEngine({ engine: 'yt-dlp', src: good, destDir: dest, platform: 'win32' });
+    r = await eb.installLocalEngine(Object.assign({ engine: 'yt-dlp', src: good, destDir: dest, platform: 'win32' }, HM.probeOpts(eb)));
     assert.strictEqual(r.ok, true, '好文件导入成功');
     assert.ok(!fs.readdirSync(dest).some(f => f.endsWith('.part')), '无 .part 残留');
   });
@@ -43,7 +44,7 @@ const script = (p, code) => {
     for (const f of eb.WIN_WHISPER_FILES.slice(1)) fs.writeFileSync(path.join(bun, 'whisper', f), Buffer.alloc(2048, f.length));   // P2 备用 whisper 须 DLL 全集
     script(path.join(eng, 'bili-probe.exe'), 1);
     script(path.join(eng, 'gallery-dl.exe'), 1);
-    const h = await eb._healBadCopies(eng, bun, 'win32');
+    const h = await eb._healBadCopies(eng, bun, 'win32', HM.probeOpts(eb));
     assert.deepStrictEqual(h.healed.sort(), ['whisper', 'yt-dlp']);
     assert.deepStrictEqual(h.broken, [], 'bili-probe 现可首启重下，不再隔离报错');
     assert.ok(fs.existsSync(path.join(eng, 'bili-probe.exe')), '可重下引擎保留交 needEngines 覆盖');
@@ -81,13 +82,18 @@ const script = (p, code) => {
     const bin = path.join(tmp, 'qbin'), out = path.join(tmp, 'qout');
     fs.mkdirSync(bin, { recursive: true }); fs.mkdirSync(out, { recursive: true });
     const f1 = path.join(out, 'alice', '1.jpg'), f2 = path.join(out, 'alice', '2.jpg');
-    fs.writeFileSync(path.join(bin, 'gallery-dl'),
-      '#!/bin/sh\necho "' + f1 + '"\necho "' + f2 + '"\necho "ERROR: HTTP Error 404"\nexit 1\n');
-    fs.chmodSync(path.join(bin, 'gallery-dl'), 0o755);
+    // hermetic：win32 spawn 无 shell 且引擎名带 .exe——JS fixture + _spawnImpl 注入
+    // （node 跑 fixture，真子进程语义：stdio/exit code 与产品路径一致）
+    const engineSrc = HM.isWin()
+      ? 'process.stdout.write(' + JSON.stringify(f1) + ' + "\\n" + ' + JSON.stringify(f2) + ' + "\\nERROR: HTTP Error 404\\n"); process.exit(1);'
+      : '#!/bin/sh\necho "' + f1 + '"\necho "' + f2 + '"\necho "ERROR: HTTP Error 404"\nexit 1\n';
+    fs.writeFileSync(path.join(bin, HM.isWin() ? 'gallery-dl.exe' : 'gallery-dl'), engineSrc);
+    if (!HM.isWin()) fs.chmodSync(path.join(bin, 'gallery-dl'), 0o755);
     q.configure({ binDir: bin, enginesDir: bin, cookiePath: path.join(tmp, 'cookies.txt'), outDir: out, userDataDir: tmp, minFreeMB: 0 });
     const queue = new q.DownloadQueue(() => {});
     let doneItem = null;
     queue.onDone = it => { doneItem = it; };
+    if (HM.isWin()) queue._spawnImpl = (exe, args, opts) => require('child_process').spawn(process.execPath, [exe, ...args], opts);
     const item = queue.add('https://example.com/alice', {
       engine: 'gallery-dl', _range: '1-3', _subId: 's1',
       _knownIds: ['alice/1.jpg', 'alice/2.jpg', 'alice/3.jpg'],

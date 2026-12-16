@@ -6,33 +6,43 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const eb = require('../app/lib/engines_boot.js');
-const html = fs.readFileSync(path.join(__dirname, '..', 'app', 'index.html'), 'utf8');
+const html = require('./hermetic').readSrc(path.join(__dirname, '..', 'app', 'index.html'));
 let n = 0;
 const ok = (name, fn) => Promise.resolve().then(fn).then(() => { n++; console.log('PASS', name); });
 
 (async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-realfix-'));
-  // 探测失败带 stderr 细节（旧实现 stdio ignore 全吞）
-  const bad = path.join(dir, 'bad.sh');
-  fs.writeFileSync(bad, '#!/bin/sh\necho "missing libfoo.dll" >&2\nexit 3\n'); fs.chmodSync(bad, 0o755);
+  // 探测失败带 stderr 细节（旧实现 stdio ignore 全吞）。
+  // hermetic（2026-12-16）：fixture 平台自适应——spawn 无 shell，Windows 不能跑 .sh/.cmd
+  // （Node 18+ 对 .bat/.cmd 无 shell 直接 EINVAL），统一用 process.execPath 跑 JS 脚本，
+  // 两平台退出码/stderr/usage 语义一致。
+  const WIN = process.platform === 'win32';
+  const probeOf = (p, args) => eb._quickProbeDetailed(WIN ? process.execPath : p, WIN ? [p, ...args] : args, 5000, { sleepImpl: async () => {} });
+  const bad = path.join(dir, 'bad' + (WIN ? '.js' : '.sh'));
+  fs.writeFileSync(bad, WIN ? 'process.stderr.write("missing libfoo.dll\\n"); process.exit(3);\n' : '#!/bin/sh\necho "missing libfoo.dll" >&2\nexit 3\n');
+  if (!WIN) fs.chmodSync(bad, 0o755);
   await ok('探测失败显形 stderr+exit', async () => {
-    const r = await eb._quickProbeDetailed(bad, ['--version'], 5000, { sleepImpl: async () => {} });
+    const r = await probeOf(bad, ['--version']);
     assert.strictEqual(r.ok, false);
     assert.match(r.detail, /exit 3/); assert.match(r.detail, /libfoo/);
   });
   // 瞬时失败退避重试后成功（杀软占用口径）
-  const flaky = path.join(dir, 'flaky.sh'), cnt = path.join(dir, 'cnt');
-  fs.writeFileSync(flaky, `#!/bin/sh\nc=$(cat ${cnt} 2>/dev/null || echo 0); c=$((c+1)); echo $c > ${cnt}; [ $c -ge 3 ] && echo 1.2.3 && exit 0; exit 1\n`);
-  fs.chmodSync(flaky, 0o755);
+  const cnt = path.join(dir, 'cnt');
+  const flaky = path.join(dir, 'flaky' + (WIN ? '.js' : '.sh'));
+  fs.writeFileSync(flaky, WIN
+    ? `const fs = require('fs'); let c = 0; try { c = parseInt(fs.readFileSync(${JSON.stringify(cnt)}, 'utf8'), 10) || 0; } catch (e) {} c++; fs.writeFileSync(${JSON.stringify(cnt)}, String(c)); if (c >= 3) { process.stdout.write('1.2.3\\n'); process.exit(0); } process.exit(1);\n`
+    : `#!/bin/sh\nc=$(cat ${cnt} 2>/dev/null || echo 0); c=$((c+1)); echo $c > ${cnt}; [ $c -ge 3 ] && echo 1.2.3 && exit 0; exit 1\n`);
+  if (!WIN) fs.chmodSync(flaky, 0o755);
   await ok('瞬时失败退避重试成功', async () => {
-    const r = await eb._quickProbeDetailed(flaky, ['--version'], 5000, { sleepImpl: async () => {} });
+    const r = await probeOf(flaky, ['--version']);
     assert.strictEqual(r.ok, true);
   });
   // whisper --help 打印 usage 后 exit 1 也判活
-  const help = path.join(dir, 'help.sh');
-  fs.writeFileSync(help, '#!/bin/sh\necho "usage: whisper-cli [options]"\nexit 1\n'); fs.chmodSync(help, 0o755);
+  const help = path.join(dir, 'help' + (WIN ? '.js' : '.sh'));
+  fs.writeFileSync(help, WIN ? 'process.stdout.write("usage: whisper-cli [options]\\n"); process.exit(1);\n' : '#!/bin/sh\necho "usage: whisper-cli [options]"\nexit 1\n');
+  if (!WIN) fs.chmodSync(help, 0o755);
   await ok('--help usage 判活', async () => {
-    const r = await eb._quickProbeDetailed(help, ['--help'], 5000, { sleepImpl: async () => {} });
+    const r = await probeOf(help, ['--help']);
     assert.strictEqual(r.ok, true);
   });
   await ok('ENOENT 不重试判坏', async () => {

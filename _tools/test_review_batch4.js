@@ -7,7 +7,7 @@ const assert = require('assert');
 const fs = require('fs'); const os = require('os'); const path = require('path');
 const { spawnSync } = require('child_process');
 const ROOT = path.join(__dirname, '..');
-const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
+const read = p => require('./hermetic').readSrc(p);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-review4-'));
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('PASS', name); }

@@ -12,7 +12,7 @@ let pass = 0, fail = 0;
 const T = (name, fn) => { try { fn(); pass++; console.log('PASS |', name); } catch (e) { fail++; console.log('FAIL |', name, '-', e.message); } };
 const aT = async (name, fn) => { try { await fn(); pass++; console.log('PASS |', name); } catch (e) { fail++; console.log('FAIL |', name, '-', e.message); } };
 
-const html = fs.readFileSync(path.join(__dirname, '..', 'app', 'index.html'), 'utf-8');
+const html = require('./hermetic').readSrc(path.join(__dirname, '..', 'app', 'index.html'));
 const extractFn = (name, endMarker) => {
   const start = html.indexOf('function ' + name + '(');
   assert.ok(start >= 0, '找不到 ' + name);
@@ -178,7 +178,7 @@ const extractFn = (name, endMarker) => {
   });
 
   T('扫描：不完整时上层不摘索引（main prune 口径未被冲掉）', () => {
-    const main = fs.readFileSync(path.join(__dirname, '..', 'app', 'main.js'), 'utf-8');
+    const main = require('./hermetic').readSrc(path.join(__dirname, '..', 'app', 'main.js'));
     assert.ok(main.includes('prune: r.complete !== false'), 'complete=false 必须跳过全量摘除');
   });
 

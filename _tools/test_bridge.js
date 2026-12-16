@@ -57,10 +57,16 @@ function req(method, p, { body, token, origin } = {}) {
 
 (async () => {
   const ORIGIN = 'chrome-extension://abcdefghijklmno';
+  // hermetic：Windows 排除端口范围（Hyper-V 动态保留）可能吞 DEFAULT_PORT，
+  // 套件自选空闲端口做 base，「+1 遇占换口」契约由专门用例覆盖。
+  store.bridgePort = await new Promise(res => {
+    const s = http.createServer();
+    s.listen(0, '127.0.0.1', () => { const p = s.address().port; s.close(() => res(p)); });
+  });
   await ok('服务起得来（bridgeOn=false 不影响监听，闸在 handle 层）', async () => {
     bridge.configure(cfg);
     const r = await bridge.start();
-    assert(r.ok && r.port === bridge.DEFAULT_PORT, JSON.stringify(r));
+    assert(r.ok && r.port === store.bridgePort, JSON.stringify(r) + ' 期望 ' + store.bridgePort);
   });
   await ok('默认关：/add /status /pair 全部 403', async () => {
     const r1 = await req('POST', '/add', { body: { url: 'https://example.com/v' }, origin: ORIGIN, token: 'x' });

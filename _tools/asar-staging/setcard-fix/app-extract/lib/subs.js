@@ -1,0 +1,942 @@
+// 订阅管理：UP 主/频道更新即自动下载（M1 核心）
+// 策略：
+//   B站 UP 主  → 动态 feed API 单次请求（游客 cookie），覆盖图文+视频动态，轻量防风控
+//   YouTube 频道 → yt-dlp --flat-playlist --playlist-items 1-5（增量只看最新几条）
+//   首次检查只记录 knownIds（不回溯轰炸），之后每轮检查增量入队
+//   源头删除感知：knownIds 里的 id 若从最新列表消失 → 标记 sourceDeleted（仅标记，绝不删本地文件）
+const fs = require('fs');
+const path = require('path');
+
+// ---- 站点检查错峰闸（2026-11-27 X 封号实证）----
+// 手动挨个点「追更/恢复追更」走 onlyId 单查，绕过自动轮询的 10 分钟兕底；
+// 同站点多订阅连续检查（gallery-dl 每次检查都是独立进程拉时间线，几秒一个）
+// = 带 cookie 密集访问 → 站点风控判「不真实行为」封号。
+// 手动单查与自动轮询统一吃闸：敏感站 60s / 其余 15s（同 host 记上次检查时刻）。
+const CHECK_GAP_SENSITIVE = 60 * 1000;
+const CHECK_GAP_DEFAULT = 15 * 1000;
+// 敏感名单：登录态强风控站点（新增按需追加，host 后缀精确匹配）
+const SENSITIVE_HOSTS = /(^|\.)(x\.com|twitter\.com|pixiv\.net|instagram\.com|weibo\.com|weibo\.cn)$/i;
+function checkGapHost(url) { try { return new URL(url).hostname.toLowerCase(); } catch (e) { return ''; } }
+function checkGapMs(url, lastAt, now) {
+  const host = checkGapHost(url);
+  if (!host) return 0;
+  const gap = SENSITIVE_HOSTS.test(host) ? CHECK_GAP_SENSITIVE : CHECK_GAP_DEFAULT;
+  const elapsed = now - (lastAt || 0);
+  return elapsed >= gap ? 0 : gap - elapsed;
+}
+
+// 平台化引擎文件名：win 加 .exe，mac/linux 裸名
+function exe(n) { return process.platform === 'win32' ? n + '.exe' : n; }
+const https = require('https');
+const { spawn } = require('child_process');
+const { atomicWrite, readJson } = require('./jsonfile');
+const { TolerantDecoder } = require('./dec');   // #46⑤ 引擎输出 UTF-8 优先、GBK 回退容错解码
+const { isFeedUrl } = require('./identify');   // feed 链接识别（单一事实源，与 identify.js 共用同一套模式）
+const { cookieBrowserWarning } = require('./browsercookies');   // 浏览器登录态预警（Windows 文件锁根因见该文件头注释）
+
+let COOKIE = null;
+let BIN = null;
+let FILE = null;
+let PROXY = null;
+let GDL_CFG = null;   // gallery-dl 配置：stdout/stderr 强制 UTF-8（否则韩/日/emoji 被内部替换成字面 '???',环境变量救不回）
+let PIXIV_AUTH = null;   // pixiv-auth.json：OAuth refresh_token 存放处（cookie 对 Pixiv 完全无效，见 lib/pixivauth.js）
+let PIXIV_CFG = null;    // gdl-pixiv.json：gallery-dl 的 refresh-token 配置（授权后由 pixivauth 写入）
+let COOKIE_BROWSER = ''; // 浏览器登录态来源（''=用 cookies.txt；chrome/edge/firefox/brave=引擎 --cookies-from-browser 直读，主程序经 setCookieBrowser 热更）
+let BILI_LINE = ''; // B站 CDN/线路手动选线（''=自动；baidu/tencent/aliyun/wscloud/huawei=国内 CDN 线路枚举，经 --extractor-args "bilibili:cdn=<值>" 透传，主程序经 setBiliLine 热更）
+let subs = [];
+
+// M-A5 公众号追更：weread 抓取器由 main.js 注入（subs.js 不硬依赖 electron 侧 weread 模块，
+// 保持离线可测；签名 fetcher(sub, pages) → Promise<items[{id,type:'feed',text,url}]>）
+let _wereadFetch = null;
+function setWereadFetcher(fn) { _wereadFetch = typeof fn === 'function' ? fn : null; }
+let _xhsFetch = null;
+function setXhsFetcher(fn) { _xhsFetch = typeof fn === 'function' ? fn : null; }
+let _ksFetch = null;
+function setKsFetcher(fn) { _ksFetch = typeof fn === 'function' ? fn : null; }
+let _zhihuFetch = null;
+function setZhihuFetcher(fn) { _zhihuFetch = typeof fn === 'function' ? fn : null; }
+
+function configure({ binDir, cookiePath, file }) {
+  BIN = binDir; COOKIE = cookiePath; FILE = file;
+  subs = readJson(FILE, [], Array.isArray);
+  // 小红书订阅检查频率下限迁移（旧数据 intervalMin=0 → 30）：小红书检查走隐藏窗加载页面，
+  // 10 分钟一轮风控风险高（报告评估 2026-11-19），与 weread 读书接口同红线待遇
+  let migrated = false;
+  for (const s of subs) {
+    if ((s.kind === 'xhs-user' || s.kind === 'kuaishou-user' || s.kind === 'zhihu-user') && (!Number.isFinite(s.intervalMin) || s.intervalMin < 30)) { s.intervalMin = 30; migrated = true; }
+  }
+  if (migrated) save();
+  // 生成/刷新 gallery-dl 配置文件（随 subs.json 同目录）
+  try {
+    GDL_CFG = path.join(path.dirname(FILE), 'gdl-utf8.json');
+    atomicWrite(GDL_CFG, JSON.stringify({ output: {
+      stdout: { encoding: 'utf-8', errors: 'replace' },
+      stderr: { encoding: 'utf-8', errors: 'replace' },
+    } }));
+  } catch (e) { GDL_CFG = null; console.warn('[subs] gdl config write fail:', e.message); }
+  PIXIV_AUTH = path.join(path.dirname(FILE), 'pixiv-auth.json');
+  PIXIV_CFG = path.join(path.dirname(FILE), 'gdl-pixiv.json');
+}
+// gallery-dl 启动参数前缀：配置文件先行（所有 spawn 共用）。
+// gdl-pixiv.json 只在已授权后存在 → spawn 时才查，授权即时生效不用重启
+function gdlBaseArgs() {
+  const args = [];
+  if (GDL_CFG) args.push('--config', GDL_CFG);
+  if (PIXIV_CFG && fs.existsSync(PIXIV_CFG)) args.push('--config', PIXIV_CFG);
+  return args;
+}
+function setCookieBrowser(b) { COOKIE_BROWSER = ['', 'chrome', 'edge', 'firefox', 'brave'].includes(b) ? b : ''; }
+// B站 线路/CDN 手动选线（#15）：热更新；bilibili URL 的检查/回溯命令里透传 --extractor-args "bilibili:cdn=<值>"
+function setBiliLine(l) { BILI_LINE = ['', 'baidu', 'tencent', 'aliyun', 'wscloud', 'huawei'].includes(l) ? l : ''; }
+
+// cookie 来源参数（gallery-dl 用）：浏览器直读优先，回落 cookies.txt
+function cookieArgs() {
+  if (COOKIE_BROWSER) return ['--cookies-from-browser', COOKIE_BROWSER];
+  return (COOKIE && fs.existsSync(COOKIE)) ? ['--cookies', COOKIE] : [];
+}
+
+// Pixiv 是否已 OAuth 授权（gallery-dl 的 Pixiv 通道只认 refresh-token，2026-10-17 实测）
+function pixivAuthorized() {
+  try { return !!JSON.parse(fs.readFileSync(PIXIV_AUTH, 'utf-8')).refresh_token; } catch (e) { return false; }
+}
+function setProxy(p) { PROXY = p || null; }
+function save() { try { atomicWrite(FILE, JSON.stringify(subs, null, 2)); } catch (e) { console.warn('[subs] save fail:', e.message); } }
+function list() { return subs.map(s => ({ ...s, known: undefined, knownCount: (s.known || []).length, goneSeen: undefined })); }
+function get(id) { return subs.find(s => s.id === id); }
+
+// （cookieHeader 已移除：全项目无调用的死代码，
+
+function getJson(url, headers = {}) {
+  return new Promise((resolve, reject) => {
+    https.get(url, { headers: { 'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36', 'Referer': 'https://www.bilibili.com/', ...headers } }, res => {
+      let d = '';
+      res.on('data', c => d += c);
+      res.on('end', () => { try { resolve(JSON.parse(d)); } catch (e) { reject(new Error('bad json: ' + d.slice(0, 80))); } });
+    }).on('error', reject);
+  });
+}
+
+function classify(url) {
+  // B站合集/系列（/lists/{sid}、/channel/collectiondetail、/channel/seriesdetail）→ 独立 kind：
+  // 走 yt-dlp BilibiliCollectionList/SeriesList（实测 119 项 flat 秒回），增量追更 + 全量回溯都在合集内
+  const col = url.match(/space\.bilibili\.com\/(\d+)\/lists\/(\d+)/i)
+    || url.match(/space\.bilibili\.com\/(\d+)\/channel\/(?:collectiondetail|seriesdetail)\?[^#]*?sid=(\d+)/i);
+  if (col) return { kind: 'bili-collection', uid: col[1], sid: col[2], url: url.trim() };
+  // B站 UP 主专栏订阅（2026-12-03 图文源扩展）：必须放在 space.bilibili.com 通用分支之前，
+  //   否则会被吃进 bilibili 动态订阅；/read 是专栏列表页，/posts 兜底（B站两个 tab 均有出现）
+  const bz = url.match(/space\.bilibili\.com\/(\d+)\/(?:read|posts)/i);
+  if (bz) return { kind: 'bili-articles', uid: bz[1], url: 'https://space.bilibili.com/' + bz[1] + '/read' };
+  const m = url.match(/space\.bilibili\.com\/(\d+)/i);
+  if (m) return { kind: 'bilibili', uid: m[1] };
+  // X/Twitter 用户主页（不含单条推文 status 链接——那是任务队列的事）
+  const x = url.match(/^(?:https?:\/\/)?(?:www\.)?(?:twitter|x)\.com\/@?([A-Za-z0-9_]{1,15})\/?(\?.*)?$/i);
+  if (x) return { kind: 'x', handle: x[1], url: 'https://x.com/' + x[1] };
+  if (/youtube\.com\/(@|channel\/|c\/)/i.test(url) || /youtube\.com\/.*(\/videos)?$/i.test(url)) return { kind: 'youtube', url };
+  // 小红书用户主页 → 'xhs-user' 订阅（B 落地）：persist:xhs 受控会话隐藏窗口抓 user_posted 清单。
+  // 分享链接带的 xsec_token 时效不明 → 归一化裸 URL（登录态分区裸链可达，探针实测）
+  const xh = url.match(/xiaohongshu\.com\/user\/profile\/([\w-]+)/i);
+  if (xh) return { kind: 'xhs-user', uid: xh[1], url: 'https://www.xiaohongshu.com/user/profile/' + xh[1] };
+  // 快手主页 → 'kuaishou-user' 订阅（2026-12-02 平台扩展）：persist:kuaishou 隐藏窗抓 visionProfilePhotoList 清单；
+  // 单作品页 short-video/{id} 走 direct 引擎（directprobe 快手分支现成）
+  const ks = url.match(/kuaishou\.com\/profile\/(\w+)/i);
+  if (ks) return { kind: 'kuaishou-user', uid: ks[1], url: 'https://www.kuaishou.com/profile/' + ks[1] };
+  // 知乎用户 → 'zhihu-user' 订阅（2026-12-03 图文源扩展）：persist:zhihu 隐藏窗真实渲染抓文章/回答链接
+  // （curl 级游客态 403 实测被接口风控闸拦死，必须浏览器环境）；单篇 /p/ 与 /question/ 已是 article 引擎的事
+  const zh = url.match(/zhihu\.com\/people\/([\w.-]+)/i);
+  if (zh) return { kind: 'zhihu-user', uid: zh[1], url: 'https://www.zhihu.com/people/' + zh[1] + '/posts' };
+  // RSS/Atom feed → 'rss' 订阅：HTTP 直拉 XML 追更（公开内容，不需要浏览器窗口/cookie/引擎进程）。
+  // 放在平台规则之后：B站/YouTube 等自家 URL 若撞上不会误判；判定在 gdl 通用规则之前（feed 不是图站用户页）
+  if (isFeedUrl(url)) return { kind: 'rss', url: url.trim() };
+  // gallery-dl 通用订阅：用户/收藏/标签页 → simulate 清单做增量（机制对 gallery-dl 的 387 站通用）
+  if (GDL_SITES.some(s => s.re.test(url))) return { kind: 'gdl', url: url.trim() };
+  return null;
+}
+
+// gallery-dl 型订阅支持的站点（节选主流；其余贴链接走任务队列全量下）
+const GDL_SITES = [
+  { re: /pixiv\.net\/users?\//i, name: 'Pixiv 用户' },
+  { re: /weibo\.(com|cn)\/[uUn]/i, name: '微博用户' },
+  { re: /danbooru\.donmai\.us/i, name: 'Danbooru' },
+  { re: /gelbooru\.com/i, name: 'Gelbooru' },
+  { re: /yande\.re/i, name: 'yande.re' },
+  { re: /konachan\.(com|net)/i, name: 'Konachan' },
+  { re: /artstation\.com\/[^/]+\/?$/i, name: 'ArtStation 用户' },
+  { re: /deviantart\.com\/[^/]+\/?$/i, name: 'DeviantArt 用户' },
+  { re: /imgur\.com\/user\//i, name: 'Imgur 用户' },
+  { re: /flickr\.com\/photos\//i, name: 'Flickr 相册' },
+  { re: /pinterest\.\w+\/[^/]+\/?$/i, name: 'Pinterest 用户' },
+  { re: /tumblr\.com\/blog\//i, name: 'Tumblr 博客' },
+  { re: /reddit\.com\/(user|r)\//i, name: 'Reddit' },
+  { re: /tiktok\.com\/@/i, name: 'TikTok 用户' },
+  { re: /instagram\.com\/[A-Za-z0-9_.]+\/?(\?.*)?$/i, name: 'Instagram 用户' },
+];
+
+// 已知游客态必失败的站点（2026-10-17 实测：pixiv 用户页直接 AuthenticationError 要 refresh-token、
+// instagram graphql 401、x 时间线需登录）——无对应域名 cookie 时添加阶段就告知，
+// 别让用户点完「立即检查」才看到失败，再连点三次触发「连续失败暂停」
+const GUEST_HOSTILE = ['pixiv.net', 'instagram.com', 'twitter.com', 'x.com'];
+// cookies.txt 域清单（add 时一次性读；导入 cookie 后由 main.js 调 resetCookieCache 失效缓存）
+let _cookieDomainsCache = null;
+function cookieDomains() {
+  if (_cookieDomainsCache) return _cookieDomainsCache;
+  const set = [];
+  try {
+    if (COOKIE && fs.existsSync(COOKIE)) {
+      for (const line of fs.readFileSync(COOKIE, 'utf-8').split('\n')) {
+        const t = line.trim();
+        if (!t || (t.startsWith('#') && !t.startsWith('#HttpOnly_'))) continue;
+        const d = (t.startsWith('#HttpOnly_') ? t.slice('#HttpOnly_'.length) : t).split('\t')[0];
+        if (d) set.push(d.replace(/^\./, '').toLowerCase());
+      }
+    }
+  } catch (e) {}   // #46⑥ 有意吞：cookies.txt 缺失/解析失败 = 无登录态，走「游客态预警」路径而非报错
+  _cookieDomainsCache = set;
+  return set;
+}
+function resetCookieCache() { _cookieDomainsCache = null; }
+
+// URL 推导兜底名（添加时即刻命名，不等网络回合）：
+//   instagram.com/nasa → Instagram · nasa；x.com/foo → @foo；pixiv.net/users/6373294 → Pixiv · 6373294
+// 拿到真名后由 adoptName 替换（_auto 标记=自动名，可被覆盖）；拿不到真名就保持这个，远比「订阅 6」清晰
+function fallbackName(url, kind, handle) {
+  let u;
+  try { u = new URL(url); } catch (e) { return null; }
+  const segs = u.pathname.split('/').filter(Boolean).map(s => { try { return decodeURIComponent(s); } catch (e) { return s; } });
+  if (kind === 'x') return handle ? '@' + handle : null;
+  if (kind === 'zhihu-user') {
+    // 知乎用户兜底名：people/{token} 取 urlToken（真名由隐藏窗页头昵称 adoptName 回填）
+    const zh = u.pathname.match(/people\/([\w.-]+)/);
+    return zh ? '知乎 · ' + zh[1] : null;
+  }
+  if (kind === 'rss') {
+    // feed URL 兜底名：域名本身（首检拉到 feed 后会被 feed 标题替换，_auto 标记可覆盖）
+    return u.hostname.replace(/^www\./i, '');
+  }
+  if (kind === 'youtube') {
+    const at = segs.find(s => s.startsWith('@'));
+    if (at) return at;
+    if (segs[0] === 'channel' && segs[1]) return 'YouTube 频道 ' + segs[1].slice(0, 24);
+    if (segs[0] === 'c' && segs[1]) return 'YouTube · ' + segs[1];
+    return null;
+  }
+  if (kind !== 'gdl') return null;
+  const gdlSite = GDL_SITES.find(s => s.re.test(url));
+  const label = String((gdlSite && gdlSite.name) || u.hostname.replace(/^www\./i, '')).replace(/\s*(用户|相册|博客)$/, '');
+  // 结构性段优先：/users/6373294/illustrations 取 users 后的 id，而不是尾段 illustrations
+  let id = '';
+  for (let i = 0; i < segs.length; i++) {
+    if (/^(users?|u|member|members)$/i.test(segs[i]) && segs[i + 1]) { id = segs[i + 1]; break; }
+  }
+  if (!id) id = segs.find(s => /^\d{3,}$/.test(s)) || segs[segs.length - 1] || '';
+  if (!id) return null;
+  return label + ' · ' + String(id).slice(0, 30);
+}
+
+// 回溯条数上限档位（#42）：0=不限；可选 10/20/50/100
+const MAX_BACKFILL_CHOICES = [0, 10, 20, 50, 100];
+function normMaxBackfill(v) {
+  const n = Math.floor(Number(v) || 0);
+  return MAX_BACKFILL_CHOICES.includes(n) ? n : 0;
+}
+
+// 公众号文章链接兜底名：优先 /s/<短 token>，否则 __biz 前 12 位；_auto 让 adoptName 拿到真名后可覆盖。
+// 2026-11 端点校准后贴链接即可直加，文章页风控抓不到昵称是常态，不能再因此拒加。
+function wereadFallbackName(url) {
+  try {
+    const u = new URL(url);
+    const m = u.pathname.match(/\/s\/([A-Za-z0-9_~\-]{4,})/);   // 短链 token 实测含 ~（如 T9~acg...）
+    const token = m ? m[1] : (u.searchParams.get('__biz') || '').slice(0, 12);
+    return token ? '公众号 · ' + token : null;
+  } catch (e) { return null; }
+}
+
+// M-A5 公众号专用入口（只经 weread:add IPC 创建，classify 不自动识别——防与 RSS/单篇语义混淆）。
+// intervalMin 强制 30 起步（设计 §4.1）；不维护 gone/lastSeen（同 RSS：列表只保留最近窗口）
+function addWeread({ mpId, biz, url, name } = {}) {
+  if (!mpId) return { ok: false, reason: '缺少公众号 mpId' };
+  if (subs.some(s => s.kind === 'weread' && s.mpId === String(mpId))) return { ok: false, reason: '该公众号已在订阅中' };
+  const auto = !String(name || '').trim() && url ? wereadFallbackName(url) : null;
+  const sub = {
+    id: 's' + Date.now().toString(36), kind: 'weread',
+    mpId: String(mpId), biz: biz || null, url: url || null,
+    name: String(name || '').trim().slice(0, 40) || auto || ('公众号 ' + (subs.length + 1)),
+    _auto: !!auto,
+    lastCheck: 0, lastNew: 0, known: [], checked: 0,
+    autoBackfill: false, group: '',
+    intervalMin: 30,       // 强制下限 30 分钟（读书接口频率红线，设计 §6.1）
+    userPaused: false, autoTranscribe: false,
+    latestN: 0, maxBackfill: 0,
+  };
+  subs.push(sub);
+  save();
+  return { ok: true, sub: { ...sub, known: undefined } };
+}
+
+function add(url, name, maxBackfill) {
+  const c = classify(url.trim());
+  if (!c) return { ok: false, reason: '支持 B站UP主/合集/专栏、知乎用户、YouTube频道、X用户、快手主页、Pixiv/微博/Reddit/Instagram/Danbooru 等用户页（部分站点需先导入 cookie）' };
+  const auto = name ? null : fallbackName(c.url, c.kind, c.handle);   // 用户没起名 → URL 兜底名（_auto 可被真名替换）
+  const sub = {
+    id: 's' + Date.now().toString(36), url: c.url || url.trim(),
+    kind: c.kind, uid: c.uid || null, handle: c.handle || null,
+    name: name || auto || ('订阅 ' + (subs.length + 1)),
+    _auto: !!auto,                    // 自动兜底名标记：adoptName 见到就替换（区别于用户手起的名）
+    lastCheck: 0, lastNew: 0, known: [], checked: 0,
+    autoBackfill: false,   // 是否回溯历史由添加后的确认弹窗决定（用户拒绝必须生效，不许 10 分钟后偷跑）
+    group: '',             // #70②：分组名（空=未分组）
+    intervalMin: (c.kind === 'xhs-user' || c.kind === 'kuaishou-user' || c.kind === 'zhihu-user') ? 30 : 0,   // #70②：检查频率档位（0=跟随全局 10 分钟；可选 10/30/60）。小红书/快手/知乎强制 30 起步：检查走隐藏窗加载页面，高频风控风险高
+    userPaused: false,     // #70②：用户手动暂停（与连续失败自动暂停 paused 区分）
+    autoTranscribe: false, // #70④：新下载自动转写出字幕（本地 whisper）
+    autoSubs: false,       // U1b：新下载抓平台官方字幕（yt-dlp --write-subs，B站/YouTube 有字幕源才有效）
+    latestN: 0,            // ★★#7：增量检查只入队最新 N 条（0=不限制；追更连载只留最新话的场景）
+    maxBackfill: normMaxBackfill(maxBackfill),   // #42：回溯条数上限（0=不限；从最新往回数，超出部分跳过）
+  };
+  subs.push(sub);
+  save();
+  // 已知游客态必失败的站点：cookie 里没有该域名 → 添加时就提醒（检查只会 401/AuthenticationError）
+  let warning = null;
+  if ((c.kind === 'gdl' || c.kind === 'x') && !name) {
+    let host = '';
+    try { host = new URL(sub.url).hostname.toLowerCase(); } catch (e) {}
+    if (host.includes('pixiv.net')) {
+      // Pixiv 特殊：cookie 完全无效（官方接口只认 OAuth refresh-token），有 cookie 也要走授权
+      if (!pixivAuthorized()) warning = 'Pixiv 无法用 cookie 下载（官方接口只认 OAuth refresh-token）：设置 → Cookie 管理 → Pixiv 授权（一次性，登录即完成）';
+    } else if (GUEST_HOSTILE.some(h => host.includes(h)) && !cookieDomains().some(d => host.includes(d))) {
+      warning = '该站点需要登录 Cookie 才能检查更新：设置 → Cookie 管理，导入该站点的 cookies.txt 后再点订阅卡片的 ⟳';
+    }
+  }
+  // B 站：异步拿真实 UP 主昵称（card 公开接口）；x/gdl：猜主页名（oEmbed / -K 元数据）——拿到就替换占位名
+  if (c.kind === 'zhihu-user') {
+    // 知乎游客态实测被拦（2026-12-03 headless/headed Chrome 均跳 unhuman 风控页）——登录态存 persist:zhihu 分区（app 内受控窗），不读 cookies.txt
+    warning = '知乎订阅建议先在受控浏览器登录一次（游客态可能被风控拦截）：设置 → 本土平台受控浏览 → 打开知乎';
+  }
+  if ((c.kind === 'bilibili' || c.kind === 'bili-articles') && c.uid && !name) {
+    biliName(c.uid).then(n => adoptName(sub.id, n)).catch(() => {});
+  } else if ((c.kind === 'gdl' || c.kind === 'x') && !name) {
+    guessName(sub.id);
+  }
+  return { ok: true, sub: { ...sub, known: undefined }, warning };
+}
+
+// 占位名（"订阅 N"）或自动兜底名（_auto）→ 真名替换（仅当还没被用户认领过）；改名后广播回调（队列标题同步用）
+let _onName = null;
+function onNameChange(cb) { _onName = cb; }
+function adoptName(id, n) {
+  if (!n) return;
+  const s = get(id);
+  if (!s) return;
+  if ((s.name || '').startsWith('订阅 ') || s._auto) {
+    s.name = String(n).slice(0, 40); s._auto = false; save();   // 真名落定，清自动名标记
+    if (_onName) { try { _onName(id, s.name); } catch (e) {} }
+  }
+}
+
+// X 主页显示名：oEmbed 公开接口（免 cookie、UTF-8 干净）。
+// 不用 gallery-dl -K 取名的原因：其管道输出按 GBK+errors=replace 重编码，韩/日文名会被写成字面 '???'，环境变量救不回
+async function xName(url) {
+  try {
+    const j = await getJson('https://publish.twitter.com/oembed?url=' + encodeURIComponent(url),
+      { Referer: 'https://publish.twitter.com/' });
+    const m = /Posts by ([^<]+?)</.exec(j.html || '');
+    return m ? m[1].trim() : null;
+  } catch (e) { return null; }
+}
+
+// gallery-dl 型订阅猜主页名：-K 拉单条元数据（不下载）。
+// 注意 -j 不行——时间线这类目录型 URL 只输出目录结构拿不到作者信息；-K 是「key行 + 两空格value行」文本
+function gdlName(url) {
+  return new Promise(resolve => {
+    const args = [...gdlBaseArgs(), '-K', '--range', '1-1'];
+    args.push(...cookieArgs());
+    if (PROXY) args.push('--proxy', PROXY);
+    args.push(url);
+    // #46⑤ gallery-dl -K 输出容错解码（中文环境旁路输出可能吐 GBK）
+    const dec = new TolerantDecoder();
+    const child = spawn(path.join(BIN, exe('gallery-dl')), args, { windowsHide: true });
+    let buf = Buffer.alloc(0);
+    const timer = setTimeout(() => child.kill('SIGKILL'), 60000);
+    child.stdout.on('data', d => { buf = Buffer.concat([buf, d]); });
+    child.on('error', () => { clearTimeout(timer); resolve(null); });
+    child.on('close', () => { clearTimeout(timer); resolve(parseKeywordsName(dec.decode(buf))); });
+  });
+}
+
+// -K 文本解析：author['nick']/author['name']（twitter）等，按显示名优先级取
+function parseKeywordsName(text) {
+  const map = {};
+  const re = /^([\w$]+)(?:\['(\w+)'\])?\s*$/;
+  let cur = null;
+  for (const raw of text.split(/\r?\n/)) {
+    const m = re.exec(raw);
+    if (m) { cur = m[2] ? m[1] + '.' + m[2] : m[1]; continue; }
+    if (cur !== null && /^ {2}\S/.test(raw) && !(cur in map)) {
+      const v = raw.slice(2).trim();
+      if (v && v.length <= 40 && !/^\d+$/.test(v) && !/https?:\/\//i.test(v)) map[cur] = v;
+    }
+  }
+  // 显示名优先，其次 IG 的 fullname/full_name（display name），最后 username（handle 兜底）。
+  // IG 字段缺失是「订阅 N」占位名永不更新的根因（实测实锤：IG -K 只有 fullname/user.*，
+  // 旧优先级链全是 twitter 系字段，IG 永远取不到名）
+  return map['author.nick'] || map['user.nick'] || map['author.name'] || map['user.name']
+    || map['fullname'] || map['user.full_name'] || map['user.username']
+    || map['screen_name'] || map['uploader'] || null;
+}
+
+// 统一取名入口：X 先 oEmbed（回落 -K），gdl 直接 -K；拿到就认领
+function guessName(id) {
+  const s = get(id);
+  if (!s) return;
+  const url = s.url;
+  let p = s.kind === 'x' ? xName(url) : Promise.resolve(null);
+  p.then(n => n || gdlName(url)).then(n => adoptName(id, n)).catch(() => {});
+}
+
+// B 站用户昵称（card 公开接口，轻量、一般不触发风控；失败静默回落占位名）
+async function biliName(uid) {
+  try {
+    const j = await getJson(`https://api.bilibili.com/x/web-interface/card?mid=${uid}`);
+    return (j.data && j.data.card && j.data.card.name) || null;
+  } catch (e) { return null; }
+}
+function remove(id) {
+  const i = subs.findIndex(s => s.id === id);
+  if (i < 0) return false;
+  subs.splice(i, 1); save(); return true;
+}
+
+// #70② 订阅属性更新（白名单字段，防注入未知键）
+const UPDATABLE = ['name', 'userPaused', 'group', 'intervalMin', 'autoTranscribe', 'autoSubs', 'latestN', 'maxBackfill'];
+function update(id, patch) {
+  const s = get(id);
+  if (!s) return { ok: false, reason: '订阅不存在' };
+  if (!patch || typeof patch !== 'object') return { ok: false, reason: '无效的更新内容' };
+  let renamed = null;
+  for (const k of UPDATABLE) {
+    if (patch[k] === undefined) continue;
+    if (k === 'userPaused' || k === 'autoTranscribe' || k === 'autoSubs') s[k] = !!patch[k];
+    else if (k === 'group') s[k] = String(patch[k] || '').trim().slice(0, 20);
+    else if (k === 'name') {
+      // 手动改名（用户反馈：订阅 N 挂着难看还没法改）。空名/全空白拒绝，不静默吞
+      const n = String(patch[k] || '').trim().slice(0, 40);
+      if (!n) return { ok: false, reason: '订阅名称不能为空' };
+      if (n !== s.name) { s.name = n; s._auto = false; renamed = n; }   // 用户起名后自动认领永不再覆盖
+    }
+    else if (k === 'intervalMin') {
+      if (s.kind === 'weread' || s.kind === 'xhs-user' || s.kind === 'kuaishou-user') {
+        // M-A5：weread 频率白名单收紧为 {30,60}，10 分钟档拒绝（读书接口频率红线）；
+        // 小红书同红线待遇（隐藏窗检查风控风险高，2026-11-19 拍板）
+        s[k] = [30, 60].includes(Number(patch[k])) ? Number(patch[k]) : s[k];
+      } else {
+        s[k] = [0, 10, 30, 60].includes(Number(patch[k])) ? Number(patch[k]) : 0;
+      }
+    }
+    else if (k === 'latestN') {   // ★★#7：0=不限制；1-100 有效，越界归 0（宁可不限制也不静默吞更新）
+      const n = Math.floor(Number(patch[k]));
+      s[k] = Number.isFinite(n) && n >= 1 && n <= 100 ? n : 0;
+    }
+    else if (k === 'maxBackfill') {   // #42：回溯条数上限（0=不限；档位枚举外归 0）
+      s[k] = normMaxBackfill(patch[k]);
+    }
+  }
+  save();
+  return { ok: true, renamed, sub: { ...s, known: undefined } };
+}
+
+// ★★#7（机制借鉴 VidBee 的 onlyDownloadLatest，clean-room 重写）：增量清单按「只下最新 N 条」截取。
+// 纯函数便于单测。items 顺序 = 源站枚举顺序：图站/B站动态/YouTube 最新在前；合集按时间正序、最新在尾。
+// 语义：被截掉的不是「下轮重试」而是「本轮直接记 known 跳过」——用户开了这档就是只要最新的，
+// 老的增量若每轮都留作 fresh 会永久反复入队（去重闸只挡活跃任务，挡不住 done 后的重复入队）
+function latestCut(items, latestN, newestAtTail) {
+  const arr = Array.isArray(items) ? items : [];
+  const n = Math.floor(Number(latestN) || 0);
+  if (n < 1 || n >= arr.length) return { enqueue: arr, skipped: 0 };
+  const enqueue = newestAtTail ? arr.slice(arr.length - n) : arr.slice(0, n);
+  return { enqueue, skipped: arr.length - n };
+}
+
+// B站订阅检查：bili-probe.exe 探针（wbi 签名 + 每次刷新游客指纹）拉动态列表（投稿视频+图文动态）。
+// 背景：直接 Node 调 API 被 TLS 指纹风控 -352；探针是 PyInstaller 独立 exe（Python 指纹可过），只读列表不下载。
+// pages：翻页数。登录态下充电专属图文会占满动态列表前排，多翻页才能看到穿插其中的投稿视频。
+// B站专栏清单（2026-12-03 图文源扩展）：公开接口未登录直连（实测 code 0），仿 biliName 走 getJson。
+// pages='all' 回溯翻页（30 页上限 ~600 篇，每页 400ms 间隔防风控）；增量检查翻 2 页
+async function fetchBiliArticles(uid, pages = 1) {
+  const items = [];
+  const seen = new Set();
+  const maxPage = pages === 'all' ? 30 : Math.max(1, Number(pages) || 1);
+  for (let pn = 1; pn <= maxPage; pn++) {
+    let j;
+    try { j = await getJson(`https://api.bilibili.com/x/space/article?mid=${uid}&pn=${pn}&ps=20&sort=publish_time`); }
+    catch (e) { if (pn === 1) throw new Error('B站专栏接口请求失败: ' + e.message); break; }
+    if (j.code !== 0) { if (pn === 1) throw new Error('B站专栏接口风控 code=' + j.code + '（稍后自动重试）'); break; }
+    const arts = (j.data && j.data.articles) || [];
+    for (const a of arts) {
+      const id = String(a.id || '');
+      if (!id || seen.has(id)) continue;
+      seen.add(id);
+      items.push({
+        id, type: 'article',
+        time: Number(a.publish_time) || 0,
+        text: String(a.title || '').replace(/\s+/g, ' ').trim().slice(0, 80) || ('B站专栏 cv' + id),
+        url: 'https://www.bilibili.com/read/cv' + id,
+      });
+    }
+    if (arts.length < 20) break;
+    if (maxPage > 1) await new Promise(r => setTimeout(r, 400));
+  }
+  return items;
+}
+
+function fetchBiliDynamic(uid, pages = 1) {
+  return new Promise((resolve, reject) => {
+    const args = [uid];
+    if (COOKIE && fs.existsSync(COOKIE)) args.push(COOKIE);
+    args.push(String(pages));
+    // 探针内部已 reconfigure UTF-8 输出
+    const dec = new TextDecoder('utf-8');
+    const child = spawn(path.join(BIN, exe('bili-probe')), args, { windowsHide: true });
+    let out = '', err = '';
+    // 全量翻页可能几百页（每页 1.5s 间隔+请求耗时），给足 15 分钟
+    const timer = setTimeout(() => child.kill('SIGKILL'), pages === 'all' ? 15 * 60000 : (pages > 1 ? 120000 : 40000));
+    child.stdout.on('data', d => out += d);
+    child.stderr.on('data', d => err += d);
+    child.on('error', e => { clearTimeout(timer); reject(e); });
+    child.on('close', code => {
+      clearTimeout(timer);
+      try {
+        const j = JSON.parse(out.trim().split('\n').pop() || '{}');
+        if (j.code !== 0) return reject(new Error('探针风控 code=' + j.code + '（稍后自动重试，或登录账号解除）'));
+        resolve(j.items || []);
+      } catch (e) { reject(new Error('探针输出异常: ' + (err || out).slice(0, 80))); }
+    });
+  });
+}
+
+// ---- RSS/Atom feed 拉取与轻量解析（RSS 订阅追更）----
+// 决策：不引重依赖——主进程没有 DOMParser，feed 需要的字段就标题/链接/id 几个，正则切块逐字段
+// 提取足够可靠（RSS 2.0 与 Atom 结构都高度规整）；引 xml 解析库反而多一份打包体积与供应链面
+const FEED_TIMEOUT_MS = 30 * 1000;   // feed 拉取上限（RSS/Atom 是公开 XML，30s 足够慢站）
+const FEED_MAX_BYTES = 20 * 1024 * 1024;   // 异常超大响应截断保护（正常 feed 很少超过 1MB）
+
+// HTTP(S) 拉 feed 原文：跟随重定向（feed 常见 301 换域名），30s 超时
+function fetchFeed(url) {
+  return new Promise((resolve, reject) => {
+    const doReq = (u, redirects) => {
+      if (redirects > 6) return reject(new Error('feed 跳转次数过多（检查订阅链接）'));   // 6 跳内视为正常换域链，死循环在第 7 请求被拒
+      let mod;
+      try { mod = require(/^https/i.test(u) ? 'https' : 'http'); } catch (e) { return reject(e); }
+      let settled = false;
+      const done = (fn, v) => { if (!settled) { settled = true; fn(v); } };
+      const req = mod.get(u, {
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/131.0 Safari/537.36',
+          'Accept': 'application/rss+xml, application/atom+xml, application/xml, text/xml, */*',
+        },
+        timeout: FEED_TIMEOUT_MS,
+      }, res => {
+        if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+          res.resume();
+          // new URL(目标, 当前地址)：相对 Location（如 /feed.xml）以当前地址为 base 解析——
+          // 参数顺序写反会让相对 Location 直接 Invalid URL、绝对 Location 永远请求旧地址（QA 复核实锤）
+          try { return doReq(new URL(res.headers.location, u).href, redirects + 1); }
+          catch (e) { return done(reject, new Error('feed 跳转地址无效')); }
+        }
+        if (res.statusCode !== 200) {
+          res.resume();
+          return done(reject, new Error('feed 地址返回 HTTP ' + res.statusCode + '（检查订阅链接是否还有效）'));
+        }
+        const chunks = [];
+        let size = 0;
+        res.on('data', c => {
+          size += c.length;
+          if (size > FEED_MAX_BYTES) { req.destroy(); done(reject, new Error('feed 响应异常过大（>20MB），已中止')); return; }
+          chunks.push(c);
+        });
+        res.on('end', () => done(resolve, Buffer.concat(chunks).toString('utf-8')));
+        res.on('error', e => done(reject, new Error('feed 下载中断: ' + (e.message || e))));
+      });
+      req.on('timeout', () => req.destroy(new Error('feed 拉取超时 ' + (FEED_TIMEOUT_MS / 1000) + 's')));
+      req.on('error', e => done(reject, new Error('feed 拉取失败: ' + (e.message || e))));
+    };
+    doReq(url, 0);
+  });
+}
+
+// XML 实体解码（feed 标题/链接常见 &amp; &lt; 与数字/十六进制实体）
+function decodeXmlEntities(s) {
+  return String(s || '')
+    .replace(/&#x([0-9a-f]+);/gi, (m, h) => { try { return String.fromCodePoint(parseInt(h, 16)); } catch (e) { return m; } })
+    .replace(/&#(\d+);/g, (m, d) => { try { return String.fromCodePoint(parseInt(d, 10)); } catch (e) { return m; } })
+    .replace(/&(amp|lt|gt|quot|apos);/g, (m, n) => ({ amp: '&', lt: '<', gt: '>', quot: '"', apos: "'" }[n]));
+}
+
+// 取块内第一个 <tag> 的文本内容：CDATA 优先，非 CDATA 剥内嵌 HTML 标签（标题里 <b> 之类防串块），解实体
+function xmlTagText(block, tag) {
+  const m = new RegExp('<' + tag + '(?:\\s[^>]*)?>([\\s\\S]*?)<\\/' + tag + '>', 'i').exec(block);
+  if (!m) return '';
+  let v = m[1].trim();
+  const cd = /^<!\[CDATA\[([\s\S]*)\]\]>$/i.exec(v);
+  if (cd) v = cd[1];
+  v = v.replace(/<[^>]+>/g, ' ');
+  return decodeXmlEntities(v).replace(/\s+/g, ' ').trim();
+}
+
+// Atom 的 <link> 是属性形态且可能有多个（rel=self/alternate/enclosure）：
+// 优先 rel="alternate" 或无 rel 的第一个 href，其余（self/enclosure 等）退而求其次
+function atomLink(block) {
+  const re = /<link\b([^>]*)>/gi;
+  let m, fallback = '';
+  while ((m = re.exec(block))) {
+    const hrefM = /\bhref=["']([^"']*)["']/i.exec(m[1]);
+    if (!hrefM) continue;
+    const relM = /\brel=["']([^"']*)["']/i.exec(m[1]);
+    const rel = ((relM && relM[1]) || '').trim().toLowerCase();
+    const href = decodeXmlEntities(hrefM[1]).trim();
+    if (!href) continue;
+    if (!rel || rel === 'alternate') return href;
+    if (!fallback) fallback = href;
+  }
+  return fallback;
+}
+
+// feed XML → 条目数组 [{ id, type:'feed', text: 标题, url: 文章链接 }]，附带 feedTitle（频道标题，订阅命名用）
+// RSS 2.0（<item><link><guid>）与 Atom（<entry><link href><id>）两种都支持；解析失败抛错走 failStreak 链路
+function parseFeed(xml) {
+  const text = String(xml || '').replace(/^\uFEFF/, '');
+  const rssItems = text.match(/<item[\s>][\s\S]*?<\/item>/gi) || [];
+  const atomEntries = text.match(/<entry[\s>][\s\S]*?<\/entry>/gi) || [];
+  if (!rssItems.length && !atomEntries.length) {
+    throw new Error('不是有效的 RSS/Atom feed（页面上找不到文章条目，可能是普通网页或链接已失效）');
+  }
+  const useAtom = atomEntries.length > rssItems.length;
+  const blocks = useAtom ? atomEntries : rssItems;
+  const items = [];
+  for (const b of blocks) {
+    let id = xmlTagText(b, 'guid') || xmlTagText(b, 'id') || '';
+    let link = useAtom ? atomLink(b) : xmlTagText(b, 'link');
+    // RSS 的 guid 若是 permalink 形态（无独立 link 时）可直接当链接用
+    if (!link && /^[a-z][a-z0-9+.-]*:\/\//i.test(id)) link = id;
+    if (!id) id = link;
+    if (!link) continue;   // 没有文章链接的条目（纯聚合摘要等）无法下载，诚实跳过
+    items.push({ id, type: 'feed', text: xmlTagText(b, 'title') || '未命名文章', url: link });
+  }
+  // 同一篇文章在 feed 里重复出现（同 guid 多分类等）：按 id 去重，防止一次检查重复入队
+  const seen = new Set();
+  const uniq = items.filter(it => !seen.has(it.id) && seen.add(it.id));
+  if (!uniq.length) throw new Error('feed 里没有可下载的文章条目（条目均缺文章链接）');
+  // feed 标题：取第一个条目块之前的第一个 <title>（RSS=channel 标题 / Atom=feed 标题，用于订阅命名）
+  const head = text.split(useAtom ? /<entry[\s>]/i : /<item[\s>]/i)[0];
+  uniq.feedTitle = xmlTagText(head, 'title') || null;
+  return uniq;
+}
+
+async function fetchFeedItems(url) {
+  const xml = await fetchFeed(url);
+  return parseFeed(xml);
+}
+
+// YouTube 频道检查：yt-dlp flat-playlist（maxItems=0 时拉全部视频）
+function fetchViaYtDlp(url, maxItems = 5) {
+  return new Promise((resolve, reject) => {
+    const args = ['--dump-single-json', '--flat-playlist', '--no-warnings', '--skip-download', '--encoding', 'utf-8'];
+    if (maxItems > 0) args.push('--playlist-items', `1-${maxItems}`);
+    if (COOKIE_BROWSER) args.push('--cookies-from-browser', COOKIE_BROWSER);
+    else if (fs.existsSync(COOKIE)) args.push('--cookies', COOKIE);
+    // B站 线路/CDN 手动选线（#15）：bilibili URL 透传 --extractor-args "bilibili:cdn=<线路>"（前向兼容钩子）
+    if (BILI_LINE && /bilibili\.com/i.test(url)) args.push('--extractor-args', 'bilibili:cdn=' + BILI_LINE);
+    if (PROXY) args.push('--proxy', PROXY);
+    args.push(url);
+    // 编码：yt-dlp 已强制 --encoding utf-8，但 ffmpeg/OS 层中文报错可能吐 GBK → TolerantDecoder（#46⑤）；
+    // 全量/大量条目清单超时放宽（X 时间线 200 条约需数分钟）
+    const dec = new TolerantDecoder();
+    const child = spawn(path.join(BIN, exe('yt-dlp')), args, { windowsHide: true });
+    let buf = Buffer.alloc(0), err = '';
+    const timer = setTimeout(() => child.kill('SIGKILL'),
+      maxItems === 0 ? 10 * 60000 : (maxItems > 20 ? 5 * 60000 : 60000));
+    child.stdout.on('data', d => { buf = Buffer.concat([buf, d]); });
+    child.stderr.on('data', d => err += dec.decode(d, { stream: true }));
+    child.on('error', e => { clearTimeout(timer); reject(e); });
+    child.on('close', code => {
+      clearTimeout(timer);
+      const out = dec.decode(buf);
+      if (code !== 0) return reject(new Error((err.split('\n').find(l => l.includes('ERROR')) || ('yt-dlp exit ' + code)).slice(0, 120)));
+      try {
+        const j = JSON.parse(out);
+        const items = (j.entries || []).map(e => ({ id: e.id, type: 'video', text: e.title || '', url: e.url || null }));
+        items.channel = j.channel || j.uploader || null;   // 频道名（首次检查后替换订阅占位名）
+        items.playlistTitle = j.title || null;             // 合集/播放列表标题（bili-collection 订阅名用）
+        resolve(items);
+      } catch (e) { reject(new Error('bad json from yt-dlp')); }
+    });
+  });
+}
+
+// gallery-dl 通用订阅检查：--simulate 拉清单（`# 文件名` 行，顺序=页面枚举顺序），文件名作 known id
+function fetchViaGdl(url, maxItems = 20) {
+  return new Promise((resolve, reject) => {
+    const args = [...gdlBaseArgs(), '--simulate', '--range', `1-${maxItems}`];
+    args.push(...cookieArgs());
+    if (PROXY) args.push('--proxy', PROXY);
+    args.push(url);
+    const dec = new TolerantDecoder();   // 配置文件已强制 gallery-dl 输出 UTF-8；GBK 回退保险（#46⑤）
+    const child = spawn(path.join(BIN, exe('gallery-dl')), args, { windowsHide: true });
+    let buf = Buffer.alloc(0), err = '';
+    const timer = setTimeout(() => child.kill('SIGKILL'), maxItems > 20 ? 5 * 60000 : 120000);
+    child.stdout.on('data', d => { buf = Buffer.concat([buf, d]); });
+    child.stderr.on('data', d => { err += dec.decode(d, { stream: true }); });
+    child.on('error', e => { clearTimeout(timer); reject(e); });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      const out = dec.decode(buf);
+      const items = [];
+      let seq = 0;
+      for (const raw of out.split(/\r?\n/)) {
+        const line = raw.trim();
+        if (!line.startsWith('#')) continue;
+        const fname = line.slice(1).trim();
+        if (!fname) continue;
+        seq++;
+        items.push({ id: fname, type: 'gdl', seq, text: fname });
+      }
+      if (!items.length) {
+        const em = (err.split('\n').find(l => /error/i.test(l)) || '').trim();
+        if (em) return reject(new Error(em.slice(0, 120)));
+        // 退出码非 0 且无内容 = 拉取失败，绝不能当「空清单」把存量全判成删帖
+        if (code !== 0) return reject(new Error('gallery-dl 退出码 ' + code + '（网络波动或 cookie 失效，下轮重试）'));
+      }
+      resolve(items);
+    });
+  });
+}
+
+// 老订阅补救：名字还是占位（如订阅时缺 cookie / API 瞬断）→ 每轮检查前后重试认领。
+// _auto（URL 兜底名）同样要补救——真名到了就换掉「Instagram · nasa」这类临时名
+// 返回 Promise（供入队前 await，标题才带真名）；非占位名/不支持的类型返回 null
+function refreshName(id) {
+  const s = get(id);
+  if (!s) return null;
+  if (!(s.name || '').startsWith('订阅 ') && !s._auto) return null;
+  if (s.kind === 'bilibili' || s.kind === 'bili-articles') { if (s.uid) return biliName(s.uid).then(n => adoptName(id, n)).catch(() => {}); }
+  if (s.kind === 'gdl' || s.kind === 'x') return guessName(id);
+  return null;
+}
+
+// 检查一轮。回调 onNew(sub, item) 通知新内容
+async function checkSub(sub, onNew) {
+  let items = null;
+  if (sub.kind === 'bilibili') items = await fetchBiliDynamic(sub.uid, 2);   // 翻 2 页——充电专属图文会占满第一页，投稿视频常被推到第二页
+  else if (sub.kind === 'x') {
+    // X 走 gallery-dl：yt-dlp 根本没有用户时间线提取器（--list-extractors 只有单条推文），
+    // flat-playlist 必报 Unsupported URL；gallery-dl 的 twitter 提取器原生支持主页时间线，图+视频一起下（需 x.com cookie）
+    items = await fetchViaGdl(sub.url, 20);
+  }
+  else if (sub.kind === 'gdl') items = await fetchViaGdl(sub.url, 20);
+  else if (sub.kind === 'youtube') items = await fetchViaYtDlp(sub.url);
+  // RSS/Atom：HTTP 直拉 XML（公开内容，不需要浏览器窗口/cookie），解析后与 known 比对增量
+  else if (sub.kind === 'rss') items = await fetchFeedItems(sub.url);
+  // M-A5 公众号：读书接口拉最近文章列表（60s 节流闸内串行；失效拋 e.wereadExpired 由 main 短路不计 failStreak）
+  else if (sub.kind === 'weread') {
+    if (!_wereadFetch) throw new Error('微信读书模块未就绪');
+    items = await _wereadFetch(sub, 1);   // 增量检查只看首页窗口（~20 条）
+  }
+  // B 落地小红书主页：受控会话隐藏窗口抓 user_posted 清单（失效拋 e.xhsExpired 由 main 短路不计 failStreak）
+  else if (sub.kind === 'xhs-user') {
+    if (!_xhsFetch) throw new Error('小红书模块未就绪');
+    const xr = await _xhsFetch(sub);
+    items = xr.items;
+    if (xr.mpName) items.mpName = xr.mpName;   // 作者昵称走 adoptName 通道（同 weread mpName）
+  }
+  // 快手主页：受控会话隐藏窗抓 visionProfilePhotoList 清单（游客态可看部分主页；被跳登录拋 e.ksExpired 由 main 短路）
+  else if (sub.kind === 'kuaishou-user') {
+    if (!_ksFetch) throw new Error('快手模块未就绪');
+    const kr = await _ksFetch(sub);
+    items = kr.items;
+    if (kr.mpName) items.mpName = kr.mpName;
+  }
+  // 知乎用户：受控会话隐藏窗真实渲染抓文章/回答链接（游客态可看最近窗口；被跳登录/风控页拋 e.zhihuExpired 由 main 短路）
+  else if (sub.kind === 'zhihu-user') {
+    if (!_zhihuFetch) throw new Error('知乎模块未就绪');
+    const zr = await _zhihuFetch(sub);
+    items = zr.items;
+    if (zr.mpName) items.mpName = zr.mpName;
+  }
+  // B站专栏：公开 API 直连（未登录实测可用 2026-12-03），无需浏览器窗口
+  else if (sub.kind === 'bili-articles') items = await fetchBiliArticles(sub.uid, 2);
+  // 合集订阅：flat-playlist 全量秒回（实测 119 项几秒），必须拉全量——合集按时间正序追加，
+  // 只看前 N 条永远看不到新集（新内容在尾部）；known 集合本身有去重，全量不炸
+  else if (sub.kind === 'bili-collection') items = await fetchViaYtDlp(sub.url, 0);
+  if (!items) return { ok: false, reason: '未知订阅类型' };
+  // M-A5：fetchForSub 把 cover 拿到的公众号真名挂在 items.mpName 上（数组契约不变）。
+  // 只在自动兜底名/占位名时认领，用户手起的名不动（adoptName 内部判 _auto）。
+  if (sub.kind === 'weread' && items.mpName) adoptName(sub.id, items.mpName);
+  if (sub.kind === 'xhs-user' && items.mpName) adoptName(sub.id, items.mpName);   // 小红书：主页昵称回填订阅名
+  if (sub.kind === 'kuaishou-user' && items.mpName) adoptName(sub.id, items.mpName);   // 快手：主页昵称回填订阅名
+  if (sub.kind === 'zhihu-user' && items.mpName) adoptName(sub.id, items.mpName);   // 知乎：主页昵称回填订阅名
+  // 浏览器登录态预警：选了浏览器且（未安装/正在运行）→ 本次 gdl/yt-dlp 检查大概率按游客态跑
+  // （gallery-dl 静默回落，结果看着正常实则没带登录态）或直接失败。塞进返回值的 warning
+  // 字段透传（前端订阅卡片已会显示）；检查频率低（默认 10 分钟一轮），无需做去重
+  const cbWarn = COOKIE_BROWSER ? cookieBrowserWarning(COOKIE_BROWSER) : null;
+
+  const known = new Set(sub.known || []);
+  const fresh = items.filter(it => !known.has(it.id));
+  // gone（源头删除）判定 v2（用户实证旧版误报）：只和「上一轮实际看到的窗口」比对——
+  // 旧版拿全量 known（500条）对最新一页（12/20条），老帖滑出列表就被误判删除。
+  // 窗口滑动宽容：本轮新增 freshCount 条新帖，会把 lastSeen 最老的 freshCount 条挤出列表（items 最新在前，被挤的在尾部），
+  // 剩下的 missing 才算真删除。
+  // gone（源头删除）判定 v3（连续 2 轮检查都消失才判定为删除。
+  // 背景：B 站动态接口偶发瞬断/只返回部分列表，单轮「不见了」直接报删帖会误报。
+  // 保留 v2 的窗口滑动宽容：本轮新增 freshCount 条新帖会把 lastSeen 最老的 freshCount 条挤出列表（正常滑动，非删除）。
+  // goneSeen 记 { n: 连续消失轮数, t: 最近一次判消失的时间 }——id 滑出 lastSeen 窗口后观察不中断，
+  // 30 分钟没有再次观察到即过期清除（防旧帖残留计数把「自然滑出」误判成删帖）
+  const visible = new Set(items.map(it => it.id));
+  const gs = sub.goneSeen || {};
+  const nowMs = Date.now();
+  const gone = [];
+  const goneAtNew = {};   // UI v4 §5.3：本轮判删除的 id → 检测时间
+  let candidates;
+  if (sub.kind === 'rss' || sub.kind === 'weread') {
+    // RSS/weread 不做源头删除感知（一期明确只追新）：feed/公众号列表通常只保留最近 N 条，旧文滑出列表 =
+    // 正常翻页而非删帖，照搬现有 gone 判定误报率极高；卡上常驻「只追新」文案向用户交代边界
+    candidates = [];
+  } else if (sub.kind === 'bili-collection') {
+    // 合集=全量拉取（flat-playlist 秒回）：known 与 visible 均为全量，直接比对。
+    // 旧代码拿 lastSeen(tail 100) 对全量窗口，头部老条目每轮都「不在窗口」→ 连续 2 轮后
+    // 被误判源头删除（>100 项的合集每轮检查必误报，确定性 bug，实测确认）
+    candidates = [...known].filter(id => !visible.has(id));
+  } else {
+    // 部分窗口类型（bilibili 翻 2 页 / gdl、x 取 20 条）：只与上一轮实际窗口比对 + 新帖挤出宽容。
+    // 新帖在最前（倒序），把 lastSeen 最老的（尾部）挤出列表属正常滑动，不判删除。
+    const missing = (sub.lastSeen || []).filter(id => !visible.has(id));
+    // 部分返回防护：本轮条数不足上轮 60%（翻页瞬断只拿回部分列表）→ 本轮整体跳过判定，
+    // 宁可漏报也不误报；下轮拉完整了再判（漏报可下轮补救，误报已骚扰用户）
+    candidates = items.length < (sub.lastSeen || []).length * 0.6
+      ? []
+      : missing.slice(0, Math.max(0, missing.length - fresh.length));
+  }
+  for (const id of candidates) gs[id] = { n: (gs[id] ? gs[id].n : 0) + 1, t: nowMs };
+  for (const id of Object.keys(gs)) {
+    if (visible.has(id)) { delete gs[id]; continue; }   // 复活即清除
+    if (candidates.includes(id)) continue;   // 本轮已计数，勿重复累加
+    if (nowMs - (gs[id].t || 0) < 30 * 60 * 1000) {   // 仍在观察期内（约 3 轮检查）
+      gs[id].n++; gs[id].t = nowMs;
+    } else delete gs[id];   // 观察过期
+  }
+  // 统一判定：n >= 2 即删除。必须放在计数之后独立成环——
+  // 旧写法把判定塞进上面的循环里，而本轮候选会被 continue 跳过，导致合集型
+  // （候选每轮都出现）永远涨到 n 却永不判定，真删帖全部漏报（测试实锤）
+  for (const id of Object.keys(gs)) {
+    if (gs[id].n >= 2) {
+      gone.push(id);
+      goneAtNew[id] = gs[id].t || Date.now();   // UI v4 §5.3：删除检测时间（对比弹层「归档早于删除 N 天」依赖）
+      delete gs[id];
+    }
+  }
+  sub.goneSeen = gs;
+  sub.goneAt = goneAtNew;   // 整体替换（只留当前判定为删除的条目，防膨胀）
+  // lastSeen = 最近观察窗口（gone 判定基准）：普通订阅列表最新在前取头部；
+  // 合集按时间正序追加，新内容在尾部 → 取尾部 100，否则合集变长会误报「源头删帖」；
+  // RSS 无 gone 判定，不维护 lastSeen（省内存，也避免误用）
+  const seenIds = items.map(it => it.id);
+  if (sub.kind !== 'rss' && sub.kind !== 'weread') sub.lastSeen = (sub.kind === 'bili-collection' ? seenIds.slice(-100) : seenIds.slice(0, 100));
+
+  // 基线判定：首次 或 known 为空（此前全失败空转的订阅，第一次真正拉到清单时也要做基线防轰炸）
+  if (sub.checked === 0 || !(sub.known || []).length) {
+    // 基线：只记录不下载；YouTube 用频道名，B 站由 card API 异步补，x/gdl 由元数据猜名
+    sub.known = items.map(it => it.id);
+    if (sub.kind === 'rss' && items.feedTitle) { sub.name = String(items.feedTitle).slice(0, 40); sub._auto = false; }   // RSS：feed 频道标题认领订阅名
+    else if (sub.kind === 'bili-collection' && items.playlistTitle) { sub.name = items.playlistTitle.replace(/^合集·/, ''); sub._auto = false; }
+    else if (items.channel) { sub.name = items.channel; sub._auto = false; }
+    else if (sub.kind === 'gdl' || sub.kind === 'x') guessName(sub.id);   // 加订阅时没名字的（如当时缺 cookie），检查通了再补一次
+  } else {
+    let recorded = 0, skippedLatest = 0;
+    // ★★#7 只下最新 N 条：先截取本轮要入队的窗口，窗口外的 fresh 直接记 known（跳过语义见 latestCut 注释）
+    const cut = latestCut(fresh, sub.latestN, sub.kind === 'bili-collection');
+    skippedLatest = cut.skipped;
+    const cutIds = new Set(cut.enqueue.map(i => i.id));
+    for (const it of fresh) {
+      if (!cutIds.has(it.id)) { known.add(it.id); continue; }
+      // onNew 返回 false = 调用方判定本条未真正入队（如队列去重命中，而既有任务可能失败/被取消）。
+      // 此时不记 known——下轮仍算 fresh 重查，防止增量被永久吞掉
+      if (onNew) {
+        // onNew 可返回 Promise（小红书单条解析入队是异步的）：await 后再判 false，防「解析未完成就记 known」
+        const nr = onNew(sub, it);
+        if (nr && typeof nr.then === 'function') { if (await nr.catch(() => false) === false) continue; }
+        else if (nr === false) continue;
+      }
+      known.add(it.id);
+      recorded++;
+    }
+    sub.known = [...known].slice(-500);   // 防无限膨胀
+    sub.lastNew = recorded;
+    sub.lastSkippedLatest = skippedLatest;   // UI 展示「本轮因只下最新 N 条跳过 K 条」；0/undefined=未启用或无跳过
+  }
+  sub.lastCheck = Date.now();
+  sub.checked++;
+  sub.sourceDeleted = gone.length ? gone.length : 0;   // 仅提示用
+  sub.gone = gone.slice(0, 20);   // 具体哪几条：供 UI 展示明细（只存 id，链回源用 itemUrl 规则）
+  save();
+  return { ok: true, fresh: fresh.length, total: items.length, gone: gone.length, skippedLatest: sub.lastSkippedLatest || 0, warning: cbWarn || undefined, items: items.map(i => ({ id: i.id, type: i.type })) };
+}
+
+// 回溯下载（用户需求「订阅后立即下载」）：拉全部动态并逐条回调，不管 known——
+// 由调用方按队列已有 URL 查重。youtube 回溯多拉一些（50 条）。
+// #42：maxBackfill>0 时从最新往回数只取 N 条（复用 latestCut 截取语义；合集是时间正序、
+// 最新在尾，同参数兼容）；X/gdl 型回溯是单个整页任务（gallery-dl 全量拉取），不适用逐条截取
+async function backfill(id, onItem) {
+  const sub = get(id);
+  if (!sub) throw new Error('订阅不存在');
+  let items = null;
+  // 回溯拉全量：B站一直翻到没有更多动态；YouTube 拉频道全部视频；X 时间线拉最近 200 条媒体推文
+  // （X 全量易触发限流且混入大量转推，200 条是速度与覆盖的平衡点）
+  if (sub.kind === 'bilibili') items = await fetchBiliDynamic(sub.uid, 'all');
+  else if (sub.kind === 'bili-collection') items = await fetchViaYtDlp(sub.url, 0);   // 合集回溯=全量清单（flat 秒回）
+  else if (sub.kind === 'x') items = [];   // X 回溯由 main.js 的一个 gdl range 任务完成（yt-dlp 无时间线提取器，见 checkSub 注释）
+  else if (sub.kind === 'youtube') items = await fetchViaYtDlp(sub.url, 0);
+  else if (sub.kind === 'gdl') items = await fetchViaGdl(sub.url, 200);   // gallery-dl 型回溯：最近 200 项清单
+  else if (sub.kind === 'rss') items = await fetchFeedItems(sub.url);   // feed 本身只保留最新若干条，「全部内容」= feed 现存全部条目（不猜历史归档，诚实边界）
+  else if (sub.kind === 'xhs-user') {
+    // 小红书回溯：与检查共用一页窗口（~10-20 条，诚实边界）
+    if (!_xhsFetch) throw new Error('小红书模块未就绪');
+    items = (await _xhsFetch(sub)).items;
+  }
+  else if (sub.kind === 'kuaishou-user') {
+    // 快手回溯：与检查共用一页窗口（~10-24 条，诚实边界）
+    if (!_ksFetch) throw new Error('快手模块未就绪');
+    items = (await _ksFetch(sub)).items;
+  }
+  else if (sub.kind === 'zhihu-user') {
+    // 知乎回溯：与检查共用一页窗口（游客态可见范围，诚实边界）
+    if (!_zhihuFetch) throw new Error('知乎模块未就绪');
+    items = (await _zhihuFetch(sub)).items;
+  }
+  else if (sub.kind === 'bili-articles') items = await fetchBiliArticles(sub.uid, 'all');   // 专栏回溯：公开 API 翻页全量（30 页上限）
+  else if (sub.kind === 'weread') {
+    // 公众号回溯：限 5 页（~100 条窗口，设计 §3.1）——60s 节流闸下约 5 分钟完成，手动触发可接受
+    if (!_wereadFetch) throw new Error('微信读书模块未就绪');
+    items = await _wereadFetch(sub, 5);
+  }
+  if (!items) throw new Error('未知订阅类型');
+  const media = items.filter(it => it.type !== 'text');
+  // #42 回溯上限：从最新往回数 N 条，超出部分跳过（后续追新增量不受该限制影响——
+  // 增量走 checkSub 的 fresh 通道与 known 记录，与本截取无关）
+  const cut = latestCut(media, sub.maxBackfill, sub.kind === 'bili-collection');
+  for (const it of cut.enqueue) { if (onItem) await onItem(sub, it); }   // 回调可返回 Promise（小红书逐条解析入队），await 后计数才准
+  return { total: items.length, media: cut.enqueue.length, skipped: cut.skipped };
+}
+
+function itemUrl(sub, it) {
+  if (sub.kind === 'weread') return it.url || null;   // 公众号条目自带 mp.weixin 链接（走 article 引擎）
+  if (sub.kind === 'xhs-user') return it.url || null;   // 小红书条目自带带 xsec_token 的笔记页链接
+  if (sub.kind === 'kuaishou-user') return it.url || null;   // 快手条目自带单作品页链接（direct 引擎）
+  if (sub.kind === 'zhihu-user') return it.url || null;   // 知乎条目自带 /p/ 文章或 /question/answer 回答链接（article 引擎）
+  if (sub.kind === 'bili-articles') return it.url || null;   // B站专栏条目自带 read/cv 链接（article 引擎）
+  if (sub.kind === 'bilibili') return it.type === 'video'
+    ? `https://www.bilibili.com/video/${it.id}`
+    : `https://www.bilibili.com/opus/${it.id}`;
+  if (sub.kind === 'bili-collection') return it.url || `https://www.bilibili.com/video/${it.id}`;
+  if (sub.kind === 'x') return it.url || `https://x.com/i/web/status/${it.id}`;
+  if (sub.kind === 'youtube') return `https://www.youtube.com/watch?v=${it.id}`;
+  if (sub.kind === 'rss') return it.url || null;   // feed 条目自带文章链接
+  return null;
+}
+
+module.exports = { configure, list, get, add, addWeread, remove, update, checkSub, itemUrl, backfill, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles };

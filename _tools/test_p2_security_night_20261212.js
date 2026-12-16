@@ -13,7 +13,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const { EventEmitter } = require('events');
 const ROOT = path.join(__dirname, '..');
-const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
+const read = p => require('./hermetic').readSrc(p);
 let pass = 0, fail = 0;
 async function ok(name, fn) {
   try { await fn(); console.log('  PASS', name); pass++; }
@@ -32,7 +32,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-p2sec-night-'));
       assert.strictEqual(mh.stripFileExt('/out/dir.with.dots/article'), '/out/dir.with.dots/article');
       // 旧正则实证分叉：base 界内、真实路径界外
       const p = '/out/a.txt/../../secret';
-      assert.strictEqual(path.resolve(p.replace(/\.[^.]+$/, '')), '/out',
+      assert.strictEqual(path.resolve(p.replace(/\.[^.]+$/, '')), path.resolve('/out'),
         '旧正则吞噬后 base 解析落在界内（回归锚点），真实读取却在界外');
       assert.strictEqual(mh.stripFileExt(p), p);
       assert.strictEqual(mh.insideDir(p, '/out'), null, 'p 本身验界即拒');

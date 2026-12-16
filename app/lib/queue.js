@@ -571,6 +571,7 @@ class DownloadQueue {
     this._heldTimer = null;
     this.stopNew = false;   // 优雅停止：true 时不接新任务，已开始的跑完自然停
     this._dying = new Map();   // url → Set<child>：已发 kill 但还没真退出的旧进程（见 _trackDying）
+    this._spawnImpl = null;   // 测试缝（hermetic）：注入后替代 spawn；产品恒为 null 走真 spawn
   }
 
   // 复审第三批 P3：取消后同 URL 新任务与未死透的旧进程同写路径——killTree
@@ -1163,7 +1164,7 @@ class DownloadQueue {
     // 的中文报错仍可能吐 GBK 字节 → TolerantDecoder：UTF-8 严格优先，非法序列整流回退 GBK（#46⑤）
     const decOut = new TolerantDecoder();
     const decErr = new TolerantDecoder();
-    const child = procreg.register(spawn(args.exe, args.args, { windowsHide: true }));
+    const child = procreg.register(this._spawnImpl ? this._spawnImpl(args.exe, args.args, { windowsHide: true }) : spawn(args.exe, args.args, { windowsHide: true }));
     it._child = child;
 
     // #70① 下载中每 30 秒查一次磁盘：写满前主动挂起（杀进程树防半截文件），空间恢复后在 wakeHeld 回队

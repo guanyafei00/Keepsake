@@ -6,7 +6,8 @@
 const assert = require('assert');
 const fs = require('fs'); const os = require('os'); const path = require('path');
 const ROOT = path.join(__dirname, '..');
-const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
+const HM = require('./hermetic');
+const read = p => require('./hermetic').readSrc(p);
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-reaudit3-'));
 let pass = 0;
 function ok(name, fn) { fn(); pass++; console.log('PASS', name); }
@@ -93,15 +94,21 @@ const big = p => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeF
   // ---------- 5 引擎探活假阴性 ----------
   await aok('P3 探活假阴性重试：首探失败二探成功不判缺失、明确不可执行不重试', async () => {
     const dir = path.join(tmp, 'probe'); fs.mkdirSync(dir, { recursive: true });
+    // hermetic：win32 spawn 无 shell，.sh 不可执行——fixture 用 node JS（语义一致）
     const flaky = path.join(dir, 'flaky');
     const marker = path.join(dir, 'ran-once');
-    fs.writeFileSync(flaky, '#!/bin/sh\nif [ -f "' + marker + '" ]; then exit 0; fi\ntouch "' + marker + '"\nexit 1\n');
-    fs.chmodSync(flaky, 0o755);
-    assert.strictEqual(await eb._quickProbe(flaky, ['--version'], 5000), true, '瞬时失败重试后成功');
+    if (HM.isWin()) {
+      fs.writeFileSync(flaky, "const fs = require('fs'); if (fs.existsSync(" + JSON.stringify(marker) + ")) process.exit(0); fs.writeFileSync(" + JSON.stringify(marker) + ", '1'); process.exit(1);\n");
+    } else {
+      fs.writeFileSync(flaky, '#!/bin/sh\nif [ -f "' + marker + '" ]; then exit 0; fi\ntouch "' + marker + '"\nexit 1\n');
+      fs.chmodSync(flaky, 0o755);
+    }
+    assert.strictEqual(await HM.quickProbeX(eb, flaky, ['--version'], 5000), true, '瞬时失败重试后成功');
     assert.strictEqual(await eb._quickProbe(path.join(dir, 'nope'), ['--version'], 5000), false, 'ENOENT 判坏');
     const bad = path.join(dir, 'bad');
-    fs.writeFileSync(bad, '#!/bin/sh\nexit 1\n'); fs.chmodSync(bad, 0o755);
-    assert.strictEqual(await eb._quickProbe(bad, ['--version'], 5000), false, '两次都失败判坏');
+    if (HM.isWin()) fs.writeFileSync(bad, 'process.exit(1);\n');
+    else { fs.writeFileSync(bad, '#!/bin/sh\nexit 1\n'); fs.chmodSync(bad, 0o755); }
+    assert.strictEqual(await HM.quickProbeX(eb, bad, ['--version'], 5000), false, '两次都失败判坏');
   });
 
   // ---------- 6 CI 并发与资产交换 ----------

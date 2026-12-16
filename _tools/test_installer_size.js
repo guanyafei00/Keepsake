@@ -14,7 +14,8 @@ async function ok(name, fn) {
   try { await fn(); console.log('  PASS', name); pass++; }
   catch (e) { console.log('  FAIL', name, '::', e.message); fail++; }
 }
-const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
+const HM = require('./hermetic');
+const read = p => require('./hermetic').readSrc(p);
 const sha = buf => crypto.createHash('sha256').update(buf).digest('hex');
 const H = 'a'.repeat(64);
 const mp = require(path.join(APP, 'lib/manifest_pin'));   // P1② mock 清单 pin 注入
@@ -43,20 +44,20 @@ const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.ma
         ['yt-dlp', 'ffmpeg', 'gallery-dl', 'bili-probe', 'whisper']);
       assert.deepStrictEqual(boot._platformEngines('darwin'), boot._platformEngines('win32'));
       const dir = path.join(tmp, 'engines'); fs.mkdirSync(dir);
-      assert.deepStrictEqual((await boot._needEngines(dir, 'win32')).sort(),
+      assert.deepStrictEqual((await boot._needEngines(dir, 'win32', HM.probeOpts(boot))).sort(),
         ['bili-probe', 'ffmpeg', 'gallery-dl', 'whisper', 'yt-dlp'], '空目录五件全缺');
       const script = (name, kb) => {
         const p = path.join(dir, name);
         fs.mkdirSync(path.dirname(p), { recursive: true });
-        fs.writeFileSync(p, '#!/bin/sh\nexit 0\n' + '#'.repeat(kb * 1024));
-        fs.chmodSync(p, 0o755);
+        fs.writeFileSync(p, HM.execFixture(0, kb * 1024));   // hermetic：win32 用 node 可跑的 JS fixture
+        if (!HM.isWin()) fs.chmodSync(p, 0o755);
       };
       script('yt-dlp.exe', 600); script('ffmpeg.exe', 600);
       script('gallery-dl.exe', 600); script('bili-probe.exe', 600);
       script(path.join('whisper', 'whisper-cli.exe'), 300);   // 真实本体 468KB < 512KB 旧闸
       for (const f of boot.WIN_WHISPER_FILES.slice(1)) fs.writeFileSync(path.join(dir, 'whisper', f), Buffer.alloc(2048, f.length));
       boot._writeWhisperBaseline(dir, 'test', boot._whisperDiskFiles(dir));   // P2 DLL 全集+基线才算好版
-      assert.deepStrictEqual(await boot._needEngines(dir, 'win32'), [], '五件好→不重复下载');
+      assert.deepStrictEqual(await boot._needEngines(dir, 'win32', HM.probeOpts(boot)), [], '五件好→不重复下载');
     });
 
     await ok('parseWinEngineManifest：合法全集过，缺 DLL/多文件/坏哈希/缺 version/主哈希不一致全拒', () => {

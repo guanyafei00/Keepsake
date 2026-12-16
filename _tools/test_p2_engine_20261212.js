@@ -16,7 +16,8 @@ async function ok(name, fn) {
   try { await fn(); console.log('  PASS', name); pass++; }
   catch (e) { console.log('  FAIL', name, '::', e.message); fail++; }
 }
-const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
+const HM = require('./hermetic');
+const read = p => require('./hermetic').readSrc(p);
 const sha = buf => crypto.createHash('sha256').update(buf).digest('hex');
 const H = 'a'.repeat(64);
 // P1② pin 注入：mock 清单按新信任模型带 pin 摘要（生产走随包 pin 文件）
@@ -168,26 +169,26 @@ const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.ma
     const mkWhisper = dir => {
       fs.mkdirSync(path.join(dir, 'whisper'), { recursive: true });
       const exe = path.join(dir, 'whisper', 'whisper-cli.exe');
-      fs.writeFileSync(exe, '#!/bin/sh\nexit 0\n' + '#'.repeat(300 * 1024));
-      fs.chmodSync(exe, 0o755);
+      fs.writeFileSync(exe, HM.execFixture(0, 300 * 1024));   // hermetic：win32 用 node 可跑的 JS fixture
+      if (!HM.isWin()) fs.chmodSync(exe, 0o755);
       for (const f of boot.WIN_WHISPER_FILES.slice(1))
         fs.writeFileSync(path.join(dir, 'whisper', f), Buffer.alloc(4096, f.length));
       boot._writeWhisperBaseline(dir, 'test', boot._whisperDiskFiles(dir));
     };
     await ok('③ DLL 全集校验：齐全+基线好；缺 DLL/混版/无基线判缺失（整套重下）', async () => {
       const dir = path.join(tmp, 'whisper-eng'); mkWhisper(dir);
-      assert.strictEqual(await boot._engineMissing(dir, 'whisper', 'win32'), false, '全集+基线+探测过=好版');
+      assert.strictEqual(await boot._engineMissing(dir, 'whisper', 'win32', HM.probeOpts(boot)), false, '全集+基线+探测过=好版');
       fs.unlinkSync(path.join(dir, 'whisper', 'ggml-cpu-haswell.dll'));
-      assert.strictEqual(await boot._engineMissing(dir, 'whisper', 'win32'), true, '缺一个 CPU 变体 DLL 也判缺失（--help 探测看不见）');
+      assert.strictEqual(await boot._engineMissing(dir, 'whisper', 'win32', HM.probeOpts(boot)), true, '缺一个 CPU 变体 DLL 也判缺失（--help 探测看不见）');
       fs.writeFileSync(path.join(dir, 'whisper', 'ggml-cpu-haswell.dll'), Buffer.alloc(4096, 0x5a));
-      assert.strictEqual(await boot._engineMissing(dir, 'whisper', 'win32'), true, '同尺寸混版 DLL 哈希不符判缺失');
+      assert.strictEqual(await boot._engineMissing(dir, 'whisper', 'win32', HM.probeOpts(boot)), true, '同尺寸混版 DLL 哈希不符判缺失');
       // 恢复原内容后删基线：存量无基线无法证明同版，判缺失重下一次建基线
       fs.writeFileSync(path.join(dir, 'whisper', 'ggml-cpu-haswell.dll'),
         Buffer.alloc(4096, 'ggml-cpu-haswell.dll'.length));
-      assert.strictEqual(await boot._engineMissing(dir, 'whisper', 'win32'), false, '恢复原 DLL 后好版');
+      assert.strictEqual(await boot._engineMissing(dir, 'whisper', 'win32', HM.probeOpts(boot)), false, '恢复原 DLL 后好版');
       fs.unlinkSync(path.join(dir, 'whisper', boot.WHISPER_BASELINE));
-      assert.strictEqual(await boot._engineMissing(dir, 'whisper', 'win32'), true, '无基线判缺失');
-      assert.strictEqual(await boot._engineMissing(dir, 'whisper', 'win32', { requireBaseline: false }), false,
+      assert.strictEqual(await boot._engineMissing(dir, 'whisper', 'win32', HM.probeOpts(boot)), true, '无基线判缺失');
+      assert.strictEqual(await boot._engineMissing(dir, 'whisper', 'win32', Object.assign({ requireBaseline: false }, HM.probeOpts(boot))), false,
         '随包备用目录查法不要求基线（heal 回退不放弃）');
     });
     await ok('③ installWinReleaseEngine 写基线；迁移整套建基线', async () => {

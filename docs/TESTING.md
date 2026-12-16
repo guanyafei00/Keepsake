@@ -96,6 +96,8 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/evals_bughunt_cross.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/evals_fullfix_20261214.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_unit.js` | manual | 否 | 否 | 无（运行器） | 全平台 | 随 unit 集 | 否 |
+| `_tools/run_hermetic.js` | manual | 否 | 否 | 无（hermetic 运行器：electron 条件 mock + CRLF 免疫 + 平台自适应 fixture） | 全平台 | 随 unit 集 | 否 |
+| `_tools/hermetic.js` | manual | 否 | 否 | 无（hermetic 工具库：readSrc/electron mock/probe 探测/execFixture/probeOpts） | 全平台 | 即时 | 否 |
 | `_tools/test_urlnorm.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_zhihu_bili.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `app/test/secure.test.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |

@@ -1,0 +1,1165 @@
+// 下载队列：并发控制 + 自适应风控（档位退避/站点熔断）+ 事件推送
+const { spawn } = require('child_process');
+const path = require('path');
+
+// 平台化引擎文件名：win 加 .exe，mac/linux 裸名
+function exe(n) { return process.platform === 'win32' ? n + '.exe' : n; }
+const fs = require('fs');
+const strategy = require('./strategy');
+const article = require('./article');   // 文章引擎：进程内执行（同 direct 先例，不 spawn 子进程）
+const { cookieBrowserWarning } = require('./browsercookies');   // 浏览器登录态预警（Windows 文件锁根因见该文件头注释）
+const { TolerantDecoder } = require('./dec');   // #46⑤ 引擎输出 UTF-8 优先、GBK 回退容错解码
+const { normalize: urlNorm } = require('./urlnorm');   // 忽略名单用保守归一化口径（与订阅去重同源）
+const { atomicWrite, readJson } = require('./jsonfile');
+
+let BIN = path.join(__dirname, '..', 'resources', 'bin');
+let ENGINES = null;   // 可写引擎目录（userData/engines）：自更新落这里；spawn 时优先取新版
+let COOKIE = path.join(__dirname, '..', 'resources', 'cookies.txt');
+let OUTDIR = null;
+let PROXY = null;
+let MIN_FREE_MB = 1000;   // #70①：目标盘剩余空间低于此值任务挂起（0=关闭检测）
+let MAX_CONCURRENT = 2;   // 同时下载任务数（设置页可调 1-5，热更新即时生效）
+let RATE_LIMIT = 0;       // 下载限速字节/秒（0=不限；yt-dlp --limit-rate + 直连引擎节流；gallery-dl 图文站不适用）
+let GDL_CFG = null;   // gallery-dl 配置：stdout/stderr 强制 UTF-8（韩/日/emoji 否则被内部替换成 '???')
+let PIXIV_CFG = null;   // gdl-pixiv.json：Pixiv OAuth refresh-token 配置（授权后存在，spawn 时才查 → 即时生效）
+let COOKIE_BROWSER = '';   // 浏览器登录态来源（''=用 cookies.txt 文件；chrome/edge/firefox/brave=引擎 --cookies-from-browser 直读）
+let BILI_LINE = '';   // B站 CDN/线路手动选线（''=自动；baidu/tencent/aliyun/wscloud/huawei=国内 CDN 线路枚举，经 --extractor-args "bilibili:cdn=<值>" 透传）
+let AUTO_CBZ = false;   // gallery-dl/direct 图组任务完成后自动把图片目录打包 CBZ（#37）
+const cbz = require('./cbz');   // #37 CBZ 打包核心：目录选取/阈值/ComicInfo/bsdtar 全在 lib/cbz.js（与媒体库手动成册共用）
+
+// ===== 忽略名单（借鉴 Tube Archivist 队列 Ignore，clean-room）=====
+// 用户对某条任务点「忽略」= 从队列移除语义 + URL 进黑名单：订阅追新再扫到同链永不重推。
+// 名单持久化在 userData/ignored-urls.json（与 tasks.json 同目录）；「解除」即从名单移除，恢复可入队。
+let IGNORE_PATH = null;
+let _ignoreUrls = new Map();   // normUrl -> { url, title, at }
+function loadIgnore() {
+  if (!IGNORE_PATH) return;
+  const arr = readJson(IGNORE_PATH, [], Array.isArray);
+  _ignoreUrls = new Map();
+  for (const it of arr) {
+    if (it && typeof it.url === 'string' && it.url) _ignoreUrls.set(urlNorm(it.url), { url: it.url, title: it.title || null, at: it.at || 0 });
+  }
+}
+function saveIgnore() {
+  if (!IGNORE_PATH) return;
+  try { atomicWrite(IGNORE_PATH, JSON.stringify([..._ignoreUrls.values()])); } catch (e) { console.warn('[queue] ignore save fail:', e.message); }
+}
+function isIgnored(url) { return _ignoreUrls.has(urlNorm(url)); }
+
+// ===== B 级错误码映射（2026-11-29）：主进程分类一次给码，前端 ERR_UI 表只管渲染 =====
+// 码表改动两端要同步：码在此生成，title/hint/下一步按钮在 index.html ERR_UI。
+// 没匹配上返回 null，前端回落 translateError 原文案（老任务快照无 errCode 同样回落）。
+function errCodeOf(msg) {
+  const s = String(msg || '');
+  if (/抖音要求登录|抖音需登录/.test(s)) return 'DY_LOGIN';
+  if (/抖音风控连续拦截/.test(s)) return 'DY_BLOCKED';
+  if (/抖音页面连续.*未给出视频信息|站点可能弹了验证/.test(s)) return 'DY_CAPTCHA';
+  if (/private|members-only|付费|登录.*观看/i.test(s)) return 'PRIVATE';   // 须在 GONE 前：Private video=要登录不是已删
+  if (/已被发布者删除|已删除|removed by the uploader|视频不存在|作品不可见/i.test(s)) return 'GONE';
+  if (/\b412\b|-352|请求过于频繁|Precondition|\b429\b|Too Many Requests|rate.?limit/i.test(s)) return 'RATE';
+  if (/\b403\b/.test(s)) return 'DENIED';
+  if (/timeout|timed out|ETIMEDOUT|ECONNRESET|ECONNREFUSED|ENOTFOUND|网络|unable to download/i.test(s)) return 'NET';   // yt-dlp 的 unable to download video data 多是网络/超时
+  if (/\b404\b|not found|Unsupported URL/i.test(s)) return 'NOTFOUND';
+  if (/HTTP Error 5\d\d/i.test(s)) return 'SERVER';
+  return null;
+}
+
+function configure({ binDir, cookiePath, outDir, proxy, minFreeMB, enginesDir, watchdogTotalMin, watchdogStallMin, maxConcurrent, rateLimitMB }) {
+  if (binDir) BIN = binDir;
+  if (cookiePath) COOKIE = cookiePath;
+  if (outDir) OUTDIR = outDir;
+  if (proxy !== undefined) PROXY = proxy || null;   // 空串清除
+  if (minFreeMB !== undefined) MIN_FREE_MB = Math.max(0, Number(minFreeMB) || 0);
+  if (enginesDir) ENGINES = enginesDir;
+  if (watchdogTotalMin !== undefined) WATCHDOG_TOTAL_MIN = Math.max(0, Number(watchdogTotalMin) || 0);   // 0=关闭
+  if (watchdogStallMin !== undefined) WATCHDOG_STALL_MIN = Math.max(0, Number(watchdogStallMin) || 0);   // 0=关闭
+  // 并发热更新：调小立即生效（tick 读模块级值）；调大需外层触发 tick 补位
+  if (maxConcurrent !== undefined) MAX_CONCURRENT = Math.min(5, Math.max(1, Math.floor(Number(maxConcurrent) || 2)));
+  if (rateLimitMB !== undefined) RATE_LIMIT = Math.min(100, Math.max(0, Math.floor(Number(rateLimitMB) || 0))) * 1024 * 1024;
+  try {
+    GDL_CFG = path.join(path.dirname(COOKIE), 'gdl-utf8.json');
+    fs.writeFileSync(GDL_CFG, JSON.stringify({ output: {
+      stdout: { encoding: 'utf-8', errors: 'replace' },
+      stderr: { encoding: 'utf-8', errors: 'replace' },
+    } }));
+  } catch (e) { GDL_CFG = null; console.warn('[queue] gdl config write fail:', e.message); }
+  PIXIV_CFG = path.join(path.dirname(COOKIE), 'gdl-pixiv.json');
+  IGNORE_PATH = path.join(path.dirname(COOKIE), 'ignored-urls.json');
+  loadIgnore();
+}
+
+// 运行时可调项（设置页热更；与 configure 分开避免整包重读）
+function setCookieBrowser(b) { COOKIE_BROWSER = ['', 'chrome', 'edge', 'firefox', 'brave'].includes(b) ? b : ''; }
+// B站 线路/CDN 手动选线（#15）：热更新；选中非自动时透传进 bilibili 下载的 yt-dlp 参数
+function setBiliLine(l) { BILI_LINE = ['', 'baidu', 'tencent', 'aliyun', 'wscloud', 'huawei'].includes(l) ? l : ''; }
+function setAutoCbz(on) { AUTO_CBZ = !!on; }
+
+// cookie 来源参数：浏览器直读优先（免导出），回落 cookies.txt。两引擎同款参数（各自原生支持）
+function cookieArgs() {
+  if (COOKIE_BROWSER) return ['--cookies-from-browser', COOKIE_BROWSER];
+  if (fs.existsSync(COOKIE)) return ['--cookies', COOKIE];
+  return [];
+}
+
+// 浏览器登录态预警去重：run() 每个任务都会跑，同一条警告 10 分钟内只放行一次，
+// 否则队列连跑 N 个任务就 toast 刷屏 N 次（用户反馈过 toast 骚扰）
+let _lastWarn = { msg: '', t: 0 };
+function warnOnce(msg) {
+  const now = Date.now();
+  if (msg === _lastWarn.msg && now - _lastWarn.t < 10 * 60 * 1000) return false;
+  _lastWarn = { msg, t: now };
+  return true;
+}
+
+// 浏览器登录态读取失败的错误翻译：引擎原始报错是英文技术细节（yt-dlp 的
+// "Could not copy Chrome cookie database" / "Permission denied ... Cookies"）用户看不懂，
+// 替换成人话并附带原文（方便排查）。判定收敛避免误翻：Permission denied 与 Cookies 必须
+// 同一行且 Cookies 带词边界（\b）——真实报错是 Cookie 数据库路径（...\Network\Cookies），
+// 而「Permission denied: D:/Downloads/MyCookies Backup/file.jpg」这类普通文件权限错误里
+// MyCookies 不构成词边界（y 与 C 都是字母），不会被误翻成浏览器锁文案
+function translateCookieError(text) {
+  const s = String(text || '');
+  const locked = /Could not copy Chrome cookie database/i.test(s)
+    || /Permission denied[^\n]*\bCookies\b/i.test(s);
+  if (!locked) return null;
+  return '无法读取浏览器登录态（浏览器正在运行，Windows 锁定了 Cookie 文件）——请完全退出该浏览器后重试，或改用手动导入的 cookies.txt｜原始报错：' + s.slice(0, 120);
+}
+// gallery-dl 启动参数前缀（所有 spawn 共用）
+function gdlBaseArgs() {
+  const args = GDL_CFG ? ['--config', GDL_CFG] : [];
+  if (PIXIV_CFG && fs.existsSync(PIXIV_CFG)) args.push('--config', PIXIV_CFG);
+  return args;
+}
+
+// 引擎错误分类：识别风控/限流信号（词边界防误判：避免匹配到文件大小「412MB」之类）
+function isRateLimitError(text) {
+  return /\b(412|429)\b|-352|rate.?limit|Too Many Requests|Waiting for \d+ (minutes|seconds)|Precondition Failed|请求过于频繁/i.test(text || '');
+}
+
+// Windows 下引擎会再 spawn 子进程（yt-dlp→ffmpeg 合并）；只 kill 父进程会留孤儿
+// 继续写同一文件。taskkill /T 连整棵进程树一起杀，失败回落 SIGKILL
+function killTree(child) {
+  if (!child) return;
+  try { if (child.exitCode !== null) return; } catch (e) {}
+  if (process.platform === 'win32' && child.pid) {
+    try {
+      const tkAbs = path.join(process.env.SystemRoot || process.env.WINDIR || 'C:\\Windows', 'System32', 'taskkill.exe');
+      const tk = fs.existsSync(tkAbs) ? tkAbs : 'taskkill';
+      const p = spawn(tk, ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore' });
+      // ENOENT 走异步 error 事件，同步 try/catch 捕不到；挂监听后回落下面的 child.kill
+      p.on('error', () => { try { child.kill('SIGKILL'); } catch (e) {} });
+      p.unref();
+      return;
+    } catch (e) {}
+  }
+  try { child.kill('SIGKILL'); } catch (e) {}
+}
+
+// #70① 磁盘空间检测：下载目录所在盘剩余 < MIN_FREE_MB 视为不足。
+let WATCHDOG_TOTAL_MIN = 240;   // 下载总时长上限（分钟）：超时杀进程标 error，任务可重试；0=关闭（外部
+let WATCHDOG_STALL_MIN = 15;    // 连续无输出判定（分钟）：引擎网络挂死防永久占用队列；0=关闭
+const WATCHDOG_MAX_RETRIES = 2;   // 看门狗触发后自动重试上限：真挂死最多重试 2 次，仍失败才最终标 error（不误杀正常长任务）
+
+// 引擎解析：userData/engines 有自更新新版优先，否则用随包 resources/bin
+function pick(name) {
+  if (ENGINES) { const p = path.join(ENGINES, name); if (fs.existsSync(p)) return p; }
+  return path.join(BIN, name);
+}
+
+// statfs 在部分环境不可用时返回 null（= 跳过检测，绝不能因检测失败阻断下载）
+function freeMB() {
+  if (!OUTDIR || !MIN_FREE_MB) return null;
+  try {
+    if (typeof fs.statfsSync !== 'function') return null;
+    const st = fs.statfsSync(OUTDIR);
+    return Math.floor(st.bavail * st.bsize / (1024 * 1024));
+  } catch (e) { return null; }
+}
+function diskLow() { const m = freeMB(); return m !== null && m < MIN_FREE_MB; }
+
+class DownloadQueue {
+  constructor(broadcast) {
+    this.broadcast = broadcast;
+    this.items = new Map();
+    this.order = [];
+    this.active = 0;
+    this._heldTimer = null;
+    this.stopNew = false;   // 优雅停止：true 时不接新任务，已开始的跑完自然停
+  }
+
+  add(url, meta = {}) {
+    const u = String(url || '').trim();
+    if (!u) return null;
+    // 忽略名单拦截：订阅追新/插件/粘贴再扫到同链，直接落成 ignored 终态（可见、可解除），不占队列
+    if (isIgnored(u)) {
+      // 同 URL 已有 ignored 记录则复用（订阅每轮扫描都会撞名单，不挡会无限堆积重复记录）
+      for (const it of this.items.values()) {
+        if (it.status === 'ignored' && it.url === u) return { ...it, duplicate: true };
+      }
+      const id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+      const item = {
+        id, url: u, engine: meta.engine || 'unknown',
+        status: 'ignored', progress: 0, title: meta.title || u, uploader: meta.uploader || null,
+        filePath: null, fileCount: 0, error: '此链接已被忽略（可在队列页「已忽略」里解除）', addedAt: Date.now(),
+        _range: meta._range || null,
+        _playlistItems: meta._playlistItems || null,
+        _subs: !!meta._subs, _audio: !!meta._audio, _transcribe: !!meta._transcribe,
+        _subId: meta._subId || null,
+        _directPayload: meta._directPayload || null,
+      };
+      this.items.set(id, item);
+      this.order.push(id);
+      this.push();
+      return item;
+    }
+    // 查重（同 URL 活跃任务直接返回已有项并打 duplicate 标记，UI 提示不重复入队
+    // 手工挑安全字段——整包展开会把 _child/_files/_diskTimer/_runSeq 等内部
+    // 句柄泄漏进 IPC 序列化（spawn 子进程对象/大数组跨进程传递是事故隐患）
+    for (const it of this.items.values()) {
+      if (it.url === u && ['queued', 'downloading', 'held'].includes(it.status)) {
+        return {
+          id: it.id, url: it.url, engine: it.engine, status: it.status,
+          progress: it.progress, title: it.title, uploader: it.uploader,
+          filePath: it.filePath, fileCount: it.fileCount, error: it.error, addedAt: it.addedAt,
+          _range: it._range, _subs: it._subs, _audio: it._audio, _transcribe: it._transcribe, _subId: it._subId, _playlistItems: it._playlistItems,
+          duplicate: true,
+        };
+      }
+    }
+    const id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
+    const item = {
+      id, url: u, engine: meta.engine || 'unknown',
+      status: 'queued',               // queued|downloading|held|done|error|canceled
+      progress: 0, title: meta.title || u, uploader: meta.uploader || null,
+      filePath: null, fileCount: 0, error: null, addedAt: Date.now(),
+      _range: meta._range || null,
+      _playlistItems: meta._playlistItems || null,   // 功能⑨：分P挑选（yt-dlp --playlist-items 表达式，如 '1-3,5'）
+      _subs: !!meta._subs, _audio: !!meta._audio, _transcribe: !!meta._transcribe,
+      _subId: meta._subId || null,   // 订阅来源任务：改名后标题同步用
+      _directPayload: meta._directPayload || null,   // #32 受控浏览器/一键归档预填充载荷（免嗅探直落；快照/落盘时剔除）
+    };
+    // 入队即检查熔断：该站冷却中直接挂起
+    if (strategy.isBreakered(item.url)) {
+      item.status = 'held';
+      item.error = '站点风控冷却中';
+    }
+    this.items.set(id, item);
+    this.order.push(id);
+    this.tick();
+    this.push();
+    return item;
+  }
+
+  cancel(id) {
+    const it = this.items.get(id);
+    if (!it) return false;
+    if (['queued', 'downloading', 'held'].includes(it.status)) {
+      // 直连引擎没有子进程，取消 = destroy 正在传输的请求（_child 为空 killTree 自然跳过）
+      if (it._directReq) { try { it._directReq.destroy(); } catch (e) {} it._directReq = null; }
+      // 文章引擎同样无子进程：置取消标记，流水线在步骤间/图片循环内自检退出；
+      // 顺带 destroy 挂在控制对象上的抓取窗口——页面脚本卡死时标记永远不会被自检到，
+      // 不销毁窗口流水线就永远出不来（P1-1）
+      if (it._articleCtl) {
+        it._articleCtl.canceled = true;
+        try { if (it._articleCtl.win) it._articleCtl.win.destroy(); } catch (e) {}
+        it._articleCtl = null;
+      }
+      killTree(it._child);
+      if (it._wasActive) { this.active = Math.max(0, this.active - 1); it._wasActive = false; }
+      // cancel 立即清磁盘巡检 timer（不留 30s 空转；兜底由 timer 自清分支与 close 事件覆盖）
+      if (it._diskTimer) { clearInterval(it._diskTimer); it._diskTimer = null; }
+      it.status = 'canceled';
+      this.tick();
+      this.push();
+      return true;
+    }
+    return false;
+  }
+
+  // 退出前清场但不取消任务（用户反馈：未完成项目下次启动自动续跑）：
+  // 只杀 downloading 的子进程/请求防孤儿，状态就地改回 queued 落盘；
+  // queued/held 原样保留 → 启动时 restore 自动重排续跑。与 cancel 的区别 = 不标 canceled
+  killRunning() {
+    for (const it of this.items.values()) {
+      if (it.status !== 'downloading') continue;
+      if (it._directReq) { try { it._directReq.destroy(); } catch (e) {} it._directReq = null; }
+      // 同 cancel：退出前也 destroy 文章引擎的抓取窗口，防卡死窗口跨续跑泄漏（P1-1）
+      if (it._articleCtl) {
+        it._articleCtl.canceled = true;
+        try { if (it._articleCtl.win) it._articleCtl.win.destroy(); } catch (e) {}
+        it._articleCtl = null;
+      }
+      killTree(it._child);
+      if (it._wasActive) { this.active = Math.max(0, this.active - 1); it._wasActive = false; }
+      if (it._diskTimer) { clearInterval(it._diskTimer); it._diskTimer = null; }
+      it.status = 'queued';
+    }
+    this.push();
+  }
+
+  // 重试：error/held/canceled/done/interrupted/ignored → queued（重置进度统计，防跨次累加虚高）
+  // done 也允许重试——doneCard 本来就渲染了 ⟳ 按钮，点了却无响应；gallery-dl 重跑会自动跳过已有文件
+  // interrupted（#39 异常退出中断）同 error 语义：一键恢复/手动 ⟳ 都走这里
+  retry(id) {
+    const it = this.items.get(id);
+    if (!it || !['error', 'held', 'canceled', 'done', 'interrupted', 'ignored'].includes(it.status)) return false;
+    if (it.status === 'ignored') this._unignoreUrl(it.url);   // 重跑已忽略任务 = 用户改主意，顺带解除黑名单
+    it.status = strategy.isBreakered(it.url) ? 'held' : 'queued';
+    it.error = null;
+    it.progress = 0;
+    it.fileCount = 0;
+    it._watchdogRetries = 0;   // 手动重试 = 重置看门狗额度，给用户一个干净的重跑机会
+    it._diskHeld = false;   // 手动重试 = 用户确认空间已处理，清磁盘挂起标记
+    this.tick(); this.push();
+    return true;
+  }
+
+  // 删除任务记录（只清列表记录，不动磁盘文件）。活跃任务先取消再删
+  remove(id) {
+    const it = this.items.get(id);
+    if (!it) return false;
+    if (!['done', 'error', 'canceled'].includes(it.status)) this.cancel(id);
+    this.items.delete(id);
+    this.order = this.order.filter(x => x !== id);
+    this.push();
+    return true;
+  }
+
+  // 批量清空终态任务（done/error/canceled）的记录
+  clearFinished() {
+    const FIN = ['done', 'error', 'canceled'];
+    const ids = this.order.filter(id => FIN.includes(this.items.get(id).status));
+    for (const id of ids) this.items.delete(id);
+    this.order = this.order.filter(id => this.items.has(id));
+    this.push();
+    return ids.length;
+  }
+
+  // ===== 忽略/插队/优雅停止（借鉴 Tube Archivist 队列交互，clean-room）=====
+  // 忽略：活跃任务先取消，状态落 ignored 终态 + URL 进黑名单（订阅追新不再重推）
+  ignore(id) {
+    const it = this.items.get(id);
+    if (!it || it.status === 'ignored') return false;
+    if (!['done', 'error', 'canceled', 'interrupted'].includes(it.status)) this.cancel(id);
+    it.status = 'ignored';
+    it.error = '此链接已被忽略（可在队列页「已忽略」里解除）';
+    it.progress = 0;
+    _ignoreUrls.set(urlNorm(it.url), { url: it.url, title: it.title || null, at: Date.now() });
+    saveIgnore();
+    this.push();
+    return true;
+  }
+  _unignoreUrl(url) { _ignoreUrls.delete(urlNorm(url)); saveIgnore(); }
+  // 解除忽略：从黑名单移除该 URL（已有 ignored 任务记录保留，重试即可重新排队）
+  unignore(url) {
+    const n = urlNorm(url);
+    if (!_ignoreUrls.has(n)) return false;
+    this._unignoreUrl(url);
+    this.push();
+    return true;
+  }
+  ignoredList() { return [..._ignoreUrls.values()].sort((a, b) => (b.at || 0) - (a.at || 0)); }
+
+  // 插队：把排队中的任务提到队列最前，下一个并发空位立即执行（不影响正在下载的任务）
+  prioritize(id) {
+    const it = this.items.get(id);
+    if (!it || it.status !== 'queued') return false;
+    this.order = [id, ...this.order.filter(x => x !== id)];
+    this.tick();
+    this.push();
+    return true;
+  }
+
+  // 优雅停止：不再接新任务，已开始的跑完自然停（onDone/tick 后保持空转）；取消即恢复接新
+  setGracefulStop(on) {
+    this.stopNew = !!on;
+    this.push();
+    return this.stopNew;
+  }
+
+  // 订阅改名后同步历史任务标题（老任务在改名前入队，标题里还带着「订阅 N」占位名）
+  renameSub(subId, name) {
+    let n = 0;
+    for (const it of this.items.values()) {
+      if (it._subId !== subId) continue;
+      const nt = it.title.replace(/^((?:\[订阅回溯\]|\[订阅\])\s+)[^·]+?(\s*·|$)/, `$1${name}$2`);
+      if (nt !== it.title) { it.title = nt; n++; }
+    }
+    return n;
+  }
+
+  snapshot() {
+    return this.order.map(id => {
+      // 保留 _range（先前被剥离导致范围任务崩溃恢复后全量重下）；_files 巨大且只供 onDone 钩子用，不入快照；
+      // _runSeq 是 run 序号（内部幂等标记），_directPayload 是内嵌归档载荷（含媒体直链/UA，不外泄渲染层）；
+      // _directReq 是下载中挂着的 http.ClientRequest（含 TLSSocket 循环引用）：不剔除会导致
+      // JSON.stringify 抛 circular structure（store 落盘全断）+ IPC 结构化克隆失败（UI 停更）——均不得泄漏
+      const { _child, _wasActive, _files, _diskTimer, _diskHeld, _runSeq, _articleCtl, _directPayload, _directReq, ...rest } = this.items.get(id);
+      if (rest.status === 'held') rest.heldRemainMs = strategy.breakerRemainMs(rest.url);
+      return rest;
+    });
+  }
+
+  push() {
+    this.pruneFinished();   // 终态任务上限淘汰，防长驻内存/tasks.json 无限膨胀
+    this.broadcast(this.snapshot());
+  }
+
+  pruneFinished() {
+    const FIN = ['done', 'error', 'canceled'];
+    const finished = this.order.filter(id => FIN.includes(this.items.get(id).status));
+    if (finished.length > 200) {
+      for (const id of finished.slice(0, finished.length - 200)) this.items.delete(id);
+      this.order = this.order.filter(id => this.items.has(id));
+    }
+  }
+
+  tick() {
+    // 熔断解除的 held 任务回队（_diskHeld 除外——磁盘挂起要等空间恢复，见 diskWatch）
+    for (const id of this.order) {
+      const it = this.items.get(id);
+      if (it.status === 'held' && !it._diskHeld && !strategy.isBreakered(it.url)) {
+        it.status = 'queued';
+        it.error = null;
+      }
+    }
+    // 入队/回队时磁盘不足 → 直接挂起（避免启动一瞬又停）
+    if (diskLow()) {
+      for (const id of this.order) {
+        const it = this.items.get(id);
+        if (it.status === 'queued') {
+          it.status = 'held';
+          it._diskHeld = true;
+          it.error = '磁盘空间不足（剩余 ' + freeMB() + ' MB < ' + MIN_FREE_MB + ' MB），已暂停——清理空间后自动继续';
+        }
+      }
+    }
+    while (this.active < MAX_CONCURRENT && !this.stopNew) {   // 并发数热更新：读模块级值，调小立即生效；优雅停止时不接新
+      const next = this.order.map(i => this.items.get(i))
+        .find(it => it.status === 'queued' && !strategy.isBreakered(it.url));
+      if (!next) break;
+      if (diskLow()) { next.status = 'held'; next._diskHeld = true; next.error = '磁盘空间不足，已暂停——清理空间后自动继续'; continue; }
+      this.run(next);
+    }
+    // 定时回查：held（熔断/磁盘）或被熔断卡住的 queued，30 秒一轮。
+    // 磁盘恢复的挂起任务也在这里唤醒（#70①）
+    const hasHeld = this.order.some(i => this.items.get(i).status === 'held');
+    const queuedOnBreaker = !hasHeld && this.order.some(i => {
+      const it = this.items.get(i);
+      return it.status === 'queued' && strategy.isBreakered(it.url);
+    });
+    if ((hasHeld || queuedOnBreaker) && !this._heldTimer) {
+      this._heldTimer = setTimeout(() => { this._heldTimer = null; this.wakeHeld(); this.tick(); this.push(); }, 30 * 1000);
+    }
+  }
+
+  // 看门狗判定（独立方法便于单测）：返回 null 或终止原因文本
+  _watchdogReason(it) {
+    const now = Date.now();
+    if (WATCHDOG_TOTAL_MIN > 0 && it._startedAt && now - it._startedAt > WATCHDOG_TOTAL_MIN * 60000)
+      return '下载总时长超 ' + WATCHDOG_TOTAL_MIN + ' 分钟';
+    if (WATCHDOG_STALL_MIN > 0 && it._lastOutput && now - it._lastOutput > WATCHDOG_STALL_MIN * 60000)
+      return '连续 ' + WATCHDOG_STALL_MIN + ' 分钟无输出';
+    return null;
+  }
+
+  // 看门狗触发后的统一处置：先杀进程/断请求（killFn），再按「自动重试 ≤ WATCHDOG_MAX_RETRIES 次」闭环；
+  // 重试耗尽才标 error 并附人话原因。只在真静默/超时触发（_watchdogReason 已把关），绝不误杀正常长任务；
+  // 重试直接重跑（本轮看门狗计时在 run 内清零，引擎幂等跳过已存在文件，不重复下载）。
+  _watchdogFail(it, wdReason, seq, killFn) {
+    if (seq !== it._runSeq || it.status !== 'downloading') return;   // 旧 run 的迟到事件 / 已结束，丢弃
+    if (typeof killFn === 'function') { try { killFn(); } catch (e) {} }   // 杀子进程 / 断直连请求 / 关文章抓取窗口
+    if (it._diskTimer) { clearInterval(it._diskTimer); it._diskTimer = null; }
+    this.active = Math.max(0, this.active - 1);
+    it._wasActive = false;
+    it._watchdogRetries = (it._watchdogRetries || 0) + 1;
+    if (it._watchdogRetries <= WATCHDOG_MAX_RETRIES) {
+      // 自动重试：直接重跑（不排队、立即占回原并发槽）；_startedAt/_lastOutput 在 run() 内已重置
+      it.status = 'queued';
+      it.error = null;
+      it.progress = 0;
+      this.run(it);
+      this.push();
+    } else {
+      it.status = 'error';
+      it._done = true;   // 看门狗终态同样走幂等守卫
+      it.error = '下载长时间无响应（看门狗已自动中止并重试 ' + WATCHDOG_MAX_RETRIES + ' 次仍失败）：' + wdReason + '。请检查网络或站点是否可用，稍后可点 ⟳ 手动重试';
+      this.tick(); this.push();
+    }
+  }
+
+  // 磁盘挂起任务：空间恢复即回队（#70①）
+  wakeHeld() {
+    if (diskLow()) return;
+    for (const id of this.order) {
+      const it = this.items.get(id);
+      if (it.status === 'held' && it._diskHeld) {
+        it._diskHeld = false;
+        it.status = 'queued';
+        it.error = null;
+      }
+    }
+  }
+
+  run(it) {
+    // run 序号——重试/磁盘挂起重跑会再次 run 同一 it，旧 run 的 close/error/磁盘巡检
+    // 事件晚到时凭 seq 识别并丢弃，绝不误清新一轮的 timer 或把新任务打成 error
+    const seq = (it._runSeq = (it._runSeq || 0) + 1);
+    it._done = false;   // 新一轮 run 重置幂等守卫（重试/磁盘挂起重跑都算新 run）
+    it.status = 'downloading';
+    it._startedAt = Date.now();   // 看门狗：总时长基准（恢复的重试任务重新计时）
+    it._lastOutput = Date.now();  // 看门狗：无输出判定基准
+    it._probing = true;           // B 级探测阶段文案：还没拿到真实进度时任务卡显示「正在读取视频信息」（_runDirectDownload 入口清除）
+    if (!Array.isArray(it._files)) it._files = [];   // 本次尝试产出的文件清单（跨重试累积；重试时引擎会跳过已存在文件）
+    this.active++;
+    it._wasActive = true;
+    const done = (status, extra = {}) => {
+      if (!it._wasActive) return;   // 旧 run 的迟到事件（重试/磁盘挂起已把 _wasActive 置 false）
+      if (it._done) return;         // 幂等守卫（#20）：spawn 的 error+close 双触发只算一次
+      it._done = true;
+      it.status = status;
+      if (status === 'done') it._doneAt = Date.now();   // 完成时间戳：bridge /status「今日完成」统计用
+      if (status === 'done') it._watchdogRetries = 0;   // 成功即清零看门狗重试计数（避免历史失败拖累后续重试额度）
+      Object.assign(it, extra);
+      if (status === 'done') {
+        // 归档文本化 S2：X 推文 metadata json → note.md（在 onDone/来源索引前写，失败不阻塞）
+        try { this._writeXNoteMd(it); } catch (e) { console.warn('[queue] X note hook fail:', e.message); }
+      }
+      if (status === 'done' && this.onDone) {
+        try { this.onDone(it); } catch (e) { console.warn('[queue] onDone hook fail:', e.message); }   // 来源索引（媒体库溯源用）
+      }
+      if (status === 'done' && AUTO_CBZ) {
+        this._maybeCbz(it).catch(e => console.warn('[queue] cbz fail:', e.message));   // 异步打包，不阻塞队列补位
+      }
+      this.active = Math.max(0, this.active - 1);
+      it._wasActive = false;
+      this.tick();
+      this.push();
+    };
+
+    const args = this.buildArgs(it);
+    if (it.engine === 'direct') return this.runDirect(it, done, seq);   // 直连引擎无子进程，独立执行路径
+    if (it.engine === 'article') return this.runArticle(it, done, seq); // 文章引擎同 direct：进程内执行
+    if (!args) return done('error', { error: '不支持的引擎: ' + it.engine });
+
+    // 浏览器登录态预警：选了浏览器且（未安装/正在运行）就提前口头提示——
+    // 未装的任务照样会失败，正在运行 gallery-dl 会静默回落游客态，都等引擎报错就太晚了。
+    // 放在 spawn 之前但不阻塞热路径（检测是一次 tasklist，几十毫秒）；direct/article 不用 cookieArgs 不检测
+    if (COOKIE_BROWSER) {
+      const cbw = cookieBrowserWarning(COOKIE_BROWSER);
+      if (cbw && warnOnce(cbw) && this.onWarn) { try { this.onWarn(cbw); } catch (e) {} }
+    }
+
+    fs.mkdirSync(OUTDIR, { recursive: true });
+    // 编码：两引擎本体已强制 UTF-8（yt-dlp --encoding / gallery-dl --config），但 ffmpeg/OS 层
+    // 的中文报错仍可能吐 GBK 字节 → TolerantDecoder：UTF-8 严格优先，非法序列整流回退 GBK（#46⑤）
+    const decOut = new TolerantDecoder();
+    const decErr = new TolerantDecoder();
+    const child = spawn(args.exe, args.args, { windowsHide: true });
+    it._child = child;
+
+    // #70① 下载中每 30 秒查一次磁盘：写满前主动挂起（杀进程树防半截文件），空间恢复后在 wakeHeld 回队
+    // 外部同一定时器顺带跑看门狗——总时长超限/连续无输出即杀进程标 error，防引擎挂死永久占用队列
+    it._diskTimer = setInterval(() => {
+      if (seq !== it._runSeq || it.status !== 'downloading') { clearInterval(it._diskTimer); it._diskTimer = null; return; }
+      const wdReason = this._watchdogReason(it);
+      if (wdReason) { this._watchdogFail(it, wdReason, seq, () => killTree(child)); return; }
+      if (diskLow()) {
+        killTree(child);
+        it.status = 'held';
+        it._diskHeld = true;
+        it.error = '磁盘空间不足（剩余 ' + freeMB() + ' MB），已暂停——清理空间后自动继续';
+        this.active = Math.max(0, this.active - 1);
+        it._wasActive = false;
+        clearInterval(it._diskTimer); it._diskTimer = null;
+        this.tick(); this.push();
+      }
+    }, 30 * 1000);
+    const clearDiskTimer = () => { if (it._diskTimer) { clearInterval(it._diskTimer); it._diskTimer = null; } };
+
+    child.stdout.on('data', d => this.parseOutput(it, decOut.decode(d, { stream: true })));
+    child.stderr.on('data', d => this.parseOutput(it, decErr.decode(d, { stream: true })));
+    child.on('error', e => {
+      if (seq !== it._runSeq) return;   // 旧 run 的 spawn 错误事件，新 run 已接管
+      // 引擎文件缺失（首启在线引导还没下载完 / 杀软误删）→ 给出可行动的提示而非裸 ENOENT
+      clearDiskTimer();
+      const msg = /ENOENT|spawn/i.test(String(e)) && !fs.existsSync(args.exe)
+        ? '下载引擎尚未就绪（首次运行需联网自动下载，几十秒后重试即可；若反复出现请检查杀毒软件是否拦截）'
+        : String(e);
+      done('error', { error: msg });
+    });
+    child.on('close', code => {
+      if (seq !== it._runSeq) return;   // 旧 run 的进程退出事件——不得清新一轮的 _diskTimer、不得判结果
+      clearDiskTimer();
+      if (!it._wasActive || it.status === 'canceled') return;   // 幂等守卫（含 cancel 后的 close）
+      if (code === 0) {
+        strategy.reportSuccess(it.url);
+        done('done', { progress: 100, filePath: it.filePath });
+      } else {
+        const rate = isRateLimitError(it.error);
+        const st = strategy.reportFailure(it.url, rate);
+        const breakerNow = strategy.isBreakered(it.url);
+        // Cookie 文件锁错误优先翻译成人话（translateCookieError 已附带原文）；风控/限流标记照旧叠加
+        const base = translateCookieError(it.error) || it.error || ('引擎退出 code=' + code);
+        const msg = (rate ? '[风控/限流] ' : '') + base;
+        done(breakerNow ? 'held' : 'error', {
+          error: msg.slice(0, 300),
+          level: st.level
+        });
+      }
+    });
+  }
+
+  // 图站任务产物 → CBZ（#37）：打包核心已抽到 lib/cbz.js（任务联动与媒体库手动成册共用）。
+  // 这里只保留任务侧职责：从本次产出文件里选「图片最多的目录」（阈值判定在 cbz.pickImageDir），
+  // 带上任务元数据打包成平级 <目录名>.cbz（内含 ComicInfo.xml）。0 依赖、失败静默（不影响下载结果）
+  async _maybeCbz(it) {
+    try {
+      // #32：direct 引擎的小红书图组任务也会产出图片目录，与 gallery-dl 同样联动 CBZ 打包
+      if (!['gallery-dl', 'direct'].includes(it.engine)) return;
+      const best = cbz.pickImageDir(it._files);
+      if (!best) return;
+      const r = await cbz.makeCbzFromDir(best, {
+        title: path.basename(best),
+        series: path.basename(best),
+        writer: it.uploader || null,      // uploader 可得则写进 ComicInfo（Writer 字段）
+        web: it.url || null,              // 来源 URL（ComicInfo Web 字段）
+        date: it.addedAt || Date.now(),   // Year/Month 取任务入队时间
+      });
+      if (r.ok && r.cbz) {
+        it.cbz = r.cbz;
+        if (!r.skipped && this.onCbz) { try { this.onCbz(it, r.cbz); } catch (e) {} }   // 幂等命中的已存在册子不重复播报
+        this.push();
+      }
+    } catch (e) { console.warn('[queue] cbz:', e.message); }
+  }
+
+  buildArgs(it) {
+    const ytdlp = pick(exe('yt-dlp'));
+    const gdl = pick(exe('gallery-dl'));
+    if (it.engine === 'direct' || it.engine === 'article') return null;   // 进程内引擎不走 spawn（run 已提前分流），防误用
+    if (it.engine === 'yt-dlp') {
+      // 媒体库物理目录：{站点}/{UP主}/{标题} [id].ext（与 gallery-dl 的 bilibili/{作者}/ 结构对齐）
+      const site = /bilibili\.com/i.test(it.url) ? 'bilibili'
+        : /youtube\.com|youtu\.be/i.test(it.url) ? 'youtube'
+        : /douyin\.com|iesdouyin/i.test(it.url) || it._infoJson ? 'douyin' : 'other';
+      const outTpl = path.join(OUTDIR, site, '%(uploader|Unknown)s', '%(title)s [%(id)s].%(ext)s');
+      // ffmpeg 可能尚未就绪（首启在线引导下载中）→ 降级为单文件流，不合并、不抽轨，保住可用性
+      const hasFfmpeg = fs.existsSync(pick(exe('ffmpeg')));
+      // 功能⑦：抖音捕获路径——info JSON 模式（capture 层现取的带时效信息，yt-dlp 只负责选档下载）。
+      // 图集 playlist 不传 -f/-S（图片 entry 无 av 格式可选，加了反而报错），视频照常组合选档
+      if (it._infoJson) {
+        const argsIj = [
+          ...(it._infoPlaylist ? [] : ['-f', it._audio ? 'bestaudio/best' : (!hasFfmpeg ? 'b' : 'bv*[vcodec^=avc1]+ba[acodec^=mp4a]/bv*+ba/b'),
+            '-S', it._audio ? 'abr' : 'res:1080',
+            '--merge-output-format', 'mp4']),
+          ...(hasFfmpeg && !it._infoPlaylist ? ['--ffmpeg-location', pick(exe('ffmpeg'))] : []),
+          '-o', outTpl,
+          '--newline', '--windows-filenames',
+          '--no-playlist',   // info JSON 单帖语义；playlist 的逐图下截不靠 --playlist-items
+          '--encoding', 'utf-8',
+          '--mtime',
+          '--print', 'after_move:filepath',
+        ];
+        if (PROXY) argsIj.push('--proxy', PROXY);
+        if (RATE_LIMIT > 0) argsIj.push('--limit-rate', Math.floor(RATE_LIMIT / (1024 * 1024)) + 'M');
+        argsIj.push('-P', OUTDIR, '--load-info-json', it._infoJson);
+        return { exe: ytdlp, args: argsIj };
+      }
+    const args = [
+        '-f', it._audio ? 'bestaudio/best' : (!hasFfmpeg ? 'b' : 'bv*[vcodec^=avc1]+ba[acodec^=mp4a]/bv*+ba/b'),
+        '-S', it._audio ? 'abr' : 'res:1080',
+        '--merge-output-format', 'mp4',
+        ...(hasFfmpeg ? ['--ffmpeg-location', pick(exe('ffmpeg'))] : []),
+        '-o', outTpl,
+        '--newline', '--windows-filenames',
+        // 功能⑨ 分P挑选：指定项时必须去掉 --no-playlist（否则只下第一项）；未指定保持单帖语义
+        ...(it._playlistItems ? ['--playlist-items', String(it._playlistItems)] : ['--no-playlist']),
+        '--concurrent-fragments', '4',   // DASH 分段 4 路并行（B站/YouTube 视频皆分段下发），实测提速 2~4 倍
+        '--encoding', 'utf-8',   // 管道默认 ANSI(GBK)，韩文/emoji 等字符直接丢——强制 UTF-8 保住完整文件名
+        '--mtime',   // 用 HTTP Last-Modified 设文件时间＝发帖时间，媒体库才能按帖子发布时间排序
+        '--print', 'after_move:filepath',
+    ];
+      // 仅音频模式（转写/听播客场景）：ffmpeg 抽轨转 mp3（无 ffmpeg 时降级下 bestaudio 原格式）
+      if (it._audio && hasFfmpeg) args.push('-x', '--audio-format', 'mp3', '--audio-quality', '5');
+      // 随视频下载字幕（转写替代/辅助）：优先中文，AI 自动字幕也收；拿不到不阻塞下载
+      if (it._subs) args.push('--write-subs', '--write-auto-subs', '--sub-langs', 'zh.*,zh,en.*', '--convert-subs', 'srt');
+      const st = strategy.forUrl(it.url);
+      // 注意：yt-dlp 裸 --sleep 有歧义（ambiguous），必须用 --sleep-interval；gallery-dl 才用 --sleep
+      if (st.sleep > 0) args.push('--sleep-interval', String(st.sleep), '--sleep-requests', String(Math.max(1, st.sleep)));
+      // 下载限速（设置页可调，0=不限）；--limit-rate 接受 4.2M 这类后缀
+      if (RATE_LIMIT > 0) args.push('--limit-rate', Math.floor(RATE_LIMIT / (1024 * 1024)) + 'M');
+      if (PROXY) args.push('--proxy', PROXY);   // YouTube 等被墙站点走用户代理
+      args.push(...cookieArgs());
+      // B站 线路/CDN 手动选线（#15）：选中非自动时透传 --extractor-args "bilibili:cdn=<线路>"。
+      // 当前 yt-dlp(2026.08.19) 的 bilibili 提取器未注册 cdn extractor-arg，属前向兼容钩子——
+      // 引擎仅告警忽略、不影响下载；待上游/分支支持后无需改码即生效。
+      if (BILI_LINE && site === 'bilibili') args.push('--extractor-args', 'bilibili:cdn=' + BILI_LINE);
+      args.push('-P', OUTDIR, it.url);
+      return { exe: ytdlp, args };
+    }
+    if (it.engine === 'gallery-dl') {
+      const st = strategy.forUrl(it.url);
+      const args = [...gdlBaseArgs(), '-d', OUTDIR, '--windows-filenames'];
+      // 归档文本化 S2：X(twitter/x.com) 任务额外写 metadata json（含 content 正文），
+      // done 后由 _writeXNoteMd 汇总成目录级 note.md 接入全文索引/AI。其他站点不开，避免 json 噪音。
+      if (/twitter\.com|x\.com/i.test(it.url)) args.push('--write-metadata');
+      if (st.sleep > 0) args.push('--sleep', String(st.sleep));
+      if (it._range) args.push('--range', it._range);
+      if (PROXY) args.push('--proxy', PROXY);
+      args.push(...cookieArgs());
+      args.push(it.url);
+      return { exe: gdl, args };
+    }
+    return null;
+  }
+
+  // 直连引擎：directprobe 隐藏窗口现取 CDN 直链（带签名/时效，每次运行必须现取）→ Node 流式下载。
+  // 无子进程：看门狗/磁盘巡检用 destroy 请求代替 killTree；取消走 cancel 里的 _directReq 分支。
+  // #32 免嗅探直落：任务带 _directPayload（受控浏览器/一键归档截获的带签名直链）时跳过探测，
+  // 耗时从 20-30 秒降为 0 秒；支持视频单文件与图文多图两种落盘形态
+  runDirect(it, done, seq) {
+    const electron = require('electron');
+    const dp = require('./directprobe');
+    it._lastOutput = Date.now();
+    // 磁盘/看门狗巡检（与 spawn 路径同节奏 30s，逻辑一致）
+    it._diskTimer = setInterval(() => {
+      if (seq !== it._runSeq || it.status !== 'downloading') { clearInterval(it._diskTimer); it._diskTimer = null; return; }
+      const wdReason = this._watchdogReason(it);
+      if (wdReason) { this._watchdogFail(it, wdReason, seq, () => { if (it._directReq) { try { it._directReq.destroy(); } catch (e) {} } }); return; }
+      if (diskLow()) {
+        if (it._directReq) { try { it._directReq.destroy(); } catch (e) {} }
+        it.status = 'held';
+        it._diskHeld = true;
+        it.error = '磁盘空间不足（剩余 ' + freeMB() + ' MB），已暂停——清理空间后自动继续';
+        this.active = Math.max(0, this.active - 1);
+        it._wasActive = false;
+        clearInterval(it._diskTimer); it._diskTimer = null;
+        this.tick(); this.push();
+      }
+    }, 30 * 1000);
+    const clearDiskTimer = () => { if (it._diskTimer) { clearInterval(it._diskTimer); it._diskTimer = null; } };
+
+    const fail = (msg) => {
+      clearDiskTimer();
+      if (it._directReq) { try { it._directReq.destroy(); } catch (e) {} it._directReq = null; }
+      if (seq !== it._runSeq || !it._wasActive || it.status === 'canceled') return;
+      const st = strategy.reportFailure(it.url, false);
+      done(strategy.isBreakered(it.url) ? 'held' : 'error', { error: String(msg).slice(0, 300), level: st.level, errCode: errCodeOf(msg) });
+    };
+
+    // 免嗅探直落：载荷里已有截获直链/图组，直接进入下载（载荷时效签名是现取的，绝不复用旧值）
+    const p = it._directPayload;
+    if (p && (p.directUrl || (Array.isArray(p.directUrls) && p.directUrls.length))) {
+      const r = {
+        ok: true,
+        site: p.site || dp.siteOf(it.url),
+        kind: p.kind === 'images' ? 'images' : 'video',
+        url: p.directUrl || (Array.isArray(p.directUrls) ? p.directUrls[0] : null),
+        urls: Array.isArray(p.directUrls) ? p.directUrls : null,
+        title: p.title || it.title || null,
+        uploader: p.uploader || null,
+        vid: p.vid || null,
+        headers: p.headers || {},
+      };
+      return this._runDirectDownload(it, done, seq, r, dp, fail, clearDiskTimer);
+    }
+
+    // 功能⑦（抖音捕获）：视频直链/短链先走隐形窗 hook detail API → info JSON → yt-dlp 引擎重入
+    // （与 HLS 转引擎同款模式）；skip（图集/直播/非视频链接）或捕获失败回落 directprobe 截流。
+    // 订阅批量场景的风控节奏由 subs 错峰闸（checkGapMs）兜底，此处不再加频控。
+    if (dp.siteOf(it.url) === 'douyin' && !it._directPayload) {
+      const dyc = require('./douyincapture');
+      const tmpDir = path.join(electron.app ? electron.app.getPath('userData') : require('os').tmpdir(), 'work', 'douyin');
+      let dyNote = '';   // 捕获层判定需要登录时，最终失败文案带上引导（正常下载/回落成功不出现）
+      const fallbackProbe = () => dp.probe(it.url, { electron }).then(r2 => {
+        if (seq !== it._runSeq) return;
+        if (!r2 || r2.ok === false || r2.error) return fail(((r2 && r2.error) || '探测失败') + dyNote);
+        if (r2.kind === 'video' && r2.url && /\.m3u8/i.test(r2.url)) {
+          it.engine = 'yt-dlp';
+          if (r2.title && (/^https?:\/\//i.test(it.title || '') || !it.title)) it.title = r2.title;
+          clearDiskTimer();
+          it._wasActive = false; it._done = true;
+          this.active = Math.max(0, this.active - 1);
+          setTimeout(() => { if (it.status !== 'canceled' && it._wasActive === false) this.run(it); }, 50);
+          return;
+        }
+        this._runDirectDownload(it, done, seq, r2, dp, fail, clearDiskTimer);
+      }).catch(e => fail(e && e.message || e));
+      dyc.captureToInfoFile(it.url, { electron, tmpDir }).then(r => {
+        if (seq !== it._runSeq) return;   // 旧 run 的捕获晚到，丢弃
+        if (r && r.ok) {
+          it.engine = 'yt-dlp';
+          it._infoJson = r.infoPath;
+          it._infoPlaylist = !!r.isPlaylist;
+          if (r.title && (/^https?:\/\//i.test(it.title || '') || !it.title)) it.title = r.title;
+          if (r.uploader && !it.uploader) it.uploader = r.uploader;
+          clearDiskTimer();
+          it._wasActive = false; it._done = true;
+          this.active = Math.max(0, this.active - 1);
+          setTimeout(() => { if (it.status !== 'canceled' && it._wasActive === false) this.run(it); }, 50);
+          return;
+        }
+        if (r && r.needLogin) dyNote = '（抖音需登录：设置 → 本土平台受控浏览器 → 打开抖音，登录一次后高清捕获自动生效）';
+        return fallbackProbe();   // 失败/skip：回落截流通道
+      }).catch(() => fallbackProbe());
+      return;
+    }
+
+    dp.probe(it.url, { electron }).then(r => {
+      if (seq !== it._runSeq) return;   // 旧 run 的探测晚到，丢弃
+      if (!r || r.ok === false || r.error) return fail((r && r.error) || '探测失败');
+      if (r.kind === 'video' && r.url && /\.m3u8/i.test(r.url)) {
+        // 2026-11-29 功能⑧（HLS）：分段流不再拒绝——转 yt-dlp 引擎重跑（generic extractor 原生支持 HLS，
+        // ffmpeg 合并 ts 分段；--concurrent-fragments 4 已在 buildArgs）。
+        // 引擎切换用 run 重入：旧 run 计数/守卫先按 done() 同款回退，新 run 重新维护
+        it.engine = 'yt-dlp';
+        if (r.title && (/^https?:\/\//i.test(it.title || '') || !it.title)) it.title = r.title;
+        clearDiskTimer();
+        it._wasActive = false; it._done = true;
+        this.active = Math.max(0, this.active - 1);
+        setTimeout(() => { if (it.status !== 'canceled' && it._wasActive === false) this.run(it); }, 50);
+        return;
+      }
+      this._runDirectDownload(it, done, seq, r, dp, fail, clearDiskTimer);
+    }).catch(e => fail(e && e.message || e));
+  }
+
+  // 归档文本化 T1：小红书笔记写 note.md（Obsidian 友好 YAML frontmatter）。
+  // 仅 xiaohongshu 站点 + payload 带 noteText 时写；文案缺失不阻塞归档主流程（只写标题/链接/时间）。
+  // 视频：dest 是 .mp4 文件 → 同级同名 .md；图组：dest 是目录 → 目录内 note.md（同作者多帖不冲突）。
+  _writeNoteMd(it, dest, r, p) {
+    if (r.site !== 'xiaohongshu' || !p || !p.noteText) return null;
+    try {
+      const mdPath = r.kind === 'images'
+        ? path.join(dest, 'note.md')
+        : dest.replace(/\.mp4$/i, '.md');
+      const esc = s => String(s == null ? '' : s).replace(/"/g, '\\"').replace(/[\r\n]+/g, ' ').trim();
+      let when = p.noteTime;
+      if (when && typeof when === 'number') when = new Date(when > 1e12 ? when : when * 1000).toISOString();
+      const lines = [
+        '---',
+        `title: "${esc(r.title || p.title || '')}"`,
+        `author: "${esc(r.uploader || it.uploader || '')}"`,
+        `url: "${esc(p.noteUrl || it.url || '')}"`,
+        `date: "${esc(when || '')}"`,
+        'source: xiaohongshu',
+        '---',
+        '',
+        `# ${r.title || p.title || '小红书笔记'}`,
+        '',
+        String(p.noteText),
+      ];
+      fs.mkdirSync(path.dirname(mdPath), { recursive: true });
+      fs.writeFileSync(mdPath, lines.join('\n'), 'utf-8');
+      return mdPath;
+    } catch (e) {
+      console.warn('[queue] note.md 落盘失败（不影响媒体下载）:', e.message);
+      return null;
+    }
+  }
+
+  // 归档文本化 S2：X(twitter/x.com) 推文正文落 note.md。
+  // gallery-dl 的 --write-metadata 给每个媒体写同名 .json（含 content/author/date/tweet_id）。
+  // 这里在 done 后扫本次产出目录下的 *.json，按 tweet_id/content 去重，汇总成目录级 note.md。
+  // 一条推文多图=多份重复 json，只写一条 note.md；json 保留（是 gallery-dl 标准元数据，不进媒体库）。
+  // 失败/无正文不阻塞归档；只在 X 任务上跑（由调用点按 URL 判定）。
+  _writeXNoteMd(it) {
+    try {
+      if (it.engine !== 'gallery-dl' || !/twitter\.com|x\.com/i.test(it.url || '')) return null;
+      const files = Array.isArray(it._files) ? it._files : [];
+      if (!files.length) return null;
+      // 本次产出的目录集合（json 与媒体同目录；一条推文多图在同一目录）
+      const dirs = new Set();
+      for (const f of files) {
+        try { if (fs.statSync(f).isFile()) dirs.add(path.dirname(f)); } catch (e) {}
+      }
+      let written = 0;
+      for (const dir of dirs) {
+        const jsons = fs.readdirSync(dir).filter(n => /\.json$/i.test(n));
+        if (!jsons.length) continue;
+        const seen = new Set();
+        const notes = [];
+        for (const jf of jsons) {
+          let meta = null;
+          try { meta = JSON.parse(fs.readFileSync(path.join(dir, jf), 'utf-8')); } catch (e) { continue; }
+          const content = String(meta.content || '').trim();
+          if (!content) continue;
+          // 去重键：tweet_id 优先，退化用 content 前 200 字（多图同推文 content 一致）
+          const key = meta.tweet_id ? ('id:' + meta.tweet_id) : ('txt:' + content.slice(0, 200));
+          if (seen.has(key)) continue;
+          seen.add(key);
+          const author = meta.author && typeof meta.author === 'object'
+            ? (meta.author.name || meta.author.nick || '') : String(meta.author || '');
+          notes.push({ content, author, date: meta.date || '', url: meta.tweet_id ? ('https://x.com/i/status/' + meta.tweet_id) : '' });
+        }
+        if (!notes.length) continue;
+        const esc = s => String(s == null ? '' : s).replace(/"/g, '\\"').replace(/[\r\n]+/g, ' ').trim();
+        const lines = ['---', 'source: twitter', `count: ${notes.length}`, '---', ''];
+        for (const n of notes) {
+          lines.push(`## ${n.author ? '@' + n.author : '推文'}${n.date ? ' · ' + esc(String(n.date).slice(0, 10)) : ''}`);
+          if (n.url) lines.push(`> ${n.url}`);
+          lines.push('', n.content, '');
+        }
+        fs.writeFileSync(path.join(dir, 'note.md'), lines.join('\n'), 'utf-8');
+        written++;
+      }
+      return written ? written : null;
+    } catch (e) {
+      console.warn('[queue] X note.md 落盘失败（不影响媒体下载）:', e.message);
+      return null;
+    }
+  }
+
+  // 直连下载公共段：站点归名 / vid / 目录拼装，按 kind 分流到单文件流式或图组批量下载
+  _runDirectDownload(it, done, seq, r, dp, fail, clearDiskTimer) {
+    it._probing = false;   // 真实下载开始，任务卡的「正在读取视频信息」阶段文案撤掉
+    const site = r.site || dp.siteOf(it.url) || 'other';
+    // 内容 id：URL 里能抓就抓（媒体库溯源用），抓不到用任务 id 兜底
+    const vid = r.vid || dp.vidOf(it.url) || it.id;
+    const title = r.title || vid;
+    it.title = title;                       // 探测/载荷拿到真实标题后回填任务卡
+    if (r.uploader) it.uploader = r.uploader;
+    if (site) it._site = site;              // 站点名（任务卡平台徽标展示用，随快照外发）
+    const dest = dp.directOutPath({ outDir: OUTDIR, site, uploader: r.uploader, title, vid, kind: r.kind });
+    // 归档文本化 T1：小红书文案落 note.md（在媒体下载前写，文案现成无需网络；失败不影响下载）
+    this._writeNoteMd(it, dest, r, it._directPayload);
+    // 请求头：默认与探测窗口同环境（CDN 防盗链对齐），载荷/探测结果显式带的 headers 优先
+    const headers = Object.assign({
+      'User-Agent': dp.UA_MOBILE,
+      'Referer': site === 'xiaohongshu' ? 'https://www.xiaohongshu.com/'
+        : site === 'weixin_channels' ? 'https://channels.weixin.qq.com/'
+        : it.url,
+    }, r.headers || {});
+
+    if (r.kind === 'images' && Array.isArray(r.urls) && r.urls.length) {
+      return this._downloadDirectImages(r.urls, dest, headers, it, done, seq, fail, clearDiskTimer);
+    }
+    if (!r.url) return fail('未取得媒体直链（载荷为空或探测未截获到流）');
+    this._downloadDirectStream(r.url, dest, headers, it, seq, {
+      onOk: () => {
+        clearDiskTimer();
+        it._directReq = null;
+        if (!it._wasActive || it.status === 'canceled' || seq !== it._runSeq) return;
+        if (!it._files.includes(dest)) it._files.push(dest);
+        strategy.reportSuccess(it.url);
+        done('done', { progress: 100, filePath: dest, fileCount: 1 });
+      },
+      onErr: (msg) => fail(msg),
+    });
+  }
+
+  // 单文件流式下载：跟随重定向（CDN 直链常 302）、进度回填、限速节流、看门狗喂活。
+  // cbs.onOk/onErr 由调用方决定成败语义（视频=整体成败；图组=单张成败只计进度）。
+  // onOk/onErr 均为一次性守卫：res 与 req 的 error 可能双触发（连接中断时双方都报错），
+  // 不守卫会导致图组路径 next(i+1) 双跑（同一 fp 双写流有损坏风险）与 badN 虚计
+  _downloadDirectStream(url, destPath, headers, it, seq, cbs) {
+    const http = require('http');
+    const https = require('https');
+    let settled = false;   // 本条流的成败单次触发守卫
+    const okOnce = () => { if (settled) return; settled = true; cbs.onOk(); };
+    const errOnce = (msg) => { if (settled) return; settled = true; cbs.onErr(msg); };
+    const doReq = (u, redirects) => {
+      if (redirects > 5) return errOnce('CDN 重定向次数过多');
+      const mod = u.startsWith('https') ? https : http;
+      const req = mod.get(u, { headers }, res => {
+        if (seq !== it._runSeq) { res.resume(); return; }
+        if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
+          res.resume();
+          return doReq(new URL(u, res.headers.location).href, redirects + 1);
+        }
+        if (res.statusCode !== 200) { res.resume(); return errOnce('CDN 返回 HTTP ' + res.statusCode + '（直链可能已过期，重试会现取新链）'); }
+        const total = parseInt(res.headers['content-length'] || '0', 10) || 0;
+        let got = 0;
+        const out = fs.createWriteStream(destPath);
+        out.on('error', e => { req.destroy(); errOnce('写入文件失败: ' + e.message); });
+        res.on('data', c => {
+          if (seq !== it._runSeq) { req.destroy(); return; }
+          got += c.length;
+          it._lastOutput = Date.now();   // 看门狗：收到数据 = 活着
+          if (total) it.progress = Math.min(99, Math.floor(got / total * 100));
+          // 下载限速：每秒配额用完后暂停数据流，1 秒后恢复（1s 粒度对限速足够，不追求平滑）
+          if (RATE_LIMIT > 0) {
+            it._rateBytes = (it._rateBytes || 0) + c.length;
+            if (it._rateBytes >= RATE_LIMIT && !it._ratePaused) {
+              it._ratePaused = true;
+              res.pause();
+              setTimeout(() => {
+                it._rateBytes = 0; it._ratePaused = false;
+                if (seq === it._runSeq && it.status === 'downloading') { try { res.resume(); } catch (e) {} }
+              }, 1000);
+            }
+          }
+          this.pushThrottled();
+        });
+        res.on('error', e => errOnce('网络中断: ' + e.message));
+        res.pipe(out);
+        out.on('finish', () => { if (seq === it._runSeq) okOnce(); });
+      });
+      req.on('error', e => errOnce('网络请求失败: ' + e.message));
+      req.setTimeout(20000, () => { req.destroy(new Error('CDN 连接超时')); });
+      it._directReq = req;
+    };
+    doReq(url, 0);
+  }
+
+  // 图文图组串行下载：逐张写入 {destDir}/{01}.jpg…，全失败才算任务失败；
+  // 部分成功即可入档（fileCount 如实记录）。完成由 AUTO_CBZ 联动 _maybeCbz 打包漫画册
+  _downloadDirectImages(urls, destDir, headers, it, done, seq, fail, clearDiskTimer) {
+    try { fs.mkdirSync(destDir, { recursive: true }); } catch (e) { return fail('创建图组目录失败: ' + e.message); }
+    const total = urls.length;
+    let okN = 0, badN = 0;
+    const next = (i) => {
+      if (seq !== it._runSeq || it.status === 'canceled') return;
+      if (i >= total) {
+        clearDiskTimer();
+        it._directReq = null;
+        if (!okN) return fail('全部图片下载失败（' + badN + '/' + total + '，防盗链或直链过期——重试会重新提取）');
+        if (!it._files.includes(destDir)) it._files.push(destDir);
+        strategy.reportSuccess(it.url);
+        done('done', { progress: 100, filePath: destDir, fileCount: okN });
+        return;
+      }
+      const u = urls[i];
+      const ext = (String(u).match(/\.(jpe?g|png|webp|gif|bmp|avif)(\?|$)/i) || [])[1] || 'jpg';
+      const fp = path.join(destDir, String(i + 1).padStart(2, '0') + '.' + ext.toLowerCase());
+      this._downloadDirectStream(u, fp, headers, it, seq, {
+        onOk: () => {
+          if (!it._files.includes(fp)) it._files.push(fp);
+          okN++; it.fileCount = okN;
+          it.progress = Math.min(99, Math.floor(okN / total * 100));
+          this.pushThrottled();
+          next(i + 1);
+        },
+        onErr: () => { badN++; next(i + 1); },   // 单张失败不致命，继续下一张
+      });
+    };
+    next(0);
+  }
+
+  // 文章引擎：lib/article.js 流水线进程内执行（隐藏窗口抓网页文章 → 4 件套归档）。
+  // 无子进程：看门狗/磁盘巡检与 direct 路径同节奏；取消走 cancel 里的 _articleCtl 标记分支
+  runArticle(it, done, seq) {
+    it._articleCtl = { canceled: false };
+    it._lastOutput = Date.now();
+    // 磁盘/看门狗巡检（与 spawn/direct 路径同节奏 30s，逻辑一致）
+    it._diskTimer = setInterval(() => {
+      if (seq !== it._runSeq || it.status !== 'downloading') { clearInterval(it._diskTimer); it._diskTimer = null; return; }
+      const wdReason = this._watchdogReason(it);
+      if (wdReason) { this._watchdogFail(it, wdReason, seq, () => { if (it._articleCtl) { it._articleCtl.canceled = true; try { if (it._articleCtl.win) it._articleCtl.win.destroy(); } catch (e) {} } }); return; }
+      if (diskLow()) {
+        if (it._articleCtl) { it._articleCtl.canceled = true; try { if (it._articleCtl.win) it._articleCtl.win.destroy(); } catch (e) {} it._articleCtl = null; }
+        it.status = 'held';
+        it._diskHeld = true;
+        it.error = '磁盘空间不足（剩余 ' + freeMB() + ' MB），已暂停——清理空间后自动继续';
+        this.active = Math.max(0, this.active - 1);
+        it._wasActive = false;
+        clearInterval(it._diskTimer); it._diskTimer = null;
+        this.tick(); this.push();
+      }
+    }, 30 * 1000);
+    const clearDiskTimer = () => { if (it._diskTimer) { clearInterval(it._diskTimer); it._diskTimer = null; } };
+
+    const fail = (msg, kind) => {
+      clearDiskTimer();
+      it._articleCtl = null;
+      if (seq !== it._runSeq || !it._wasActive || it.status === 'canceled') return;
+      // 删帖/付费墙/选不出正文 = 源头内容或版式问题，不是站点风控——不计熔断（P2-5），
+      // 否则几篇被删文章就把整个站点打成冷却，后续正常文章全部误挂起
+      if (kind === 'deleted' || kind === 'paywall' || kind === 'select') {
+        return done('error', { error: String(msg).slice(0, 300) });
+      }
+      const st = strategy.reportFailure(it.url, false);
+      done(strategy.isBreakered(it.url) ? 'held' : 'error', { error: String(msg).slice(0, 300), level: st.level });
+    };
+
+    article.fetchArticle({
+      url: it.url,
+      outDir: OUTDIR,
+      cancel: it._articleCtl,
+      // 进度回调：onProgress 百分比直接进进度条；任何回调都算「活着」（看门狗无输出判定）
+      onProgress: (pct) => {
+        if (seq !== it._runSeq) return;
+        it._lastOutput = Date.now();
+        it.progress = Math.min(99, Math.max(0, Math.round(pct)));
+        this.pushThrottled();
+      },
+    }).then(r => {
+      clearDiskTimer();
+      it._articleCtl = null;
+      if (seq !== it._runSeq || !it._wasActive || it.status === 'canceled') return;
+      it.title = (r.meta && r.meta.title) || it.title;   // URL 占位标题换成文章真名
+      it.filePath = r.dir;                               // 指向文章目录（📂 打开所在文件夹）
+      it.fileCount = r.fileCount;
+      if (!it._files.includes(r.dir)) it._files.push(r.dir);   // source.record 用（媒体库溯源）
+      strategy.reportSuccess(it.url);
+      done('done', { progress: 100, filePath: r.dir, fileCount: r.fileCount });
+    }).catch(e => {
+      clearDiskTimer();
+      it._articleCtl = null;
+      if (seq !== it._runSeq || !it._wasActive || it.status === 'canceled') return;
+      // 取消在流水线内部抛出：此时 cancel() 已把任务置 canceled，静默返回即可
+      if (e && e.kind === 'canceled') return;
+      fail((e && e.human) || (e && e.message) || String(e), e && e.kind);
+    });
+  }
+
+  parseOutput(it, chunk) {
+    if (it.status === 'downloading') it._lastOutput = Date.now();   // 看门狗：任何输出都算活着的信号
+    for (const rawLine of chunk.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (!line) continue;
+      if (it.engine === 'yt-dlp') {
+        if (!line.startsWith('[') && /^[A-Za-z]:\\/.test(line)) { it.filePath = line; if (!it._files.includes(line)) it._files.push(line); continue; }
+        // Destination/Merger 行 = 真实文件名（粘贴入队的任务标题还是 URL，下载半天不知道在下什么——
+        // 拿到文件名就回填：_destPath 供「打开文件夹」用，URL 标题换成文件名）
+        const dm = line.match(/^\[download\]\s+Destination:\s*(.+)$/i) || line.match(/^\[Merger\]\s+Merging formats into\s+"(.+)"$/i);
+        if (dm) {
+          const p0 = dm[1].trim().replace(/^["']|["']$/g, '');
+          if (/^[A-Za-z]:\\/.test(p0)) {
+            it._destPath = p0;   // DASH 分段时这是 .f137 临时名，但目录正确，打开文件夹不受影响
+            if (!it._files.includes(p0)) it._files.push(p0);
+            if (/^https?:\/\//i.test(it.title || '')) {
+              const base = p0.replace(/^.*[\\/]/, '').replace(/\.f\d+\.[a-z0-9]+$/i, '').replace(/\.[a-z0-9]+$/i, '');
+              if (base) it.title = base.slice(0, 80);
+            }
+            continue;
+          }
+        }
+        const m = line.match(/\[download\]\s+([\d.]+)%/);
+        if (m) { it.progress = Math.max(it.progress, parseFloat(m[1])); it._probing = false; }
+        if (line.startsWith('ERROR')) it.error = line;
+      } else if (it.engine === 'gallery-dl') {
+        // 实测输出格式："# D:\Downloads\...\1.jpg"（# 前缀+绝对路径）；旧版本是 "./相对路径"
+        if (line.startsWith('# ') || line.startsWith('./')) {
+          it.fileCount++;
+          it.filePath = line.startsWith('# ') ? line.slice(2).trim() : path.join(OUTDIR, line.slice(2));
+          if (!it._files.includes(it.filePath)) it._files.push(it.filePath);
+          it.progress = Math.min(99, it.fileCount * 10);
+          it._probing = false;
+        }
+        if (/^ERROR/i.test(line)) it.error = line;
+        // gallery-dl 的限速等待也是风控信号
+        const wait = line.match(/Waiting for (\d+) minutes?/i);
+        if (wait) it.error = '站点限流：等待 ' + wait[1] + ' 分钟';
+      }
+    }
+    this.pushThrottled();
+  }
+
+  pushThrottled() {
+    if (this._lastPush && Date.now() - this._lastPush < 300) { this._dirty = true; return; }
+    this._lastPush = Date.now();
+    this.push();
+    if (this._dirty) { this._dirty = false; setTimeout(() => this.pushThrottled(), 350); }
+  }
+}
+
+// 引擎就绪态（真实磁盘探测，不给前端编造数据）：三个引擎可执行文件齐 = ready，
+// 缺哪个如实报 missing——首次启动在线引导下载中/杀软误删都能看见
+function engineState() {
+  const missing = ['yt-dlp', 'gallery-dl', 'ffmpeg'].filter(n => !fs.existsSync(pick(exe(n))));
+  return { ready: missing.length === 0, missing };
+}
+
+module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setBiliLine, isRateLimitError, engineState };   // isRateLimitError：#46③ 词边界单测用

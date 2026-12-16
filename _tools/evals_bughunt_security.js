@@ -322,7 +322,8 @@ function fakeReq() {
   await ok('烧字幕 staging 固定安全名（特殊字符路径不进 filter）', async () => {
     const dir = path.join(tmp, "burn [x];,=y'z");
     fs.mkdirSync(dir, { recursive: true });
-    const srt = path.join(dir, 'a:b.zh.srt');
+    // hermetic：win32 文件名冒号是 NTFS ADS 流（写入"成功"、copyfile EINVAL），POSIX 合法
+    const srt = path.join(dir, (process.platform === 'win32' ? 'ab.zh.srt' : 'a:b.zh.srt'));
     fs.writeFileSync(srt, '1\n00:00:00,000 --> 00:00:01,000\nhello\n');
     const staged = subtitles.stageBurnSubtitle(srt, tmp);
     try {
@@ -376,7 +377,7 @@ function fakeReq() {
 
   // ---------- P3 autotest 日志 / userinfo / fuses / stdout（源码+配置断言） ----------
   await ok('autotest 不打印完整 settings', async () => {
-    const main = fs.readFileSync(path.join(ROOT, 'app/main.js'), 'utf8');
+    const main = require('./hermetic').readSrc('app/main.js');
     assert.ok(!main.includes("JSON.stringify(settings.get())"), '仍打印完整 settings');
     assert.ok(main.includes("'[autotest] settings:', JSON.stringify(settingsDto())"));
   });
