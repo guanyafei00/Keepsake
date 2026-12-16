@@ -214,6 +214,8 @@ contextBridge.exposeInMainWorld('keepsake', {
   offInterrupted: (cb) => evUnbind('queue:interrupted', cb),   // #39 异常退出中断提示
   onQueue: (cb) => evBind('queue:snapshot', cb),
   offQueue: (cb) => evUnbind('queue:snapshot', cb),
+  onQueueDelta: (cb) => evBind('queue:delta', cb),   // S5b：增量 {changed,removed}（全量快照恒保留兜底）
+  offQueueDelta: (cb) => evUnbind('queue:delta', cb),
   onSubs: (cb) => evBind('subs:changed', cb),
   offSubs: (cb) => evUnbind('subs:changed', cb),
   onEngineProgress: (cb) => evBind('engine:progress', cb),

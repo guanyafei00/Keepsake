@@ -5097,6 +5097,16 @@ async function dismissInterrupted() {
 }
 window.keepsake.onInterrupted(d => { if (d && d.count) toast(document.getElementById('page-tasks')?.classList.contains('on') ? '上次未正常退出，有 ' + d.count + ' 个任务未完成——在粘贴栏下方的崩溃恢复横幅点「一键恢复」' : '上次未正常退出，有 ' + d.count + ' 个任务未完成——点顶部横幅恢复，或去任务页一键恢复'); });
 window.keepsake.snapshot().then(s => { if (!_queuePushSeen) { items = s; render(); refreshInterruptBanner(); } });
+// S5b：消费 queue:delta 增量广播（{changed,removed}）——高频进度 tick 下比整包快照反序列化轻；
+// 全量 queue:snapshot 恒保留并权威覆盖（delta patch 幂等，两者任一到达都收敛到同一状态）。
+window.keepsake.onQueueDelta(d => {
+  if (!d || d.type !== 'queue-delta' || (!(d.changed && d.changed.length) && !(d.removed && d.removed.length))) return;
+  const map = new Map(items.map(t => [t.id, t]));
+  for (const c of d.changed) map.set(c.id, c);
+  for (const id of d.removed) map.delete(id);
+  items = [...map.values()];
+  render(); refreshInterruptBanner();
+});
 // 侧栏角标首刷（用户反馈：不点开订阅/媒体库就看不到现有数量）
 // 订阅数立即取（读 json 秒回）；媒体库后台静默全扫一次（大目录不卡界面，扫完角标自然更新）
 window.keepsake.subsList().then(async list => { subsItems = list || []; await refreshSubsObservability(); refreshNavCounts(); renderSubs(); }).catch(() => {});

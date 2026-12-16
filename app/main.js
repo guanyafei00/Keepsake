@@ -847,6 +847,8 @@ mcpMod.configure(() => ({ settings, settingsSaveResult, userData, dialog, win })
 aiMod.configure(() => ({ win, userData, settings, settingsSaveResult, insideOutDir, stripFileExt, aiTextSource, snapFfmpeg, probeDuration }));
 appMod.configure(() => ({ insideAllowedDir }));
 queueMod.configure(() => ({ queue, embed, win, insideOutDir, stripFileExt, aiTextSource, saveRemoteCover, markSelfCopiedUrl }));
+// S5b：注册增量广播——push() 附发 {changed,removed} 轻量 delta（queue:delta），全量 queue:snapshot 恒保留兜底
+queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webContents.send('queue:delta', d); } catch (e) {} });
 const cookieMod = require('./lib/ipc_cookie');
 cookieMod.configure(() => ({ win, shell, dialog, enginePick, userData }));
 const settingsMod = require('./lib/ipc_settings');
