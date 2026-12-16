@@ -1,7 +1,7 @@
 // main/index 接线契约静态测试（确定性、无 Electron、无网络）
 const fs=require('fs'),path=require('path'),assert=require('assert');
 const root=path.join(__dirname,'..');
-const main=fs.readFileSync(path.join(root,'app/main.js'),'utf8')+fs.readFileSync(path.join(root,'app/lib/ipc_subs.js'),'utf8');   // S3 B3：subs:checkPreview 已迁模块
+const main=fs.readFileSync(path.join(root,'app/main.js'),'utf8')+fs.readFileSync(path.join(root,'app/lib/ipc_subs.js'),'utf8')+fs.readFileSync(path.join(root,'app/lib/ipc_mcp.js'),'utf8')+fs.readFileSync(path.join(root,'app/lib/ipc_ai.js'),'utf8');   // S3 B3+B6
 const idx=fs.readFileSync(path.join(root,'app/index.html'),'utf8');
 const pre=fs.readFileSync(path.join(root,'app/preload.js'),'utf8');
 let n=0; const ok=(c,m)=>{assert(c,m);n++;};

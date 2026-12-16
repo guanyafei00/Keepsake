@@ -71,7 +71,7 @@ T('① 注释串行错位防回归：netguard/manifestPin/downloadSource 注释�
   assert.ok(!/SSRF|下载源选择|清单 pin/.test(line("require('./jsonfile')")), 'engines_boot jsonfile 行串了他人注释');
 });
 T('② MCP 多客户端 confs + UI 切换', () => {
-  const main = src('app/main.js');
+  const main = src('app/main.js') + src('app/lib/ipc_mcp.js');   // S3 B6：mcp 域已迁模块
   assert.ok(/confs\s*=/.test(main) && /mcp_servers\.keepsake/.test(main) && /claude mcp add/.test(main), 'main 未产出 Codex/Claude Code 配置');
   const idx = src('app/index.html');
   for (const v of ['claude', 'cursor', 'workbuddy', 'codex', 'claudeCode'])
@@ -83,7 +83,7 @@ T('② MCP 多客户端 confs + UI 切换', () => {
 T('② buildMcpConfs 真断言：win32 PowerShell 转义 / POSIX 转义 / TOML 可解析', () => {
   // 从 main.js 抽 [mcp-confs-pure] 段真跑（main 本体 require electron
   // 不能直接加载；抽段跑的是出厂代码原文，不是测试里复制的影子实现）
-  const main = src('app/main.js');
+  const main = src('app/main.js') + src('app/lib/ipc_mcp.js');   // S3 B6：mcp 域已迁模块
   const m = main.match(/\/\/ \[mcp-confs-pure\][\s\S]*?\n(  function buildMcpConfs[\s\S]*?)\n  \/\/ \[\/mcp-confs-pure\]/);
   assert.ok(m, 'main 缺 [mcp-confs-pure] 纯函数段');
   const buildMcpConfs = new Function(m[1] + '\nreturn buildMcpConfs;')();

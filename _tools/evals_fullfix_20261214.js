@@ -8,7 +8,7 @@ const vm = require('vm');
 const { EventEmitter } = require('events');
 const ROOT = path.join(__dirname, '..');
 const idx = fs.readFileSync(path.join(ROOT, 'app/index.html'), 'utf8');
-const main = fs.readFileSync(path.join(ROOT, 'app/main.js'), 'utf8') + fs.readFileSync(path.join(ROOT, 'app/lib/ipc_settings.js'), 'utf8');
+const main = fs.readFileSync(path.join(ROOT, 'app/main.js'), 'utf8') + fs.readFileSync(path.join(ROOT, 'app/lib/ipc_settings.js'), 'utf8') + fs.readFileSync(path.join(ROOT, 'app/lib/ipc_mcp.js'), 'utf8');
 let pass = 0, fail = 0;
 const ok = (name, cond) => { if (cond) pass++; else { fail++; console.log('FAIL', name); } };
 const has = (name, s, src = idx) => ok(name, src.includes(s));

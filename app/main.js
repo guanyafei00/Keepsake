@@ -840,6 +840,12 @@ asrMod.configure(() => ({ win, settingsSaveResult, insideOutDir, enqueueTranscri
 const subsMod = require('./lib/ipc_subs');
 subsMod.configure(() => ({ win, shell, dialog, queue, checkAllSubs, insideOutDir, CHECK_INTERVAL_MS, CHECK_ROUND_HOST_QUOTA, stripFileExt }));
 const queueMod = require('./lib/ipc_queue');
+const mcpMod = require('./lib/ipc_mcp');
+const aiMod = require('./lib/ipc_ai');
+const appMod = require('./lib/ipc_app');
+mcpMod.configure(() => ({ settings, settingsSaveResult, userData, dialog, win }));
+aiMod.configure(() => ({ win, userData, settings, settingsSaveResult, insideOutDir, stripFileExt, aiTextSource, snapFfmpeg, probeDuration }));
+appMod.configure(() => ({ insideAllowedDir }));
 queueMod.configure(() => ({ queue, embed, win, insideOutDir, stripFileExt, aiTextSource, saveRemoteCover, markSelfCopiedUrl }));
 const cookieMod = require('./lib/ipc_cookie');
 cookieMod.configure(() => ({ win, shell, dialog, enginePick, userData }));
@@ -1922,89 +1928,7 @@ settingsMod.configure(() => ({ win, dialog, userData, settingsSaveResult, settin
   cookieMod.registerIpc(ipcMain);
 
   // ===== MCP 设置与配置片段（功能②）=====
-  ipcMain.handle('settings:setMcp', (e, { on }) => settingsSaveResult(settings.set({ mcpOn: !!on }), { on: !!on }));
-  // settings:setMcp/setMcpTool 已迁 app/lib/ipc_settings.js（S3 B5b）
-  // [mcp-confs-pure] 配置生成纯函数（单测抽取本段真跑，勿依赖外层变量）：
-  // 同一 stdio 命令，各家格式不同。Codex TOML：JSON.stringify 转义
-  // （反斜杠/引号/控制符一并处理，JSON 字符串与 TOML basic string
-  // 转义兼容）；Claude Code 命令：单引号包裹防路径含空格/$ 被 shell
-  // 拆词或展开，-s user 注册到用户级（所有项目可用，非仅当前目录）。
-  // 内嵌单引号转义两套词法不通用：PowerShell 靠 '' 双写，POSIX shell
-  // 靠 '\''（闭合-转义-重开）——win32 误用 POSIX 写法时，路径含单
-  // 引号（如用户名 O'Brien）命令直接拆词失效。
-  function buildMcpConfs(exePath, platform) {
-    const exe = String(exePath || '');
-    const json = JSON.stringify({ mcpServers: { keepsake: { command: exe, args: [], env: { KEEPSAKE_MCP: '1' } } } }, null, 2);
-    const codex = '[mcp_servers.keepsake]\ncommand = ' + JSON.stringify(exe) + '\nargs = []\n\n[mcp_servers.keepsake.env]\nKEEPSAKE_MCP = "1"';
-    const isWin = platform === 'win32';
-    const quoted = "'" + (isWin ? exe.replace(/'/g, "''") : exe.replace(/'/g, "'\\''")) + "'";
-    const claudeCode = 'claude mcp add -s user keepsake -e KEEPSAKE_MCP=1 -- ' + quoted;
-    // hint 由 main 产出（平台相关文案只有 main 知道，渲染层读 confs.note
-    // 展示在 Claude Code 选项下）：win32 必须提醒用 PowerShell——cmd 里
-    // 单引号不起引用作用，粘过去路径含空格必被拆开。
-    const note = isWin
-      ? '在 PowerShell 里执行这一条命令（不要用 cmd：单引号在 cmd 里不起引用作用，路径含空格会被拆开）；装好后 claude mcp list 应能看到 keepsake：'
-      : '在终端执行这一条命令（装好后 claude mcp list 应能看到 keepsake）：';
-    return { json, codex, claudeCode, note };
-  }
-  // [/mcp-confs-pure]
-  ipcMain.handle('mcp:conf', () => {
-    const exePath = process.execPath;   // 打包态=Keepsake.exe；开发态=electron.exe（配置里带 env KEEPSAKE_MCP=1）
-    const confs = buildMcpConfs(exePath, process.platform);
-    return { conf: confs.json, confs, exePath, mcpOn: !!settings.get().mcpOn, mcpTools: settings.get().mcpTools || {}, triggerCheck: (settings.get().mcpTools || {}).trigger_check !== false };
-  });
-  // C6 降级版（2026-12-01 主理人拍板）：设置卡「最近调用」读审计日志尾部。
-  // 页化等 AI 总结解锁（U1/U2/U3）落地、调用暴增再立项——现阶段几张行就够。
-  ipcMain.handle('mcp:recent', () => {
-    try {
-      const f = path.join(userData, 'mcp-calls.jsonl');
-      let txt = '';
-      try {
-        const st = fs.statSync(f);
-        if (st.size > 64 * 1024) {   // 日志可能长期增长：只尾读 64KB，掐掉开头半行
-          const fd = fs.openSync(f, 'r');
-          const buf = Buffer.alloc(64 * 1024);
-          fs.readSync(fd, buf, 0, buf.length, st.size - buf.length);
-          fs.closeSync(fd);
-          txt = buf.toString('utf8');
-          txt = txt.slice(txt.indexOf('\n') + 1);
-        } else txt = fs.readFileSync(f, 'utf8');
-      } catch (e) { if (e && e.code === 'ENOENT') return { ok: true, calls: [] }; return { ok: false, calls: [], reason: '调用记录读取失败：' + String((e && e.message) || e) }; }   // P2 仅文件不存在=还没调用过；权限/IO 失败不得谎报空记录
-      const calls = txt.trim().split('\n').filter(Boolean).slice(-8)
-        .map(l => { try { return JSON.parse(l); } catch (e) { return null; } })
-        .filter(Boolean).reverse();   // 最新在前
-      return { ok: true, calls };
-    } catch (e) { return { ok: false, calls: [], reason: String(e) }; }
-  });
-
-  // ===== C6 页化（2026-12-02 主理人拍板）：AI 调用记录完整管理——全量归组 / 清空 / 导出 =====
-  // 读取/归组纯函数在 lib/mcp.js（可单测）；>5MB 掐头保留最近部分
-  ipcMain.handle('mcp:page', () => {
-    try {
-      const { calls, truncated } = mcp.readLogSlice(path.join(userData, 'mcp-calls.jsonl'));
-      return { ok: true, groups: mcp.groupByDay(calls), total: calls.length, truncated, file: 'mcp-calls.jsonl' };
-    } catch (e) { return { ok: false, groups: [], total: 0, truncated: false, reason: String(e) }; }
-  });
-  ipcMain.handle('mcp:clear', () => {
-    try {
-      fs.writeFileSync(path.join(userData, 'mcp-calls.jsonl'), '');
-      return { ok: true };
-    } catch (e) { return { ok: false, reason: String(e) }; }
-  });
-  ipcMain.handle('mcp:export', async () => {
-    try {
-      const src = path.join(userData, 'mcp-calls.jsonl');
-      if (!fs.existsSync(src) || !fs.statSync(src).size) return { ok: false, reason: '还没有调用记录' };
-      const r = await dialog.showSaveDialog(win, {
-        title: '导出 AI 调用记录',
-        defaultPath: path.join(app.getPath('documents'), `keepsake-mcp-calls-${new Date().toISOString().slice(0, 10)}.jsonl`),
-        filters: [{ name: 'JSONL', extensions: ['jsonl'] }],
-      });
-      if (r.canceled || !r.filePath) return { ok: false, canceled: true };
-      fs.copyFileSync(src, r.filePath);
-      return { ok: true, path: r.filePath };
-    } catch (e) { return { ok: false, reason: String(e) }; }
-  });
+  mcpMod.registerIpc(ipcMain);
 
   // ===== 功能① D1 浏览器插件桥（2026-11-30）：回环 HTTP + 配对 token，默认关，治理口径同 MCP =====
   bridge.configure({
@@ -2079,53 +2003,7 @@ settingsMod.configure(() => ({ win, dialog, userData, settingsSaveResult, settin
     } catch (e) {}
   }, 30 * 1000);
 
-  // ===== 发给 AI（2026-11-29 功能⑤，借鉴 Captae share_video 思路 clean-room）：文字稿/原文案/关键帧组装进剪贴板 =====
-  ipcMain.handle('ai:pack', async (e, { filePath }) => {
-    try {
-      filePath = insideOutDir(filePath); if (!filePath || !fs.existsSync(filePath)) return { ok: false, reason: '只允许处理下载目录内的文件' };
-      const name = path.basename(filePath);
-      const stem = stripFileExt(name);
-      const isVid = /\.(mp4|mkv|webm|mov|avi|flv)$/i.test(name);
-      const parts = ['# ' + stem, '文件: ' + filePath];
-      // 关键帧：视频均分 4 张（-ss 均分点抽帧，复用 buildSnap 的 ffmpeg 通道）；图片直接引用原图
-      const frames = [];
-      if (isVid && fs.existsSync(snapFfmpeg())) {
-        const dur = await probeDuration(filePath);
-        const tdir = path.join(userData, 'ai-pack', require('crypto').createHash('md5').update(filePath).digest('hex').slice(0, 12));
-        fs.mkdirSync(tdir, { recursive: true });
-        for (let i = 0; i < 4; i++) {
-          const out = path.join(tdir, 'frame_' + (i + 1) + '.jpg');
-          if (!fs.existsSync(out)) {
-            const ss = dur ? Math.max(1, Math.floor(dur * (i + 0.5) / 4)) : 1 + i * 10;
-            await new Promise(res => {
-              const { spawn } = require('child_process');
-              const p = procreg.register(spawn(snapFfmpeg(), ['-y', '-ss', String(ss), '-i', filePath, '-frames:v', '1', '-q:v', '4', out], { windowsHide: true }));
-              let fin = false; const done = () => { if (!fin) { fin = true; res(); } };
-              p.on('close', done); p.on('error', done);
-              setTimeout(done, 15000);
-            });
-          }
-          if (fs.existsSync(out)) frames.push(out);
-        }
-      } else if (/\.(jpe?g|png|webp|gif|bmp)$/i.test(name)) frames.push(filePath);
-      if (frames.length) parts.push('关键帧:\n' + frames.map(f => '- ' + f).join('\n') + '\n（能读本地文件的 AI 工具可直接打开这些路径看画面）');
-      // 文字稿优先级：同名 .txt（转写产物）→ .srt → 目录 note.md（小红书/X 原文案）→ 同名 .md
-      let script = '', scriptSrc = '';
-      const _sub = asr.findSubtitle(filePath);
-      for (const cand0 of [stripFileExt(filePath) + '.txt', ...(_sub ? [_sub.path] : []), path.join(path.dirname(filePath), 'note.md'), stripFileExt(filePath) + '.md']) {
-        // P2 安全②：候选文稿同过 insideOutDir realpath 闸——同名 .txt/note.md
-        // 是指向界外的符号链接时不读（否则界外文件内容进剪贴板）
-        const cand = insideOutDir(cand0);
-        if (!cand) continue;
-        try { if (fs.existsSync(cand) && fs.statSync(cand).size > 0) { script = fs.readFileSync(cand, 'utf-8'); scriptSrc = cand; break; } } catch (err) {}
-      }
-      if (script) parts.push('文字稿/原文（来自 ' + scriptSrc + '）:\n\n' + script.slice(0, 8000));
-      else if (isVid) parts.push('（该视频暂无文字稿——在档案抽屉点「本地转写」生成后再发，或让 AI 直接读关键帧路径）');
-      const md = parts.join('\n\n');
-      require('electron').clipboard.writeText(md);
-      return { ok: true, chars: md.length, frames: frames.length, hasScript: !!script };
-    } catch (err) { return { ok: false, reason: err.message }; }
-  });
+  aiMod.registerIpc(ipcMain);
 
   // ===== 媒体库（只读索引，永不删除文件）=====
   // 启动卡顿修复：文稿索引增量与 scan IPC 解耦——旧实现 scan 返回前同步
@@ -2283,86 +2161,8 @@ settingsMod.configure(() => ({ win, dialog, userData, settingsSaveResult, settin
     catch (e) { try { fs.unlinkSync(path.join(legacy, 'cookies.txt')); } catch (e2) {} }   // 改名不成至少删明文凭证
     console.log('[migrate] ' + legacyName + ' → Keepsake 数据迁移完成');
   }
-  // ===== AI 文稿后处理（BYOK：任意 OpenAI 兼容接口，key 经 safeStorage 加密后存本地 settings.json）=====
-  ipcMain.handle('ai:getConfig', () => {
-    const c = settings.get();
-    return { url: c.aiUrl || '', key: '', hasKey: !!c.aiKey, keyMask: c.aiKey ? '••••••••' : '', model: c.aiModel || '', ready: ai.ready() };
-  });
-  ipcMain.handle('ai:saveConfig', (e, cfg) => {
-    const _k = String(cfg.key || '').trim();
-    const _newUrl = String(cfg.url || '').trim(); const _urlChanged = _newUrl !== (settings.get().aiUrl || '');
-    const _sr = settings.set({ aiUrl: _newUrl, ...(_k ? { aiKey: secure.encryptSecret(_k) } : (_urlChanged ? { aiKey: '' } : {})), aiModel: String(cfg.model || '').trim() });
-    if (_sr._saveOk === false) return settingsSaveResult(_sr, { ready: ai.ready() });   // 落盘失败不重配运行时
-    const c = settings.get();
-    ai.configure({ url: c.aiUrl, key: secure.decryptSecret(c.aiKey), model: c.aiModel });
-    return { ok: true, ready: ai.ready() };
-  });
-  // 拉取模型列表：只读 settings 的 aiUrl/aiKey，避免依赖 CFG 是否最新（ai.js 的 fetchModels 自行处理 GET + 解析 + 兜底）
-  ipcMain.handle('ai:fetchModels', () => {
-    const s = settings.get();
-    return ai.fetchModels(s.aiUrl, secure.decryptSecret(s.aiKey));
-  });
-  // 对有文本源的条目跑 AI：读转写稿 / note.md / article.md（U1 统一走 aiTextSource），结果存同名 .ai.md
-  // 补 insideOutDir 校验（同文件其他文件操作都有，唯独这里漏了 → 越界读写）
-  ipcMain.handle('ai:run', async (e, { p, task }) => {
-    try {
-      // P2 安全组①：先把 p 本身规范化并验界，再段内剥扩展名——旧正则跨段
-      // 吞噬可让校验对象（界内 base）与读取对象（界外真实路径）分叉越界读。
-      const resolved = insideOutDir(p);
-      if (!resolved) return { ok: false, reason: '路径不在下载目录内' };
-      const base = stripFileExt(resolved);
-      if (!insideOutDir(base)) return { ok: false, reason: '路径不在下载目录内' };
-      const src0 = aiTextSource(resolved);
-      const src = src0 ? insideOutDir(src0) : null;   // 文本源（同名 txt/note.md/article.md）同样验界，防链接逃逸
-      if (!src) return { ok: false, reason: '该内容还没有文本源——视频先点 📝 转写，笔记/文章需归档时保存正文（.md）' };
-      const text = fs.readFileSync(src, 'utf-8');
-      const out = await ai.run(task, text);
-      const outFile = insideOutDir(base + '.ai.md');
-      if (!outFile) return { ok: false, reason: '路径不在下载目录内' };
-      fs.writeFileSync(outFile, out);
-      if (win && !win.isDestroyed()) win.webContents.send('library:changed');
-      return { ok: true, text: out, file: outFile };
-    } catch (err) { return { ok: false, reason: String(err.message || err).slice(0, 200) }; }
-  });
 
-  // 打开外部链接（订阅「源头已删除」明细点回源用）：白名单域名，防渲染层被诱导开任意 URL。
-  // 改用 URL 解析锚定主机名——原前缀正则可被 https://evil-bilibili.com/ 这类字符串绕过
-  ipcMain.handle('app:openExternal', (e, url) => {
-    let u = null;
-    try { u = new URL(String(url || '')); } catch (err) { return { ok: false, reason: '非白名单链接' }; }
-    if (u.protocol !== 'https:') return { ok: false, reason: '非白名单链接' };
-    const ALLOW_HOSTS = ['bilibili.com', 'x.com', 'twitter.com', 'youtube.com', 'pixiv.net', 'weibo.com',
-      'danbooru.donmai.us', 'gelbooru.com', 'yande.re', 'konachan.com', 'konachan.net', 'artstation.com',
-      'deviantart.com', 'imgur.com', 'flickr.com', 'tumblr.com', 'reddit.com', 'tiktok.com', 'instagram.com',
-      'github.com', 'gist.github.com', 'xiaohongshu.com', 'xhslink.com', 'douyin.com', 'iesdouyin.com', 'kuaishou.com', 'zhihu.com', 'weixin.qq.com', 'mp.weixin.qq.com', 'channels.weixin.qq.com'];   // github.com：更新弹窗「去 GitHub 下载」用
-    const host = u.hostname.toLowerCase();
-    const ok = ALLOW_HOSTS.some(h => host === h || host.endsWith('.' + h)) || /^pinterest\.\w+$/.test(host);
-    if (!ok) return { ok: false, reason: '非白名单链接' };
-    shell.openExternal(u.href);   // 用已校验过的规范化 URL，杜绝传入字符串被二次解析绕过
-    return { ok: true };
-  });
-
-  // 打开文件夹/定位文件：只允许操作下载目录内部的路径（防任意路径注入）
-  ipcMain.handle('app:openFolder', (e, p) => {
-    const resolved = insideAllowedDir(p);
-    if (!resolved) return { ok: false, reason: '只允许打开下载目录或引擎/模型目录内的路径' };
-    let st = null;
-    try { st = fs.statSync(resolved); } catch { return { ok: false, reason: '路径不存在' }; }
-    if (st.isFile()) { shell.showItemInFolder(resolved); return { ok: true }; }
-    return shell.openPath(resolved).then(err => err ? { ok: false, reason: err } : { ok: true });
-  });
-
-  // 直接打开本地文件（视频/图片用系统默认程序播放/查看；媒体库点卡即看，不在信息层多绕一步）
-  ipcMain.handle('app:openFile', (e, p) => {
-    const resolved = insideAllowedDir(p);
-    if (!resolved) return { ok: false, reason: '只允许打开下载目录内的文件' };
-    let st = null;
-    try { st = fs.statSync(resolved); } catch { return { ok: false, reason: '文件不存在' }; }
-    if (!st.isFile()) return { ok: false, reason: '不是文件' };
-    // P2 媒体扩展名白名单（黑名单可被 .lnk/.hta/.jar 等绕过）；非媒体走「打开文件夹」定位
-    if (!isOpenableMediaFile(resolved)) return { ok: false, reason: '只直接打开音视频/图片/漫画册文件，其他类型请用「打开文件夹」定位' };
-    return shell.openPath(resolved).then(err => err ? { ok: false, reason: err } : { ok: true });
-  });
+  appMod.registerIpc(ipcMain);
 
   // ===== 订阅（RSS）=====
   // 串行化队列——定时轮/手动检查/添加订阅触发的首检串行执行，不再互相吞掉。

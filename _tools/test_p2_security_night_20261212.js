@@ -38,7 +38,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-p2sec-night-'));
       assert.strictEqual(mh.insideDir(p, '/out'), null, 'p 本身验界即拒');
     });
     await ok('① ai:run 先验 p 本身+文本源+输出文件三处界（源契约）', () => {
-      const main = read('app/main.js');
+      const main = read('app/main.js') + read('app/lib/ipc_ai.js');   // S3 B6：ai:run 已迁模块
       assert.ok(!main.includes("replace(/\\.[^.]+$/, '')"), '跨段吞噬旧正则已删除');
       const seg = main.slice(main.indexOf("ipcMain.handle('ai:run'"));
       assert.ok(seg.includes('const resolved = insideOutDir(p)'), 'p 本身先验界');
