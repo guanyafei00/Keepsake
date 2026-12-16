@@ -206,7 +206,7 @@ const big = (dir, name, fill = 'x') => {
 
     // ---------- main 静态契约 ----------
     await ok('P1-10 main：ensureEngines/pickLocal 落 enginesDir，ffmpeg/yt-dlp 走 enginePick', () => {
-      const main = read('app/main.js');
+      const main = read('app/main.js') + read('app/lib/ipc_cookie.js');   // S3 B5a
       assert.ok(/ensureEngines\(enginesDir,/.test(main), '首启下载落 userData/engines');
       assert.ok(!/ensureEngines\(binDir\(\)/.test(main), '不得再落安装目录');
       assert.ok(/installLocalEngine\(\{ engine, src: r\.filePaths\[0\], destDir: enginesDir \}\)/.test(main), '手动导入同落点');
