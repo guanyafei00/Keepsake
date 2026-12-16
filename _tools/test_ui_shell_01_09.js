@@ -98,7 +98,7 @@ const preload = fs.readFileSync(path.join(__dirname, '../app/preload.js'), 'utf-
     const detailAt = html.indexOf('<div id="taskDetail">');
     const queueAt = html.indexOf('<div class="inset-group" id="rvQueueRows">');
     assert.ok(detailAt > 0 && queueAt > detailAt, '任务详情须在队列列表之前');
-    assert.ok(html.includes('#page-tasks > #rvQueueRows { flex:1; min-height:0; overflow-y:auto;'), '队列内部滚动');
+    assert.ok(html.includes('#page-tasks > #rvQueueRows { flex:1; min-height:180px; overflow-y:auto;'), '队列内部滚动');
     assert.ok(html.includes('点下方任务行切换详情') && !html.includes('点上方任务行切换详情'), '详情提示方向与新位置一致');
     for (const label of ['打开站点验证', '查看本地副本', '检查代理', '重新粘贴', '等待冷却', '去登录'])
       assert.ok(html.includes(label), label);

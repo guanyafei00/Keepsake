@@ -60,7 +60,7 @@ test('1.3 partial 可 clearFinished/prune/remove/ignore', () => {
   const q3 = mkQueue(); seedItem(q3, 'p3', 'partial');
   assert.strictEqual(q3.remove('p3'), true);
   const q4 = mkQueue();
-  for (let i = 0; i < 205; i++) seedItem(q4, 'p' + i, 'partial');
+  for (let i = 0; i < 205; i++) seedItem(q4, 'p' + i, 'partial', { _subId: 's1' }); // 订阅终态才淘汰，手动豁免
   q4.pruneFinished();
   assert.strictEqual(q4.items.size, 200, 'partial 参与 prune 淘汰');
 });

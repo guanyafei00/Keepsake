@@ -209,8 +209,16 @@ function openPixivLoginWindow(userData, opts, onDone) {
               let supplied = false;
               win.webContents.on('login', (event, request, authInfo, callback) => {
                 if (!authInfo || !authInfo.isProxy || supplied) return callback();
-                const cred = parsed.credentials.find(c => c.host === String(authInfo.host || '').toLowerCase()
-                  && Number(c.port) === Number(authInfo.port)) || parsed.credentials[0];
+                // 严格 host/port 匹配（同 session_fetch）：删单凭据兜底——
+                // 代理链/重定向把 login 问到别的 host:port 时，兜底会把
+                // 用户代理密码漏给陌生代理。host 归一（大小写/IPv6 方
+                // 括号/尾随点）后逐字比，port 数值比；不匹配空回调拒绝，
+                // 且不置 supplied（真代理随后问时仍可供凭据）。
+                const normHost = h => String(h || '').trim().toLowerCase().replace(/^\[(.*)\]$/, '$1').replace(/\.$/, '');
+                const host = normHost(authInfo.host);
+                const cred = parsed.credentials.find(c => normHost(c.host) === host
+                  && Number(c.port) === Number(authInfo.port));
+                if (!cred) return callback();
                 supplied = true;
                 callback(cred.username, cred.password);
               });

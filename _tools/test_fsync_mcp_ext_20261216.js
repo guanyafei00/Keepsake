@@ -15,17 +15,24 @@ const src = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
 let pass = 0, fail = 0;
 function T(name, fn) { try { fn(); pass++; console.log('PASS', name); } catch (e) { fail++; console.log('FAIL', name, '-', e.message); } }
 
-T('① app/lib 无只读 fd 裸 fsync（EPERM 根因）', () => {
-  for (const f of fs.readdirSync(path.join(ROOT, 'app/lib')).filter(n => n.endsWith('.js'))) {
-    const s = src('app/lib/' + f);
-    if (f !== 'jsonfile.js') assert.ok(!/openSync\([^)]*,\s*'r'\)\s*;\s*fs\.fsyncSync/.test(s), f + ' 残留只读 fd fsync');
-    if (f !== 'jsonfile.js') {
-      // 强断言（旧版只查前 30 字符含 try，附近任一 try 都假绿）：每处裸
-      // fsyncSync(fd) 必须恰是 try{...}catch 语句本身，或改走 fsyncFd。
-      const bare = [...s.matchAll(/fs\.fsyncSync\(fd\)/g)].length;
-      const wrapped = [...s.matchAll(/try\s*\{\s*fs\.fsyncSync\(fd\);?\s*\}\s*catch/g)].length;
-      assert.strictEqual(wrapped, bare, f + ' 有未包 best-effort 的 fsyncSync(fd)（' + wrapped + '/' + bare + '）');
-    }
+T('① 全量 fsyncSync 白名单：仅 jsonfile/credfile 可裸调', () => {
+  // 旧正则只盯 fsyncSync(fd) 这一种拼写：换个变量名（fsyncSync(outFd)）、
+  // 加空格（fsyncSync( fd )）就漏检。放宽为全量 fsyncSync( 计数，白名单
+  // 外一律不许出现——统一走 jsonfile.fsyncFd/fsyncFile（best-effort）。
+  // 白名单两家各有正当理由：jsonfile 是统一入口本身；credfile 凭据写
+  // fsync 失败须严格报错保留旧文件（不走 best-effort，见其注释）。
+  const WHITELIST = new Set(['jsonfile.js', 'credfile.js']);
+  const files = fs.readdirSync(path.join(ROOT, 'app/lib')).filter(n => n.endsWith('.js'))
+    .map(n => ['app/lib/' + n, n]);
+  files.push(['app/main.js', 'main.js']);
+  for (const [rel, name] of files) {
+    // 不剥注释：粗剥 // 会把 URL 字符串后的真调用一并剥掉藏匿漏检；
+    // 注释里写 fsyncSync( 触发误报时改注释措辞即可，宁严勿漏。
+    const calls = [...src(rel).matchAll(/\bfsyncSync\s*\(/g)].length;
+    if (WHITELIST.has(name))
+      assert.ok(calls >= 1, rel + ' 在白名单却无 fsyncSync 调用（fsync 被删光？白名单失去意义）');
+    else
+      assert.strictEqual(calls, 0, rel + ' 有 ' + calls + ' 处裸 fsyncSync，须改走 jsonfile.fsyncFd/fsyncFile');
   }
 });
 T('① fsyncFd/fsyncFile best-effort 行为：真调用、EPERM 不抛且报 false', () => {
@@ -72,6 +79,78 @@ T('② MCP 多客户端 confs + UI 切换', () => {
   assert.ok(/switchMcpClient/.test(idx), 'UI 缺切换逻辑');
   const readme = src('README.md');
   assert.ok(/config\.toml/.test(readme) && /WorkBuddy/.test(readme), 'README 缺多客户端表');
+});
+T('② buildMcpConfs 真断言：win32 PowerShell 转义 / POSIX 转义 / TOML 可解析', () => {
+  // 从 main.js 抽 [mcp-confs-pure] 段真跑（main 本体 require electron
+  // 不能直接加载；抽段跑的是出厂代码原文，不是测试里复制的影子实现）
+  const main = src('app/main.js');
+  const m = main.match(/\/\/ \[mcp-confs-pure\][\s\S]*?\n(  function buildMcpConfs[\s\S]*?)\n  \/\/ \[\/mcp-confs-pure\]/);
+  assert.ok(m, 'main 缺 [mcp-confs-pure] 纯函数段');
+  const buildMcpConfs = new Function(m[1] + '\nreturn buildMcpConfs;')();
+  assert.strictEqual(typeof buildMcpConfs, 'function');
+
+  // PowerShell 单引号词法解析器：'' 是转义单引号，其余字符全字面
+  const parsePsWord = cmd => {
+    const rest = cmd.slice(cmd.indexOf(' -- ') + 4);
+    assert.ok(rest.startsWith("'"), 'win32 命令路径须单引号包裹: ' + cmd);
+    let out = '', i = 1;
+    for (;;) {
+      assert.ok(i < rest.length, 'PowerShell 单引号未闭合: ' + cmd);
+      if (rest[i] === "'") {
+        if (rest[i + 1] === "'") { out += "'"; i += 2; continue; }
+        i++; break;
+      }
+      out += rest[i++];
+    }
+    assert.strictEqual(rest.slice(i), '', '引号后有残余词法垃圾: ' + cmd);
+    return out;
+  };
+  // POSIX shell 单词解析器：'...' 字面段 + \' 转义段拼接
+  const parsePosixWord = cmd => {
+    const rest = cmd.slice(cmd.indexOf(' -- ') + 4);
+    let out = '', i = 0;
+    while (i < rest.length) {
+      if (rest[i] === "'") {
+        const end = rest.indexOf("'", i + 1);
+        assert.ok(end > i, 'POSIX 单引号未闭合: ' + cmd);
+        out += rest.slice(i + 1, end); i = end + 1;
+      } else if (rest[i] === '\\' && i + 1 < rest.length) { out += rest[i + 1]; i += 2; }
+      else assert.fail('POSIX 命令含未引用字符（会被拆词/展开）: ' + cmd);
+    }
+    return out;
+  };
+
+  const winExe = "C:\\Users\\O'Brien\\Keepsake App\\Keepsake.exe";
+  const win = buildMcpConfs(winExe, 'win32');
+  assert.strictEqual(parsePsWord(win.claudeCode), winExe, 'win32 路径经 PowerShell 词法须原样还原');
+  assert.ok(win.claudeCode.includes("O''Brien"), "win32 内嵌单引号须 '' 双写: " + win.claudeCode);
+  assert.ok(!win.claudeCode.includes("'\\''"), 'win32 不得残留 POSIX 转义: ' + win.claudeCode);
+  assert.ok(/PowerShell/.test(win.note) && /cmd/.test(win.note), 'win32 note 须提醒 PowerShell/勿用 cmd: ' + win.note);
+
+  const macExe = "/Users/o'brien/Keepsake $App/Keepsake";
+  const mac = buildMcpConfs(macExe, 'darwin');
+  assert.strictEqual(parsePosixWord(mac.claudeCode), macExe, 'POSIX 路径经 shell 词法须原样还原');
+  assert.ok(!/PowerShell/.test(mac.note), '非 win32 note 不应提 PowerShell');
+
+  // JSON 配置可解析且 command 原样
+  for (const [confs, exe] of [[win, winExe], [mac, macExe]]) {
+    const j = JSON.parse(confs.json);
+    assert.strictEqual(j.mcpServers.keepsake.command, exe);
+    assert.strictEqual(j.mcpServers.keepsake.env.KEEPSAKE_MCP, '1');
+  }
+  // Codex TOML 真解析（python tomllib，pack_extension 本就依赖 python）：
+  // 反斜杠/单引号/空格路径 round-trip 不丢字
+  const { execFileSync } = require('child_process');
+  const py = process.platform === 'win32' ? 'python' : 'python3';
+  for (const [confs, exe] of [[win, winExe], [mac, macExe]]) {
+    const out = execFileSync(py, ['-c',
+      'import sys, tomllib, json; print(json.dumps(tomllib.loads(sys.stdin.read())))'],
+      { input: confs.codex, encoding: 'utf8' });
+    const toml = JSON.parse(out);
+    assert.strictEqual(toml.mcp_servers.keepsake.command, exe, 'TOML command 须原样还原');
+    assert.deepStrictEqual(toml.mcp_servers.keepsake.args, []);
+    assert.strictEqual(toml.mcp_servers.keepsake.env.KEEPSAKE_MCP, '1');
+  }
 });
 T('③ 插件图标齐全 + 发布附件 + 入口说明', () => {
   const mf = JSON.parse(src('extension/manifest.json'));

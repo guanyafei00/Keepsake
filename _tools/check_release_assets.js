@@ -25,6 +25,20 @@ const WHISPER_WIN = ['whisper-cli.exe', 'whisper.dll', 'ggml.dll', 'ggml-base.dl
   'ggml-cpu-sandybridge.dll', 'ggml-cpu-skylakex.dll'];
 const ENGINE_EXES = new Set(['bili-probe.exe', 'whisper-cli.exe']);
 
+// 分块流式哈希（同步读 1MB/块）：资产含百 MB 级 dmg/安装包，旧实现
+// readFileSync 整文件进内存再哈希，汇总目录全集校验时内存峰值随最大
+// 资产走。保持同步 API（CI/单测直接调用），只改读法不改语义。
+function hashFileSync(file) {
+  const h = crypto.createHash('sha256');
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.alloc(1024 * 1024);
+    let n;
+    while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) h.update(buf.subarray(0, n));
+  } finally { fs.closeSync(fd); }
+  return h.digest('hex');
+}
+
 function checkReleaseAssets(dir) {
   const missing = [];
   let names = [];
@@ -61,6 +75,7 @@ function checkReleaseAssets(dir) {
   // ②反向：用户下载件（Win 安装包+插件 zip / 双 dmg）必须都在对应
   // SUMS 里有条目——此前插件 zip 不进任何 SUMS，用户无从校验下载完整性。
   const sumsEntries = {};
+  const hashCache = new Map();   // 按资产名缓存哈希：同一资产在双 SUMS/重复条目里只算一次
   for (const sums of ['SHA256SUMS.txt', 'SHA256SUMS-mac.txt']) {
     sumsEntries[sums] = new Map();
     if (!has(sums)) continue;
@@ -74,8 +89,10 @@ function checkReleaseAssets(dir) {
       if (!has(name)) { missing.push(sums + ' 条目与资产名不符: ' + name); continue; }
       if (sumsEntries[sums].has(name)) missing.push(sums + ' 条目重复: ' + name);
       sumsEntries[sums].set(name, m[1].toLowerCase());
-      let actual = null;
-      try { actual = crypto.createHash('sha256').update(fs.readFileSync(path.join(dir, name))).digest('hex'); } catch (e) {}
+      let actual = hashCache.get(name) || null;
+      if (!actual) {
+        try { actual = hashFileSync(path.join(dir, name)); hashCache.set(name, actual); } catch (e) {}
+      }
       if (actual !== m[1].toLowerCase()) missing.push(sums + ' 哈希与资产不一致: ' + name);
     }
   }
@@ -103,4 +120,4 @@ if (require.main === module) {
   }
   console.log('RELEASE ASSETS PASS: ' + r.count + ' 项资产齐全（安装包/双 dmg/mac 引擎 8 件/清单 7 份/win 引擎全集/插件 zip 钉名一份/双 SHA256SUMS 双向哈希一致）');
 }
-module.exports = { checkReleaseAssets, MAC_BINARIES, MANIFESTS, WHISPER_WIN };
+module.exports = { checkReleaseAssets, hashFileSync, MAC_BINARIES, MANIFESTS, WHISPER_WIN };

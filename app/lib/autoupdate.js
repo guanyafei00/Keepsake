@@ -357,7 +357,9 @@ function download(url, dest, onProgress, opts = {}) {
             throw new Error('sha256 校验失败（期望 ' + String(opts.expectSha).slice(0, 12) + '…），已丢弃换源');
           }
         }
-        downloadSource.recordSuccess(downloadSource.prefixOf(u), Date.now() - t0);
+        // 下载成功只记 ok/耗时/速率，不污染探活 latencyMs（分账）
+        downloadSource.recordSuccess(downloadSource.prefixOf(u),
+          { durationMs: Date.now() - t0, bytes: (() => { try { return fs.statSync(dest).size; } catch (e) { return 0; } })() });
         return r;
       } catch (e) {
         downloadSource.recordFailure(downloadSource.prefixOf(u));
