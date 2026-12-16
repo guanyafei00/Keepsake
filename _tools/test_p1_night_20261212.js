@@ -90,7 +90,7 @@ const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.ma
         'deletedDone 只认已处置存档，已删未存不得记删帖账本');
     });
     await ok('② main 接线传 doneIds 而非 known（源契约）', () => {
-      const src = read('app/main.js');
+      const src = read('app/main.js') + read('app/lib/ipc_backfill.js');   // S3 B1
       assert.ok(src.includes('doneIds: real.doneIds || []'), 'mp 回溯须传 doneIds');
       assert.ok(!src.includes('knownIds: real.known'), '不得再传 known 当跳过口径');
     });

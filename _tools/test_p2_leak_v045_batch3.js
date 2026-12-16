@@ -183,7 +183,7 @@ const itemsOf = ids => ids.map(id => ({ id }));
     assert.strictEqual(subs.autoBackfillDecision({ ...sub, autoBackfill: false }, []), 'none');
     assert.strictEqual(subs.autoBackfillDecision({ ...sub, failAttempts: { x: { n: 1, nextAt: Date.now() + 3600000 } } }, []), 'wait', '退避未到期不重拉清单');
     assert.strictEqual(subs.autoBackfillDecision({ ...sub, failAttempts: { x: { n: 5, nextAt: null } } }, []), 'run', '已耗尽跑确认轮清标记');
-    const main = src('app/main.js');
+    const main = src('app/main.js') + src('app/lib/ipc_backfill.js');   // S3 B1：回溯段已迁模块
     assert.ok(main.includes('autoBackfillDecision(real,'), 'main 接线判定');
     assert.ok(main.includes('!(r2.added > 0) && !(r2.pendingActive > 0)'), '零新增才清标记（入队即完成已废）');
     assert.ok(main.includes('_knownIds: [it.id], _backfill: true'), '回溯任务带记账 id');

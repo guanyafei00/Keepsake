@@ -63,8 +63,8 @@ const src = f => fs.readFileSync(path.join(APP, f), 'utf8');
       && mp.parsePublishPage({ base_resp: { ret: 0 }, publish_page: 'not-json' }).ok === false
       && mp.parsePublishPage({ base_resp: { ret: 0 }, publish_page: JSON.stringify({ publish_list: [{ publish_info: '{"x":1}' }], total_count: 5 }) }).ok === false);
     t('公众号真空历史仍 ok', mp.parsePublishPage({ base_resp: { ret: 0 }, publish_page: JSON.stringify({ publish_list: [], total_count: 0 }) }).ok === true);
-    t('公众号 cap 入队前截断（main）', src('main.js').includes('mpadmin.capWindow(page.items, st.pageOffset, cap - st.scanned)')
-      && src('main.js').includes('if (!capTruncated) st.begin +='));
+    t('公众号 cap 入队前截断（main）', (src('main.js') + src('lib/ipc_backfill.js')).includes('mpadmin.capWindow(page.items, st.pageOffset, cap - st.scanned)')   // S3 B1
+      && (src('main.js') + src('lib/ipc_backfill.js')).includes('if (!capTruncated) st.begin +='));
     const asr = require(path.join(APP, 'lib', 'asr'));
     const base = path.join(tmp, 'vid'), tmpBase = path.join(tmp, 'tmp-asr');
     fs.writeFileSync(base + '.srt', 'OFFICIAL'); fs.writeFileSync(tmpBase + '.srt', 'ASR-NEW'); fs.writeFileSync(tmpBase + '.txt', 'ASR-TXT');

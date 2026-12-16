@@ -152,16 +152,18 @@ const t = (name, cond) => { if (cond) { pass++; console.log('PASS ' + name); } e
 
     // ---------- main.js 静态契约（P1-3/P1-8/P2 main 侧） ----------
     const mainSrc = fs.readFileSync(path.join(APP, 'main.js'), 'utf-8');
+    const bfSrc = fs.readFileSync(path.join(APP, 'lib/ipc_backfill.js'), 'utf-8');   // S3 B1
     t('P1-3 快手增量入队传 engine direct', /const t3 = queue\.add\(url2, \{ engine: 'direct'/.test(mainSrc));
-    t('P1-3 快手回溯入队传 engine direct', mainSrc.includes("s.kind === 'kuaishou-user' ? 'direct'"));
+    t('P1-3 快手回溯入队传 engine direct', (mainSrc + bfSrc).includes("s.kind === 'kuaishou-user' ? 'direct'"));
     t('P1-8 转写/摘要 main 侧 Set + 写回本体',
       mainSrc.includes('_transcribeQueued') && mainSrc.includes('body._transcribed = true')
       && mainSrc.includes('_summaryQueued') && mainSrc.includes('body._summarized = true'));
     t('P1-5 onDone gdl range 对账后记 known', mainSrc.includes('knownIdsToMark(it, it._knownIds, outFiles)'));   // 第三批②记账口径收敛 queue.knownIdsToMark（容器仍走 reconcileKnownIds 对账）
     t('P2 重启恢复传 _playlistItems', mainSrc.includes('_playlistItems: raw._playlistItems'));
+    const mainSrc2 = mainSrc + bfSrc;   // S3 B1：回溯段已迁模块
     t('P2 回溯跳过只认活跃任务',
-      mainSrc.includes("(x._pageUrl || x.url) === url && ['queued', 'downloading', 'held'].includes(x.status)"));   // 第三批③身份键（含 _pageUrl）仍只认活跃任务
-    t('P2 X/gdl 回溯 maxBackfill → range', (mainSrc.match(/_range: real\.maxBackfill > 0 \? `1-\$\{real\.maxBackfill\}`/g) || []).length === 2);
+      mainSrc2.includes("(x._pageUrl || x.url) === url && ['queued', 'downloading', 'held'].includes(x.status)"));   // 第三批③身份键（含 _pageUrl）仍只认活跃任务
+    t('P2 X/gdl 回溯 maxBackfill → range', (mainSrc2.match(/_range: real\.maxBackfill > 0 \? `1-\$\{real\.maxBackfill\}`/g) || []).length === 2);
     t('P2 feed 无链接返回 skip 记 known', mainSrc.includes("if (!url2) return 'skip';"));
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

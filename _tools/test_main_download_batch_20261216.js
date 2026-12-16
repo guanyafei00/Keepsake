@@ -14,6 +14,7 @@ const os = require('os');
 const assert = require('assert');
 const ROOT = path.join(__dirname, '..');
 const mainSrc = fs.readFileSync(path.join(ROOT, 'app/main.js'), 'utf-8');
+const bfSrc = fs.readFileSync(path.join(ROOT, 'app/lib/ipc_backfill.js'), 'utf-8');   // S3 B1 回溯段已迁模块
 const queueSrc = fs.readFileSync(path.join(ROOT, 'app/lib/queue.js'), 'utf-8');
 const subs = require(path.join(ROOT, 'app/lib/subs'));
 const ds = require(path.join(ROOT, 'app/lib/download_source'));
@@ -26,7 +27,7 @@ function T(name, fn) {
 }
 
 T('runGapBackfill 走 guest-first 入口（不直调 fetchViaGdl 绕过保号）', () => {
-  const seg = mainSrc.slice(mainSrc.indexOf('async function runGapBackfill'), mainSrc.indexOf("ipcMain.handle('subs:backfill'"));
+  const seg = bfSrc.slice(bfSrc.indexOf('async function runGapBackfill'), bfSrc.indexOf('function registerIpc'));   // S3 B1
   assert.ok(seg.includes('subs.fetchCollectionGuestFirst(real, fetchUrl, 200, subs.fetchViaGdl)'), 'guest-first 入口');
   assert.ok(!/fetchViaGdl\(real\.url/.test(seg), '不得直调 fetchViaGdl(real.url)');
   assert.ok(seg.includes('subs.validatedFetchUrl(real)'), 'URL 复检');
@@ -73,7 +74,7 @@ T('shouldGuestDownload 矩阵：公开夹标记，私密/作者不标记', () =>
 });
 
 T('订阅入队标记覆盖六处 + 重启恢复透传', () => {
-  const marks = mainSrc.match(/_guestDownload: subs\.shouldGuestDownload\(real\)/g) || [];
+  const marks = (mainSrc + bfSrc).match(/_guestDownload: subs\.shouldGuestDownload\(real\)/g) || [];
   assert.strictEqual(marks.length, 6, '检查逐条/gdl段/回溯gdl/回溯x/回溯逐条/断档 六处，实际 ' + marks.length);
   assert.ok(mainSrc.includes('_guestDownload: raw._guestDownload, _guestFallbackUsed: raw._guestFallbackUsed'), 'restore 透传');
 });

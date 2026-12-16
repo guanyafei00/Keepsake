@@ -48,7 +48,7 @@ const dp = require('../app/lib/directprobe');
 assert(!dp.directOutPath({ outDir: '/tmp/out', site: '../../evil', uploader: 'a', title: 't', vid: '1' }).startsWith('/evil'));
 console.log('review_fixes batch3: passed');
 // 复审阻断修复回归
-const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'app/main.js'), 'utf-8');
+const mainSrc = fs.readFileSync(path.join(__dirname, '..', 'app/main.js'), 'utf-8') + fs.readFileSync(path.join(__dirname, '..', 'app/lib/ipc_backfill.js'), 'utf-8');   // S3 B1 拼接（52/53 断言已迁模块）
 assert(mainSrc.includes('const blocked = []'), 'drainBackfills blocked list');
 assert(mainSrc.includes('blocked.push(id); continue'), 'blocked collected, not pushed back in loop');
 assert(mainSrc.includes('fs.existsSync(s) && !fs.existsSync(d)'), 'legacy migrate never overwrites');

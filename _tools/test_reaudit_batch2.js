@@ -148,7 +148,7 @@ const script = (p, code) => {
   ok('P2 预算口径：queue 下载不计 recordCheck，检查/回溯在 main 计数', () => {
     const queueSrc = read('app/lib/queue.js');
     assert.ok(!queueSrc.includes('strategy.recordCheck'), '下载任务不占检查预算');
-    const main = read('app/main.js');
+    const main = read('app/main.js') + read('app/lib/ipc_backfill.js');   // S3 B1
     assert.ok(main.includes('strategy.recordCheck(real.url);'), '订阅检查计数保留');
     assert.ok(main.includes('strategy.recordCheck(real.url, { backfill: true })'), '回溯清单请求双倍权重保留');
   });
@@ -168,7 +168,7 @@ const script = (p, code) => {
     w = mp.capWindow(page, offset, Infinity);                  // 取消 cap 补齐
     assert.deepStrictEqual(w.items, [8, 9, 10]);
     assert.strictEqual(w.pageDone, true);
-    const main = read('app/main.js');
+    const main = read('app/main.js') + read('app/lib/ipc_backfill.js');   // S3 B1
     assert.ok(main.includes('mpadmin.capWindow(page.items, st.pageOffset, cap - st.scanned)'), 'main 接线 capWindow');
     assert.ok(main.includes('mpBackfillPageOffset'), 'pageOffset 持久化');
   });

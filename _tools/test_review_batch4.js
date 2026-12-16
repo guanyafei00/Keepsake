@@ -53,7 +53,7 @@ const big = p => { fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeF
     // 有原始条目却解析不出仍判形态异常（防改版误标完成不回退）
     const badShape = mp.parsePublishPage({ base_resp: { ret: 0 }, publish_page: JSON.stringify({ total_count: 1, publish_list: [{ publish_info: '{"foo":1}' }] }) });
     assert.strictEqual(badShape.ok, false, '非空列表解析为空仍中止');
-    const main = read('app/main.js');
+    const main = read('app/main.js') + read('app/lib/ipc_backfill.js');   // S3 B1
     assert.ok(/reachedEnd: false/.test(main), 'st 带 reachedEnd 标志');
     assert.ok((main.match(/st\.reachedEnd = true; break;/g) || []).length >= 3, '空页/total 到顶/短页 break 均置位');
     assert.ok(/const finished = !st\.paused && !st\.pageOffset && \(st\.reachedEnd \|\|/.test(main), 'finished 以 reachedEnd 为据');

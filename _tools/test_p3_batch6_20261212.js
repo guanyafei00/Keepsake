@@ -19,7 +19,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'keepsake-p3b6-'));
   const subs = require('../app/lib/subs');
   // 订阅 1/3 源码契约（main 不可单测导入）
   T('pending 回溯定时器单例 + 失败类型只记一处', () => {
-    const main = src('app/main.js');
+    const main = src('app/main.js') + src('app/lib/ipc_backfill.js');   // S3 B1
     assert.ok(main.includes('if (!_pendingBackfillTimer) _pendingBackfillTimer = setTimeout'), '定时器单例');
     assert.strictEqual((main.match(/strategy\.recordFailType\(/g) || []).length, 0, 'main 不再二次 recordFailType');
     assert.ok(main.includes('strategy.reportCheckFailure(real.url'), '统一走 reportCheckFailure');
@@ -55,7 +55,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'keepsake-p3b6-'));
     assert.strictEqual(mp.anchorOffset(shifted, 2, anchor), 3, '锚点后才是未扫区');
     assert.strictEqual(mp.anchorOffset(page1, 2, 'aid:gone'), 0, '锚点丢失重扫不跳篇');
     assert.strictEqual(mp.anchorOffset(page1, 0, anchor), 0, '未截断不校正');
-    assert.ok(src('app/main.js').includes('mpBackfillPageAnchor'), '锚点随断点持久化');
+    assert.ok(src('app/lib/ipc_backfill.js').includes('mpBackfillPageAnchor'), '锚点随断点持久化');
   });
 
   // 安全

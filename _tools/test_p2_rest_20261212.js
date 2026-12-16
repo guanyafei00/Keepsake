@@ -76,7 +76,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'keepsake-p2rest-'));
 
   // ---------- ③ 暂停/删除守卫 + 回溯重入（main 源码契约） ----------
   T('检查/回溯入队前重查存活态（暂停/删除不入队）', () => {
-    const m = src('main.js');
+    const m = src('main.js') + src('lib/ipc_backfill.js');   // S3 B1
     assert.ok(m.includes('function subStillActive(id)'));
     assert.ok(m.includes('if (!subStillActive(real.id)) return false;'), 'checkSub onNew 守卫');
     assert.ok(m.includes('gdlSeqs.length && subStillActive(real.id)'), 'gdl 合并段守卫');
@@ -84,7 +84,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'keepsake-p2rest-'));
     assert.ok((m.match(/subStillActive\(real\.id\)/g) || []).length >= 6, '回溯各入队点守卫');
   });
   T('同订阅回溯重入闸在预算扣减之前（不双跑不双扣）', () => {
-    const m = src('main.js');
+    const m = src('main.js') + src('lib/ipc_backfill.js');   // S3 B1
     const guard = m.indexOf('_activeBackfillIds.has(real.id)');
     const budget = m.indexOf('strategy.recordCheck(real.url, { backfill: true })');
     assert.ok(guard > 0 && budget > guard, '重入判定须先于 recordCheck');
