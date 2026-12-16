@@ -143,7 +143,7 @@ const src = f => fs.readFileSync(path.join(APP, f), 'utf8');
     t('textindex 正文被删僵尸条目清理', re.removed >= 1 && textindex.search('甲乙丙丁').length === 0);
 
     // ---------- 渲染层契约 ----------
-    const idx = src('index.html'), main = src('main.js');
+    const idx = src('index.html'), main = src('main.js') + src('lib/ipc_queue.js');   // S3 B4
     t('粘贴框分工：顶栏全局下载/订阅页专用/任务页无粘贴框', idx.includes('host.dataset.kpihtml !== html')
       && idx.includes('placeholder="＋ 粘贴链接下载…"')
       && idx.includes('placeholder="粘贴主页链接订阅')

@@ -94,7 +94,7 @@ console.log('[5] itemUrl / 回溯类型契约（源码级）');
 
 console.log('[6] main.js 接线（源码级）');
 {
-  const main = fs.readFileSync(path.join(__dirname, '../app/main.js'), 'utf-8');
+  const main = fs.readFileSync(path.join(__dirname, '../app/main.js'), 'utf-8') + fs.readFileSync(path.join(__dirname, '../app/lib/ipc_queue.js'), 'utf-8');   // S3 B4
   ok('require zhihu', main.includes("require('./lib/zhihu')"));
   ok('setZhihuFetcher 注入', main.includes('subs.setZhihuFetcher'));
   ok('zhihuExpired 短路', main.includes('e.zhihuExpired'));
