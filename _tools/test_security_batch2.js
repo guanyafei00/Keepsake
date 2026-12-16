@@ -126,7 +126,7 @@ const read = p => require('./hermetic').readSrc(p);
     t('P2 add 恶意名落盘已清洗', added.ok && !/[\\/]/.test(added.sub.name) && added.sub.name === 'evil');
     const upd = subs.update(added.sub.id, { name: '..\\..\\pwn' });
     t('P2 update 改名剥分隔符', upd.ok && subs.get(added.sub.id).name === 'pwn');
-    const mainSrc = read('app/main.js');
+    const mainSrc = read('app/main.js') + read('app/lib/ipc_subs.js');   // S3 B3
     const openFolderSeg = mainSrc.slice(mainSrc.indexOf("ipcMain.handle('subs:openFolder'"), mainSrc.indexOf("ipcMain.handle('subs:openFolder'") + 700);
     const goneSeg = mainSrc.slice(mainSrc.indexOf('const goneFilesOf'), mainSrc.indexOf('const goneFilesOf') + 1200);
     t('P2 openFolder insideOutDir+isDirectory / goneFilesOf 限目录内不跟链接',
