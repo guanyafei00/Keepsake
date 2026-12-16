@@ -123,3 +123,7 @@ _tools/_tl_sandbox.js
 # 浏览器插件图标须入库（manifest 引用）
 !extension/icons/
 !extension/icons/*.png
+
+# 🔴审计 S6 仓库瘦身：评审材料/演示媒体不进构建，本地保留（demo-media 可由 _tools/gen_demo_media.py 再生成）
+评审材料/
+screenshots/demo-media/
