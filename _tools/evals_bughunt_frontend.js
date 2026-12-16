@@ -88,7 +88,7 @@ has('P2 引擎进度恢复', 'window._engProgState[d.engine] = { pct: d.pct || 0
 has('P2 热路径 IPC 合并 engine', '_engStateInflight || Date.now() - _engStateAt < 10000');
 has('P2 热路径 IPC 合并 risk', '_riskInflight || Date.now() - _riskAt < 5000');
 has('P2 设置搜索输入', "setSearch.id='rvSetSearch'");
-has('P2 设置搜索接线', "setSearch.oninput=()=>filterSetNav(setSearch.value,'page-settings')");
+has('P2 设置搜索接线', "setSearch.oninput=()=>_setSearchDebounced(setSearch.value,'page-settings')");
 has('P2 确认卡连点', 'if (_confirmBusy) return;');
 has('P2 模态 CtrlK inert 守卫', '模态打开时其余层 inert');
 has('P2 invalidIds UI', '失效占位 ${invalidN}');

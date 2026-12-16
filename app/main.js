@@ -1228,7 +1228,7 @@ app.whenReady().then(() => {
       // 夜审计④：url 与 _pageUrl 分开透传（旧实现 url 被页面 URL 顶替、
       // 载荷指纹/uploader 丢失，direct 任务重启后身份与去重口径全变）；
       // _directPayload 本体不落盘，恢复后靠 _pageUrl 现取探测。
-      const item = queue.add(raw.url, { engine: raw.engine, title: raw.title, uploader: raw.uploader || null, _range: raw._range, _playlistItems: raw._playlistItems, _subs: raw._subs, _audio: raw._audio, _transcribe: raw._transcribe, _subId: raw._subId, _knownIds: raw._knownIds, _knownExtra: raw._knownExtra, _pageUrl: raw._pageUrl, _directFingerprint: raw._directFingerprint || null, _producedIds: raw._producedIds, _outputMap: raw._outputMap, outputFiles: raw.outputFiles, _backfill: raw._backfill, _backfillAuto: raw._backfillAuto, _gapBackfill: raw._gapBackfill, _guestDownload: raw._guestDownload, _guestFallbackUsed: raw._guestFallbackUsed });   // 产出映射透传：重启后对账仍有据   // _playlistItems 补传（P2：重启丢分P挑选变全量）
+      const item = queue.add(raw.url, { engine: raw.engine, title: raw.title, uploader: raw.uploader || null, _range: raw._range, _playlistItems: raw._playlistItems, _subs: raw._subs, _audio: raw._audio, _transcribe: raw._transcribe, _subId: raw._subId, _knownIds: raw._knownIds, _knownExtra: raw._knownExtra, _pageUrl: raw._pageUrl, _directFingerprint: raw._directFingerprint || null, _producedIds: raw._producedIds, _outputMap: raw._outputMap, outputFiles: raw.outputFiles, _backfill: raw._backfill, _backfillAuto: raw._backfillAuto, _gapBackfill: raw._gapBackfill, _guestDownload: raw._guestDownload, _guestFallbackUsed: raw._guestFallbackUsed, _forceAuthRetry: raw._forceAuthRetry });   // 产出映射透传：重启后对账仍有据   // _playlistItems 补传（P2：重启丢分P挑选变全量）
       item.filePath = raw.filePath; item.fileCount = raw.fileCount;
       restoredN++;   // 未完成续跑（用户反馈）：排队任务也计入恢复数
     } else {
@@ -1479,8 +1479,12 @@ app.whenReady().then(() => {
     const _ds = require('./lib/download_source');
     for (const cand of _ds.pagesCandidates(updateUrl)) {
       const _t0 = Date.now();
-      try { j = await autoupdate.getJsonPublic(cand + bust); _ds.recordSuccess(_ds.prefixOf(cand), Date.now() - _t0); break; }
-      catch (e) { lastErr = e; _ds.recordFailure(_ds.prefixOf(cand)); }   // 健康记账：死/慢源下轮自动降序
+      // 健康记账：死/慢源下轮自动降序。自定义更新源 prefixOf 返回 null
+      // （不属于任何已知镜像前缀）——跳过记账，勿把用户自有源记进镜像
+      // （注意 '' 是 github 直连的合法健康键，判空须用 != null 不能用真值）
+      // 健康表污染排序（lib 侧改 null 语义，main 侧判空配合）。
+      try { j = await autoupdate.getJsonPublic(cand + bust); const _p = _ds.prefixOf(cand); if (_p != null) _ds.recordProbeSuccess(_p, Date.now() - _t0); break; }
+      catch (e) { lastErr = e; const _p = _ds.prefixOf(cand); if (_p != null) _ds.recordFailure(_p); }
     }
     if (!j) throw lastErr || new Error('更新清单拉取失败（直连+国内镜像均不通）');
     const remote = j.version;
@@ -2344,20 +2348,34 @@ app.whenReady().then(() => {
   // ===== MCP 设置与配置片段（功能②）=====
   ipcMain.handle('settings:setMcp', (e, { on }) => settingsSaveResult(settings.set({ mcpOn: !!on }), { on: !!on }));
   ipcMain.handle('settings:setMcpTool', (e, { tool, on }) => { const name = String(tool || ''); if (!mcp.TOOLS.some(t => t.name === name)) return { ok: false, reason: '未知 MCP 工具：' + name }; const tools = { ...(settings.get().mcpTools || {}), [name]: !!on }; return settingsSaveResult(settings.set({ mcpTools: tools }), { mcpTools: tools }); });
+  // [mcp-confs-pure] 配置生成纯函数（单测抽取本段真跑，勿依赖外层变量）：
+  // 同一 stdio 命令，各家格式不同。Codex TOML：JSON.stringify 转义
+  // （反斜杠/引号/控制符一并处理，JSON 字符串与 TOML basic string
+  // 转义兼容）；Claude Code 命令：单引号包裹防路径含空格/$ 被 shell
+  // 拆词或展开，-s user 注册到用户级（所有项目可用，非仅当前目录）。
+  // 内嵌单引号转义两套词法不通用：PowerShell 靠 '' 双写，POSIX shell
+  // 靠 '\''（闭合-转义-重开）——win32 误用 POSIX 写法时，路径含单
+  // 引号（如用户名 O'Brien）命令直接拆词失效。
+  function buildMcpConfs(exePath, platform) {
+    const exe = String(exePath || '');
+    const json = JSON.stringify({ mcpServers: { keepsake: { command: exe, args: [], env: { KEEPSAKE_MCP: '1' } } } }, null, 2);
+    const codex = '[mcp_servers.keepsake]\ncommand = ' + JSON.stringify(exe) + '\nargs = []\n\n[mcp_servers.keepsake.env]\nKEEPSAKE_MCP = "1"';
+    const isWin = platform === 'win32';
+    const quoted = "'" + (isWin ? exe.replace(/'/g, "''") : exe.replace(/'/g, "'\\''")) + "'";
+    const claudeCode = 'claude mcp add -s user keepsake -e KEEPSAKE_MCP=1 -- ' + quoted;
+    // hint 由 main 产出（平台相关文案只有 main 知道，渲染层读 confs.note
+    // 展示在 Claude Code 选项下）：win32 必须提醒用 PowerShell——cmd 里
+    // 单引号不起引用作用，粘过去路径含空格必被拆开。
+    const note = isWin
+      ? '在 PowerShell 里执行这一条命令（不要用 cmd：单引号在 cmd 里不起引用作用，路径含空格会被拆开）；装好后 claude mcp list 应能看到 keepsake：'
+      : '在终端执行这一条命令（装好后 claude mcp list 应能看到 keepsake）：';
+    return { json, codex, claudeCode, note };
+  }
+  // [/mcp-confs-pure]
   ipcMain.handle('mcp:conf', () => {
     const exePath = process.execPath;   // 打包态=Keepsake.exe；开发态=electron.exe（配置里带 env KEEPSAKE_MCP=1）
-    const conf = JSON.stringify({ mcpServers: { keepsake: { command: exePath, args: [], env: { KEEPSAKE_MCP: '1' } } } }, null, 2);
-    // 多客户端配置（2026-12-16 用户反馈只显示 Claude）：同一 stdio 命令，各家格式不同。
-    // Codex TOML：JSON.stringify 转义（反斜杠/引号/控制符一并处理，
-    // JSON 字符串与 TOML basic string 转义兼容）；Claude Code 命令：
-    // 单引号包裹+内嵌单引号 '\'' 转义（路径含空格/$/引号不被 shell
-    // 拆词或展开），-s user 注册到用户级（所有项目可用，非仅当前目录）。
-    const confs = {
-      json: conf,
-      codex: '[mcp_servers.keepsake]\ncommand = ' + JSON.stringify(exePath) + '\nargs = []\n\n[mcp_servers.keepsake.env]\nKEEPSAKE_MCP = "1"',
-      claudeCode: "claude mcp add -s user keepsake -e KEEPSAKE_MCP=1 -- '" + exePath.replace(/'/g, "'\\''") + "'",
-    };
-    return { conf, confs, exePath, mcpOn: !!settings.get().mcpOn, mcpTools: settings.get().mcpTools || {}, triggerCheck: (settings.get().mcpTools || {}).trigger_check !== false };
+    const confs = buildMcpConfs(exePath, process.platform);
+    return { conf: confs.json, confs, exePath, mcpOn: !!settings.get().mcpOn, mcpTools: settings.get().mcpTools || {}, triggerCheck: (settings.get().mcpTools || {}).trigger_check !== false };
   });
   // C6 降级版（2026-12-01 主理人拍板）：设置卡「最近调用」读审计日志尾部。
   // 页化等 AI 总结解锁（U1/U2/U3）落地、调用暴增再立项——现阶段几张行就够。

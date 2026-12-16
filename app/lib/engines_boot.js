@@ -28,6 +28,59 @@ const { fsyncFile, fsyncFd } = require('./jsonfile');   // Win 只读 fd fsync �
 
 const HDRS = { headers: { 'User-Agent': 'Keepsake/0.1 (github release bootstrap)' } };
 
+// content-encoding 判定：gzip/br 等编码下 content-length 是压缩后
+// 长度，而 fetch 层（session/undici）交给我们的是解压后正文——拿
+// 声明长度闸解压正文必误杀（正文恒 > 声明）。编码响应只靠总量上限
+// （readCappedBody maxBytes / dlOnce 1GB）兜底，声明闸仅 identity/
+// 无编码时 enforce。
+function hasContentEncoding(headers) {
+  const v = headers && headers.get && headers.get('content-encoding');
+  if (!v) return false;
+  return String(v).split(',').some(x => x.trim().toLowerCase() && x.trim().toLowerCase() !== 'identity');
+}
+// rename 占用重试：Win 上目标 exe/DLL 正被运行中的引擎占用时 rename
+// 覆盖抛 EPERM/EBUSY（ffmpeg 转写中更新、whisper DLL 被加载）。等待
+// 重试给占用进程退出窗口（默认 20 次×500ms=10s），其余错误立即抛。
+// renameImpl/sleepImpl 可注入单测。
+async function renameWithRetry(src, dest, opts = {}) {
+  const renameImpl = opts.renameImpl || fs.renameSync;
+  const sleepImpl = opts.sleepImpl || (ms => new Promise(r => setTimeout(r, ms)));
+  const attempts = Math.max(1, Math.floor(opts.renameAttempts) || 20);
+  const delayMs = opts.renameDelayMs !== undefined ? opts.renameDelayMs : 500;
+  let lastErr = null;
+  for (let i = 0; i < attempts; i++) {
+    try { renameImpl(src, dest); return; }
+    catch (e) {
+      lastErr = e;
+      if (!e || (e.code !== 'EPERM' && e.code !== 'EBUSY') || i === attempts - 1) throw e;
+      await sleepImpl(delayMs);
+    }
+  }
+  throw lastErr;
+}
+// 目录体积（轮询监控用）：迭代遍历、超 cap 立即返回（不数完）、
+// 不跟符号链接、文件消失/无权限忽略。
+function dirSizeCapped(dir, cap) {
+  let total = 0;
+  const stack = [dir];
+  while (stack.length) {
+    const cur = stack.pop();
+    let names;
+    try { names = fs.readdirSync(cur); } catch (e) { continue; }
+    for (const name of names) {
+      const fp = path.join(cur, name);
+      let st;
+      try { st = fs.lstatSync(fp); } catch (e) { continue; }
+      if (st.isDirectory()) stack.push(fp);
+      else {
+        total += st.size;
+        if (total > cap) return total;
+      }
+    }
+  }
+  return total;
+}
+
 // GitHub 资产国内镜像前缀：统一注册表（download_source，三通道共用
 // 健康状态与自动检测；候选顺序由 mode+健康排序决定）
 const MIRRORS = downloadSource.ALL_PREFIXES;
@@ -270,6 +323,17 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
     const segMin = opts.segmentMinBytes || DL_SEGMENT_MIN;
     const probeLen = Math.min(segMin, 2 * 1024 * 1024);
     let res = segments > 1 ? await request({ Range: 'bytes=0-' + (probeLen - 1) }) : await request({});
+    // 编码响应（gzip/br）+ Range：content-length/range 是压缩域坐标，
+    // fetch 层解压后正文对不上分片偏移——放弃分片，普通 GET 单流下
+    // （声明长度闸同样不 enforce，只靠 1GB 总量上限，见单流分支）。
+    if (res.status === 206 && hasContentEncoding(res.headers)) {
+      await discard(res);
+      res = await request({});
+      if (res.status === 206 && hasContentEncoding(res.headers)) {
+        await discard(res);
+        throw new Error('源站编码响应不支持 Range 分片（content-encoding），已放弃该源');
+      }
+    }
     // Range 探针被拒（403/416/400/501：部分 CDN/镜像对 Range 限流或不
     // 支持）或 206 形态不规范（Content-Range 缺失/总量 *）：回退普通
     // GET 单流，不因探针失败整源判死（P2）。
@@ -309,6 +373,7 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
             try {
               const r = attempt === 0 && initialRes ? initialRes : await request({ Range: 'bytes=' + start + '-' + end });
               if (r.status !== 206) { await discard(r); throw new Error('HTTP ' + r.status + '（分片请求被拒）'); }
+              if (hasContentEncoding(r.headers)) { await discard(r); throw new Error('分片响应带 content-encoding，解压正文与分片偏移对不上'); }
               const c2 = parseRange(r);
               if (!c2 || c2.start !== start || c2.total !== total || c2.end < start || c2.end > end) {
                 await discard(r);
@@ -349,11 +414,16 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
       }
     } else if (res.ok) {
       // 源忽略 Range 或未启用分片：单流（旧路径）
-      total = parseInt((res.headers && res.headers.get && res.headers.get('content-length')) || '0', 10) || 0;
+      // 编码响应声明长度是压缩域的，解压正文恒超声明——不 enforce
+      // 声明闸（total 置 0=未知），只靠 countBytes 的 1GB 总量上限。
+      const encoded = hasContentEncoding(res.headers);
+      total = encoded ? 0
+        : parseInt((res.headers && res.headers.get && res.headers.get('content-length')) || '0', 10) || 0;
       if (total < 0 || total > 1024 * 1024 * 1024) { await discard(res); throw new Error('下载大小异常（' + total + ' 字节）'); }
       fd = fs.openSync(part, 'w', 0o755);
       // 单流超声明长度即中止（consume 内 expectLen 闸，超限 chunk 不落盘）：
       // 旧实现 expectLen=0，谎报小 content-length 的源可灌满 1GB 才被发现。
+      // identity/无编码才有此闸；编码响应 expectLen=0（见上）。
       await consume(res, 0, total, 'main');
       if (!total) total = received;
       if (total && received !== total) throw new Error('响应不完整（' + received + '/' + total + ' 字节）');
@@ -427,7 +497,7 @@ async function dl(urlOrList, dest, onProgress, opts = {}) {
     const t0 = Date.now();
     try { await dlOnce(list[0], dest, onProgress, opts); }
     catch (e) { downloadSource.recordFailure(mirrorPrefixOf(list[0])); throw e; }
-    downloadSource.recordSuccess(mirrorPrefixOf(list[0]), Date.now() - t0);
+    downloadSource.recordSuccess(mirrorPrefixOf(list[0]), { durationMs: Date.now() - t0, bytes: (() => { try { return fs.statSync(dest).size; } catch (e) { return 0; } })() });
     return { url: list[0] };
   }
   const hedgeMs = opts.hedgeMs !== undefined ? opts.hedgeMs : 3000;
@@ -503,7 +573,7 @@ async function dl(urlOrList, dest, onProgress, opts = {}) {
           cleanupTmp(idx);
           return reject(e);
         }
-        downloadSource.recordSuccess(mirrorPrefixOf(url), Date.now() - entry.startedAt);
+        downloadSource.recordSuccess(mirrorPrefixOf(url), { durationMs: Date.now() - entry.startedAt, bytes: entry.received });
         if (onProgress && bestTotal) { try { onProgress(bestTotal, bestTotal); } catch (e) {} }
         resolve({ url });
       }, (e) => {
@@ -561,7 +631,11 @@ function mirrorCandidates(url) {
 // 立即 abort；content-length 预声明超限不等正文。kind='text'|'json'。
 const FETCH_CANDIDATE_MAX_BYTES = 4 * 1024 * 1024;
 async function readCappedBody(r, ctrl, maxBytes) {
-  const declared = parseInt((r.headers && r.headers.get && r.headers.get('content-length')) || '0', 10) || 0;
+  // 编码响应（gzip/br）：content-length 是压缩长度、正文已解压，
+  // 声明闸不 enforce，只靠流式 maxBytes 计数（见 hasContentEncoding）。
+  const encoded = hasContentEncoding(r.headers);
+  const declared = encoded ? 0
+    : parseInt((r.headers && r.headers.get && r.headers.get('content-length')) || '0', 10) || 0;
   if (declared > maxBytes) {
     try { if (r.body && r.body.cancel) await r.body.cancel(); } catch (e) {}
     try { ctrl.abort(); } catch (e) {}
@@ -901,34 +975,76 @@ function validateZipEntries(zipPath, opts = {}) {
 // 每次重下都往安装目录里堆一座垃圾山——复制出 ffmpeg.exe 后整个删掉
 function winExpand(zipPath, destDir, opts = {}) {
   // P2 安全④：解压前 Zip Slip 条目校验（不押 Expand-Archive 版本行为）
-  const zv = validateZipEntries(zipPath);
+  const zv = validateZipEntries(zipPath, opts);
   if (!zv.ok) return Promise.reject(new Error(zv.reason));
   // 1.2：解压到 staging 目录 → exe 哈希校验 → .part 原子 rename，失败不覆盖现有 ffmpeg.exe
   const staging = path.join(destDir, '.ffmpeg-staging-' + process.pid);
   const part = path.join(destDir, 'ffmpeg.exe.part');
   const cleanup = () => { try { fs.rmSync(staging, { recursive: true, force: true }); } catch (e) {} try { fs.unlinkSync(part); } catch (e) {} };
+  // staging 体积上限：中央目录声明总量已过 2GiB 闸，但声明可谎报——
+  // 实际写盘以声明量+余量（64MiB 与 10% 取大）为 cap 轮询监控，
+  // 超限立即杀解压进程并清理 staging，不给 zip bomb 灌满磁盘的机会。
+  const cap = opts.maxStagingBytes > 0 ? opts.maxStagingBytes
+    : Math.min(ZIP_MAX_UNCOMPRESSED,
+        (zv.totalUncompressed || 0) + Math.max(64 * 1024 * 1024, Math.ceil((zv.totalUncompressed || 0) * 0.1)));
   return new Promise((res, rej) => {
     try { fs.rmSync(staging, { recursive: true, force: true }); fs.mkdirSync(staging, { recursive: true }); } catch (e) { return rej(e); }
     const q = s => String(s).replace(/'/g, "''");
     const ps = `Expand-Archive -LiteralPath '${q(zipPath)}' -DestinationPath '${q(staging)}' -Force; ` +
       `$f = Get-ChildItem -Path '${q(staging)}' -Recurse -Filter 'ffmpeg.exe' | Select-Object -First 1; ` +
       `if ($f) { Copy-Item $f.FullName '${q(part)}' -Force; 'OK' } else { 'MISS' }`;
-    // 夜审计⑧：旧实现无超时且 stderr 不排空——PowerShell 报错刷满管道
-    // 缓冲即阻塞、解压挂死占死 ffmpeg 引擎锁。runSpawn 超时杀+双管道排空。
-    runSpawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps],
-      { timeoutMs: opts.timeoutMs > 0 ? opts.timeoutMs : 5 * 60 * 1000 }).then(({ code, out, err, timedOut, error }) => {
+    // 自管 spawn（不用 runSpawn）：需要子进程句柄做体积超限杀进程。
+    // 超时杀+双管道排空只留尾部，语义同 runSpawn。spawnImpl 可注入单测。
+    const spawnImpl = opts.spawnImpl || spawn;
+    let child;
+    try {
+      child = spawnImpl('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', ps],
+        { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    } catch (e) { cleanup(); return rej(e); }
+    let out = '', err = '', settled = false, timedOut = false, oversize = false;
+    const append = (cur, d) => { const t = cur + d; return t.length > 65536 ? t.slice(t.length - 65536) : t; };
+    if (child.stdout) child.stdout.on('data', d => { out = append(out, d); });
+    if (child.stderr) child.stderr.on('data', d => { err = append(err, d); });
+    let killGrace = null;
+    const killChild = () => {
+      try { child.kill('SIGKILL'); } catch (e) {}
+      // 杀后宽限：close 迟迟不来也不无限挂（引擎锁），强制结算清理
+      if (!killGrace) {
+        killGrace = setTimeout(() => finish(null, null), opts.killGraceMs > 0 ? opts.killGraceMs : 5000);
+        if (killGrace.unref) killGrace.unref();
+      }
+    };
+    const timeoutMs = opts.timeoutMs > 0 ? opts.timeoutMs : 5 * 60 * 1000;
+    const timer = setTimeout(() => { timedOut = true; killChild(); }, timeoutMs);
+    if (timer.unref) timer.unref();
+    // 体积轮询：默认 500ms 一查，超 cap 杀进程（close 后统一清理结算，
+    // 进程未死时 staging 文件被占用删不干净，必须等 close）。
+    const poll = setInterval(() => {
+      if (settled || oversize) return;
+      if (dirSizeCapped(staging, cap) > cap) { oversize = true; killChild(); }
+    }, opts.pollMs > 0 ? opts.pollMs : 500);
+    // poll 不 unref：解压结算前它必须活着（finish 时 clearInterval）
+    const finish = async (code, spawnErr) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer); clearInterval(poll); if (killGrace) clearTimeout(killGrace);
       try {
-        if (error && !timedOut) throw error;
+        if (oversize)
+          throw new Error('zip 解压体积超上限（staging 超过 ' + cap + ' 字节），已终止解压并清理');
+        if (spawnErr && !timedOut) throw spawnErr;
         if (!(code === 0 && out.includes('OK') && fs.existsSync(part)))
           throw new Error('Expand-Archive 失败 code=' + code + (timedOut ? '（超时已终止）' : '') + (err ? '：' + String(err).trim().slice(-160) : ''));
         if (opts.exeSha256 && sha256File(part) !== String(opts.exeSha256).toLowerCase()) throw new Error('ffmpeg.exe sha256 与 pin 不符，已丢弃');
         fsyncFile(part);
-        fs.renameSync(part, path.join(destDir, 'ffmpeg.exe'));
+        // ffmpeg 正被占用（转写中）时 rename EPERM/EBUSY：等待重试
+        await renameWithRetry(part, path.join(destDir, 'ffmpeg.exe'), opts);
         if (!opts.keepSource) { try { if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath); } catch (e) {} }   // keepSource：用户自选的原 zip 绝不删（P2）
         cleanup();
         res();
       } catch (e) { cleanup(); rej(e); }
-    });
+    };
+    child.on('error', e => finish(null, e));
+    child.on('close', code => finish(code, null));
   });
 }
 
@@ -1321,7 +1437,7 @@ async function installWinReleaseEngine(engine, binDir, onProgress, opts = {}) {
       const part = dest + '.part';
       fs.copyFileSync(path.join(staging, f.asset), part);
       fsyncFile(part);
-      fs.renameSync(part, dest);
+      await renameWithRetry(part, dest, opts);   // 现装 exe/DLL 被占用时等待重试
     }
   } finally {
     try { fs.rmSync(staging, { recursive: true, force: true }); } catch (e) {}
@@ -1442,7 +1558,7 @@ async function updateManifestEngineInner(engine, base, entry, binDir, onProgress
     // P3 引擎/CI④：回滚结果如实返回——旧实现吞掉单文件恢复失败，调用方
     // 无条件报「已回滚旧版」/rolledBack:true，且 cleanup 删掉 .backup，
     // 混版+无备份双失。现逐文件记失败，失败即保留 staging 备份并显形。
-    const rollback = () => {
+    const rollback = async () => {
       const failures = [];
       for (const t of targets) {
         const dest = path.join(binDir, t.destRel);
@@ -1450,7 +1566,7 @@ async function updateManifestEngineInner(engine, base, entry, binDir, onProgress
           if (t.hadOld) {
             const part = dest + '.part';
             fs.copyFileSync(path.join(backupDir, t.asset), part);
-            fs.renameSync(part, dest);
+            await renameWithRetry(part, dest, opts);   // 回滚同样吃占用重试
           } else if (fs.existsSync(dest)) fs.unlinkSync(dest);
         } catch (e) { failures.push(t.asset); }
       }
@@ -1468,10 +1584,10 @@ async function updateManifestEngineInner(engine, base, entry, binDir, onProgress
         fs.copyFileSync(path.join(staging, t.asset), part);
         fsyncFile(part);
         if (!isWin) { try { fs.chmodSync(part, 0o755); } catch (e) {} }
-        fs.renameSync(part, dest);
+        await renameWithRetry(part, dest, opts);   // 换装 rename 占用（EPERM/EBUSY）等待重试
       }
     } catch (e) {
-      const rb = rollback();
+      const rb = await rollback();
       throw new Error(rb.ok
         ? '换装失败已回滚旧版：' + String(e.message || e).slice(0, 100)
         : '换装失败且回滚未完全成功（' + rb.failures.join('、') + ' 恢复失败，旧版备份保留于 ' + backupDir + '，请手动恢复）：' + String(e.message || e).slice(0, 100));
@@ -1483,7 +1599,7 @@ async function updateManifestEngineInner(engine, base, entry, binDir, onProgress
     let probeOk = false;
     try { probeOk = await probe(mainDest, base); } catch (e) { probeOk = false; }   // P3④ 探测抛错同探测失败回滚，不留新版冒充
     if (!probeOk) {
-      const rb = rollback();
+      const rb = await rollback();
       cleanup();
       return { engine, newVersion: null,
         probeError: rb.ok ? '新版安装后探测失败' : '新版安装后探测失败且回滚未完全成功（' + rb.failures.join('、') + ' 恢复失败，旧版备份保留于 ' + backupDir + '，请手动恢复）',
@@ -1512,7 +1628,7 @@ async function updateManifestEngineInner(engine, base, entry, binDir, onProgress
 // 回滚。ensureEngines 每引擎安装前先把现装文件集备份到 staging，
 // 成功（装后探测过）才丢弃，失败恢复原样；恢复失败如实报并保留备份
 // 目录供手动恢复，绝不谎报已回滚。rels 为相对 binDir 的文件集。
-function backupEngineFiles(binDir, rels) {
+function backupEngineFiles(binDir, rels, opts = {}) {
   const dir = path.join(binDir, '.boot-backup-' + process.pid + '-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6));
   const entries = (rels || []).map(rel => ({ rel, hadOld: fs.existsSync(path.join(binDir, rel)) }));
   if (entries.some(e => e.hadOld)) {
@@ -1527,7 +1643,7 @@ function backupEngineFiles(binDir, rels) {
   return {
     dir,
     hadAny: entries.some(e => e.hadOld),
-    restore() {
+    async restore() {
       const failures = [];
       for (const e of entries) {
         const dest = path.join(binDir, e.rel);
@@ -1536,7 +1652,7 @@ function backupEngineFiles(binDir, rels) {
             fs.mkdirSync(path.dirname(dest), { recursive: true });
             const part = dest + '.part';
             fs.copyFileSync(path.join(dir, e.rel), part);
-            fs.renameSync(part, dest);
+            await renameWithRetry(part, dest, opts);   // 回滚 rename 占用重试
           } else if (fs.existsSync(dest)) fs.unlinkSync(dest);
         } catch (err) { failures.push(e.rel); }
       }
@@ -1769,11 +1885,11 @@ async function ensureEngines(binDir, onProgress, opts = {}) {
       let msg = String(e.message || e);
       // P3 引擎/CI②：失败恢复现装旧版；恢复失败如实显形并保留备份目录
       if (bootBackup && bootBackup.hadAny) {
-        const rb = bootBackup.restore();
+        const rb = await bootBackup.restore();
         if (rb.ok) { bootBackup.discard(); msg += '（已恢复安装前的旧版文件）'; }
         else msg += '（回滚未完全成功：' + rb.failures.join('、') + ' 恢复失败，旧版备份保留于 ' + bootBackup.dir + '，请手动恢复）';
       } else if (bootBackup) {
-        const rb = bootBackup.restore();   // 原本缺失：清掉半套新装，不留混版
+        const rb = await bootBackup.restore();   // 原本缺失：清掉半套新装，不留混版
         if (rb.ok) bootBackup.discard();
         else msg += '（半套新装清理失败：' + rb.failures.join('、') + '）';
       }
@@ -1891,4 +2007,4 @@ function manifestExpect(m, arch, prefix) {
   if (ent && ent.asset === prefix + arch && ent.sha256 && m.version) return { sha: ent.sha256, ver: m.version, asset: ent.asset };
   return null;
 }
-module.exports = { ensureEngines, setFetchImpl, _runPool: runPool, DL_SEGMENTS, DL_SEGMENT_MIN, updateManifestEngine, recordEngineVersion, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, MIGRATE_MARKER, _migrateFingerprint: migrateFingerprint, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce, _mirrorCandidates: mirrorCandidates, _fetchTextDirect: fetchTextDirect, _fetchCandidate: fetchCandidate, FETCH_CANDIDATE_MAX_BYTES, _backupEngineFiles: backupEngineFiles, _resolveYtDlpBoot: resolveYtDlpBoot, _resolveGdlBoot: resolveGdlBoot, _raceCandidates: raceCandidates, _pruneBadCopies: pruneBadCopies, _gdlTag: gdlTag, _gdlExpected: gdlExpected, _whisperSetOk: whisperSetOk, _writeWhisperBaseline: writeWhisperBaseline, _whisperDiskFiles: whisperDiskFiles, WHISPER_BASELINE, _validateZipEntries: validateZipEntries, ZIP_MAX_UNCOMPRESSED, _gdlSources: gdlSources, _pruneStaleEngineTmp: pruneStaleEngineTmp, _setDlConnectionBudget: setDlConnectionBudget, _dlConnStats: () => ({ inUse: _dlConnInUse, budget: _dlConnBudget, waiters: _dlConnWaiters.length }) };
+module.exports = { ensureEngines, setFetchImpl, _runPool: runPool, DL_SEGMENTS, DL_SEGMENT_MIN, updateManifestEngine, recordEngineVersion, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, MIGRATE_MARKER, _migrateFingerprint: migrateFingerprint, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce, _mirrorCandidates: mirrorCandidates, _fetchTextDirect: fetchTextDirect, _fetchCandidate: fetchCandidate, FETCH_CANDIDATE_MAX_BYTES, _backupEngineFiles: backupEngineFiles, _resolveYtDlpBoot: resolveYtDlpBoot, _resolveGdlBoot: resolveGdlBoot, _raceCandidates: raceCandidates, _pruneBadCopies: pruneBadCopies, _gdlTag: gdlTag, _gdlExpected: gdlExpected, _whisperSetOk: whisperSetOk, _writeWhisperBaseline: writeWhisperBaseline, _whisperDiskFiles: whisperDiskFiles, WHISPER_BASELINE, _validateZipEntries: validateZipEntries, ZIP_MAX_UNCOMPRESSED, _gdlSources: gdlSources, _pruneStaleEngineTmp: pruneStaleEngineTmp, _setDlConnectionBudget: setDlConnectionBudget, _renameWithRetry: renameWithRetry, _dirSizeCapped: dirSizeCapped, _hasContentEncoding: hasContentEncoding, _dlConnStats: () => ({ inUse: _dlConnInUse, budget: _dlConnBudget, waiters: _dlConnWaiters.length }) };

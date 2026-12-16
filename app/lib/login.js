@@ -106,7 +106,11 @@ function openLoginWindow(userData, onDone) {
         const cur = fs.existsSync(cookieFile(userData)) ? fs.readFileSync(cookieFile(userData), 'utf-8') : '';
         // 先剥旧 B 站条目再合并新登录态，他站不丢、旧 SESSDATA 不残留
         cred.atomicWrite0600(cookieFile(userData), cred.mergeNetscape(cred.stripDomain(cur, 'bilibili.com'), txt));
-        cred.collect(userData, { forceFiles: ['cookies.txt'] });
+        // 同 logout：collect 收编失败必须显形——旧实现不看返回值，
+        // 密文没更新也报登录成功，重启后新凭证丢了还无从排查。
+        const _cr = cred.collect(userData, { forceFiles: ['cookies.txt'] });
+        if (_cr && _cr.errors && _cr.errors.length)
+          return onDone({ ok: false, reason: '凭据收编失败，登录未完成: ' + _cr.errors[0].reason });
         onDone({ ok: true, cookieFile: cookieFile(userData) });
       } else {
         onDone({ ok: false, reason: '已取消' });

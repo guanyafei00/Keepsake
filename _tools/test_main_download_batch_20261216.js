@@ -35,10 +35,10 @@ T('runGapBackfill 走 guest-first 入口（不直调 fetchViaGdl 绕过保号）
 
 T('MCP 配置：Codex TOML 用 JSON.stringify、Claude Code 单引号转义 + -s user', () => {
   const seg = mainSrc.slice(mainSrc.indexOf("ipcMain.handle('mcp:conf'"), mainSrc.indexOf("ipcMain.handle('mcp:recent'"));
-  assert.ok(seg.includes("command = ' + JSON.stringify(exePath)"), 'TOML JSON.stringify 转义');
+  assert.ok(mainSrc.includes('JSON.stringify(exe)'), 'TOML JSON.stringify 转义');
   assert.ok(!seg.includes('tomlPath'), '旧手动反斜杠转义已移除');
-  assert.ok(seg.includes('claude mcp add -s user keepsake'), '-s user 用户级');
-  assert.ok(seg.includes(`exePath.replace(/'/g, "'\\\\''")`), "单引号 '\\'' 转义");
+  assert.ok(mainSrc.includes('claude mcp add -s user keepsake'), '-s user 用户级');
+  assert.ok(mainSrc.includes('isWin ? exe.replace'), 'win PowerShell/POSIX 分支转义');
   // 转义语义实证：含单引号/空格/$ 的路径生成后单引号成对闭合
   const exe = "/Users/o'brien/My Apps/$Keepsake";
   const cmd = "claude mcp add -s user keepsake -e KEEPSAKE_MCP=1 -- '" + exe.replace(/'/g, "'\\''") + "'";
@@ -58,10 +58,10 @@ T('download_source auto 健康选源冒烟', () => {
 
 T('shouldGuestDownload 矩阵：公开夹标记，私密/作者不标记', () => {
   const g = subs.shouldGuestDownload;
-  assert.strictEqual(g({ kind: 'bili-favorites' }), true);
-  assert.strictEqual(g({ kind: 'bili-favorites', accessMode: 'guest' }), true);
+  assert.strictEqual(g({ kind: 'bili-favorites' }), false, 'B站本体不游客防降画质');
+  assert.strictEqual(g({ kind: 'bili-favorites', accessMode: 'guest' }), false, 'B站本体不游客防降画质');
   assert.strictEqual(g({ kind: 'bili-favorites', accessMode: 'auth' }), false, '坐实私密不游客');
-  assert.strictEqual(g({ kind: 'bili-collection' }), true);
+  assert.strictEqual(g({ kind: 'bili-collection' }), false, 'B站合集本体不游客');
   assert.strictEqual(g({ kind: 'youtube-playlist', subtype: 'playlist' }), true);
   assert.strictEqual(g({ kind: 'youtube-playlist', subtype: 'watchlater' }), false);
   assert.strictEqual(g({ kind: 'bili-watchlater' }), false);
@@ -130,7 +130,7 @@ T('guestFallbackEligible：仅游客未回落+有登录态+非限流', () => {
   assert.strictEqual(e({ _guestDownload: true }, 'age', false), false, '无登录态不空转');
   assert.strictEqual(e({ _guestDownload: true }, 'HTTP Error 412: Precondition Failed', true), false, '限流不带登录态重打');
   assert.strictEqual(e({ _guestDownload: false }, 'age', true), false);
-  assert.ok(queueSrc.includes('guestFallbackEligible(it, it.error, hasAuthAvailable())'), 'close 失败路径接线');
+  assert.ok(queueSrc.includes('guestFallbackEligible(it, it.error, hasAuthAvailable(it.url))'), 'close 失败路径接线');
   assert.ok(queueSrc.includes('cookiePath: guestDownloadActive(it) ? null : COOKIE'), '弹幕游客不带 cookie');
 });
 

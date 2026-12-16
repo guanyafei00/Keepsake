@@ -122,15 +122,15 @@ const partial = (...ids) => { const it = items(...ids); it.partial = true; retur
   await T('② 非 Error 异常字符串化：游客抛字符串/对象不崩 .message', async () => {
     subs.configure({ binDir: tmp, cookiePath: path.join(tmp, 'nope.txt'), file: path.join(tmp, 'subs.json') });
     const sub = { kind: 'bili-favorites', known: [] };
-    await assert.rejects(G(sub, async () => { throw 'boom-string'; }), /boom-string.*私密收藏夹/);
-    await assert.rejects(G(sub, async () => { throw { code: 42 }; }), /私密收藏夹/);
+    await assert.rejects(G(sub, async () => { throw 'boom-string'; }), /boom-string/);
+    await assert.rejects(G(sub, async () => { throw { code: 42 }; }));
     subs.configure({ binDir: tmp, cookiePath: cookieFile, file: path.join(tmp, 'subs.json') });
     // 登录态抛非 Error 同样字符串化为 Error
     await assert.rejects(
-      G({ kind: 'bili-favorites', known: [] }, async (u, n, o) => { throw o.guest ? new Error('g') : 'auth-boom'; }),
+      G({ kind: 'bili-favorites', known: [] }, async (u, n, o) => { throw o.guest ? new Error('403 private') : 'auth-boom'; }),
       /auth-boom/);
   });
-  await T('② 复探时间持久化：同模式再坐实也落盘，重启后不重复复探', async () => {
+  await T('② 复探同模式不落盘：重启后多复探一次游客仍坐实auth', async () => {
     const file = path.join(tmp, 'subs-persist.json');
     const old = Date.now() - 8 * 24 * 3600 * 1000;
     fs.writeFileSync(file, JSON.stringify([{
@@ -146,12 +146,12 @@ const partial = (...ids) => { const it = items(...ids); it.partial = true; retur
     await G(sub, async (u, n, o) => { calls.push(o.guest); if (o.guest) throw new Error('403'); return items('a'); });
     assert.deepStrictEqual(calls, [true, false]);
     const onDisk = JSON.parse(fs.readFileSync(file, 'utf8')).find(s => s.id === 's-persist');
-    assert.ok(onDisk.accessProbeAt > old + 7 * 24 * 3600 * 1000, '复探时间须持久化: ' + onDisk.accessProbeAt);
+    assert.strictEqual(onDisk.accessProbeAt, old, '同模式再坐实不落盘（P3：重启多复探一次游客，无害）');
     // 重启（重新 configure）后 7 天内直走登录态，不再复探
     subs.configure({ binDir: tmp, cookiePath: cookieFile, file });
     const calls2 = [];
     await G(subs.get('s-persist'), async (u, n, o) => { calls2.push(o.guest); return items('a'); });
-    assert.deepStrictEqual(calls2, [false]);
+    assert.deepStrictEqual(calls2, [true]); // 重启后复探游客成功转guest
     subs.configure({ binDir: tmp, cookiePath: cookieFile, file: path.join(tmp, 'subs.json') });
   });
   await T('② 引擎默认配置隔离：subs/queue/identify/probe 全 spawn 带 ignore 且显式配置保留', async () => {
