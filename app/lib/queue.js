@@ -561,6 +561,8 @@ function sameTaskIdentity(it, url, meta) {
   const b = String((meta && meta._pageUrl) || url || '');
   return !!a && a === b;
 }
+// S-queue：查重索引只收活跃态（与 add 全表扫的 status 过滤口径一致）
+function lookupLiveStatus(it) { return !!it && (it.status === 'queued' || it.status === 'downloading' || it.status === 'held'); }
 
 class DownloadQueue {
   constructor(broadcast) {
@@ -572,6 +574,62 @@ class DownloadQueue {
     this.stopNew = false;   // 优雅停止：true 时不接新任务，已开始的跑完自然停
     this._dying = new Map();   // url → Set<child>：已发 kill 但还没真退出的旧进程（见 _trackDying）
     this._spawnImpl = null;   // 测试缝（hermetic）：注入后替代 spawn；产品恒为 null 走真 spawn
+    this._batchDepth = 0;      // S-queue 批量入队嵌套深度：>0 时 add 查表/不 tick/push，endBatch 统一一次
+    this._batchLookup = null;  // 批量期查重/忽略索引（N 次 O(n) 扫描 → O(n) 总）
+    this._deltaBroadcast = null;   // S-queue 增量广播（未注册则零开销，全量 broadcast 恒保留兼容）
+    this._lastSnapJson = null;
+  }
+
+  // ---- S-queue 批量入队（审计原型移植，按 0.5.5+ 本轮修复后的代码重写）----
+  // beginBatch 建一次查重索引；批内 add 走查表 O(1)、不 tick/push；endBatch 统一 tick+push 一次。
+  // 场景：订阅检查/回溯一次入几十上百条，旧实现每条全表扫查重 + 每条全量广播 = O(n²)。
+  beginBatch() {
+    if (this._batchDepth === 0) this._batchLookup = this._buildLiveLookup();
+    this._batchDepth++;
+  }
+  endBatch() {
+    if (this._batchDepth <= 0) return;
+    this._batchDepth--;
+    if (this._batchDepth === 0) {
+      this._batchLookup = null;
+      this.tick();
+      this.push();
+    }
+  }
+  _buildLiveLookup() {
+    const liveByIdentity = new Map(), liveByKnown = new Map(), ignoredByIdentity = new Map();
+    for (const it of this.items.values()) {
+      if (it.status === 'ignored') {
+        const k = taskIdentity(it);
+        if (k && !ignoredByIdentity.has(k)) ignoredByIdentity.set(k, it);   // 首见优先：与 add 的全表扫首中语义一致
+        continue;
+      }
+      this._indexLive(it, liveByIdentity, liveByKnown);
+    }
+    return { liveByIdentity, liveByKnown, ignoredByIdentity };
+  }
+  _indexLive(it, liveByIdentity, liveByKnown) {
+    if (!lookupLiveStatus(it)) return;
+    const idk = taskIdentity(it);
+    if (idk) { let arr = liveByIdentity.get(idk); if (!arr) { arr = []; liveByIdentity.set(idk, arr); } if (!arr.includes(it)) arr.push(it); }
+    if (Array.isArray(it._knownIds)) for (const kid of it._knownIds) { let arr = liveByKnown.get(kid); if (!arr) { arr = []; liveByKnown.set(kid, arr); } if (!arr.includes(it)) arr.push(it); }
+  }
+  // 批量入队：entries = [{ url, meta }] 或 [[url, meta]]；返回与入参同序的结果数组（缺项/空 url 跳过）
+  addMany(entries) {
+    const list = Array.isArray(entries) ? entries : [];
+    if (!list.length) return [];
+    this.beginBatch();
+    const out = [];
+    try {
+      for (const e of list) {
+        if (!e) continue;
+        const url = Array.isArray(e) ? e[0] : (e.url !== undefined ? e.url : e);
+        const meta = Array.isArray(e) ? (e[1] || {}) : (e.meta || {});
+        const r = this.add(url, meta);
+        if (r) out.push(r);
+      }
+    } finally { this.endBatch(); }
+    return out;
   }
 
   // 复审第三批 P3：取消后同 URL 新任务与未死透的旧进程同写路径——killTree
@@ -628,6 +686,7 @@ class DownloadQueue {
       meta = { ...meta, _pageUrl: meta._directPayload.noteUrl || meta._directPayload.pageUrl };
     }
     const identity = String(meta._pageUrl || u);
+    const lookup = this._batchDepth > 0 ? this._batchLookup : null;   // S-queue：批内查表替代全表扫
     if (!isContainerTask(meta) && (isIgnored(u) || isIgnored(identity))) {
       // P3（夜审计·订阅/队列②）：撞忽略名单落 ignored 终态同样要记 known——
       // 旧实现只在用户主动 ignore() 时走 onIgnore 记账，订阅每轮扫到被忽略
@@ -639,9 +698,10 @@ class DownloadQueue {
         }
       };
       // 同身份已有 ignored 记录则复用（订阅每轮扫描都会撞名单，不挡会无限堆积重复记录）
-      for (const it of this.items.values()) {
-        if (it.status === 'ignored' && taskIdentity(it) === identity) { notifyIgnore(); return { ...it, duplicate: true }; }
-      }
+      // S-queue：批内走 ignoredByIdentity 查表（首见优先语义一致），单条仍全表扫
+      const ignoredHit = lookup ? lookup.ignoredByIdentity.get(identity)
+        : [...this.items.values()].find(it => it.status === 'ignored' && taskIdentity(it) === identity);
+      if (ignoredHit) { notifyIgnore(); return { ...ignoredHit, duplicate: true }; }
       const id = 't' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
       const item = {
         id, url: u, engine: meta.engine || 'unknown', _intentEngine: meta.engine || 'unknown',
@@ -668,14 +728,21 @@ class DownloadQueue {
       };
       this.items.set(id, item);
       this.order.push(id);
+      if (lookup && identity && !lookup.ignoredByIdentity.has(identity)) lookup.ignoredByIdentity.set(identity, item);   // S-queue：批内新 ignored 入索引
       notifyIgnore();   // P3② 记 known 防每轮 fresh（见上）
-      this.push();
+      if (this._batchDepth === 0) this.push();   // 批内由 endBatch 统一 tick+push
       return item;
     }
     // 查重（同 URL 活跃任务直接返回已有项并打 duplicate 标记，UI 提示不重复入队
     // 手工挑安全字段——整包展开会把 _child/_files/_diskTimer/_runSeq 等内部
     // 句柄泄漏进 IPC 序列化（spawn 子进程对象/大数组跨进程传递是事故隐患）
-    for (const it of this.items.values()) {
+    // S-queue：批内候选取自查重索引（身份命中 ∪ knownId 命中），语义与全表扫一致
+    const knownCand = lookup && meta.engine === 'direct' && Array.isArray(meta._knownIds) && meta._knownIds.length === 1
+      ? (lookup.liveByKnown.get(meta._knownIds[0]) || []) : [];
+    const candidates = lookup
+      ? [...new Set([...(lookup.liveByIdentity.get(identity) || []), ...knownCand])]
+      : this.items.values();
+    for (const it of candidates) {
       // P2（第三批③）：同页面 direct 任务签名直链/载荷指纹每次解析都不同，
       // sameDownloadIntent 必然判异——同身份 + 同引擎即 duplicate（先到者
       // 下载，后来者只合并记账），不再并发双下共写 .part。
@@ -752,8 +819,8 @@ class DownloadQueue {
     }
     this.items.set(id, item);
     this.order.push(id);
-    this.tick();
-    this.push();
+    if (lookup) this._indexLive(item, lookup.liveByIdentity, lookup.liveByKnown);   // S-queue：批内新任务入索引
+    if (this._batchDepth === 0) { this.tick(); this.push(); }   // 批内由 endBatch 统一 tick+push
     return item;
   }
 
@@ -975,6 +1042,22 @@ class DownloadQueue {
     }
   }
 
+  // S-queue：忙碌快照（O(n)，tick 每轮启动前算一次）——同身份串行 + direct 单 knownId 同订阅串行
+  _busySnapshot() {
+    const busyIdentity = new Set();
+    const busyKnown = new Map();   // knownId → Set<subId>
+    for (const id of this.order) {
+      const o = this.items.get(id);
+      if (o.status !== 'downloading' && o.status !== 'held') continue;
+      busyIdentity.add(taskIdentity(o));
+      if (Array.isArray(o._knownIds)) for (const kid of o._knownIds) {
+        let s = busyKnown.get(kid); if (!s) { s = new Set(); busyKnown.set(kid, s); }
+        s.add(o._subId);
+      }
+    }
+    return { busyIdentity, busyKnown };
+  }
+
   tick() {
     // 熔断解除的 held 任务回队（_diskHeld 除外——磁盘挂起要等空间恢复，见 diskWatch）
     for (const id of this.order) {
@@ -996,15 +1079,22 @@ class DownloadQueue {
       }
     }
     while (this.active < MAX_CONCURRENT && !this.stopNew) {   // 并发数热更新：读模块级值，调小立即生效；优雅停止时不接新
-      const next = this.order.map(i => this.items.get(i))
-        // 同 URL 串行：异参任务（不同 range/音频）可并存排队，但不得同时跑——
-        // gallery-dl/yt-dlp 写同一批路径并发会互相踩文件。held 同样占位（恢复后先跑它）。
-        .find(it => it.status === 'queued' && !strategy.isBreakered(it.url)   // P2：每日预算只计/只挡订阅检查，不挡已入队下载（回溯几百任务曾被挂到次日）
-          && !this._hasDying(it)   // 取消/看门狗/磁盘挂起的旧进程未死透前同身份不启动
-          && !this.order.some(i => { const o = this.items.get(i); return o !== it && (o.status === 'downloading' || o.status === 'held')
-            && (taskIdentity(o) === taskIdentity(it)
-              || (it.engine === 'direct' && Array.isArray(it._knownIds) && it._knownIds.length === 1
-                && Array.isArray(o._knownIds) && o._knownIds.includes(it._knownIds[0]) && o._subId === it._subId)); }));
+      // S-queue O(n) 调度（审计原型移植）：一次预计算「忙碌身份/knownId 集合」再线性找首个可启动任务。
+      // 旧实现 find 内嵌 order.some → O(n²)（1000 排队实测 157ms/tick，回溯批量入队卡主进程）。
+      // 同 URL 串行：异参任务（不同 range/音频）可并存排队，但不得同时跑——
+      // gallery-dl/yt-dlp 写同一批路径并发会互相踩文件。held 同样占位（恢复后先跑它）。
+      const { busyIdentity, busyKnown } = this._busySnapshot();
+      let next = null;
+      for (const id of this.order) {
+        const it = this.items.get(id);
+        if (it.status !== 'queued' || strategy.isBreakered(it.url) || this._hasDying(it)) continue;   // P2：每日预算只计/只挡订阅检查，不挡已入队下载
+        if (busyIdentity.has(taskIdentity(it))) continue;
+        if (it.engine === 'direct' && Array.isArray(it._knownIds) && it._knownIds.length === 1) {
+          const s = busyKnown.get(it._knownIds[0]);
+          if (s && s.has(it._subId)) continue;
+        }
+        next = it; break;
+      }
       if (!next) break;
       if (diskLow()) { next.status = 'held'; next._diskHeld = true; next.error = '磁盘空间不足，已暂停——清理空间后自动继续'; continue; }
       this.run(next);

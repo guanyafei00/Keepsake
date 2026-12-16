@@ -2964,63 +2964,66 @@ app.whenReady().then(() => {
           // 占位名/URL 兜底名（订阅 N、Instagram · nasa）先补救：入队标题才有真名，不再出现「订阅 3」这种标记（bilibili 也在 refreshName 覆盖范围内）
           if ((real.name || '').startsWith('订阅 ') || real._auto) { try { await subs.refreshName(real.id); } catch (e) {} }
           const gdlSeqs = [];   // gallery-dl 型订阅：新内容只有序号没有独立 URL，先收集再合并连续段
-          const r = await subs.checkSub(real, (s, it) => {
-            if (!subStillActive(real.id)) return false;   // P2：拉清单期间暂停/删除 → 全批不入队（false=不记 known，恢复后下轮补查）
-            if (it.type === 'text') return 'skip';   // 纯文字动态无媒体，只记录不入队
-            // R4 观察档：发现新增不入队（返回 false 不记 known，下轮仍算 fresh；用户「批准执行」后自然入队）
-            if (real.observe) return false;   // P3 计数只在 subs.checkSub 一处（recordObserveFresh），此处逐条再加会双计
-            if (!kwMatch(real, it.text || it.title)) return 'skip';   // 关键词不匹配：记 known 但不入队（text||title：探针字段错位兜底，第三批④）
-            if (it.type === 'gdl') { gdlSeqs.push({ seq: it.seq, id: it.id }); return 'pending'; }   // 合并段真入队后才计数（duplicate 不谎报）
-            // RSS feed 条目：按链接分流引擎（文章/视频/图站各自走对），不硬塞 article
-            if (it.type === 'feed') {
-              const url2 = subs.itemUrl(s, it);
-              if (!url2) return 'skip';   // 无链接条目记 known 跳过（P2：返回 undefined 不记 known，每轮重复报新）
-              const t2 = queue.add(url2, { engine: engineForFeedItem(url2), title: `[订阅] ${s.name} · ${(it.text || '新文章').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _audio: !!real.autoAudio, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
-              if (t2 && t2.duplicate) return false;   // 同 URL 已在队列：不记 known，下轮重查防吞
+          queue.beginBatch();   // S-queue 批量入队：批内 add 查重走索引 O(1)/不 tick/push，结束统一一次（百条回溯不再 O(n²) 卡主进程）
+          try {
+            const r = await subs.checkSub(real, (s, it) => {
+              if (!subStillActive(real.id)) return false;   // P2：拉清单期间暂停/删除 → 全批不入队（false=不记 known，恢复后下轮补查）
+              if (it.type === 'text') return 'skip';   // 纯文字动态无媒体，只记录不入队
+              // R4 观察档：发现新增不入队（返回 false 不记 known，下轮仍算 fresh；用户「批准执行」后自然入队）
+              if (real.observe) return false;   // P3 计数只在 subs.checkSub 一处（recordObserveFresh），此处逐条再加会双计
+              if (!kwMatch(real, it.text || it.title)) return 'skip';   // 关键词不匹配：记 known 但不入队（text||title：探针字段错位兜底，第三批④）
+              if (it.type === 'gdl') { gdlSeqs.push({ seq: it.seq, id: it.id }); return 'pending'; }   // 合并段真入队后才计数（duplicate 不谎报）
+              // RSS feed 条目：按链接分流引擎（文章/视频/图站各自走对），不硬塞 article
+              if (it.type === 'feed') {
+                const url2 = subs.itemUrl(s, it);
+                if (!url2) return 'skip';   // 无链接条目记 known 跳过（P2：返回 undefined 不记 known，每轮重复报新）
+                const t2 = queue.add(url2, { engine: engineForFeedItem(url2), title: `[订阅] ${s.name} · ${(it.text || '新文章').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _audio: !!real.autoAudio, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
+                if (t2 && t2.duplicate) return false;   // 同 URL 已在队列：不记 known，下轮重查防吞
+                return true;
+              }
+              // B 落地小红书新笔记：先解析笔记页拿媒体直链（图组/视频）再 direct 入队；返回 Promise 由 checkSub await
+              if (s.kind === 'xhs-user') {
+                const url2 = subs.itemUrl(s, it);
+                if (!url2) return false;
+                // P2（第三批⑦）：解析失败记失败尝试（退避/上限），不再每轮重解析打站点
+                return enqueueXhsNote(url2, `[订阅] ${s.name} · ${xhsDate(it)}${(it.text || '新笔记').slice(0, 40)}`, s, it.id)
+                  .then(code => {
+                    if (code === 'resolve-fail') { try { subs.recordItemFailures(s.id, [it.id], '小红书笔记解析失败'); } catch (e) {} }
+                    return code === 'ok';
+                  });
+              }
+              // 快手新作品：单作品页直接入队——classify 命中 DIRECT_PATTERNS 走 direct 引擎（directprobe 快手分支现成），无需预解析
+              if (s.kind === 'kuaishou-user') {
+                const url2 = subs.itemUrl(s, it);
+                if (!url2) return false;
+                const t3 = queue.add(url2, { engine: 'direct', title: `[订阅] ${s.name} · ${(it.text || '新作品').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _audio: !!real.autoAudio, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });   // P1-3：快手单作品走 direct（漏传 engine 默认 unknown 直接 error）
+                if (t3 && t3.duplicate) return false;   // 同 URL 已在队列：不记 known，下轮重查防吞
+                return true;
+              }
+              // 知乎/B站专栏新文章：type=article，链接走 article 引擎（identify 已判 zhihu /p/、question/answer、bilibili read/cv）
+              const engine = it.type === 'video' ? 'yt-dlp' : (it.type === 'article' ? 'article' : 'gallery-dl');
+              // #70④ 自动转写 / U1b 抓官方字幕：订阅开关透传到队列标记（下载完自动转写；yt-dlp 抓平台字幕）
+              const t = queue.add(subs.itemUrl(s, it), { engine, _guestDownload: subs.shouldGuestDownload(real), title: `[订阅] ${s.name} · ${it.text || it.type}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _audio: !!real.autoAudio, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
+              if (t && t.duplicate) return false;   // 同 URL 任务已在队列（可能失败/被取消）→ 不记 known，下轮仍算 fresh 重查，防增量被永久吞掉
               return true;
+            }, { forceRetry: !!onlyId });   // P2（第三批⑦）：手动单查 = 用户明确重试，绕过失败退避/上限
+            // gdl 新内容：连续序号合并成 range 段（如 1,2,3,7 → 1-3 与 7 两段），gallery-dl 按段拉取
+            if (gdlSeqs.length && subStillActive(real.id)) {   // P2：同上，合并段入队前重查
+              gdlSeqs.sort((x, y) => x.seq - y.seq);
+              const runs = [];
+              for (const q of gdlSeqs) {
+                const last = runs[runs.length - 1];
+                if (last && q.seq === last[1] + 1) { last[1] = q.seq; last[2].push(q.id); } else runs.push([q.seq, q.seq, [q.id]]);
+              }
+              for (const [a, b, ids] of runs) {
+                const gt = queue.add(real.url, { engine: 'gallery-dl', _guestDownload: subs.shouldGuestDownload(real), _range: a === b ? String(a) : `${a}-${b}`,
+                  title: `[订阅] ${real.name} · 新内容 #${a}${b !== a ? '-' + b : ''}`, _subId: real.id, _knownIds: ids, _subs: !!real.autoSubs, _audio: !!real.autoAudio, _transcribe: !!real.autoTranscribe });
+                if (gt && gt.duplicate) { /* 已有活跃任务：不记 known，下轮重查 */ }
+                else { r.enqueued = (r.enqueued || 0) + ids.length; r.newCount = r.enqueued; real.lastNew = (real.lastNew || 0) + ids.length; }
+              }
             }
-            // B 落地小红书新笔记：先解析笔记页拿媒体直链（图组/视频）再 direct 入队；返回 Promise 由 checkSub await
-            if (s.kind === 'xhs-user') {
-              const url2 = subs.itemUrl(s, it);
-              if (!url2) return false;
-              // P2（第三批⑦）：解析失败记失败尝试（退避/上限），不再每轮重解析打站点
-              return enqueueXhsNote(url2, `[订阅] ${s.name} · ${xhsDate(it)}${(it.text || '新笔记').slice(0, 40)}`, s, it.id)
-                .then(code => {
-                  if (code === 'resolve-fail') { try { subs.recordItemFailures(s.id, [it.id], '小红书笔记解析失败'); } catch (e) {} }
-                  return code === 'ok';
-                });
-            }
-            // 快手新作品：单作品页直接入队——classify 命中 DIRECT_PATTERNS 走 direct 引擎（directprobe 快手分支现成），无需预解析
-            if (s.kind === 'kuaishou-user') {
-              const url2 = subs.itemUrl(s, it);
-              if (!url2) return false;
-              const t3 = queue.add(url2, { engine: 'direct', title: `[订阅] ${s.name} · ${(it.text || '新作品').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _audio: !!real.autoAudio, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });   // P1-3：快手单作品走 direct（漏传 engine 默认 unknown 直接 error）
-              if (t3 && t3.duplicate) return false;   // 同 URL 已在队列：不记 known，下轮重查防吞
-              return true;
-            }
-            // 知乎/B站专栏新文章：type=article，链接走 article 引擎（identify 已判 zhihu /p/、question/answer、bilibili read/cv）
-            const engine = it.type === 'video' ? 'yt-dlp' : (it.type === 'article' ? 'article' : 'gallery-dl');
-            // #70④ 自动转写 / U1b 抓官方字幕：订阅开关透传到队列标记（下载完自动转写；yt-dlp 抓平台字幕）
-            const t = queue.add(subs.itemUrl(s, it), { engine, _guestDownload: subs.shouldGuestDownload(real), title: `[订阅] ${s.name} · ${it.text || it.type}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _audio: !!real.autoAudio, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
-            if (t && t.duplicate) return false;   // 同 URL 任务已在队列（可能失败/被取消）→ 不记 known，下轮仍算 fresh 重查，防增量被永久吞掉
-            return true;
-          }, { forceRetry: !!onlyId });   // P2（第三批⑦）：手动单查 = 用户明确重试，绕过失败退避/上限
-          // gdl 新内容：连续序号合并成 range 段（如 1,2,3,7 → 1-3 与 7 两段），gallery-dl 按段拉取
-          if (gdlSeqs.length && subStillActive(real.id)) {   // P2：同上，合并段入队前重查
-            gdlSeqs.sort((x, y) => x.seq - y.seq);
-            const runs = [];
-            for (const q of gdlSeqs) {
-              const last = runs[runs.length - 1];
-              if (last && q.seq === last[1] + 1) { last[1] = q.seq; last[2].push(q.id); } else runs.push([q.seq, q.seq, [q.id]]);
-            }
-            for (const [a, b, ids] of runs) {
-              const gt = queue.add(real.url, { engine: 'gallery-dl', _guestDownload: subs.shouldGuestDownload(real), _range: a === b ? String(a) : `${a}-${b}`,
-                title: `[订阅] ${real.name} · 新内容 #${a}${b !== a ? '-' + b : ''}`, _subId: real.id, _knownIds: ids, _subs: !!real.autoSubs, _audio: !!real.autoAudio, _transcribe: !!real.autoTranscribe });
-              if (gt && gt.duplicate) { /* 已有活跃任务：不记 known，下轮重查 */ }
-              else { r.enqueued = (r.enqueued || 0) + ids.length; r.newCount = r.enqueued; real.lastNew = (real.lastNew || 0) + ids.length; }
-            }
-          }
-          real.failStreak = 0;
+            real.failStreak = 0;
+          } finally { queue.endBatch(); }   // 异常也必须收批（否则 _batchDepth 泄漏、push 永久被抑制）
           real.lastError = null;   // 检查通过：清失败原因（UI「检查失败」态复位）
           subs.refreshName(real.id);   // 占位名补救（bilibili/gdl/x 都覆盖；已修好的直接跳过）
           // 新订阅自动全量（用户需求：订阅=要全部）：首检建好基线就自动回溯。
