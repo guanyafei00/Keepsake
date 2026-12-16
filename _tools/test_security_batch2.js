@@ -162,12 +162,15 @@ const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
     const spawnCalls2 = [], killCalls2 = [];
     procreg.killAllRegistered({
       platform: 'darwin',
+      // 同步枚举父子表：424243→424244→424245 子孙链 + 无关 999999
+      execFileSyncImpl: () => '424243 1\n424244 424243\n424245 424244\n999999 1\n',
       spawnImpl: (cmd, args) => { spawnCalls2.push([cmd, args]); const p = new EventEmitter(); p.unref = () => {}; return p; },
       killImpl: (pid, sig) => killCalls2.push([pid, sig]),
     });
-    t('P2 posix 只杀登记 PID 及其子进程（无 pkill -f 按名匹配）',
-      killCalls2.length === 1 && killCalls2[0][0] === 424243
-      && spawnCalls2.every(([cmd, args]) => cmd === 'pkill' && args.includes('-P') && !args.includes('-f')));
+    t('P2 posix 只杀登记 PID 及其子孙（同步枚举，无 pkill -f 按名匹配）',
+      JSON.stringify(killCalls2.filter(([, sig]) => sig === 'SIGKILL').map(([pid]) => pid).sort())
+        === JSON.stringify([424243, 424244, 424245])
+      && spawnCalls2.length === 0);
     t('P2 main 无按镜像名杀进程残留', !mainSrc.includes("'/IM'") && !mainSrc.includes("'-f', 'yt-dlp"));
 
     // ---------- P2 openFile 白名单 + P3 insideDir 符号链接 ----------

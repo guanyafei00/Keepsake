@@ -268,7 +268,7 @@ const read = p => fs.readFileSync(path.join(ROOT, p), 'utf8');
     });
     await ok('⑧ winExpand/macHarden/autoupdate 走 runSpawn（源码断言）', () => {
       const boot = read('app/lib/engines_boot.js');
-      assert.ok(/runSpawn\('powershell\.exe'/.test(boot), 'winExpand 超时排空');
+      assert.ok(/spawnImpl\('powershell\.exe'/.test(boot), 'winExpand 自管spawn体积轮询+超时杀');
       assert.ok(/runSpawn\('xattr'/.test(boot) && /runSpawn\('codesign'/.test(boot), 'macHarden 超时排空');
       const au = read('app/lib/autoupdate.js');
       assert.ok(/runSpawn\('xattr'/.test(au) && /runSpawn\('codesign'/.test(au), 'autoupdate 加固超时排空');

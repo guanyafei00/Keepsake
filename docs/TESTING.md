@@ -25,6 +25,13 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/test_engine_dl_fix_20261215.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_asr_model_dl_20261215.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_engine_update_fallback_20261215.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_fsync_mcp_ext_20261216.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_audit_batch2_20261216.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_frontend_manual_tasks_20261216.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `app/test/backend_guest_engine.test.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_guest_first_collections_20261215.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_main_download_batch_20261216.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_backend_batch_20261216.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_electron_session_fetch_20261215.js` | integration | 否 | 否 | 临时目录+回环HTTP | 需 Electron | 秒级 | 否 |
 | `_tools/test_p1_night_20261212.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_p2_security_night_20261212.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |

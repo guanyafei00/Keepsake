@@ -1228,7 +1228,7 @@ app.whenReady().then(() => {
       // 夜审计④：url 与 _pageUrl 分开透传（旧实现 url 被页面 URL 顶替、
       // 载荷指纹/uploader 丢失，direct 任务重启后身份与去重口径全变）；
       // _directPayload 本体不落盘，恢复后靠 _pageUrl 现取探测。
-      const item = queue.add(raw.url, { engine: raw.engine, title: raw.title, uploader: raw.uploader || null, _range: raw._range, _playlistItems: raw._playlistItems, _subs: raw._subs, _audio: raw._audio, _transcribe: raw._transcribe, _subId: raw._subId, _knownIds: raw._knownIds, _knownExtra: raw._knownExtra, _pageUrl: raw._pageUrl, _directFingerprint: raw._directFingerprint || null, _producedIds: raw._producedIds, _outputMap: raw._outputMap, outputFiles: raw.outputFiles, _backfill: raw._backfill, _backfillAuto: raw._backfillAuto, _gapBackfill: raw._gapBackfill });   // 产出映射透传：重启后对账仍有据   // _playlistItems 补传（P2：重启丢分P挑选变全量）
+      const item = queue.add(raw.url, { engine: raw.engine, title: raw.title, uploader: raw.uploader || null, _range: raw._range, _playlistItems: raw._playlistItems, _subs: raw._subs, _audio: raw._audio, _transcribe: raw._transcribe, _subId: raw._subId, _knownIds: raw._knownIds, _knownExtra: raw._knownExtra, _pageUrl: raw._pageUrl, _directFingerprint: raw._directFingerprint || null, _producedIds: raw._producedIds, _outputMap: raw._outputMap, outputFiles: raw.outputFiles, _backfill: raw._backfill, _backfillAuto: raw._backfillAuto, _gapBackfill: raw._gapBackfill, _guestDownload: raw._guestDownload, _guestFallbackUsed: raw._guestFallbackUsed, _forceAuthRetry: raw._forceAuthRetry });   // 产出映射透传：重启后对账仍有据   // _playlistItems 补传（P2：重启丢分P挑选变全量）
       item.filePath = raw.filePath; item.fileCount = raw.fileCount;
       restoredN++;   // 未完成续跑（用户反馈）：排队任务也计入恢复数
     } else {
@@ -1476,9 +1476,15 @@ app.whenReady().then(() => {
     // 同仓库镜像；清单 Ed25519 验签在下方不变，镜像只作传输改不了内容。
     // 自定义更新源不展开镜像（pagesCandidates 原样返回单源）。
     let j = null, lastErr = null;
-    for (const cand of require('./lib/download_source').pagesCandidates(updateUrl)) {
-      try { j = await autoupdate.getJsonPublic(cand + bust); break; }
-      catch (e) { lastErr = e; }
+    const _ds = require('./lib/download_source');
+    for (const cand of _ds.pagesCandidates(updateUrl)) {
+      const _t0 = Date.now();
+      // 健康记账：死/慢源下轮自动降序。自定义更新源 prefixOf 返回 null
+      // （不属于任何已知镜像前缀）——跳过记账，勿把用户自有源记进镜像
+      // （注意 '' 是 github 直连的合法健康键，判空须用 != null 不能用真值）
+      // 健康表污染排序（lib 侧改 null 语义，main 侧判空配合）。
+      try { j = await autoupdate.getJsonPublic(cand + bust); const _p = _ds.prefixOf(cand); if (_p != null) _ds.recordProbeSuccess(_p, Date.now() - _t0); break; }
+      catch (e) { lastErr = e; const _p = _ds.prefixOf(cand); if (_p != null) _ds.recordFailure(_p); }
     }
     if (!j) throw lastErr || new Error('更新清单拉取失败（直连+国内镜像均不通）');
     const remote = j.version;
@@ -2305,7 +2311,7 @@ app.whenReady().then(() => {
       // 注意：不能用 --simulate（其语义是「不向磁盘写任何东西」，会连同 cookie jar 一起禁止落盘，功能悄悄变 no-op）；
       // 仅用 --skip-download（不下载媒体但允许写入相关文件，含 cookie jar），确保登录态真正导出。
       const child = procreg.register(spawn(enginePick('yt-dlp'), [
-        '--cookies-from-browser', b, '--cookies', target,
+        '--ignore-config', '--cookies-from-browser', b, '--cookies', target,
         '--no-warnings', '--skip-download', 'https://www.bilibili.com/',
       ], { windowsHide: true }));
       let err = '';
@@ -2342,10 +2348,34 @@ app.whenReady().then(() => {
   // ===== MCP 设置与配置片段（功能②）=====
   ipcMain.handle('settings:setMcp', (e, { on }) => settingsSaveResult(settings.set({ mcpOn: !!on }), { on: !!on }));
   ipcMain.handle('settings:setMcpTool', (e, { tool, on }) => { const name = String(tool || ''); if (!mcp.TOOLS.some(t => t.name === name)) return { ok: false, reason: '未知 MCP 工具：' + name }; const tools = { ...(settings.get().mcpTools || {}), [name]: !!on }; return settingsSaveResult(settings.set({ mcpTools: tools }), { mcpTools: tools }); });
+  // [mcp-confs-pure] 配置生成纯函数（单测抽取本段真跑，勿依赖外层变量）：
+  // 同一 stdio 命令，各家格式不同。Codex TOML：JSON.stringify 转义
+  // （反斜杠/引号/控制符一并处理，JSON 字符串与 TOML basic string
+  // 转义兼容）；Claude Code 命令：单引号包裹防路径含空格/$ 被 shell
+  // 拆词或展开，-s user 注册到用户级（所有项目可用，非仅当前目录）。
+  // 内嵌单引号转义两套词法不通用：PowerShell 靠 '' 双写，POSIX shell
+  // 靠 '\''（闭合-转义-重开）——win32 误用 POSIX 写法时，路径含单
+  // 引号（如用户名 O'Brien）命令直接拆词失效。
+  function buildMcpConfs(exePath, platform) {
+    const exe = String(exePath || '');
+    const json = JSON.stringify({ mcpServers: { keepsake: { command: exe, args: [], env: { KEEPSAKE_MCP: '1' } } } }, null, 2);
+    const codex = '[mcp_servers.keepsake]\ncommand = ' + JSON.stringify(exe) + '\nargs = []\n\n[mcp_servers.keepsake.env]\nKEEPSAKE_MCP = "1"';
+    const isWin = platform === 'win32';
+    const quoted = "'" + (isWin ? exe.replace(/'/g, "''") : exe.replace(/'/g, "'\\''")) + "'";
+    const claudeCode = 'claude mcp add -s user keepsake -e KEEPSAKE_MCP=1 -- ' + quoted;
+    // hint 由 main 产出（平台相关文案只有 main 知道，渲染层读 confs.note
+    // 展示在 Claude Code 选项下）：win32 必须提醒用 PowerShell——cmd 里
+    // 单引号不起引用作用，粘过去路径含空格必被拆开。
+    const note = isWin
+      ? '在 PowerShell 里执行这一条命令（不要用 cmd：单引号在 cmd 里不起引用作用，路径含空格会被拆开）；装好后 claude mcp list 应能看到 keepsake：'
+      : '在终端执行这一条命令（装好后 claude mcp list 应能看到 keepsake）：';
+    return { json, codex, claudeCode, note };
+  }
+  // [/mcp-confs-pure]
   ipcMain.handle('mcp:conf', () => {
     const exePath = process.execPath;   // 打包态=Keepsake.exe；开发态=electron.exe（配置里带 env KEEPSAKE_MCP=1）
-    const conf = JSON.stringify({ mcpServers: { keepsake: { command: exePath, args: [], env: { KEEPSAKE_MCP: '1' } } } }, null, 2);
-    return { conf, exePath, mcpOn: !!settings.get().mcpOn, mcpTools: settings.get().mcpTools || {}, triggerCheck: (settings.get().mcpTools || {}).trigger_check !== false };
+    const confs = buildMcpConfs(exePath, process.platform);
+    return { conf: confs.json, confs, exePath, mcpOn: !!settings.get().mcpOn, mcpTools: settings.get().mcpTools || {}, triggerCheck: (settings.get().mcpTools || {}).trigger_check !== false };
   });
   // C6 降级版（2026-12-01 主理人拍板）：设置卡「最近调用」读审计日志尾部。
   // 页化等 AI 总结解锁（U1/U2/U3）落地、调用暴增再立项——现阶段几张行就够。
@@ -2960,7 +2990,7 @@ app.whenReady().then(() => {
             // 知乎/B站专栏新文章：type=article，链接走 article 引擎（identify 已判 zhihu /p/、question/answer、bilibili read/cv）
             const engine = it.type === 'video' ? 'yt-dlp' : (it.type === 'article' ? 'article' : 'gallery-dl');
             // #70④ 自动转写 / U1b 抓官方字幕：订阅开关透传到队列标记（下载完自动转写；yt-dlp 抓平台字幕）
-            const t = queue.add(subs.itemUrl(s, it), { engine, title: `[订阅] ${s.name} · ${it.text || it.type}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _audio: !!real.autoAudio, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
+            const t = queue.add(subs.itemUrl(s, it), { engine, _guestDownload: subs.shouldGuestDownload(real), title: `[订阅] ${s.name} · ${it.text || it.type}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _audio: !!real.autoAudio, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
             if (t && t.duplicate) return false;   // 同 URL 任务已在队列（可能失败/被取消）→ 不记 known，下轮仍算 fresh 重查，防增量被永久吞掉
             return true;
           }, { forceRetry: !!onlyId });   // P2（第三批⑦）：手动单查 = 用户明确重试，绕过失败退避/上限
@@ -2973,7 +3003,7 @@ app.whenReady().then(() => {
               if (last && q.seq === last[1] + 1) { last[1] = q.seq; last[2].push(q.id); } else runs.push([q.seq, q.seq, [q.id]]);
             }
             for (const [a, b, ids] of runs) {
-              const gt = queue.add(real.url, { engine: 'gallery-dl', _range: a === b ? String(a) : `${a}-${b}`,
+              const gt = queue.add(real.url, { engine: 'gallery-dl', _guestDownload: subs.shouldGuestDownload(real), _range: a === b ? String(a) : `${a}-${b}`,
                 title: `[订阅] ${real.name} · 新内容 #${a}${b !== a ? '-' + b : ''}`, _subId: real.id, _knownIds: ids, _subs: !!real.autoSubs, _audio: !!real.autoAudio, _transcribe: !!real.autoTranscribe });
               if (gt && gt.duplicate) { /* 已有活跃任务：不记 known，下轮重查 */ }
               else { r.enqueued = (r.enqueued || 0) + ids.length; r.newCount = r.enqueued; real.lastNew = (real.lastNew || 0) + ids.length; }
@@ -3544,7 +3574,7 @@ app.whenReady().then(() => {
     if (real.kind === 'gdl') {
       if (!subStillActive(real.id)) return { ok: false, reason: '订阅已暂停或已删除，回溯中止', added: 0, skipped: 0, total: 0, media: 0 };
       // P2：回溯上限 maxBackfill 以 --range 1-N 落地（旧实现整页任务无视上限全量拉）
-      const gt = queue.add(real.url, { engine: 'gallery-dl', _range: real.maxBackfill > 0 ? `1-${real.maxBackfill}` : null, title: `[订阅回溯] ${real.name} · ${real.maxBackfill > 0 ? '最近 ' + real.maxBackfill + ' 条' : '全量'}`, _subId: real.id, _backfill: true, _backfillAuto: !!opts.auto, _subs: !!s.autoSubs, _audio: !!s.autoAudio, _transcribe: !!s.autoTranscribe });
+      const gt = queue.add(real.url, { engine: 'gallery-dl', _guestDownload: subs.shouldGuestDownload(real), _range: real.maxBackfill > 0 ? `1-${real.maxBackfill}` : null, title: `[订阅回溯] ${real.name} · ${real.maxBackfill > 0 ? '最近 ' + real.maxBackfill + ' 条' : '全量'}`, _subId: real.id, _backfill: true, _backfillAuto: !!opts.auto, _subs: !!real.autoSubs, _audio: !!real.autoAudio, _transcribe: !!real.autoTranscribe });
       if (win && !win.isDestroyed()) win.webContents.send('queue:snapshot', queue.snapshot());
       return { ok: true, added: gt && gt.duplicate ? 0 : 1, pendingActive: gt && gt.duplicate ? 1 : 0, skipped: 0, total: 0, media: 0 };
     }
@@ -3552,7 +3582,7 @@ app.whenReady().then(() => {
     // （gallery-dl twitter 提取器图+视频一起下，全量翻页直到拉完；下载时自动跳过已存在文件）
     if (real.kind === 'x') {
       if (!subStillActive(real.id)) return { ok: false, reason: '订阅已暂停或已删除，回溯中止', added: 0, skipped: 0, total: 0, media: 0 };
-      const xt = queue.add(real.url, { engine: 'gallery-dl', _range: real.maxBackfill > 0 ? `1-${real.maxBackfill}` : null, title: `[订阅回溯] ${real.name} · ${real.maxBackfill > 0 ? '最近 ' + real.maxBackfill + ' 条' : '全量'}`, _subId: real.id, _backfill: true, _backfillAuto: !!opts.auto });   // P2：同 gdl，maxBackfill → --range 1-N
+      const xt = queue.add(real.url, { engine: 'gallery-dl', _guestDownload: subs.shouldGuestDownload(real), _range: real.maxBackfill > 0 ? `1-${real.maxBackfill}` : null, title: `[订阅回溯] ${real.name} · ${real.maxBackfill > 0 ? '最近 ' + real.maxBackfill + ' 条' : '全量'}`, _subId: real.id, _backfill: true, _backfillAuto: !!opts.auto });   // P2：同 gdl，maxBackfill → --range 1-N
       if (xt && xt.duplicate) pendingActive++; else added++;
       subs.refreshName(real.id);
     }
@@ -3575,7 +3605,7 @@ app.whenReady().then(() => {
         : it.type === 'feed' ? engineForFeedItem(url) : (it.type === 'video' ? 'yt-dlp' : (it.type === 'article' ? 'article' : 'gallery-dl'));
       // P2（第三批⑤）：回溯任务带 _knownIds——旧实现不带，下载完成不记
       // known/doneIds，下轮回溯全量重下、失败条目也无从记尝试账。
-      const bt = queue.add(url, { engine, title: `[订阅回溯] ${s.name} · ${(it.text || it.type || '').slice(0, 30)}`, _subId: s.id, _knownIds: [it.id], _backfill: true, _backfillAuto: !!opts.auto , _subs: !!s.autoSubs, _audio: !!s.autoAudio, _transcribe: !!s.autoTranscribe });
+      const bt = queue.add(url, { engine, _guestDownload: subs.shouldGuestDownload(real), title: `[订阅回溯] ${s.name} · ${(it.text || it.type || '').slice(0, 30)}`, _subId: s.id, _knownIds: [it.id], _backfill: true, _backfillAuto: !!opts.auto , _subs: !!s.autoSubs, _audio: !!s.autoAudio, _transcribe: !!s.autoTranscribe });
       if (bt && bt.duplicate) { skipped++; pendingActive++; } else added++;
     }, { force: !opts.auto && !opts.gap, untilId: opts.untilId || null });   // 夜审计② gap 锚点限定
     // 小红书回溯统一入队：cut.enqueue 是最新在前，反转后旧→新逐条解析（标题带发帖日期）
@@ -3667,9 +3697,15 @@ app.whenReady().then(() => {
       if (strategy.isBreakered(real.url) || strategy.budgetExceeded(real.url, real.kind)) {
         real.gapNextAt = Date.now() + 30 * 60e3; subs.save(); return { ok: false, reason: '冷却/预算中，断档补回溯顺延' };
       }
+      // 保号：断档补回溯与检查/回溯同走 guest-first 入口（公开收藏
+      // 形态游客态拉清单、坐实私密才回落登录态），不得直调 fetchViaGdl
+      // 绕过；URL 先过 validatedFetchUrl 复检（防冒认 host 存量订阅）。
+      let fetchUrl;
+      try { fetchUrl = subs.validatedFetchUrl(real); }
+      catch (e) { gapFail(e.message); return { ok: false, reason: e.message }; }
       strategy.recordCheck(real.url, { backfill: true });
       let items;
-      try { items = await subs.fetchViaGdl(real.url, 200); }
+      try { items = await subs.fetchCollectionGuestFirst(real, fetchUrl, 200, subs.fetchViaGdl); }
       catch (e) { gapFail(e.message); return { ok: false, reason: e.message }; }
       if (!subStillActive(real.id)) return { ok: false, reason: '订阅已暂停或已删除' };
       const idx = anchor ? items.findIndex(it => it.id === anchor) : -1;
@@ -3678,7 +3714,7 @@ app.whenReady().then(() => {
         delete real.gapPending; delete real.gapAt; delete real.gapAnchorId; delete real.gapNextAt; delete real.gapFailStreak;
         subs.save(); return { ok: true, added: 0 };
       }
-      const gt = queue.add(real.url, { engine: 'gallery-dl', _range: `1-${rangeN}`,
+      const gt = queue.add(fetchUrl, { engine: 'gallery-dl', _guestDownload: subs.shouldGuestDownload(real), _range: `1-${rangeN}`,
         title: `[断档补回溯] ${real.name} · 最近 ${rangeN} 条`, _subId: real.id, _backfill: true, _gapBackfill: true });
       if (gt && gt.duplicate) { real.gapNextAt = Date.now() + 30 * 60e3; subs.save(); return { ok: false, queued: true }; }
       if (idx < 0) log.warn('subs', `断档锚点不在 200 深窗内，下满深窗仍未证补齐: ${real.name}`);

@@ -88,9 +88,22 @@ function abortError() {
 // cancel() 中止底层请求释放连接（竞速落选/重定向丢弃/超限掐断都走它）。
 function wrapResponse(req, res, url, onDone) {
   const queue = [];
-  let waiter = null, ended = false, failure = null, cancelled = false;
-  const wake = () => { if (waiter) { const w = waiter; waiter = null; w(); } };
-  res.on('data', chunk => { queue.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)); wake(); });
+  // 消费游标共享（fetch body 单次消费语义）：chunk 一经交付立即把队列
+  // 槽位清零释放引用——旧实现各迭代器自带下标、队列永不释放，大文件
+  // （模型 1.5GB）整包滞留内存直到响应对象被 GC。head 推进过半时
+  // splice 压缩，避免槽位数组本身无界增长。
+  let head = 0;
+  const waiters = [];
+  let ended = false, failure = null, cancelled = false;
+  const wake = () => { while (waiters.length) waiters.shift()(); };
+  const take = () => {
+    if (head >= queue.length) return null;
+    const v = queue[head];
+    queue[head++] = null;   // 释放已消费 chunk 引用
+    if (head >= 1024 && head * 2 >= queue.length) { queue.splice(0, head); head = 0; }
+    return v;
+  };
+  res.on('data', chunk => { if (!cancelled) { queue.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk)); wake(); } });
   res.on('end', () => { ended = true; wake(); if (onDone) onDone(); });
   res.on('error', e => { failure = failure || e; ended = true; wake(); if (onDone) onDone(); });
   res.on('aborted', () => { failure = failure || abortError(); ended = true; wake(); if (onDone) onDone(); });
@@ -105,22 +118,23 @@ function wrapResponse(req, res, url, onDone) {
       cancelled = true;
       ended = true;
       queue.length = 0;
+      head = 0;
       wake();
       try { req.abort(); } catch (e) {}
       if (onDone) onDone();
     },
     getReader() {
-      let i = 0;
       const self = this;
       return {
         read: async () => {
           for (;;) {
-            if (i < queue.length) return { done: false, value: queue[i++] };
+            const v = take();
+            if (v !== null) return { done: false, value: v };
             if (cancelled || ended) {
               if (failure && !cancelled) throw failure;
               return { done: true, value: undefined };
             }
-            await new Promise(r => { waiter = r; });
+            await new Promise(r => { waiters.push(r); });
           }
         },
         cancel: () => self.cancel(),
@@ -128,16 +142,16 @@ function wrapResponse(req, res, url, onDone) {
       };
     },
     [Symbol.asyncIterator]() {
-      let i = 0;
       return {
         next: async () => {
           for (;;) {
-            if (i < queue.length) return { done: false, value: queue[i++] };
+            const v = take();
+            if (v !== null) return { done: false, value: v };
             if (cancelled || ended) {
               if (failure && !cancelled) throw failure;
               return { done: true, value: undefined };
             }
-            await new Promise(r => { waiter = r; });
+            await new Promise(r => { waiters.push(r); });
           }
         },
         return: async () => { await body.cancel(); return { done: true, value: undefined }; },
@@ -243,9 +257,13 @@ function createSessionFetch(opts = {}) {
         // 只给代理供凭据（源站 401 绝不漏代理密码）；同一请求只供一次，
         // 供过还问=凭据被拒，空回调取消请求走 407/认证错误回退链。
         if (!authInfo || !authInfo.isProxy || loginSupplied) return callback();
-        const host = String(authInfo.host || '').toLowerCase();
-        const cred = credentials.find(c => c.host === host && Number(c.port) === Number(authInfo.port))
-          || (credentials.length === 1 ? credentials[0] : null);
+        // 严格 host/port 匹配：删单凭据兜底——代理链/重定向把 login 问到
+        // 别的 host:port 时，兜底会把用户代理密码漏给陌生代理。host 归一
+        // （大小写/IPv6 方括号/尾随点）后逐字比，port 数值比。
+        const normHost = h => String(h || '').trim().toLowerCase().replace(/^\[(.*)\]$/, '$1').replace(/\.$/, '');
+        const host = normHost(authInfo.host);
+        const cred = credentials.find(c => normHost(c.host) === host
+          && Number(c.port) === Number(authInfo.port));
         if (!cred) return callback();
         loginSupplied = true;
         callback(cred.username, cred.password);

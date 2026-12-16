@@ -117,7 +117,7 @@ function classify(url) {
 function probe(url, timeoutMs = 30000) {
   return new Promise((resolve) => {
     const cookie = COOKIE_PATH;
-    const args = ['--dump-single-json', '--flat-playlist', '--no-warnings', '--skip-download', '--encoding', 'utf-8'];
+    const args = ['--ignore-config', '--dump-single-json', '--flat-playlist', '--no-warnings', '--skip-download', '--encoding', 'utf-8'];
     if (fs.existsSync(cookie)) args.push('--cookies', cookie);
     args.push(...ytDlpProxyArgs(PROXY, COOKIE_PATH ? path.dirname(COOKIE_PATH) : null));
     args.push(url.trim());

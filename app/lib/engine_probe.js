@@ -27,8 +27,8 @@ function runEngine(binDir, bundledDir) {
   // （2026-12-08 修复：此前硬编码 .exe，Mac 上健康徽章永远报缺引擎）
   const en = n => n + (process.platform === 'win32' ? '.exe' : '');
   return Promise.all([
-    run(resolver.pick(en('yt-dlp')), ['--version']),
-    run(resolver.pick(en('gallery-dl')), ['--version']),
+    run(resolver.pick(en('yt-dlp')), ['--ignore-config', '--version']),
+    run(resolver.pick(en('gallery-dl')), ['--config-ignore', '--version']),
     run(resolver.pick(en('ffmpeg')), ['-version'], 10000)
   ]).then(([y, g, f]) => ({
     ytDlp: { ok: y.ok, version: (y.out || y.error || '').split('\n')[0], ms: y.ms },

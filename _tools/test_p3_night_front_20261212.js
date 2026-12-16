@@ -277,7 +277,7 @@ const big = byte => Buffer.alloc(300 * 1024, byte);
     });
 
     // ---------- 引擎② boot 备份回滚 ----------
-    await ok('引擎② boot 备份恢复旧版/清半套，ensure 接线', () => {
+    await ok('引擎② boot 备份恢复旧版/清半套，ensure 接线', async () => {
       const boot = require(path.join(APP, 'lib/engines_boot'));
       const dir = path.join(tmp, 'boot-bin');
       fs.mkdirSync(path.join(dir, 'whisper'), { recursive: true });
@@ -287,7 +287,7 @@ const big = byte => Buffer.alloc(300 * 1024, byte);
       assert.strictEqual(bak.hadAny, true);
       fs.writeFileSync(path.join(dir, 'whisper', 'a.dll'), 'new-a');       // 半套覆盖
       fs.writeFileSync(path.join(dir, 'whisper', 'c.dll'), 'new-c');       // 原本缺失的新文件
-      const rb = bak.restore();
+      const rb = await bak.restore();
       assert.strictEqual(rb.ok, true);
       assert.strictEqual(fs.readFileSync(path.join(dir, 'whisper', 'a.dll'), 'utf8'), 'old-a', '旧版恢复');
       assert.strictEqual(fs.readFileSync(path.join(dir, 'whisper', 'b.dll'), 'utf8'), 'old-b');

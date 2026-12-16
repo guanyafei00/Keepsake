@@ -1,5 +1,5 @@
 # gallery-dl mac 二进制自建（2026-12-08，2026-12-09 双架构化）：
-# 上游 mikf/gallery-dl 从不发布 macOS 二进制（GitHub/Codeberg 只有 gallery-dl.exe + 源码包），
+# 上游 mikf/gallery-dl 从不发布 macOS 二进制（Codeberg 只有 gallery-dl.exe + 源码包；GitHub 旧仓已弃），
 # Mac 端图文站下载无引擎可用。本 workflow 在 macos runner 上用 PyInstaller 构建单文件，
 # 与版本 manifest 一起上传到 Keepsake 最新 Release。
 #   - 资产 gallery-dl-macos-x64 / gallery-dl-macos-arm64 → engines_boot / autoupdate 的 mac 下载源（按 CPU 架构取用）

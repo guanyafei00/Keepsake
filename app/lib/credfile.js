@@ -46,13 +46,22 @@ function ensureTempDir(userData) {
   return td;
 }
 
-// 原子写：同目录临时文件（0600）→ fsync → rename → chmod 0600；失败删临时文件
+// 原子写：同目录临时文件（0600）→ fsync → rename → chmod 0600；失败删临时文件。
+// fsync 失败严格报错且不 rename（旧文件原样保留）：凭据是唯一持久态，
+// fsync 没落盘就切换，崩溃/断电后可能只剩半截新密文、旧凭据也丢了。
+// 写句柄（'w'）上 fsync 不存在 Win 只读 fd 的 EPERM 问题。
 function atomicWrite0600(file, data) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = file + '.tmp-' + process.pid + '-' + crypto.randomBytes(6).toString('hex');
   try {
     const fd = fs.openSync(tmp, 'w', 0o600);
-    try { fs.writeFileSync(fd, data); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+    try {
+      fs.writeFileSync(fd, data);
+      try { fs.fsyncSync(fd); } catch (e) {
+        const err = new Error('凭据文件 fsync 失败，已保留旧文件未切换: ' + String((e && (e.code || e.message)) || e));
+        err.code = 'CRED_FSYNC_FAILED'; err.cause = e; throw err;
+      }
+    } finally { fs.closeSync(fd); }
     fs.renameSync(tmp, file);
     try { fs.chmodSync(file, 0o600); } catch (e) {}
   } catch (e) {
@@ -156,7 +165,12 @@ function migrateAndEnsure(userData) {
         }
       } catch (e) { report.degraded = true; report.errors.push({ file: f.plain, reason: String(e.message || e).slice(0, 120) }); }
     }
-    if (text !== null) atomicWrite0600(tempPath, text);
+    // 临时明文写失败（含 fsync 严格报错）不崩启动：密文/根明文原样保留，
+    // 降级显形，本轮该凭据不可用、重启重试。
+    if (text !== null) {
+      try { atomicWrite0600(tempPath, text); }
+      catch (e) { report.degraded = true; report.errors.push({ file: f.plain, reason: String((e && e.message) || e).slice(0, 120) }); }
+    }
   }
   return report;
 }

@@ -682,7 +682,7 @@
      通知全部同款——同一宿主堆叠（旧 dlChips 与 toast 各自 fixed 右下角
      互相遮盖）、同宽同内边距同圆角，左色条+底条区分进行中/成功/失败/
      注意。阻断决策卡（模态确认/保存失败/登录过期/崩溃恢复）不降级。 */
-  #statusStack { position:fixed; right:12px; bottom:12px; z-index:260; display:flex; flex-direction:column; gap:8px; align-items:flex-end; max-height:calc(100vh - 24px); overflow-y:auto; overflow-x:hidden; padding:4px; scrollbar-width:thin; }   /* 卡多时栈内滚动（旧实现 max-height 无 overflow，顶部卡被裁出屏外点不到） */
+  #statusStack { position:fixed; right:12px; bottom:12px; z-index:90; /* 低于模态 99：状态卡不压模态按钮 */ display:flex; flex-direction:column; gap:8px; align-items:flex-end; max-height:calc(100vh - 24px); overflow-y:auto; overflow-x:hidden; padding:4px; scrollbar-width:thin; }   /* 卡多时栈内滚动（旧实现 max-height 无 overflow，顶部卡被裁出屏外点不到） */
   #dlChips, #toast { display:flex; flex-direction:column; gap:8px; align-items:flex-end; }
   #dlChips:empty, #toast:empty { display:none; }
   .status-card { pointer-events:auto; width:min(340px,86vw); box-sizing:border-box; background:var(--bg-surface); color:var(--text-primary); border:1px solid var(--border-hairline); border-left:4px solid var(--acc2); border-radius:var(--r-lg); box-shadow:var(--shadow-pop); padding:11px 36px 13px 14px; position:relative; font-size:13px; line-height:1.55; overflow:hidden; }
@@ -747,7 +747,15 @@
   #page-tasks > .rv-tbl-wrap { flex:1; min-height:0; overflow-y:auto; }
   /* 2026-12-15 主人拍板：任务详情移到任务页最上方（队列之前）常驻可见；队列改为内部滚动，
      否则整页 overflow:hidden 会把队列尾部截断（此前被截断的正是页底的任务详情） */
-  #page-tasks > #rvQueueRows { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
+  #page-tasks > #rvQueueRows { flex:1; min-height:180px; overflow-y:auto; overscroll-behavior:contain; }   /* 队列保底 180px：详情再高也不把队列挤没 */
+  /* 任务详情限高内滚（2026-12-16 前端批）：详情含时间线+错误+忽略+转写队列，
+     flex:none 不限高时会把队列挤到只剩一条甚至出屏；限 40vh 内滚保队列可见 */
+  #page-tasks > #taskDetail { max-height:28vh; overflow-y:auto; overscroll-behavior:contain; scrollbar-width:thin; }   /* 详情限 28vh 且恢复可见滚动条（藏条曾让人以为内容就这么多） */
+  #page-tasks > #taskDetail::-webkit-scrollbar { width:8px; height:8px; }
+  #page-tasks > #taskDetail::-webkit-scrollbar-thumb { background:var(--line); border-radius:var(--r-xs); }
+  #page-tasks > #taskManualBar { flex:none; max-width:none; margin-bottom:12px; }
+  .taskrow.flash { background:var(--accbg); box-shadow:inset 3px 0 0 var(--acc2); }   /* 新入队行高亮（令牌色，无硬编码） */
+  #taskManualOnlyBtn[aria-pressed="true"] { background:var(--acc-solid); border-color:var(--acc-solid); color:var(--acc-solid-text); }
   #page-lib > .rv-vhead, #page-lib > .lib-head, #page-lib > #subKpi, #page-lib > #rvSubTools, #page-lib > #rvLibFilters, #page-lib > .lib-footnote { flex:none; }
   #libList { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
   #page-settings > .rv-vhead, #page-settings > .rv-chiprow, #page-settings > #rvSetNavHost { flex:none; }
@@ -957,9 +965,10 @@
   .lpill.manual { background:var(--acc); }
   .lpill.only { background:var(--yellow,#FF9500); }
   .lcard-body { padding:10px 12px 12px; flex:1; display:flex; flex-direction:column; }
-  .lcard-meta { margin-top:auto; padding-top:4px; }
   .lcard-title { font-size:14px;font-weight:600;line-height:1.3;white-space:nowrap;overflow:hidden;text-overflow:ellipsis; }
-  .lcard-meta { font-size:12px;line-height:1.6;color:var(--txt2);margin-top:4px;display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums; }
+  /* margin-top:auto 把 meta 钉卡底（真等高时各卡 meta 对齐）；旧实现后一条
+     margin-top:4px 覆盖 auto，meta 跟标题走、卡底参差（2026-12-16 前端批修） */
+  .lcard-meta { font-size:12px;line-height:1.6;color:var(--txt2);margin-top:auto;padding-top:4px;display:flex;align-items:center;gap:6px;white-space:nowrap;overflow:hidden;font-variant-numeric:tabular-nums; }
   .lcard-meta .sep { opacity:.45; }
   .side-cnt { margin-left:auto; font-size:12px; font-weight:600; color:var(--txt3); font-variant-numeric:tabular-nums; }
   .side-sub { display:flex; align-items:center; gap:8px; height:32px; padding:0 10px; border-radius:var(--r-sm); cursor:pointer; color:var(--txt2); font-size:12px; white-space:nowrap; overflow:hidden; transition:background 150ms var(--ease-out),color 150ms var(--ease-out); }
@@ -2139,11 +2148,19 @@
     <!-- 任务详情在最上方（2026-12-15 主人拍板）：五步时间线+错误说明+已忽略名单常驻页顶，
          其下才是筛选/操作行与队列列表；renderTaskDetail 渲染口径不变 -->
     <div id="taskDetail"></div>
+    <!-- 手动下载栏（任务页常驻可见）：粘贴单条/多条链接直接入队，不必回顶栏找入口 -->
+    <div class="rv-addbar" id="taskManualBar">
+      <span><svg class="ico" style="width:15px;height:15px" aria-hidden="true"><use href="#i-link"></use></svg></span>
+      <input id="taskUrl" aria-label="粘贴链接手动下载" autocomplete="off" spellcheck="false" placeholder="粘贴链接手动下载，回车或点「加入队列」" onkeydown="if(event.key==='Enter'&&!event.isComposing)addUrls('task')">
+      <button type="button" class="rv-btn rv-btn--primary" id="btnTaskAdd" onclick="addUrls('task')">加入队列</button>
+      <button type="button" class="rv-btn" onclick="openBatchPaste()" title="一次粘贴多条链接，逐条报数">批量</button>
+      <button type="button" class="rv-btn" id="taskManualOnlyBtn" aria-pressed="false" onclick="toggleTaskManualOnly()" title="只看手动粘贴的任务（不含订阅追更）">仅看手动</button>
+    </div>
     <div id="p2TaskBarHost"></div>
     <div class="rv-bulk" id="rvTaskBulk" hidden><b>已选 <span id="rvTaskSelected" class="rv-num">0</span> 件</b><span class="meta">全选当前筛选结果</span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" id="rvBulkRetry" onclick="bulkTasks('retry')">批量重新排队</button><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" id="rvBulkCancel" onclick="bulkTasks('cancel')">批量取消</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearTaskSelection()">取消选择</button></div>
     <div class="inset-group" id="rvQueueRows"><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:42%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:31%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:37%;margin:auto 14px"></span></div></div>
     <div id="asrQueueBar" style="display:none"></div>
-    <!-- 粘贴栏已上移内嵌顶栏（#urls/#btnAdd 由 renderP2 注入），此处不再有第二个加入队列 -->
+    <!-- 手动下载栏在详情下方常驻（#taskManualBar）；顶栏粘贴框仍是全局入口，两处共用 addUrls -->
     <div id="probeStrip" data-testid="probe-strip" style="display:none;margin:8px 2px 0;font-size:12px;line-height:1.6;color:var(--txt2);padding:7px 11px;background:var(--panel);border:1px dashed var(--line);border-radius:var(--r-md)"></div>
 
   </div>
@@ -2639,19 +2656,28 @@
 
     <div class="card">
       <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-bot"></use></svg> AI 助手接入 (MCP) <span class="rec">实验功能</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc-solid);color:var(--acc-solid-text);margin-left:6px">本地 AI</span></h3>
-      <div class="desc">让 <b>Claude Desktop / Cursor</b> 等 AI 助手直接查询本地归档（关键词搜库、字幕全文检索、订阅状态、导出文件路径），并可请求触发订阅检查（走站点错峰闸，AI 无法绕过限流）。每次调用都记入本机审计日志；<b>AI 永远拿不到 Cookie 等凭据</b>。</div>
+      <div class="desc">让 <b>Claude Desktop / Cursor / WorkBuddy·DSH / Codex / Claude Code</b> 五个 AI 客户端直接查询本地归档（关键词搜库、字幕全文检索、订阅状态、导出文件路径），并可请求触发订阅检查（走站点错峰闸，AI 无法绕过限流）。每次调用都记入本机审计日志；<b>AI 永远拿不到 Cookie 等凭据</b>。</div>
       <div class="row">
         <label>启用 MCP 服务器</label>
         <input type="checkbox" id="mcpOnChk" onchange="saveMcpOn(this.checked)" style="transform:scale(1.2)"> <label style="margin-left:14px;font-size:12px">允许 AI 触发检查 <input type="checkbox" id="mcpTriggerChk" onchange="saveMcpTrigger(this.checked)"></label>
         <span style="font-size:12px;line-height:1.6;color:var(--txt2)">关闭时 AI 连上后也看不到任何工具</span>
       </div>
       <div class="row" style="margin-bottom:0">
-        <label>Claude Desktop 配置</label>
+        <label>客户端配置</label>
         <div style="flex:1">
-          <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:6px">在 Claude Desktop → 设置 → 开发者 → 编辑配置的 <code style="font-family:Consolas,monospace">claude_desktop_config.json</code> 里加：</div>
+          <div style="display:flex;gap:8px;align-items:center;margin-bottom:6px">
+            <select id="mcpClientSel" onchange="switchMcpClient(this.value)" style="font-size:12px;padding:4px 8px;border-radius:var(--r-sm);border:1px solid var(--line);background:var(--panel2);color:var(--txt)">
+              <option value="claude">Claude Desktop</option>
+              <option value="cursor">Cursor</option>
+              <option value="workbuddy">WorkBuddy / DSH 等（通用 JSON）</option>
+              <option value="codex">Codex（TOML）</option>
+              <option value="claudeCode">Claude Code（命令行）</option>
+            </select>
+          </div>
+          <div id="mcpClientHint" style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:6px">在 Claude Desktop → 设置 → 开发者 → 编辑配置（<code style="font-family:Consolas,monospace">claude_desktop_config.json</code>）：文件为空就整段粘贴；已有内容则把 keepsake 一项合并进现有的 mcpServers 里，不要整段嵌套。</div>
           <textarea id="mcpConfBox" readonly rows="5" style="width:100%;font-family:Consolas,monospace;font-size:12px;background:#1D1D1F;color:#F5F5F7;border:1px solid #1D1D1F;border-radius:var(--r-md);padding:10px;box-sizing:border-box"></textarea>
           <button class="btn-mini" onclick="copyMcpConf()" style="margin-top:6px">复制配置</button>
-          <span id="mcpExePath" style="font-size:12px;line-height:1.6;color:var(--txt2);margin-left:8px"></span>
+          <span id="mcpExePath" style="font-size:12px;line-height:1.6;color:var(--txt2);margin-left:8px;word-break:break-all"></span>
         </div>
       </div>
       <div class="tool-caps" role="group" aria-label="MCP 工具开关">
@@ -2662,7 +2688,7 @@
         <button type="button" class="tool-cap on" data-mcp-tool="trigger_check" onclick="toggleMcpTool(this)">trigger_check</button>
         <span class="meta">逐工具可单独关</span>
       </div>
-      <div class="note" style="margin:6px 0 0">Cursor 用户在 MCP 设置里加同一条 stdio 命令即可。触发检查需主程序正在运行（30 秒内被取走执行）。</div>
+      <div class="note" style="margin:6px 0 0">各客户端都是同一条本地 stdio 命令，只是配置文件格式不同；粘贴后重启该 AI 工具生效。触发检查需主程序正在运行（30 秒内被取走执行）。</div>
     </div>
 
     <div class="card">
@@ -2685,7 +2711,7 @@
           <button class="btn-mini" onclick="bridgeRevokeNow()" style="margin-top:8px">撤销已配对的浏览器</button>
         </div>
       </div>
-      <div class="note" style="margin:6px 0 0">插件包（zip，开发者模式加载）在发布页附件。「插件做了什么」看本机 <code style="font-family:Consolas,monospace">bridge-calls.jsonl</code>。</div>
+      <div class="note" style="margin:6px 0 0">插件「<b>Keepsake 收藏按钮</b>」不在 Chrome 商店上架，下载安装与配对步骤见 <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="window.keepsake.openExternal('https://github.com/guanyafei00/Keepsake#教程浏览器插件keepsake-收藏按钮')">浏览器插件教程</button>；调用审计看本机 <code style="font-family:Consolas,monospace">bridge-calls.jsonl</code>。</div>
     </div>
 
     <div class="card">
@@ -2698,8 +2724,8 @@
       </div>
       <div class="row">
         <label>下载源</label>
-        <select class="dlSourceSel" aria-label="下载源" onchange="saveDownloadSource(this.value)" style="max-width:230px"><option value="auto">自动（直连优先，镜像兜底）</option><option value="mirror">国内镜像优先</option><option value="direct">只直连官方</option></select>
-        <span class="note">与引擎下载共用同一选择；国内镜像优先适合直连 GitHub 不稳的网络。</span>
+        <select class="dlSourceSel" aria-label="下载源" onchange="saveDownloadSource(this.value)" style="max-width:230px"><option value="auto">自动（按可用性/速度选源）</option><option value="mirror">国内镜像优先</option><option value="direct">只直连官方</option></select>
+        <span class="note">与引擎下载共用同一选择；自动模式按各源可用性与速度排序选源（无效/太慢自动切换），国内镜像优先适合直连 GitHub 不稳的网络。校验清单只走官方直连锚定、镜像只供二进制；随包 pin 的哈希可能滞后一版。</span>
       </div>
       <div class="row" style="margin-bottom:0">
         <label></label>
@@ -2717,8 +2743,8 @@
       <div id="engineList"><div class="empty">检查中…</div></div>
       <div class="row">
         <label>下载源</label>
-        <select class="dlSourceSel" aria-label="下载源" onchange="saveDownloadSource(this.value)" style="max-width:230px"><option value="auto">自动（直连优先，镜像兜底）</option><option value="mirror">国内镜像优先</option><option value="direct">只直连官方</option></select>
-        <span class="note">引擎下载与软件更新共用；镜像只供二进制，哈希校验不变。首启缺失引擎自动下载，进度显示在各引擎行与左下角，不单独占卡。</span>
+        <select class="dlSourceSel" aria-label="下载源" onchange="saveDownloadSource(this.value)" style="max-width:230px"><option value="auto">自动（按可用性/速度选源）</option><option value="mirror">国内镜像优先</option><option value="direct">只直连官方</option></select>
+        <span class="note">引擎下载与软件更新共用；自动模式按各源可用性与速度选源。校验清单（SHA256SUMS）只走官方直连锚定、不经镜像，镜像只供二进制，哈希校验不变；随包 pin 的哈希可能滞后一版，直连不通时按 pin 校验、宁可失败也不用镜像清单。首启缺失引擎自动下载，进度显示在各引擎行与右下角状态卡，不单独占卡。</span>
       </div>
       <div class="row">
         <label>镜像源状态</label>
@@ -2906,6 +2932,9 @@ function toast(msg, opts) {
   _toastQ.push(entry);
   while (_toastQ.length > 5) { const old = _toastQ.find(q => !q.isErr) || _toastQ[0]; old.dismiss(); }
   host.appendChild(card);
+  // 栈内滚动时新卡在底部：append 后滚到底，否则新提示藏在可视区外（2026-12-16 前端批）
+  const stack = $('statusStack');
+  if (stack) requestAnimationFrame(() => { stack.scrollTop = stack.scrollHeight; });
 }
 // P2 第四批①：设置保存统一闸——IPC 抛错/回 {ok:false} 都显形失败，
 // 成功才报成功（旧一批 save* 无条件 toast 成功，落盘失败用户全无感知，
@@ -2925,7 +2954,7 @@ function saveFailed(r) {
   toast(reason);
   const card = $('saveFailCard'), why = $('saveFailReason');
   if (card && why) { why.textContent = reason; card.hidden = false; }
-  try { loadSettings(); } catch (e) {}
+  try { loadSettings({ force: true }); } catch (e) {}   // 回滚强制回填 select/checkbox（聚焦也不挡），文本框仍受 dirty 保护
   return true;
 }
 function dismissSaveFail() { const c = $('saveFailCard'); if (c) c.hidden = true; }
@@ -3005,12 +3034,12 @@ document.addEventListener('DOMContentLoaded', a11yEnhance);
 function translateError(e) {
   const s = String(e || '');
   if (/Keepsake 不会绕过访问限制|已被发布者删除|没有认出这篇文章/.test(s)) return s;   // 文章引擎的错误本就是人话，直通不走通用翻译
-  if (/\b412\b|-352|请求过于频繁|Precondition/i.test(s)) return 'B 站限流中：稍等几分钟会自动重试，或到左下角扫码登录后再试';
+  if (/\b412\b|-352|请求过于频繁|Precondition/i.test(s)) return 'B 站限流中：稍等几分钟会自动重试，或到设置→站点通行证扫码登录后再试';
   if (/\b429\b|Too Many Requests|rate.?limit/i.test(s)) return '请求太快被限流：稍后会自动重试';
-  if (/\b403\b/.test(s)) return '站点拒绝访问：可能需要登录（左下角扫码）或链接已失效';
+  if (/\b403\b/.test(s)) return '站点拒绝访问：可能需要登录（设置→站点通行证扫码）或链接已失效';
   if (/timeout|timed out|ETIMEDOUT|ECONNRESET|网络/i.test(s)) return '网络超时：点任务上的 ⟳ 重试一下';
   if (/404|not found|不存在|Unable to download|Unsupported URL/i.test(s)) return '链接失效或暂不支持：确认链接能在这台设备的浏览器里打开';
-  if (/private|members-only|付费|登录.*观看/i.test(s)) return '该内容需要登录或会员：左下角扫码登录后再试';
+  if (/private|members-only|付费|登录.*观看/i.test(s)) return '该内容需要登录或会员：到设置→站点通行证扫码登录后再试';
   if (/直链可能已过期|探测到分段流|页面加载超时|验证|CDN/.test(s)) return '抖音/快手直连下载失败：站点可能弹了验证，稍后点 ⟳ 重试（重试会重新探测新链）';
   if (/视频号/.test(s)) return s;
   if (/tiktok/i.test(s)) return 'TikTok 需要代理网络：请到设置里配置代理后重试';
@@ -3178,13 +3207,13 @@ async function _doAddTasks(urls, opts) {
   if (dup) msg += '；' + dup + ' 个已在队列中，已跳过';
   if (inv) msg += '；' + inv + ' 个链接无法识别，未加入';
   toast(msg);
-  return { added: n, duplicates: dup, invalid: inv };
+  return { added: n, duplicates: dup, invalid: inv, addedIds: (r && Array.isArray(r.added)) ? r.added.slice() : [] };
 }
 // ★★#41 粘贴先探测再确认卡片：单条链接点「加入队列」→ 先 identify 探测（25s 超时）拿标题/作者/封面，
 // 弹确认卡片，用户点「开始下载」才真正入队；探测失败给「仍要添加」兜底；多条链接维持直通批量入队
 let _addingFrom = null;
 function syncAddingButtons(busy) {
-  const defs = [['rvSubAddBtn','识别并添加'],['btnTbAdd','归档'],['btnAdd','＋ 加入队列']];
+  const defs = [['rvSubAddBtn','识别并添加'],['btnTbAdd','归档'],['btnTaskAdd','加入队列'],['btnAdd','＋ 加入队列']];
   defs.forEach(([id, label]) => { const b = $(id); if (b) { b.disabled = busy; b.textContent = busy ? '识别中…' : label; b.setAttribute('aria-busy', busy ? 'true' : 'false'); } });
 }
 function subAddError(message) {
@@ -3240,6 +3269,7 @@ async function doBatchPaste(btn) {
       + (inv.length ? '<br><span style="color:var(--red)">无法识别：</span>' + inv.map(x => esc(x.url) + '（' + esc(x.reason || '无法识别') + '）').join('<br>') : '');
     if (added.length || dup.length) ta.value = inv.map(x => x.url).join('\n');
     toast('批量添加：已加入 ' + added.length + ' 条' + (inv.length ? '，' + inv.length + ' 条无法识别' : ''));
+    if (added.length) _markFlashTasks(added);   // 关模态回任务页时新行仍高亮可辨
   } catch (e) { out.innerHTML = '<span style="color:var(--red)">加入失败：' + esc(translateError(e && e.message)) + '</span>'; }
   finally { if (btn) { btn.disabled = false; btn.textContent = '逐条加入队列'; } }
 }
@@ -3261,7 +3291,7 @@ async function _profileSub() { const url = window._profileChoiceUrl; window._pro
 function _profileOnce() { const url = window._profileChoiceUrl; window._profileChoiceUrl = null; closeModal(); if (!url) return; _forceOnceUrl = url; const el = $('tbUrl'); if (el) el.value = url; addUrls('tb'); }
 async function addUrls(fromId) {
   if (_adding) return;
-  const srcId = fromId === 'subPage' ? 'rvSubUrl' : 'tbUrl';
+  const srcId = fromId === 'subPage' ? 'rvSubUrl' : fromId === 'task' ? 'taskUrl' : 'tbUrl';   // 任务页手动栏与顶栏共用同一入队链路
   const srcEl = $(srcId);
   // 多链接拆分（借鉴 Hitomi Downloader，clean-room）：换行 / 逗号 / 分号 / 空白皆可分隔，
   // 一轮解析后逐条入队；URL 本身不含这些分隔符，误拆风险可忽略
@@ -3274,12 +3304,12 @@ async function addUrls(fromId) {
   // 复审第三批 P3 清空失效：异步识别期间队列推送会触发 renderP2 重建
   // #urls 节点并把旧值恢复进新节点，srcEl 已脱离 DOM——清它等于没清。
   // 清空时按 id 重查当前节点再比对/清空；新输入（值已变）仍保留不吞。
-  const accepted = () => { const cur = $(srcId) || srcEl; if (cur && cur.value === submittedValue) cur.value = ''; const card = $('omniCard'); if (card) { card.classList.remove('open'); card.innerHTML = ''; } subAddError(''); };
+  const accepted = () => { const cur = $(srcId) || srcEl; if (cur && cur.value === submittedValue) cur.value = ''; const card = $('omniCard'); if (card) { card.classList.remove('open'); card.innerHTML = ''; } subAddError(''); if (fromId !== 'subPage') switchPage('tasks'); };   // 入队/确认卡落点统一任务页，新行随后高亮滚动
   try {
     if (urls.length > 1) {
       const _mr = await _doAddTasks(urls, currentOpts());
       // P3 夜审计渲染③：全无效时不清空输入框，链接保留可改后重试
-      if (_mr.added || _mr.duplicates) accepted(); else subAddError('链接无法识别，未加入队列——检查链接格式后重试');
+      if (_mr.added || _mr.duplicates) { accepted(); _afterEnqueued(_mr.addedIds, urls); } else subAddError('链接无法识别，未加入队列——检查链接格式后重试');
       $('probeStrip').style.display = 'none'; return;
     }
     const url = urls[0];
@@ -3406,12 +3436,14 @@ async function doConfirmAdd() {
   // 链接恢复回来源输入框（旧实现先清 _confirm，失败后链接无处找回）
   _confirmBusy = true;
   document.querySelectorAll('#modalBody button').forEach(b => { b.disabled = true; });
+  let _addedIds = null;
   try {
     const _r = await _doAddTasks([url], opts);
-    if (_r.added || _r.duplicates) _confirm = null;
+    if (_r.added || _r.duplicates) { _confirm = null; _addedIds = _r.addedIds; }
   } catch (err) { toast('加入队列失败：' + (err && err.message ? err.message : '未知错误') + '——链接已恢复到输入框，检查格式或网络后重试'); }
   finally { _confirmBusy = false; }
   closeModal();
+  if (_addedIds) _afterEnqueued(_addedIds, [url]);   // 切任务页 + 高亮/滚动到新行
 }
 function cancelConfirm() { closeModal(); }   // 恢复链接统一在 closeModal（取消/Esc/点遮罩/关闭钮同路）
 
@@ -3443,11 +3475,57 @@ function taskGroupOf(t) {
   if (m) return /^订阅\s*\d+$/.test(m[1]) ? '旧订阅任务' : m[1];
   return t.uploader || '粘贴的任务';
 }
+let _taskManualOnly = false;   // 仅看手动：手动 = 无订阅来源（!_subId），与档案库手动视图同口径
+const _flashTaskIds = new Set();
+function isManualTask(t) { return !!t && !t._subId; }
+function toggleTaskManualOnly(force) {
+  _taskManualOnly = typeof force === 'boolean' ? force : !_taskManualOnly;
+  const b = $('taskManualOnlyBtn'); if (b) b.setAttribute('aria-pressed', String(_taskManualOnly));
+  render();
+}
+function _markFlashTasks(ids) {
+  (ids || []).forEach(id => { if (id) _flashTaskIds.add(String(id)); });
+  if (_flashTaskIds.size) setTimeout(() => { _flashTaskIds.clear(); document.querySelectorAll('.taskrow.flash').forEach(el => el.classList.remove('flash')); }, 6000);
+}
+function _afterEnqueued(ids, urls) {
+  switchPage('tasks');
+  let flash = (ids || []).filter(Boolean).map(String);
+  if (!flash.length && Array.isArray(urls) && urls.length) {   // 全重复时高亮已在队列的那条（最新手动同 URL）
+    const hit = items.filter(t => isManualTask(t) && urls.includes(t.url)).sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0))[0];
+    if (hit) flash = [String(hit.id)];
+  }
+  _markFlashTasks(flash);
+  const scrollToNew = () => { try { render(); } catch (e) {} const row = flash.length && document.querySelector('.taskrow[data-task-id="' + CSS.escape(flash[0]) + '"]'); if (row) row.scrollIntoView({ block: 'center', behavior: 'smooth' }); };
+  requestAnimationFrame(scrollToNew);
+  setTimeout(scrollToNew, 400);   // 队列推送晚到时再滚一次（新行刚进快照）
+}
+// 渲染预算 200 按段分配：进行中/已结束各保底 100（一段不足 100 时余量给另一段），
+// 已结束段内按 addedAt 降序——订阅历史再多也挤不掉最新手动任务
+function taskRowBudget(actN, finN, total) {
+  const cap = total == null ? 200 : total;
+  if (actN + finN <= cap) return [actN, finN];
+  const act = Math.min(actN, Math.max(Math.min(100, cap), cap - finN));
+  return [act, cap - act];
+}
 function visibleTaskList() {
-  const active = items.filter(t => ['queued','downloading','held'].includes(t.status));
-  const done = items.filter(t => t.status === 'done' || t.status === 'partial');   // A2：partial 归已完成区（带部分成功徽章）
-  const failed = items.filter(t => ['error','canceled','interrupted','ignored'].includes(t.status));
-  return p2TaskViewMode === 'active' ? active : p2TaskViewMode === 'done' ? done.concat(failed) : active.concat(done, failed);
+  const pool = _taskManualOnly ? items.filter(isManualTask) : items;
+  const active = pool.filter(t => ['queued','downloading','held'].includes(t.status));
+  // 已结束段（完成/部分成功/失败/取消/中断/忽略）统一按 addedAt 降序：最新在最前
+  const finished = pool.filter(t => ['done','partial','error','canceled','interrupted','ignored'].includes(t.status))
+    .slice().sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+  return p2TaskViewMode === 'active' ? active : p2TaskViewMode === 'done' ? finished : active.concat(finished);
+}
+// 详情焦点：点选 > 下载中 > 最新排队的手动 > 最新排队 > 最新手动 > 最新失败 > 最新一条（不再 items[0] 老任务霸屏）
+function pickTaskDetailFocus(list, focusId) {
+  const arr = Array.isArray(list) ? list : [];
+  const byNew = ts => ts.slice().sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0))[0];
+  return arr.find(t => t.id === focusId)
+    || byNew(arr.filter(t => t.status === 'downloading'))
+    || byNew(arr.filter(t => t.status === 'queued' && isManualTask(t)))
+    || byNew(arr.filter(t => t.status === 'queued'))
+    || byNew(arr.filter(isManualTask))
+    || byNew(arr.filter(t => t.status === 'error'))
+    || byNew(arr);
 }
 function taskPill(t) {
   const tone = t.status === 'done' ? 'ok' : t.status === 'partial' ? 'warn' : ['error','canceled'].includes(t.status) ? 'err' : ['held','interrupted'].includes(t.status) ? 'warn' : ['queued','downloading'].includes(t.status) ? 'run' : t.status === 'ignored' ? 'neutral' : '';
@@ -3489,7 +3567,7 @@ function renderTaskRow(t) {
   const meta2 = [t.uploader, platName].filter(Boolean).map(x => esc(x)).join(' · ') + (options ? ' · ' + options : '') + (note ? ' · ' + note : '');
   const tCover = t.coverPath && /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(t.coverPath) ? t.coverPath : null;
   const tThumb = `<span class="task-thumb a${coverHash(t.uploader || prettyTaskTitle(t))}">${tCover ? `<img loading="lazy" alt="" src="${localImgUrl(tCover)}" onerror="this.remove()">` : ico(t.engine === 'gallery-dl' ? 'image' : t.engine === 'article' ? 'doc' : 'video', 16)}</span>`;
-  return `<div class="taskrow" data-task-id="${escAttr(t.id)}"><input type="checkbox" class="task-check" data-task-check="${escAttr(t.id)}" ${selectedTaskIds.has(t.id)?'checked':''} aria-label="选择 ${escHtmlAttr(prettyTaskTitle(t))}">${tThumb}<div class="task-main"><div class="task-title" title="${escHtmlAttr(prettyTaskTitle(t))}${escHtmlAttr(titleTip)}">${esc(prettyTaskTitle(t))}</div><div class="meta">${meta2}</div>${t.status==='downloading' && pct>0 ? `<div class="task-prog"><i style="width:${Math.min(100,Math.max(2,pct))}%"></i></div>` : ''}</div><span class="tag ${tone}">${esc(tagTxt)}</span><span class="row-actions">${(t.status==='done'||t.status==='partial') ? folder + cbzFolder + ops : ops + folder + cbzFolder}</span></div>`;
+  return `<div class="taskrow${_flashTaskIds.has(String(t.id)) ? ' flash' : ''}" data-task-id="${escAttr(t.id)}"><input type="checkbox" class="task-check" data-task-check="${escAttr(t.id)}" ${selectedTaskIds.has(t.id)?'checked':''} aria-label="选择 ${escHtmlAttr(prettyTaskTitle(t))}">${tThumb}<div class="task-main"><div class="task-title" title="${escHtmlAttr(prettyTaskTitle(t))}${escHtmlAttr(titleTip)}">${esc(prettyTaskTitle(t))}</div><div class="meta">${meta2}</div>${t.status==='downloading' && pct>0 ? `<div class="task-prog"><i style="width:${Math.min(100,Math.max(2,pct))}%"></i></div>` : ''}</div><span class="tag ${tone}">${esc(tagTxt)}</span><span class="row-actions">${(t.status==='done'||t.status==='partial') ? folder + cbzFolder + ops : ops + folder + cbzFolder}</span></div>`;
 }
 // 夜审计⑩ 焦点保持：队列/转写/档案列表全量 innerHTML 重建会销毁聚焦元素、
 // 焦点打回 body（键盘用户每来一帧进度推送就丢位置）。重建前捕获聚焦元素
@@ -3536,27 +3614,42 @@ function render() {
     _sp.textContent = rn ? '管道运行中 · 下载 ' + rn + (qn ? ' · 排队 ' + qn : '') + (hn ? ' · 冷却 ' + hn : '') : qn ? '排队 ' + qn + ' 件待下载' : hn ? '冷却挂起 ' + hn + ' 件' : '空闲'; }
   const _spe = $('sidePulseErr'); if (_spe) _spe.style.display = items.some(i => i.status === 'error' || i.status === 'interrupted') ? '' : 'none';
   const list = visibleTaskList(), body = $('rvQueueRows');
+  const _segPool = _taskManualOnly ? items.filter(isManualTask) : items;
+  const _segActive = _segPool.filter(i => ['queued','downloading','held'].includes(i.status)).length;
   document.querySelectorAll('#taskSeg [data-v]').forEach(b => {
-    const n = b.dataset.v === 'all' ? items.length : b.dataset.v === 'active' ? active.length : items.length - active.length;
+    const n = b.dataset.v === 'all' ? _segPool.length : b.dataset.v === 'active' ? _segActive : _segPool.length - _segActive;
     b.textContent = (b.dataset.v === 'all' ? '全部 ' : b.dataset.v === 'active' ? '进行中 ' : '已完成 · 失败 ') + n;
   });
-  if (body) {
+  // 非任务页跳过列表 DOM（2026-12-16 前端批）：进度推送在其他页也触发 render，
+  // 全量重建不可见的队列纯浪费；计数/侧栏脉冲上面已更新，切回任务页时 switchPage 补 render
+  const onTasks = document.getElementById('page-tasks')?.classList.contains('on');
+  if (body && onTasks) {
     _captureFocus(body);   // 夜审计⑩：队列推送全量重建不打回键盘焦点
-    if (!list.length) body.innerHTML = `<div class="rv-state"><div class="rv-state__title">${items.length?'当前筛选下没有任务':'队列空空如也'}</div><div class="rv-state__desc">${items.length?'切换上方状态筛选查看其他任务。':'粘贴链接，或添加订阅自动追更。'}</div><div class="rv-state__actions"><button class="rv-btn rv-btn--primary" onclick="focusPasteBox()">粘贴链接</button><button class="rv-btn" onclick="libViewGo('subs')">去添加订阅</button></div></div>`;
+    // 渲染预算 200 行按段分配（进行中/已结束各保底 100，已结束降序最新优先）；
+    // 仅看手动时不截断——手动任务全部可见（用户明确要求，不被订阅历史挤掉）
+    let _renderedN = 0;
+    const rowsHtml = (ts, budget) => { const take = ts.slice(0, Math.max(0, budget)); _renderedN += take.length; return take.map(renderTaskRow).join(''); };
+    const truncNote = () => (_renderedN < list.length) ? `<div class="rv-state"><div class="rv-state__desc">已显示 ${_renderedN} 条（共 ${list.length} 条，已结束按最新优先）——其余用上方状态筛选缩小范围${_taskManualOnly ? '' : '，或只看手动任务'}。</div>${_taskManualOnly ? '' : '<div class="rv-state__actions"><button type="button" class="rv-btn" onclick="toggleTaskManualOnly(true)">仅看手动</button></div>'}</div>` : '';
+    if (!list.length) body.innerHTML = `<div class="rv-state"><div class="rv-state__title">${_taskManualOnly?'没有手动任务':items.length?'当前筛选下没有任务':'队列空空如也'}</div><div class="rv-state__desc">${_taskManualOnly?'在上方手动下载栏粘贴链接即可加入队列。':items.length?'切换上方状态筛选查看其他任务。':'粘贴链接，或添加订阅自动追更。'}</div><div class="rv-state__actions"><button class="rv-btn rv-btn--primary" onclick="focusPasteBox()">粘贴链接</button><button class="rv-btn" onclick="libViewGo('subs')">去添加订阅</button></div></div>`;
     else if (_taskGrouped) {
       const groups = new Map(); list.forEach(t=>{const g=taskGroupOf(t);if(!groups.has(g))groups.set(g,[]);groups.get(g).push(t);});
-      body.innerHTML = [...groups].map(([g,ts])=>{const open=_openGroups.has('rv|'+g),withPath=ts.find(t=>t.filePath||t._destPath),dir=withPath?(withPath.filePath||withPath._destPath).replace(/[\\/][^\\/]+$/,''):'';if(dir)_groupDirMap.set('rv|'+g,dir);return `<div class="ks-row" style="height:36px;cursor:pointer;background:var(--bg-recessed)" onclick="toggleTaskGroup('rv','${escAttr(g)}')" aria-expanded="${open}"><span class="row-title" style="font-weight:600">${open?'▾':'▸'} ${esc(g)}</span><span class="row-meta">${ts.length} 个任务</span><span class="row-gone"></span><span class="row-status"></span><span class="row-actions">${dir?`<button type="button" class="ks-btn" onclick="event.stopPropagation();openGroupFolder('rv','${escAttr(g)}')">打开组文件夹</button>`:''}</span></div>`+(open?ts.map(renderTaskRow).join(''):'');}).join('');
+      // 「粘贴的任务」组置顶且默认展开：手动下载不得藏在折叠组/预算尾部（用户可手动折叠，见 _closedGroups）
+      const groupEntries = [...groups].sort((a,b)=>(a[0]==='粘贴的任务'?0:1)-(b[0]==='粘贴的任务'?0:1));
+      let _groupBudget = _taskManualOnly ? list.length : 200;
+      const groupRows = (g,ts) => { const take = ts.slice(0, Math.max(0,_groupBudget)); _groupBudget -= take.length; _renderedN += take.length; return take.map(renderTaskRow).join(''); };
+      body.innerHTML = groupEntries.map(([g,ts])=>{const open=isTaskGroupOpen('rv',g),withPath=ts.find(t=>t.filePath||t._destPath),dir=withPath?(withPath.filePath||withPath._destPath).replace(/[\\/][^\\/]+$/,''):'';if(dir)_groupDirMap.set('rv|'+g,dir);return `<div class="ks-row" style="height:36px;cursor:pointer;background:var(--bg-recessed)" onclick="toggleTaskGroup('rv','${escAttr(g)}')" aria-expanded="${open}"><span class="row-title" style="font-weight:600">${open?'▾':'▸'} ${esc(g)}</span><span class="row-meta">${ts.length} 个任务</span><span class="row-gone"></span><span class="row-status"></span><span class="row-actions">${dir?`<button type="button" class="ks-btn" onclick="event.stopPropagation();openGroupFolder('rv','${escAttr(g)}')">打开组文件夹</button>`:''}</span></div>`+(open?groupRows(g,ts):'');}).join('') + truncNote();
     } else if (p2TaskViewMode === 'all') {
       const act = list.filter(t => ['queued','downloading','held'].includes(t.status));
       const fin = list.filter(t => !['queued','downloading','held'].includes(t.status));
       const secHead = (key, lb, n, note) => { const open = !_taskSecClosed.has(key); return `<div class="task-sec" role="button" tabindex="0" aria-expanded="${open}" style="cursor:pointer" data-sec="${key}" onclick="toggleTaskSec(this.dataset.sec)" onkeydown="if(event.key==='Enter'){this.click()}">${open ? '▾' : '▸'} <span class="adot a5"></span><b>${lb}</b><span class="meta">${n} 件 · ${note}${open ? '' : ' · 已折叠，点开查看'}</span></div>`; };
+      const [_actBudget, _finBudget] = _taskManualOnly ? [act.length, fin.length] : taskRowBudget(act.length, fin.length, 200);
       body.innerHTML =
-        (act.length ? secHead('act', '进行中', act.length, '冷却任务不占并发名额') + (_taskSecClosed.has('act') ? '' : act.map(renderTaskRow).join('')) : '') +
-        (fin.length ? secHead('fin', '已结束', fin.length, '清除记录不会删除磁盘文件') + (_taskSecClosed.has('fin') ? '' : fin.map(renderTaskRow).join('')) : '');
-    } else body.innerHTML = list.map(renderTaskRow).join('');
+        (act.length ? secHead('act', '进行中', act.length, '冷却任务不占并发名额') + (_taskSecClosed.has('act') ? '' : rowsHtml(act, _actBudget)) : '') +
+        (fin.length ? secHead('fin', '已结束', fin.length, '按最新优先 · 清除记录不会删除磁盘文件') + (_taskSecClosed.has('fin') ? '' : rowsHtml(fin, _finBudget)) : '') + truncNote();
+    } else body.innerHTML = rowsHtml(list, _taskManualOnly ? list.length : 200) + truncNote();
   }
   syncTaskSelection();
-  try { renderTaskDetail(); } catch (e) {}
+  if (onTasks) { try { renderTaskDetail(); } catch (e) {} }
   try { renderP2(); } catch (e) {}
 }
 const _taskSecClosed = new Set();
@@ -3585,12 +3678,15 @@ async function bulkTasks(action) {
 }
 document.addEventListener('click', e => { const row = e.target.closest && e.target.closest('.taskrow[data-task-id]'); if (!row || e.target.closest('button,input,a')) return; window._taskFocusId = row.dataset.taskId; renderTaskDetail(); const d = document.querySelector('.task-detail-card'); if (d) d.scrollIntoView({ behavior: 'smooth', block: 'nearest' }); });
 document.addEventListener('change', e=>{const box=e.target.closest('[data-task-check]');if(!box)return;box.checked?selectedTaskIds.add(box.dataset.taskCheck):selectedTaskIds.delete(box.dataset.taskCheck);syncTaskSelection();});
-// 展开的分组（key = 区分视图前缀 + 组名），点箭头切换
+// 展开的分组（key = 区分视图前缀 + 组名），点箭头切换；「粘贴的任务」默认展开、用户折叠记 _closedGroups
 const _openGroups = new Set();
+const _closedGroups = new Set();
+function isTaskGroupOpen(kind, g) { const k = kind + '|' + g; return g === '粘贴的任务' ? !_closedGroups.has(k) : _openGroups.has(k); }
 const _groupDirMap = new Map();
 function toggleTaskGroup(kind, g) {
   const k = kind + '|' + g;
-  if (_openGroups.has(k)) _openGroups.delete(k); else _openGroups.add(k);
+  if (g === '粘贴的任务') { _closedGroups.has(k) ? _closedGroups.delete(k) : _closedGroups.add(k); }
+  else if (_openGroups.has(k)) _openGroups.delete(k); else _openGroups.add(k);
   render();
 }
 function openGroupFolder(kind, g) {
@@ -3745,20 +3841,23 @@ window.keepsake.onAsrError(d => {
 
 // ===== 转写队列状态条（任务页）：待转数/当前进度/暂停恢复/取消待转项 =====
 // 任务详情（参考图06）：五步时间线 + 错误说明人话行 + 已忽略名单
+let _taskDetailCollapsed = false;
+function toggleTaskDetail() { _taskDetailCollapsed = !_taskDetailCollapsed; renderTaskDetail(); }
 function renderTaskDetail() {
   const host = $('taskDetail'); if (!host) return;
-  const focus = items.find(t => t.id === window._taskFocusId) || items.find(t => t.status === 'downloading') || items.find(t => t.status === 'error') || items[0];   // 出现方式：任务页最上方常驻（2026-12-15 上移，队列之前）；点下方任务行切换焦点，默认下载中>失败>第一条
+  const focus = pickTaskDetailFocus(items, window._taskFocusId);   // 点选>下载中>最新排队/手动，不再老任务 items[0] 霸屏
   const failed = items.filter(t => t.status === 'error');   // 冷却/部分成功带 error 说明文本但不是失败，不进错误说明
   const ignored = items.filter(t => t.status === 'ignored');
-  if (!focus && !failed.length && !ignored.length) { host.innerHTML = '<section class="card dash-card"><div class="chead"><h2 class="sec">任务详情</h2></div><div class="trow"><span class="tt meta">暂无任务——粘贴链接或添加订阅后，这里显示五步进度与错误说明。</span></div></section>'; return; }   // P3 06 空态显形不留白
+  if (!focus && !failed.length && !ignored.length) { host.innerHTML = '<section class="card dash-card"><div class="chead"><h2 class="sec">任务详情</h2></div><div class="trow"><span class="tt meta">暂无任务——粘贴链接或添加订阅后，这里显示五步进度与错误说明。</span></div></section><div id="asrQueueSlot"></div>'; if (window._asrQueueState) renderAsrQueue(window._asrQueueState); return; }   // P3 06 空态显形不留白；空态也带转写队列槽（无任务但有待转时不丢，2026-12-16 前端批）
   const steps = ['识别','探测','下载','落盘','后处理'];
   const focusPlat = focus ? (({ 'bilibili.com':'B站','xiaohongshu.com':'小红书','youtube.com':'YouTube','mp.weixin.qq.com':'公众号','x.com':'X','pixiv.net':'Pixiv','douyin.com':'抖音','kuaishou.com':'快手','zhihu.com':'知乎' })[String(focus.site || '').toLowerCase()] || siteBadgeOf(focus) || focus.site || '') : '';
   const subs = focus ? ['链接已识别为' + engName(focus.engine) + (focusPlat ? '（' + focusPlat + '）' : ''), (focus.engine || '引擎') + ' 读取标题与分 P',
     focus.status === 'downloading' ? Math.round(focus.progress || 0) + '%' + (focus.speed ? ' · ' + focus.speed : '') : focus.status === 'done' ? '已完成' : focus.status === 'held' ? '冷却中，约 ' + heldMin(focus.heldRemainMs || 0) + ' 分钟后自动再试' : '等待中',
     '写入作者归档目录', '抓字幕 · 本地转写'] : [];
   const tlState = focus ? (() => { const h = taskTimeline(focus); return [...h.matchAll(/tl-s (\w+)/g)].map(m => m[1]); })() : [];
-  const tl = focus ? `<section class="card dash-card task-detail-card"><div class="chead"><h2 class="sec">任务详情 · ${esc(prettyTaskTitle(focus))}</h2><span class="tag ${focus.status==='done'?'ok':focus.status==='error'?'err':'run'}">${esc(stName[focus.status] || focus.status)}${focus.status==='downloading' ? ' ' + Math.round(focus.progress||0) + '%' : ''}</span><span class="meta">重试 ${focus.retryCount || 0}/${focus.maxRetries != null ? focus.maxRetries : '—'}${focus._subs ? ' · 带字幕' : ''}${focus._audio ? ' · 仅音频' : ''}${focus._transcribe ? ' · 转写' : ''} · 点下方任务行切换详情</span></div>
+  const tl = focus ? `<section class="card dash-card task-detail-card"><div class="chead"><h2 class="sec">任务详情 · ${esc(prettyTaskTitle(focus))}</h2><span class="tag ${focus.status==='done'?'ok':focus.status==='error'?'err':'run'}">${esc(stName[focus.status] || focus.status)}${focus.status==='downloading' ? ' ' + Math.round(focus.progress||0) + '%' : ''}</span><span class="meta">重试 ${focus.retryCount || 0}/${focus.maxRetries != null ? focus.maxRetries : '—'}${focus._subs ? ' · 带字幕' : ''}${focus._audio ? ' · 仅音频' : ''}${focus._transcribe ? ' · 转写' : ''} · 点下方任务行切换详情</span><span class="sp"></span><button type="button" class="btn-ghost" onclick="toggleTaskDetail()" aria-expanded="true">折叠详情</button></div>
     <div class="tl5">${steps.map((lb, i) => `<div class="tl5-step ${tlState[i] || 'wait'}"><span class="tl5-dot">${tlState[i] === 'done' ? '✓' : i + 1}</span><b>${lb}</b><span class="meta">${esc(subs[i] || '')}</span></div>`).join('')}</div></section>` : '';
+  const errMore = failed.length > 10 ? `<div class="trow"><span class="tt meta">还有 ${failed.length - 10} 条失败未显示——在下方队列切到「已完成 · 失败」查看全部</span></div>` : '';
   const errRows = failed.slice(0, 10).map(t => {
     const e = t.errCode && ERR_UI[t.errCode];
     const label = e ? e.title : '任务失败';
@@ -3766,12 +3865,18 @@ function renderTaskDetail() {
     const act = e ? errActHtml(t, e, 'btn') : `<button type="button" class="btn-ghost" onclick="retryTask('${escAttr(t.id)}')">现在重试</button>`;
     return `<div class="trow"><span class="tag ${e && e.tone === 'red' ? 'err' : 'warn'}">${esc(label)}</span><span class="tt" title="${escHtmlAttr(t.error || '')}">${esc(prettyTaskTitle(t))} · ${esc(hint)}</span>${act}</div>`;
   }).join('');
+  const ignMore = ignored.length > 6 ? `<div class="trow"><span class="tt meta">还有 ${ignored.length - 6} 条忽略未显示——点「全部」查看</span></div>` : '';
   const ignRows = ignored.slice(0, 6).map(t => `<div class="trow"><span class="tt" title="${escHtmlAttr(t.url || '')}">${esc(prettyTaskTitle(t))}${t.uploader ? ' · ' + esc(t.uploader) : ''}</span><span class="meta">${t.ignoredAt ? new Date(t.ignoredAt).toLocaleDateString('zh-CN') + ' 忽略' : t.addedAt ? new Date(t.addedAt).toLocaleDateString('zh-CN') + ' 添加' : ''}</span><button type="button" class="btn-ghost" onclick="retryTask('${escAttr(t.id)}')">解除</button></div>`).join('');
   const interruptedN = items.filter(t => t.status === 'interrupted').length;
   const banner = interruptedN ? `<div class="banner-strip warn"><div style="display:flex;align-items:center;gap:8px;"><span class="tag warn">崩溃恢复</span><span>上次异常退出，有 ${interruptedN} 个任务未完成，已下载的部分保留，恢复后从断点继续</span></div><div style="display:flex;gap:6px;"><button type="button" class="ks-btn" onclick="dismissInterrupted()">忽略</button><button type="button" class="ks-btn pri" onclick="resumeInterrupted()">一键恢复</button></div></div>` : '';
+  if (_taskDetailCollapsed) {
+    host.innerHTML = banner + `<section class="card dash-card task-detail-card"><div class="chead"><h2 class="sec">任务详情${focus ? ' · ' + esc(prettyTaskTitle(focus)) : ''}</h2><span class="meta">已折叠${failed.length ? ' · ' + failed.length + ' 条失败' : ''}</span><span class="sp"></span><button type="button" class="btn-ghost" onclick="toggleTaskDetail()" aria-expanded="false">展开详情</button></div></section><div id="asrQueueSlot"></div>`;
+    if (window._asrQueueState) renderAsrQueue(window._asrQueueState);
+    return;
+  }
   host.innerHTML = banner + tl + `<div class="dash-grid2">
-    <section class="card dash-card"><div class="chead"><h2 class="sec">错误说明</h2><span class="meta">人话在前，下一步明确；原始报错悬停可见</span></div>${errRows || '<div class="trow"><span class="tag ok">正常</span><span class="tt">暂无失败任务</span></div>'}</section>
-    <div><section class="card dash-card"><div class="chead"><h2 class="sec">已忽略名单</h2><span class="meta">追新不再重推</span><span class="sp"></span><button type="button" class="btn-ghost" onclick="showIgnoredList()">全部 ›</button></div>${ignRows || '<div class="trow"><span class="tt meta">暂无忽略项</span></div>'}</section><div id="asrQueueSlot"></div></div>
+    <section class="card dash-card"><div class="chead"><h2 class="sec">错误说明</h2><span class="meta">人话在前，下一步明确；原始报错悬停可见</span></div>${errRows ? errRows + errMore : '<div class="trow"><span class="tag ok">正常</span><span class="tt">暂无失败任务</span></div>'}</section>
+    <div><section class="card dash-card"><div class="chead"><h2 class="sec">已忽略名单</h2><span class="meta">追新不再重推</span><span class="sp"></span><button type="button" class="btn-ghost" onclick="showIgnoredList()">全部 ›</button></div>${ignRows ? ignRows + ignMore : '<div class="trow"><span class="tt meta">暂无忽略项</span></div>'}</section><div id="asrQueueSlot"></div></div>
   </div>`;
   if (window._asrQueueState) renderAsrQueue(window._asrQueueState);
 }
@@ -3992,6 +4097,7 @@ function go(view) {
 }
 
 function switchPage(p) {
+  if (p !== 'settings') { const k = $('aiKey'); if (k && k.value) { k.value = ''; delete k.dataset.dirty; } }   // 切页清 API Key 明文框，不跨页驻留
   // 六视图改版（2026-12-06）：strategy/adv 不再独立成页，重定向到设置页（策略卡 set-strategy / 引擎卡 set-engines）
   if (p === 'strategy') { _gotoSettingsCard('set-strategy', true); return; }
   if (p === 'adv') { _gotoSettingsCard('set-engines', false); return; }
@@ -4000,6 +4106,7 @@ function switchPage(p) {
   // 2026-12-08 主人反馈「点订阅/档案总卡一会」：不再每次切换都全库重扫磁盘（骨架屏→扫描→重渲染必然卡顿）。
   // 有缓存直接渲染；只有脏标记（任务完成推送/回收站删除）或首次进入才扫描。数据新鲜度由 onLibraryRefresh 推送保障。
   if (p === 'lib') { if (libDirty) { libDirty = false; loadLibrary(true); } else loadLibrary(false); }
+  if (p === 'tasks') { try { render(); } catch (e) {} }   // 非任务页 render 跳过列表 DOM，切回补渲染
   if (p === 'settings') { refreshSettingsCards(); }
   if (p === 'dash') { try { renderDash(); } catch (e) {} }
   if (p === 'trans') { try { renderTrans(); loadAsr().then(()=>renderTrans()).catch(()=>{}); } catch (e) {} }
@@ -4534,9 +4641,40 @@ function refreshSettingsCards() {
   try { initMcpCard(); } catch (e) {}
   try { refreshBridgeCard(); } catch (e) {}
 }
+// ===== 设置回填守卫（2026-12-16 前端批）=====
+// seq：并发 load* 只有最新一轮能回填，旧轮晚到不覆盖新值。
+// active/dirty：正在编辑（聚焦）或有未保存改动（dataset.dirty）的文本框跳过回填，
+// 刷新不吞用户输入；回填值与现值一致时清 dirty（已保存/已导入同值）。
+// 下拉/开关改完即时保存，不标 dirty——保存失败的回滚回填必须能落到它们身上。
+const _SECRET_FIELDS = new Set(['aiKey', 'proxyInput']);   // 密钥/含凭据字段不进 dirty 保护：刷新即回真值/清空，不让明文靠 dirty 驻留
+let _fillForce = false;   // 回滚轮次：select/checkbox 强制回填（改完即时保存的控件，聚焦守卫曾让回滚落不下来、假状态驻留）
+document.addEventListener('input', e => {
+  const t = e.target;
+  if (!t || !t.matches || !t.closest || !t.closest('#page-settings')) return;
+  if (_SECRET_FIELDS.has(t.id)) return;
+  const textLike = t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && ['', 'text', 'password', 'number', 'url', 'search'].includes((t.type || '').toLowerCase()));
+  if (textLike) t.dataset.dirty = '1';
+});
+function _fillSkip(el) {
+  if (!el) return true;
+  if (el.tagName === 'SELECT') return false;   // 下拉改完即时保存，不守卫——回滚必须能落
+  if (_SECRET_FIELDS.has(el.id)) return document.activeElement === el && !_fillForce;   // 密钥只留聚焦编辑保护，无 dirty 驻留
+  return document.activeElement === el || el.dataset.dirty === '1';
+}
+function _setVal(id, v) {
+  const el = $(id); if (!el) return;
+  if (String(el.value) === String(v)) { delete el.dataset.dirty; return; }
+  if (_fillSkip(el)) return;
+  el.value = v; delete el.dataset.dirty;
+}
+function _setChk(id, v) { const el = $(id); if (el) el.checked = !!v; }   // 开关改完即时保存：不守卫聚焦，回滚必落
 // ===== 设置：下载目录 =====
-async function loadSettings() {
+let _loadSettingsSeq = 0;
+async function loadSettings(opts) {
+  const seq = ++_loadSettingsSeq;
+  _fillForce = !!(opts && opts.force);
   const s = await window.keepsake.settingsGet();
+  if (seq !== _loadSettingsSeq) return;   // 已有更新一轮在飞，本轮结果作废
   // 复审第三批 P3：secretErrors 渲染层不展示——解密失败字段（跨机迁移/
   // 换用户后密文解不开）此前只进主进程日志，用户只看到密钥「消失」。
   // 设置页顶部横幅点名字段并指路重填（只显示字段名+原因，不含密钥本体）。
@@ -4581,57 +4719,59 @@ async function loadSettings() {
     }
   }
   currentUi = s.ui || currentUi; applyUiAppearance(currentUi);
-  $('uiThemeSel').value = currentUi.theme || 'light';
-  $('uiAccentSel').value = currentUi.accent || 'brand';
-  if ($('uiMotionReduce')) $('uiMotionReduce').checked = !!currentUi.motionReduce;
-  if ($('uiOpacitySolid')) $('uiOpacitySolid').checked = !!currentUi.opacitySolid;
-  $('outDirInput').value = s.outDir;
-  $('proxyInput').value = s.proxy || '';
-  $('updateUrlInput').value = s.updateUrl || '';
-  $('notifyChk').checked = s.notifyDone !== false;
-  $('notifyModeSel').value = s.notifyMode === 'batch' ? 'batch' : 'each';
+  _setVal('uiThemeSel', currentUi.theme || 'light');
+  _setVal('uiAccentSel', currentUi.accent || 'brand');
+  _setChk('uiMotionReduce', !!currentUi.motionReduce);
+  _setChk('uiOpacitySolid', !!currentUi.opacitySolid);
+  _setVal('outDirInput', s.outDir);
+  _setVal('proxyInput', s.proxy || '');
+  _setVal('updateUrlInput', s.updateUrl || '');
+  _setChk('notifyChk', s.notifyDone !== false);
+  _setVal('notifyModeSel', s.notifyMode === 'batch' ? 'batch' : 'each');
   {
     const nr = s.notifyRemote || {};
-    $('nrEnableChk').checked = !!nr.enable;
-    $('nrChannelSel').value = nr.channel || 'serverchan';
-    $('nrWebhookInput').value = nr.webhookUrl || '';
+    _setChk('nrEnableChk', !!nr.enable);
+    _setVal('nrChannelSel', nr.channel || 'serverchan');
+    _setVal('nrWebhookInput', nr.webhookUrl || '');
     $('nrTokenInput').placeholder = nr.hasToken ? '已存 Token（留空不改动，填新值替换）' : (nr.channel === 'pushplus' ? 'PushPlus token（pushplus.plus 申请）' : 'Server酱 SendKey（sct.ftqq.com 申请）');
     if ($('nrTokenClearBtn')) $('nrTokenClearBtn').style.display = nr.hasToken ? '' : 'none';
     if ($('nrWebhookClearBtn')) $('nrWebhookClearBtn').style.display = nr.hasWebhook ? '' : 'none';
     const ev = nr.events || {};
-    $('nrEvGone').checked = ev.gone !== false;
-    $('nrEvSubNew').checked = ev.subNew !== false;
-    $('nrEvQueueDone').checked = ev.queueDone !== false;
-    $('nrEvSubPaused').checked = ev.subPaused !== false;
+    _setChk('nrEvGone', ev.gone !== false);
+    _setChk('nrEvSubNew', ev.subNew !== false);
+    _setChk('nrEvQueueDone', ev.queueDone !== false);
+    _setChk('nrEvSubPaused', ev.subPaused !== false);
     nrChannelUi(); nrEnableUi();
   }
-  $('autoStartChk').checked = !!s.autoStart;
-  $('minFreeInput').value = s.minFreeMB !== undefined ? s.minFreeMB : 1000; window._minFreeMB = s.minFreeMB !== undefined ? s.minFreeMB : 1000;
+  _setChk('autoStartChk', !!s.autoStart);
+  _setVal('minFreeInput', s.minFreeMB !== undefined ? s.minFreeMB : 1000); window._minFreeMB = s.minFreeMB !== undefined ? s.minFreeMB : 1000;
   { const el = $('appUpdateLast'); if (el && s.appUpdateLastCheckAt) el.textContent = '上次检查：' + new Date(s.appUpdateLastCheckAt).toLocaleString('zh-CN', { hour12: false }) + (s.appUpdateLastResult ? ' · ' + s.appUpdateLastResult : ''); }
   _queueConcurrency = Number.isFinite(+s.maxConcurrent) ? +s.maxConcurrent : null;
   _backfillParallel = Math.min(6, Math.max(1, Number(s.backfillParallel) || 3));
   try { renderP2(); } catch (e) {}
-  $('maxConcurrentSel').value = String(Math.min(5, Math.max(1, s.maxConcurrent || 2)));
-  $('rateLimitInput').value = s.rateLimitMB || 0;
-  $('cookieBrowserSel').value = s.cookieBrowser || '';
-  $('biliLineSel').value = s.biliLine || '';
-  $('backfillParallelSel').value = String(Math.min(6, Math.max(1, s.backfillParallel || 3)));
-  $('autoCbzChk').checked = !!s.autoCbz;
-  if ($('mediaLibChk')) $('mediaLibChk').checked = !!s.mediaLibMode;
-  if ($('danmakuChk')) $('danmakuChk').checked = s.biliDanmaku !== false;
-  $('autoSubtitleChk').checked = !!s.autoSubtitle;
-  if ($('srtKeepSel')) $('srtKeepSel').value = ['all','bilingual','zh','original'].includes(s.srtKeep) ? s.srtKeep : 'all';
-  $('autoSummaryChk').checked = !!s.autoSummary;
-  $('clipChk').checked = !!s.clipboardWatch;
+  _setVal('maxConcurrentSel', String(Math.min(5, Math.max(1, s.maxConcurrent || 2))));
+  _setVal('rateLimitInput', s.rateLimitMB || 0);
+  _setVal('cookieBrowserSel', s.cookieBrowser || '');
+  _setVal('biliLineSel', s.biliLine || '');
+  _setVal('backfillParallelSel', String(Math.min(6, Math.max(1, s.backfillParallel || 3))));
+  _setChk('autoCbzChk', !!s.autoCbz);
+  _setChk('mediaLibChk', !!s.mediaLibMode);
+  _setChk('danmakuChk', s.biliDanmaku !== false);
+  _setChk('autoSubtitleChk', !!s.autoSubtitle);
+  if ($('srtKeepSel')) _setVal('srtKeepSel', ['all','bilingual','zh','original'].includes(s.srtKeep) ? s.srtKeep : 'all');
+  _setChk('autoSummaryChk', !!s.autoSummary);
+  _setChk('clipChk', !!s.clipboardWatch);
   loadAiConfig();
-  $('engineAutoChk').checked = s.engineAutoUpdate !== false;
+  _setChk('engineAutoChk', s.engineAutoUpdate !== false);
   document.querySelectorAll('.dlSourceSel').forEach(sel => { sel.value = ['auto','direct','mirror'].includes(s.downloadSource) ? s.downloadSource : 'auto'; });
   if (window.keepsake.mirrorStatus) window.keepsake.mirrorStatus().then(renderMirrorStatus).catch(() => {});
   const _av = await window.keepsake.appVersion();
+  if (seq !== _loadSettingsSeq) return;
   $('appVer').textContent = '当前 ' + _av;
   const _abv = $('aboutVer'); if (_abv) _abv.textContent = _av;
   const _abp = $('aboutPlatform'); if (_abp) _abp.textContent = ' · ' + (/Windows NT/.test(navigator.userAgent) ? 'Windows' : /Mac OS X|Macintosh/.test(navigator.userAgent) ? 'macOS' : '桌面端');
   refreshCookieUI();
+  if (seq === _loadSettingsSeq) _fillForce = false;
 }
 // #70① 数据安全包
 async function saveMinFree() {
@@ -4770,11 +4910,18 @@ function engSelChange(engine) {
   if (pick && pick.ch) sel.title = _engTip(pick.label, pick.ch);   // ch 缺失跳过（防渲染崩）
 }
 let _engRetryUsed = false;   // loadEngines 失败自动重试只用一次（渲染错误类重试无意义，防循环）
+let _loadEnginesSeq = 0;
 async function loadEngines() {
+  const seq = ++_loadEnginesSeq;
   try {
     const listRaw = await window.keepsake.checkUpdate();
+    if (seq !== _loadEnginesSeq) return;   // 旧轮晚到不覆盖新轮渲染（2026-12-16 前端批 seq 守卫）
     const list = Array.isArray(listRaw) ? listRaw : [];   // 形状守卫：后端异常返回不炸渲染
     window._engineCh = window._engineCh || {};
+    // 回填跳过 active/dirty（2026-12-16 前端批）：重渲染前记下用户已选通道与焦点，
+    // 渲染后恢复——刷新不把用户选的开发版打回稳定版、不丢键盘焦点
+    const _prevSel = {}, _prevFocusId = document.activeElement && document.activeElement.id;
+    document.querySelectorAll('[id^="engSel-"]').forEach(sel => { _prevSel[sel.id] = sel.value; });
     $('engineList').innerHTML = '<table class="eng-tbl" aria-label="下载引擎"><thead><tr><th>引擎</th><th>本地版本</th><th>远端版本</th><th>状态</th><th>通道</th><th>操作</th></tr></thead><tbody>' + list.map(u => {
       const local = u.local || '';
       const s = u.stable || { version: u.remote, url: u.url, notes: '' };
@@ -4797,12 +4944,16 @@ async function loadEngines() {
     }).join('') + '</tbody></table>' + (navigator.userAgent.includes('Mac')
       ? `<div class="d" style="opacity:.65;margin-top:4px">macOS：五个引擎均可在此更新——yt-dlp 用官方 mac 版资产（官方校验和）；其余由 Keepsake CI 构建/分发（清单 pin/签名锚定+sha256 校验，失败保留旧版）。更新进度在行内显示。</div>`
       : `<div class="d" style="opacity:.65;margin-top:4px">更新进度在行内显示（下载 MB / 百分比）· 开发版 = 上游最新代码，稳定版 = 正式发布；降级回退需显式确认。</div>`);
+    // 恢复用户已选通道（选项还在才恢复）+ 焦点，再挂悬停提示
+    document.querySelectorAll('[id^="engSel-"]').forEach(sel => { const v = _prevSel[sel.id]; if (v && [...sel.options].some(o => o.value === v)) sel.value = v; });
+    if (_prevFocusId && $(_prevFocusId)) { try { $(_prevFocusId).focus({ preventScroll: true }); } catch (e) {} }
     // 渲染完给每个下拉挂上初始悬停提示
     list.forEach(u => { if ($('engSel-' + u.engine)) engSelChange(u.engine); });
     _engRetryUsed = false;
   } catch (e) {
+    if (seq !== _loadEnginesSeq) return;   // 旧轮失败不盖新轮结果、不触发重试
     // 不再吞异常统一谎称「直连和镜像都不通」——真实错误显示出来才能对症（0.2.8 ok:true 乌龙同教训）：
-    // 用户反馈设置页报失败而左下角能查成功，两入口同一 IPC，必须看到真因才能定位
+    // 用户反馈设置页报失败而右下角状态卡能查成功，两入口同一 IPC，必须看到真因才能定位
     const msg = esc(String((e && e.message) || e)).slice(0, 140);
     // stack 首帧带文件+行号：错误类异常（非网络）再崩时一眼定位（0.2.12 reading 'notes' 无行号瞎猜的教训）
     const frame = esc(String((e && e.stack) || '').split('\n').map(s => s.trim()).find(s => /index\.html:\d+/.test(s)) || '').slice(0, 90);
@@ -4833,14 +4984,15 @@ async function redownloadEngine(btn) {
 }
 async function saveDownloadSource(mode) {
   const r = await saveCall(() => window.keepsake.setDownloadSource(mode));
-  if (!r || r.ok === false) { toast((r && r.reason) || '下载源保存失败'); return; }
+  if (!r || r.ok === false) { toast((r && r.reason) || '下载源保存失败'); try { loadSettings({ force: true }); } catch (e) {} return; }   // 失败回滚下拉到落盘真值
   document.querySelectorAll('.dlSourceSel').forEach(sel => { sel.value = r.downloadSource; });
-  toast('下载源已设为：' + ({ auto: '自动（直连优先，镜像兜底）', mirror: '国内镜像优先', direct: '只直连官方' }[r.downloadSource] || r.downloadSource));
+  toast('下载源已设为：' + ({ auto: '自动（按可用性/速度选源）', mirror: '国内镜像优先', direct: '只直连官方' }[r.downloadSource] || r.downloadSource));
 }
 function renderMirrorStatus(st) {
   const el = $('mirrorStatus'); if (!el || !st || !st.sources) return;
+  const probed = st.lastProbeAt ? ' · 上次检测 ' + new Date(st.lastProbeAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }) : ' · 尚未检测';
   el.textContent = st.sources.map(x => x.name + (x.dead ? ' 不可用' : (x.latencyMs != null ? ' ' + x.latencyMs + 'ms' : ' 未检测'))).join(' · ')
-    + '（源无效或太慢自动切换）';
+    + '（按可用性/速度排序，源无效或太慢自动切换）' + probed;
 }
 async function probeMirrorsUI(btn) {
   if (btn) btn.disabled = true;
@@ -5012,70 +5164,176 @@ bindUrlsProbe();
 // 浏览器登录态来源：引擎 --cookies-from-browser 直读，改完即时生效。
 // 主进程会顺带检测浏览器状态（未安装/正在运行会被 Windows 锁 Cookie），有警告优先展示警告
 // ===== MCP 设置（功能②）：开关 + Claude Desktop 配置片段 =====
-async function saveMcpOn(on) {
-  const r = await saveCall(() => window.keepsake.mcpSet(on));
-  if (saveFailed(r)) { initMcpCard(); return; }
-  const _t = $('mcpTriggerChk'); if (_t) _t.disabled = !on;
-  document.querySelectorAll('[data-mcp-tool]').forEach(cap => { cap.disabled = !on; });
-  toast(on ? 'MCP 服务器已启用——AI 客户端连接后即可使用' : 'MCP 服务器已关闭——AI 客户端看不到任何工具');
+let _mcpBusy = false;   // MCP 开关防双击：保存未落盘前禁用相关控件，二次点击不发出反向保存
+function _mcpSetBusy(busy) {
+  _mcpBusy = busy;
+  ['mcpOnChk', 'mcpTriggerChk'].forEach(id => { const el = $(id); if (el) el.disabled = busy || (id === 'mcpTriggerChk' && !($('mcpOnChk') && $('mcpOnChk').checked)); });
+  document.querySelectorAll('[data-mcp-tool]').forEach(cap => { cap.disabled = busy || !($('mcpOnChk') && $('mcpOnChk').checked); });
+  if (typeof syncSettingToggles === 'function') syncSettingToggles();
 }
-async function saveMcpTrigger(on){ if(!window.keepsake.mcpSetTool) return toast('当前版本不支持该设置'); const r = await saveCall(() => window.keepsake.mcpSetTool('trigger_check', !!on)); if (saveFailed(r)) { initMcpCard(); return; } toast(on?'已允许 AI 触发检查':'已禁止 AI 触发检查'); }
+async function saveMcpOn(on) {
+  if (_mcpBusy) return;
+  _mcpSetBusy(true);
+  try {
+    const r = await saveCall(() => window.keepsake.mcpSet(on));
+    if (saveFailed(r)) { initMcpCard(); return; }
+    toast(on ? 'MCP 服务器已启用——AI 客户端连接后即可使用' : 'MCP 服务器已关闭——AI 客户端看不到任何工具');
+  } finally { _mcpSetBusy(false); }
+}
+async function saveMcpTrigger(on) {
+  if (_mcpBusy) return;
+  if (!window.keepsake.mcpSetTool) return toast('当前版本不支持该设置');
+  _mcpSetBusy(true);
+  try {
+    const r = await saveCall(() => window.keepsake.mcpSetTool('trigger_check', !!on));
+    if (saveFailed(r)) { initMcpCard(); return; }
+    toast(on ? '已允许 AI 触发检查' : '已禁止 AI 触发检查');
+  } finally { _mcpSetBusy(false); }
+}
 async function toggleMcpTool(btn) {
+  if (_mcpBusy || btn.disabled) return;
   const tool = btn.dataset.mcpTool, on = !btn.classList.contains('on');
-  const r = await saveCall(() => window.keepsake.mcpSetTool(tool, on));
-  if (saveFailed(r)) return;
-  btn.classList.toggle('on', on); btn.setAttribute('aria-pressed', String(on));
-  if (tool === 'trigger_check') { const t = $('mcpTriggerChk'); if (t) t.checked = on; syncSettingToggles(); }
-  toast('工具 ' + tool + (on ? ' 已启用' : ' 已单独关闭'));
+  _mcpSetBusy(true);
+  try {
+    const r = await saveCall(() => window.keepsake.mcpSetTool(tool, on));
+    if (saveFailed(r)) return;
+    btn.classList.toggle('on', on); btn.setAttribute('aria-pressed', String(on));
+    if (tool === 'trigger_check') { const t = $('mcpTriggerChk'); if (t) t.checked = on; syncSettingToggles(); }
+    toast('工具 ' + tool + (on ? ' 已启用' : ' 已单独关闭'));
+  } finally { _mcpSetBusy(false); }
+}
+let _mcpConfs = null;
+const MCP_CLIENT_HINTS = {
+  // 配置框是完整 JSON（顶层 mcpServers）：空文件整段粘贴；已有配置只合并 keepsake 一项，
+  // 整段嵌进顶层 {} 会变成 mcpServers.mcpServers，客户端读不到（2026-12-16 前端批改对文案）
+  claude: '在 Claude Desktop → 设置 → 开发者 → 编辑配置（claude_desktop_config.json）：文件为空就整段粘贴；已有内容则把 keepsake 一项合并进现有的 mcpServers 里，不要整段嵌套。',
+  cursor: '在 Cursor → Settings → MCP → Add new MCP server，或编辑 ~/.cursor/mcp.json：空文件整段粘贴，已有配置只把 keepsake 一项合并进现有的 mcpServers。',
+  workbuddy: '在 WorkBuddy / DSH 等工具的 MCP 设置里加同一段 JSON：已有 mcpServers 时只合并 keepsake 一项，不要整段嵌套。',
+  codex: '在 Codex 配置文件 ~/.codex/config.toml 末尾加下面这一段。注意：文件里若已有 [mcp_servers.keepsake] 段，不要重复添加——重复段会让 Codex 配置解析失败；先删掉旧段，再粘这一段。',
+  claudeCode: '在终端执行这一条命令（装好后 claude mcp list 应能看到 keepsake）：',
+};
+function _mcpConfFor(v) {
+  if (!_mcpConfs) return '';
+  return (v === 'codex' || v === 'claudeCode') ? (_mcpConfs[v] || _mcpConfs.json || '') : (_mcpConfs.json || '');
+}
+function switchMcpClient(v) {
+  const box = $('mcpConfBox'), hint = $('mcpClientHint');
+  if (hint) hint.textContent = (v === 'claudeCode' && _mcpConfs && _mcpConfs.note) ? _mcpConfs.note : (MCP_CLIENT_HINTS[v] || MCP_CLIENT_HINTS.claude);
+  const val = _mcpConfFor(v);
+  if (box && val && box.value !== val) box.value = val;   // 同值不重写，保住用户在框里的选区
 }
 async function copyMcpConf() {
-  const r = await window.keepsake.mcpConf();
-  await navigator.clipboard.writeText(r.conf); if (window.keepsake.markClipboardSelf) window.keepsake.markClipboardSelf('mcp-conf');
-  toast('配置已复制 ✓ 粘贴进 claude_desktop_config.json 的顶层 {} 内');
+  const box = $('mcpConfBox'), sel = $('mcpClientSel');
+  try {
+    let text = box && box.value ? box.value : '';
+    if (!text) {   // 框里没内容（init 失败/未加载）：按当前所选客户端现取，不默认复制 JSON
+      const r = await window.keepsake.mcpConf();
+      _mcpConfs = r.confs || { json: r.conf };
+      text = _mcpConfFor(sel ? sel.value : 'claude');
+      if (box && text) box.value = text;
+    }
+    if (!text) throw new Error('配置为空');
+    await navigator.clipboard.writeText(text);
+    if (window.keepsake.markClipboardSelf) window.keepsake.markClipboardSelf('mcp-conf');
+    const client = sel ? sel.value : 'claude';
+    const nextStep = {
+      claude: '粘进 claude_desktop_config.json 后重启 Claude Desktop',
+      cursor: '粘进 Cursor 的 MCP 配置后重启 Cursor',
+      workbuddy: '粘进 WorkBuddy / DSH 的 MCP 设置后重启该工具',
+      codex: '粘到 ~/.codex/config.toml 末尾（已有 keepsake 段先删旧段，勿重复）后重启 Codex',
+      claudeCode: '在终端执行这一条命令，再用 claude mcp list 确认能看到 keepsake',
+    }[client] || '按上方说明粘贴后重启 AI 工具';
+    const mcpOff = $('mcpOnChk') && !$('mcpOnChk').checked;
+    toast(mcpOff
+      ? '配置已复制，但 MCP 服务器还没启用——先打开上方「启用 MCP 服务器」开关，AI 客户端才能看到工具；然后' + nextStep
+      : '配置已复制 ✓ ' + nextStep);
+  } catch (e) {
+    // 剪贴板被拒/配置取不到：选中框内文本让用户手动复制，不静默失败
+    if (box && box.value) { box.focus(); box.select(); }
+    toast('复制失败：' + ((e && e.message) || '未知错误') + '——已选中配置文本，按 Ctrl+C 手动复制');
+  }
 }
-async function initMcpCard() {
-  const r = await window.keepsake.mcpConf();
-  const chk = $('mcpOnChk');
-  if (chk) chk.checked = !!r.mcpOn;
-  const tchk = $('mcpTriggerChk'); if (tchk) { tchk.checked = r.triggerCheck !== false; tchk.disabled = !r.mcpOn; }   // MCP 关闭时子开关不可操作（防死控件误导）
-  document.querySelectorAll('[data-mcp-tool]').forEach(cap => { const on = !r.mcpTools || r.mcpTools[cap.dataset.mcpTool] !== false; cap.classList.toggle('on', on); cap.setAttribute('aria-pressed', String(on)); cap.disabled = !r.mcpOn; cap.title = r.mcpOn ? (on ? '已启用，点击单独关闭' : '已单独关闭，点击启用') : '先启用 MCP 服务器'; });
-  if (typeof syncSettingToggles === 'function') syncSettingToggles();
-  const box = $('mcpConfBox');
-  if (box) box.value = r.conf;
-  // C6 页化（2026-12-02 主理人拍板）：全量按天归组 + 清空/导出；>5MB 掐头提示，行数上限内渲染
+let _initMcpSeq = 0, _mcpRecentSeq = 0, _mcpRecentLoaded = false, _mcpRecentAt = 0;   // 记录懒加载 + 30s 缓存：切段/搜索显形不反复读日志
+function _mcpRecordVisible() {
+  const page = $('page-settings'), card = $('set-mcplog');
+  if (!page || !card || !page.classList.contains('on')) return false;
+  if (card.hidden || card.style.display === 'none') return false;
+  const panel = card.closest('[data-set-panel]');
+  return !panel || !panel.hidden;
+}
+async function initMcpCard(opts) {
+  const seq = ++_initMcpSeq;
+  const sel = $('mcpClientSel');
+  let r = null;
+  try { r = await window.keepsake.mcpConf(); }
+  catch (e) {
+    // 取配置失败兜底：按当前所选客户端保留已有片段/说明并显形，不让卡片停在空白假状态
+    if (seq !== _initMcpSeq) return;
+    switchMcpClient(sel ? sel.value : 'claude');
+    const hint = $('mcpClientHint');
+    if (hint && !_mcpConfs) hint.textContent = '配置读取失败：' + ((e && e.message) || '未知错误') + '——重启 Keepsake 后再打开本页重试。';
+    console.warn('[mcp] initMcpCard failed:', e && e.message);
+  }
+  if (r) {
+    if (seq !== _initMcpSeq) return;   // 旧轮晚到不覆盖新轮回填
+    if (!_mcpBusy) {   // 保存进行中不回填开关，避免把用户刚拨的状态打回去
+      _setChk('mcpOnChk', !!r.mcpOn);
+      const tchk = $('mcpTriggerChk'); if (tchk) { if (document.activeElement !== tchk) tchk.checked = r.triggerCheck !== false; tchk.disabled = !r.mcpOn; }   // MCP 关闭时子开关不可操作（防死控件误导）
+      document.querySelectorAll('[data-mcp-tool]').forEach(cap => { const on = !r.mcpTools || r.mcpTools[cap.dataset.mcpTool] !== false; cap.classList.toggle('on', on); cap.setAttribute('aria-pressed', String(on)); cap.disabled = !r.mcpOn; cap.title = r.mcpOn ? (on ? '已启用，点击单独关闭' : '已单独关闭，点击启用') : '先启用 MCP 服务器'; });
+      if (typeof syncSettingToggles === 'function') syncSettingToggles();
+    }
+    _mcpConfs = r.confs || { json: r.conf };
+    switchMcpClient(sel ? sel.value : 'claude');   // 按当前所选客户端回填，不重置用户选择
+    const exe = $('mcpExePath');
+    if (exe && r.exePath) { exe.textContent = 'Keepsake 程序：' + r.exePath; exe.title = r.exePath; }
+  }
+  // 调用记录懒加载（2026-12-16 前端批）：记录卡不可见时不读日志、不渲染；
+  // 切到「AI 与 MCP」段（switchSet）或强制刷新（清空后）才加载
+  if ((opts && opts.forceRecord) || _mcpRecordVisible()) loadMcpRecent({ force: !!(opts && opts.forceRecord) });
+  else if (!_mcpRecentLoaded) { const el = $('mcpRecent'); if (el && !el.innerHTML) el.innerHTML = '<b style="font-weight:600">AI 调用记录</b> · 打开本段时加载'; }
+}
+async function loadMcpRecent(opts) {
+  const el = $('mcpRecent'); if (!el) return;
+  if (!(opts && opts.force) && _mcpRecentLoaded && Date.now() - _mcpRecentAt < 30000 && el.innerHTML) return;   // 30s 内复用已渲染记录
+  const seq = ++_mcpRecentSeq;
   try {
     const rec = await window.keepsake.mcpPage();
-    const el = $('mcpRecent');
-    if (el) {
-      if (!rec.ok) { el.textContent = '调用记录读取失败'; }
-      else if (!rec.groups.length) { el.innerHTML = '<b style="font-weight:600">AI 调用记录</b> · 暂无调用记录'; }
-      else {
-        const TOOL_CN = { library_query: '搜本地归档', subs_list: '看订阅状态', tasks_status: '看下载队列', export_paths: '导出文件路径', trigger_check: '触发订阅检查' };
-        const WRITE_TOOLS = { trigger_check: true };
-        const ST_CN = { ok: '成功', denied: '已拒绝', error: '失败', accepted: '已受理' };
-        const ARG_CN = { kw: '关键词', site: '站点', limit: '条数上限', key: '作者组', subId: '指定订阅' };
-        const stColor = s2 => (s2 === 'ok' || s2 === 'accepted') ? 'var(--acc)' : s2 === 'denied' ? 'var(--txt3)' : '#e5484d';
-        const line = c => {
-          const t = c.at ? new Date(c.at).toLocaleTimeString('zh-CN', { hour12: false }) : '';
-          const args = (c.argKeys && c.argKeys.length) ? '（' + c.argKeys.map(k => esc(ARG_CN[k] || String(k))).join('、') + '）' : '';   // P1 argKeys 是 MCP 客户端可控键名，拼 innerHTML 前必须转义
-          const who = c.client ? esc(String(c.client)) + ' ' : '';
-          return `<span style="white-space:nowrap">${t} · ${who}${esc(TOOL_CN[c.tool] || String(c.tool || '?'))}${args} <span class="tag ${WRITE_TOOLS[c.tool] ? 'warn' : 'neutral'}">${WRITE_TOOLS[c.tool] ? '写' : '只读'}</span> · <b style="color:${stColor(c.status)};font-weight:600">${esc(ST_CN[c.status] || String(c.status || '?'))}</b>${Number.isFinite(Number(c.ms)) && c.ms != null ? ' · ' + Number(c.ms) + 'ms' : ''}</span>`;
-        };
-        const todayN = (() => { const d0 = new Date(); const g = rec.groups.find(x => x.day === d0.getFullYear() + '-' + String(d0.getMonth() + 1).padStart(2, '0') + '-' + String(d0.getDate()).padStart(2, '0')); return g ? g.calls.length : 0; })();
-        el.innerHTML = '<b style="font-weight:600">AI 调用记录</b> · 今日 ' + todayN + ' 条 · 共 ' + rec.total + ' 条' + (rec.truncated ? '（文件超 5MB，只显示最近部分）' : '') +
-          '<div style="max-height:220px;overflow-y:auto;margin-top:6px;border:1px solid var(--line);border-radius:var(--r-md);padding:8px;background:var(--panel2)">' +
-          rec.groups.map(g =>
-            `<div style="font-weight:600;margin:6px 0 3px;color:var(--txt)">${esc(g.day)} · ${g.calls.length} 条</div>` +
-            g.calls.map(line).join('<br>')
-          ).join('<div style="height:4px"></div>') +
-          '</div>' +
-          '<div style="margin-top:6px;display:flex;gap:8px;align-items:center">' +
-          '<button class="btn-mini" onclick="mcpExportLog()">导出记录</button>' +
-          '<button class="btn-mini" style="color:var(--sem-err)" onclick="mcpClearLog()">清空记录</button>' +
-          '<span style="font-size:11px;color:var(--txt3)">原始日志在本机 mcp-calls.jsonl</span></div>';
-      }
+    if (seq !== _mcpRecentSeq) return;
+    _mcpRecentLoaded = true; _mcpRecentAt = Date.now();
+    if (!rec.ok) { el.textContent = '调用记录读取失败'; }
+    else if (!rec.groups.length) { el.innerHTML = '<b style="font-weight:600">AI 调用记录</b> · 暂无调用记录'; }
+    else {
+      const TOOL_CN = { library_query: '搜本地归档', subs_list: '看订阅状态', tasks_status: '看下载队列', export_paths: '导出文件路径', trigger_check: '触发订阅检查' };
+      const WRITE_TOOLS = { trigger_check: true };
+      const ST_CN = { ok: '成功', denied: '已拒绝', error: '失败', accepted: '已受理' };
+      const ARG_CN = { kw: '关键词', site: '站点', limit: '条数上限', key: '作者组', subId: '指定订阅' };
+      const stColor = s2 => (s2 === 'ok' || s2 === 'accepted') ? 'var(--acc)' : s2 === 'denied' ? 'var(--txt3)' : '#e5484d';
+      const line = c => {
+        const t = c.at ? new Date(c.at).toLocaleTimeString('zh-CN', { hour12: false }) : '';
+        const args = (c.argKeys && c.argKeys.length) ? '（' + c.argKeys.map(k => esc(ARG_CN[k] || String(k))).join('、') + '）' : '';   // P1 argKeys 是 MCP 客户端可控键名，拼 innerHTML 前必须转义
+        const who = c.client ? esc(String(c.client)) + ' ' : '';
+        return `<span style="white-space:nowrap">${t} · ${who}${esc(TOOL_CN[c.tool] || String(c.tool || '?'))}${args} <span class="tag ${WRITE_TOOLS[c.tool] ? 'warn' : 'neutral'}">${WRITE_TOOLS[c.tool] ? '写' : '只读'}</span> · <b style="color:${stColor(c.status)};font-weight:600">${esc(ST_CN[c.status] || String(c.status || '?'))}</b>${Number.isFinite(Number(c.ms)) && c.ms != null ? ' · ' + Number(c.ms) + 'ms' : ''}</span>`;
+      };
+      const todayN = (() => { const d0 = new Date(); const g = rec.groups.find(x => x.day === d0.getFullYear() + '-' + String(d0.getMonth() + 1).padStart(2, '0') + '-' + String(d0.getDate()).padStart(2, '0')); return g ? g.calls.length : 0; })();
+      // 渲染截断 200 条（最新在前）：全量渲染长日志卡设置页；总数照报，超出显形指路导出
+      let budget = 200;
+      const groupsHtml = rec.groups.map(g => {
+        if (budget <= 0) return '';
+        const take = g.calls.slice(0, budget); budget -= take.length;
+        return `<div style="font-weight:600;margin:6px 0 3px;color:var(--txt)">${esc(g.day)} · ${g.calls.length} 条</div>` + take.map(line).join('<br>');
+      }).filter(Boolean).join('<div style="height:4px"></div>');
+      el.innerHTML = '<b style="font-weight:600">AI 调用记录</b> · 今日 ' + todayN + ' 条 · 共 ' + rec.total + ' 条' + (rec.total > 200 ? '（仅显示最近 200 条，全部记录点下方「导出记录」）' : '') + (rec.truncated ? '（文件超 5MB，只显示最近部分）' : '') +
+        '<div style="max-height:220px;overflow-y:auto;margin-top:6px;border:1px solid var(--line);border-radius:var(--r-md);padding:8px;background:var(--panel2)">' +
+        groupsHtml +
+        '</div>' +
+        '<div style="margin-top:6px;display:flex;gap:8px;align-items:center">' +
+        '<button class="btn-mini" onclick="mcpExportLog()">导出记录</button>' +
+        '<button class="btn-mini" style="color:var(--sem-err)" onclick="mcpClearLog()">清空记录</button>' +
+        '<span style="font-size:11px;color:var(--txt3)">原始日志在本机 mcp-calls.jsonl</span></div>';
     }
-  } catch (e) {}
+  } catch (e) {
+    if (seq === _mcpRecentSeq) { el.textContent = '调用记录读取失败：' + ((e && e.message) || '未知错误'); }
+  }
 }
 // C6 页化操作：导出（另存对话框）/ 清空（二次确认）
 async function mcpExportLog() {
@@ -5086,8 +5344,9 @@ async function mcpExportLog() {
 async function mcpClearLog() {
   if (!confirm('确定清空全部 AI 调用记录？此操作不可恢复（建议先导出留底）。')) return;
   const r = await window.keepsake.mcpClear();
+  _mcpRecentAt = 0;   // 清空后缓存作废，强制重读
   toast(r.ok ? '调用记录已清空 ✓' : '清空失败：' + (r.reason || '未知错误'));
-  initMcpCard();
+  initMcpCard({ forceRecord: true });
 }
 initMcpCard();
 
@@ -5893,7 +6152,7 @@ function closeModal() {
   // 关闭后链接无处找回。只要确认卡仍挂起（未点开始下载，doConfirmAdd 会先
   // 清 _confirm）就把链接恢复回来源输入框（框内已有新输入则不覆盖）。
   if (typeof _confirm !== 'undefined' && _confirm && _confirm.url) {
-    const srcId = _confirm.fromId === 'subPage' ? 'rvSubUrl' : 'tbUrl';
+    const srcId = _confirm.fromId === 'subPage' ? 'rvSubUrl' : _confirm.fromId === 'task' ? 'taskUrl' : 'tbUrl';
     const el = $(srcId);
     if (el && !el.value) el.value = _confirm.url;
     _confirm = null;
@@ -5926,10 +6185,13 @@ async function saveKw(id) {
 }
 
 // ===== AI 文稿助理 =====
+let _loadAiConfigSeq = 0;
 async function loadAiConfig() {
+  const seq = ++_loadAiConfigSeq;
   try {
     const c = await window.keepsake.aiGetConfig();
-    $('aiUrl').value = c.url || ''; $('aiKey').value = ''; $('aiKey').placeholder = c.hasKey ? '已保存（留空不修改）' : 'sk-...'; $('aiModel').value = c.model || '';
+    if (seq !== _loadAiConfigSeq) return;   // seq 守卫：旧轮晚到不覆盖（2026-12-16 前端批）
+    _setVal('aiUrl', c.url || ''); _setVal('aiKey', ''); $('aiKey').placeholder = c.hasKey ? '已保存（留空不修改）' : 'sk-...'; _setVal('aiModel', c.model || '');
     // 复位「下拉 / 手动输入」切换态：默认隐藏下拉、显示手动输入，按已存模型回填
     $('aiModelSel').style.display = 'none';
     $('aiModel').style.display = 'block';
@@ -5943,6 +6205,7 @@ async function loadAiConfig() {
 async function saveAiConfig() {
   const r = await saveCall(() => window.keepsake.aiSaveConfig({ url: $('aiUrl').value, key: $('aiKey').value, model: $('aiModel').value }));
   if (!r || r.ok === false) { $('aiCfgState').textContent = '保存失败'; toast((r && r.reason) || 'AI 配置保存失败——检查磁盘空间与权限后重试'); return r; }
+  ['aiUrl','aiKey','aiModel'].forEach(id => { const el = $(id); if (el) delete el.dataset.dirty; });   // 已落盘，清 dirty 让回填能清掉 Key 明文框
   $('aiCfgState').textContent = ''; loadAiConfig();   // 保存后刷新徽章（标题+按钮旁），不再叠一行状态字
   toast(r.ready ? 'AI 配置已保存 ✓' : '已保存（信息不完整，暂不可用）');
   return r;
@@ -5951,7 +6214,7 @@ async function saveAiConfig() {
 async function fetchAiModels() {
   const url = $('aiUrl').value.trim();
   const key = $('aiKey').value.trim();
-  if (!url || !key) { alert('请先填写接口地址和 API Key'); return; }
+  if (!url || !key) { toast('请先填写接口地址和 API Key——填好后再拉取模型'); return; }
   // 先把 aiUrl/aiKey 落盘，确保主进程 settings 最新（ai:fetchModels 只读 settings）
   const _sv = await saveAiConfig();
   if (!_sv || _sv.ok === false) return;   // 保存失败已显形，不拿旧配置去拉模型谎报
@@ -5975,7 +6238,7 @@ async function fetchAiModels() {
       $('aiModel').style.display = 'block';
       $('aiModelHint').textContent = '该接口未返回模型列表，已切换为手动填写。';
       $('aiCfgState').textContent = '未拉到模型';
-      alert('该接口未返回模型列表，已切换为手动输入。');
+      toast('该接口未返回模型列表，已切换为手动输入');
     }
   } catch (e) {
     // 拉取失败：回退手动输入
@@ -5983,7 +6246,7 @@ async function fetchAiModels() {
     $('aiModel').style.display = 'block';
     $('aiModelHint').textContent = '拉取失败，已切换为手动填写。';
     $('aiCfgState').textContent = '拉取失败';
-    alert('拉取失败：' + (e && e.message ? e.message : String(e)));
+    toast('拉取模型失败：' + (e && e.message ? e.message : String(e)) + '——已切换为手动填写');
   }
 }
 let _aiBusy = false;
@@ -6613,7 +6876,8 @@ const EMPTY_QUEUE_CTA = `<div class="empty">队列空空如也
   </div></div>`;
 // 空任务页「粘贴一条链接」：聚焦顶栏粘贴框（任务页时顶栏就是粘贴识别；兜底批量粘贴台）
 function focusPasteBox() {
-  const i = document.getElementById('tbUrl');
+  const onTasks = document.getElementById('page-tasks')?.classList.contains('on');
+  const i = document.getElementById(onTasks ? 'taskUrl' : 'tbUrl') || document.getElementById('tbUrl');
   if (!i) return;
   i.focus(); i.scrollIntoView({ block: 'center', behavior: 'smooth' });
 }
@@ -6732,6 +6996,14 @@ function subUiState(s, now = Date.now()) {
   }
   return { ...health, coolLeft, gone: goneN > 0, recentFail, paused };   // P3：paused 正交透出——删帖升 attention 后 bucket 不再是 paused，按钮/筛选不得据 bucket 判暂停
 }
+// 收藏夹游客态徽章：accessMode 由后端坐实后写在 sub 上（guest=公开夹游客读、auth=私密夹登录态读）
+function accessModeBadge(s) {
+  if (!s || (s.accessMode !== 'guest' && s.accessMode !== 'auth')) return '';
+  const at = s.accessProbeAt ? new Date(s.accessProbeAt).toLocaleDateString('zh-CN') : '';
+  return s.accessMode === 'guest'
+    ? `<span class="tag ok" title="公开收藏夹：检查走游客态、不带登录 Cookie（保号）${at ? ' · ' + at + ' 坐实' : ''}">游客态</span>`
+    : `<span class="tag warn" title="私密收藏夹：游客读不到，检查走登录态；满 7 天自动复探游客（转公开自动切回保号）${at ? ' · ' + at + ' 坐实' : ''}">登录态</span>`;
+}
 function renderSubsGallery() {
   const el = $('libList'); if (!el) return;
   if (libSelSet.size) { libSelSet.clear(); syncLibBulk(); }   // 多选只在档案视图有意义：切走即清，bulk-bar 不跨视图悬挂
@@ -6797,15 +7069,18 @@ function renderSubsGallery() {
       : ui.recentFail ? (/登录|过期|扫码|cookie/i.test(String(s.lastError || '')) ? '登录已过期：重新登录后点「同步」' : '上次检查失败：' + esc(friendlySubFail(s.lastError)).slice(0, 60))
       : s.lastCheck ? '上次同步 ' + absSync + '（' + esc(timeAgo(s.lastCheck)) + '）'
       : '尚未检查：添加后首轮检查会自动进行';
-    const meta = `${esc(subKindLabel(s.kind))} · ${esc(SUB_CONTENT_LABEL[String(s.kind).toLowerCase()] || '内容')} · 已归档 ${s.knownCount == null ? '–' : s.knownCount} 件${sWeek ? ' · 近 7 天新增 ' + sWeek : ''}${bf ? ' · 回溯 ' + bf.pct + '%' : ''} · ${stateMeta}${delN ? ' · 检测到 ' + delN + ' 件源站已删，本地副本已保留' : ''}${s.removedCount && s.kind !== 'bili-watchlater' ? ' · ' + s.removedCount + ' 条已移出清单，本地保留' : ''}${s.ownerMismatch ? ' · 登录账号不一致，同步已暂停' : ''}${s.swapSuspect ? ' · 疑似换号，同步已暂停（订阅设置里确认）' : ''}`;
+    const meta = `${esc(subKindLabel(s.kind))} · ${esc(SUB_CONTENT_LABEL[String(s.kind).toLowerCase()] || '内容')} · 已归档 ${s.knownCount == null ? '–' : s.knownCount} 件${sWeek ? ' · 近 7 天新增 ' + sWeek : ''}${bf ? ' · 回溯 ' + bf.pct + '%' : ''} · ${stateMeta}${delN ? ' · 检测到 ' + delN + ' 件源站已删，本地副本已保留' : ''}${s.removedCount && s.kind !== 'bili-watchlater' ? ' · ' + s.removedCount + ' 条已移出清单，本地保留' : ''}${s.accessMode === 'auth' && s.accessProbeAt ? ' · 游客复探 ' + new Date(s.accessProbeAt + 7 * 864e5).toLocaleDateString('zh-CN') : ''}${s.ownerMismatch ? ' · 登录账号不一致，同步已暂停' : ''}${s.swapSuspect ? ' · 疑似换号，同步已暂停（订阅设置里确认）' : ''}`;
     const bar = bf ? `<div class="row-progress"><i style="transform:scaleX(${Math.max(0.02, bf.pct / 100)});background:var(--sem-warn)"></i></div>` : '';
     const healthBadge = `<span class="tag ${toneCls(ui.tone)}">${esc(ui.label)}${delN && /源站已删/.test(ui.label) ? ' ' + delN : ''}</span>`;
     const invalidN = Array.isArray(s.invalidIds) ? s.invalidIds.length : 0;
     const invalidTag = invalidN ? `<span class="tag warn" title="源站列表中 ${invalidN} 条为失效占位（已下架/不可见），未入队、不判移出——源站恢复可见后下轮检查自动处理">失效占位 ${invalidN}</span>` : '';
-    const extraBadges = [gap, gapTag, bfTag, failTag, invalidTag].join('');
+    const extraBadges = [gap, gapTag, bfTag, failTag, invalidTag, accessModeBadge(s)].join('');
     const pauseBtn = paused ? `<button type="button" class="ks-btn sm" disabled title="已暂停：点「恢复追更」继续">暂停</button>` : `<button type="button" class="ks-btn sm" onclick="event.stopPropagation();pauseSub('${escAttr(s.id)}')">暂停</button>`;
     const backBtn = `<button type="button" class="ks-btn sm" onclick="event.stopPropagation();backfillSub('${escAttr(s.id)}')">回溯</button>`;
-    return `<div class="subrow" role="button" tabindex="0" onclick="enterSubGroup('${escAttr(s.id)}')" title="进入「${escHtmlAttr(s.name)}」的归档" onkeydown="if(event.key==='Enter'){this.click()}">${authorAvatar(s.name,34)}<div class="sub-main"><div class="sub-name">${esc(s.name || '—')} ${healthBadge}${sus}${extraBadges}</div><div class="meta">${meta}</div></div><span class="row-actions">${pri.replace('ks-btn pri','ks-btn sm').replace('ks-btn','ks-btn sm')}${pauseBtn}${backBtn}<button type="button" class="ks-btn sm sgc-more" onclick="subMoreMenu('${escAttr(s.id)}',event)" aria-label="更多操作" title="查看归档 / 打开文件夹 / 复制源地址 / 暂停 · 取消订阅">···</button></span>${bar}</div>`;
+    // 立即复探走现有单查入口；auth 未满 7 天后端仍走登录态（无强制复探 IPC），title 如实说明不谎报
+    const reprobeBtn = (s.accessMode === 'guest' || s.accessMode === 'auth')
+      ? `<button type="button" class="ks-btn sm" onclick="event.stopPropagation();checkSub('${escAttr(s.id)}')" title="${s.accessMode === 'auth' ? '立即检查一次；距上次坐实未满 7 天时仍走登录态，满 7 天自动复探游客' : '立即检查一次（游客态）'}">立即复探</button>` : '';
+    return `<div class="subrow" role="button" tabindex="0" onclick="enterSubGroup('${escAttr(s.id)}')" title="进入「${escHtmlAttr(s.name)}」的归档" onkeydown="if(event.key==='Enter'){this.click()}">${authorAvatar(s.name,34)}<div class="sub-main"><div class="sub-name">${esc(s.name || '—')} ${healthBadge}${sus}${extraBadges}</div><div class="meta">${meta}</div></div><span class="row-actions">${pri.replace('ks-btn pri','ks-btn sm').replace('ks-btn','ks-btn sm')}${pauseBtn}${backBtn}${reprobeBtn}<button type="button" class="ks-btn sm sgc-more" onclick="subMoreMenu('${escAttr(s.id)}',event)" aria-label="更多操作" title="查看归档 / 打开文件夹 / 复制源地址 / 暂停 · 取消订阅">···</button></span>${bar}</div>`;
   }).join('');
   // P2 第四批⑤：归属判定用全部订阅而非筛选后 list——旧实现筛选（状态/
   // 关键词）掉的订阅其归档组被误标「没有订阅归属的本地文件」
@@ -7710,7 +7985,7 @@ async function dismissInterrupted() {
   const r = await window.keepsake.dismissInterrupted();
   if (r && r.ok) toast('已忽略中断任务——之后可在「已完成 / 失败」列表点 ⟳ 恢复');
 }
-window.keepsake.onInterrupted(d => { if (d && d.count) toast('上次未正常退出，有 ' + d.count + ' 个任务未完成——点顶部横幅恢复'); });
+window.keepsake.onInterrupted(d => { if (d && d.count) toast(document.getElementById('page-tasks')?.classList.contains('on') ? '上次未正常退出，有 ' + d.count + ' 个任务未完成——在上方详情区的崩溃恢复横幅点「一键恢复」' : '上次未正常退出，有 ' + d.count + ' 个任务未完成——点顶部横幅恢复，或去任务页详情区一键恢复'); });
 window.keepsake.snapshot().then(s => { if (!_queuePushSeen) { items = s; render(); refreshInterruptBanner(); } });
 // 侧栏角标首刷（用户反馈：不点开订阅/媒体库就看不到现有数量）
 // 订阅数立即取（读 json 秒回）；媒体库后台静默全扫一次（大目录不卡界面，扫完角标自然更新）
@@ -7778,7 +8053,7 @@ const _setGroupIds = {};   // pageId → 组名 → 卡 id 集合（组标题点
 function switchSet(id, pageId, scroll=true) {
   pageId=pageId||'page-settings';const page=document.getElementById(pageId);if(!page)return;
   const rvName=id.startsWith('rvgroup:')?id.slice(8):null;
-  const legacyName=id.startsWith('group:')?id.slice(6):null;
+  const legacyName=id.startsWith('group:')?(id.slice(6)==='其他'?'其他设置':id.slice(6)):null;   // legacy orphan 组名映射到现行「其他设置」段
   let groupName=rvName||legacyName;
   // 10/13 同段双排版：AI 与 MCP=参考图10排，转写与 AI=参考图13排（同一批卡节点重排，不复制 ID）
   if(groupName==='AI 与 MCP'){window._aiVariant='10';groupName='转写与 AI';}
@@ -7790,23 +8065,27 @@ function switchSet(id, pageId, scroll=true) {
   if(!groupName&&id!=='__all__'){const host=RV_SET_GROUPS.find(g=>g.items.includes(id));if(host)groupName=host.name;}   // 单卡直达：反查所属段并切到该子页
   const group=groupName?RV_SET_GROUPS.find(g=>g.name===groupName):null;
   // 1:1 preview 系统视图：seg 子页制——只显示目标段 panel（未知 id 兜底显示全部，不白屏）
-  page.querySelectorAll('[data-set-panel]').forEach(p=>{p.hidden=!!group&&p.dataset.setPanel!==groupName;});
+  page.querySelectorAll('[data-set-panel]').forEach(p=>{p.hidden=!!groupName&&p.dataset.setPanel!==groupName;});   // groupName 命中但不在 RV_SET_GROUPS（如 orphan「其他设置」段）也只显该段
   const targets=[];
-  if(group)group.items.forEach(x=>{const c=page.querySelector('#'+x);if(c)targets.push(c);});
-  else if(id!=='__all__'){const c=page.querySelector('#'+id);if(c)targets.push(c);}
+  // orphan 段（rvgroup:其他设置）不在 RV_SET_GROUPS：group 为空时不得拿含冒号的 id 拼 '#'+id 选择器（非法伪类直接抛错、chip 点了没反应）
+  if(group)group.items.forEach(x=>{const c=document.getElementById(x);if(c&&page.contains(c))targets.push(c);});
+  else if(!groupName&&id!=='__all__'){const c=document.getElementById(id);if(c&&page.contains(c))targets.push(c);}
   page.querySelectorAll('.rv-search-hit').forEach(c=>c.classList.remove('rv-search-hit'));
   // 2026-12-07 蓝条修复：段切换（groupName 命中或 __all__）不打高亮——只有单卡直达（搜索/策略跳转）才闪 2s
   const singleCard = !groupName && id !== '__all__';
   targets.forEach(c=>{if(c.tagName==='DETAILS')c.open=true;let p=c.parentElement;while(p&&p!==page){if(p.tagName==='DETAILS')p.open=true;p=p.parentElement;}if(singleCard)c.classList.add('rv-search-hit');});
   if(singleCard&&targets.length)setTimeout(()=>targets.forEach(c=>c.classList.remove('rv-search-hit')),2000);
   const navName=(window._aiVariant==='10'&&groupName==='转写与 AI')?'AI 与 MCP':groupName;
-  page.querySelectorAll('.setNavItem').forEach(d=>d.classList.toggle('on',!!group&&d.dataset.set==='rvgroup:'+navName));
+  page.querySelectorAll('.setNavItem').forEach(d=>d.classList.toggle('on',!!groupName&&d.dataset.set==='rvgroup:'+navName));
   if(typeof syncSettingToggles==='function')syncSettingToggles();
   if(typeof syncSettingsColumns==='function')syncSettingsColumns(page);
+  if(typeof _mcpRecordVisible==='function'&&_mcpRecordVisible())loadMcpRecent();   // MCP 记录懒加载：切到可见段才读日志
   try{localStorage.setItem('keepsake.setSection',id);}catch(e){}
   if(scroll&&targets.length)setTimeout(()=>targets[0].scrollIntoView({block:'center',behavior:'smooth'}),50);
 }
 // 搜索：只过滤本页左列导航项，不改动卡片内容；回车直达第一个匹配
+let _setSearchTimer = null;
+function _setSearchDebounced(v, pageId) { clearTimeout(_setSearchTimer); _setSearchTimer = setTimeout(() => filterSetNav(v, pageId), 180); }   // 输入 debounce：逐字全量过滤+记录懒加载曾卡设置页
 function filterSetNav(q,pageId){
   pageId=pageId||'page-settings';const page=document.getElementById(pageId);if(!page)return null;
   const s=String(q||'').trim().toLowerCase();let hit=0,first=null;
@@ -7819,6 +8098,7 @@ function filterSetNav(q,pageId){
   const count=$('rvSetSearchCount');if(count)count.textContent=s?`匹配 ${hit} 项`:`${page.querySelectorAll('.setCard[data-set-id]').length} 项设置`;
   if(typeof syncSettingsColumns==='function')syncSettingsColumns(page);
   if(!s){const cur=page.querySelector('.setNavItem.on');if(cur&&cur.dataset.set)switchSet(cur.dataset.set,pageId,false);}
+  if(typeof _mcpRecordVisible==='function'&&_mcpRecordVisible())loadMcpRecent();   // 搜索显形记录卡时同样懒加载
   return first;
 }
 const RV_SET_GROUPS = [
@@ -7916,8 +8196,8 @@ function initSettingsPages() {
   const grid=document.createElement('div');grid.className='rv-set-grid';grid.id='rvSetGrid';
   const navHost=$('rvSetNavHost'),nav=document.createElement('div');nav.className='seg';nav.id='rvSetNav';navHost.appendChild(nav);const segHint=document.createElement('span');segHint.className='set-seg-hint';segHint.textContent='设置即时保存 · 保存失败自动回滚并提示';navHost.appendChild(segHint);
   const setSearch=document.createElement('input');setSearch.id='rvSetSearch';setSearch.className='setSearch';setSearch.type='search';setSearch.placeholder='搜索设置项，如「代理」「转写」';setSearch.setAttribute('aria-label','搜索设置项');setSearch.style.cssText='flex:0 1 200px;min-width:120px;width:200px;margin:0 0 0 auto';
-  setSearch.oninput=()=>filterSetNav(setSearch.value,'page-settings');
-  setSearch.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){const f=filterSetNav(setSearch.value,'page-settings');if(f&&!String(f).startsWith('rvgroup:'))switchSet(f,'page-settings');}};
+  setSearch.oninput=()=>_setSearchDebounced(setSearch.value,'page-settings');
+  setSearch.onkeydown=e=>{if(e.key==='Enter'&&!e.isComposing){clearTimeout(_setSearchTimer);const f=filterSetNav(setSearch.value,'page-settings');if(f&&!String(f).startsWith('rvgroup:'))switchSet(f,'page-settings');}};
   navHost.appendChild(setSearch);
   const setCount=document.createElement('span');setCount.id='rvSetSearchCount';setCount.className='set-seg-hint';navHost.appendChild(setCount);
   for(const group of RV_SET_GROUPS){const chip=document.createElement('button');chip.className='setNavItem';chip.type='button';chip.dataset.set='rvgroup:'+group.name;chip.textContent=group.name;chip.onclick=()=>switchSet('rvgroup:'+group.name,'page-settings',false);nav.appendChild(chip);
@@ -7948,9 +8228,18 @@ function initSettingsPages() {
   const setScroll=document.createElement('div');setScroll.id='rvSetScroll';
   while(page.lastChild&&page.lastChild.id!=='rvSetNavHost'&&page.lastChild.id!=='rvSetEmpty')setScroll.prepend(page.lastChild);
   page.appendChild(setScroll);
-  const orphans=pool.filter(c=>!consumed.has(c));orphans.forEach(c=>c.remove());
+  // orphan 卡保留+warn（2026-12-16 前端批）：未被任何段认领的卡旧实现直接 remove，
+  // 设置项静默消失无从排查；改收进「其他设置」段保留可见，并 console.warn 点名
+  const orphans=pool.filter(c=>!consumed.has(c));
+  if(orphans.length){
+    console.warn('[settings] orphan cards retained in 其他设置:',orphans.map(c=>((c.querySelector('h3')||{}).textContent||'').trim()));
+    const {panel,content}=_setPanel({name:'其他设置',hint:'未归入上方分段的设置卡（保留可见，待归组）',items:orphans.map((c,i)=>'set-other-'+i)},true);
+    orphans.forEach((c,i)=>{c.id='set-other-'+i;c.classList.add('setCard');c.dataset.setId=c.id;c.dataset.kw=(c.textContent||'').slice(0,400).toLowerCase();content.appendChild(c);});
+    grid.appendChild(panel);
+    const chip=document.createElement('button');chip.className='setNavItem';chip.type='button';chip.dataset.set='rvgroup:其他设置';chip.textContent='其他设置';chip.onclick=()=>switchSet('rvgroup:其他设置','page-settings',false);nav.appendChild(chip);
+  }
   let last=null;try{last=localStorage.getItem('keepsake.setSection');}catch(e){}
-  if(last&&[...RV_SET_GROUPS.flatMap(g=>g.items),...RV_SET_GROUPS.map(g=>'rvgroup:'+g.name),'rvgroup:AI 与 MCP'].includes(last))switchSet(last,'page-settings',false);
+  if(last&&[...RV_SET_GROUPS.flatMap(g=>g.items),...RV_SET_GROUPS.map(g=>'rvgroup:'+g.name),'rvgroup:AI 与 MCP','rvgroup:其他设置'].includes(last))switchSet(last,'page-settings',false);
   else switchSet('rvgroup:'+RV_SET_GROUPS[0].name,'page-settings',false);   // 默认亮第一段
   // 底部条：11 登录失效怎么办 / 10 专题条 / 13 转写队列条（同一 strip 元素按排版换文案）
   const passPanel=page.querySelector('[data-set-panel="站点通行证"] > div:last-child');
@@ -7982,7 +8271,7 @@ function initSettingsPagesLegacy() {
     const search = document.createElement('input');
     search.className = 'setSearch'; search.type = 'text';
     search.placeholder = '搜索设置项，如「代理」「转写」';
-    search.oninput = () => filterSetNav(search.value, cfg.page);
+    search.oninput = () => _setSearchDebounced(search.value, cfg.page);
     search.onkeydown = e => { if (e.key === 'Enter') { const f = filterSetNav(search.value, cfg.page); if (f) switchSet(f, cfg.page); } };
     navInner.appendChild(search);
     const all = document.createElement('div');

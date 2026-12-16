@@ -42,7 +42,7 @@ bili-probe.exe 与 whisper/ 全集由 CI（`_tools/gen_win_engine_manifests.js`�
 
 | 名称 | 版本 | 来源 | 构建方式 | SHA-256 | 许可证 |
 |---|---|---|---|---|---|
-| gallery-dl（Win） | 以首启 manifest 为准 | Codeberg 官方发布 | 上游原样二进制 | 以 manifest 为准 | GPL-3.0 |
+| gallery-dl（Win） | 以首启 manifest 为准 | Codeberg 官方发布（第二源：GitHub 同 tag 副本+国内镜像；Keepsake Release 不产此资产） | 上游原样二进制 | 以 manifest 为准 | GPL-3.0 |
 | gallery-dl-macos-x64/arm64 | CI 锁定版本（workflow env） | https://codeberg.org/mikf/gallery-dl | Keepsake CI PyInstaller（锁定工具链） | `binary-manifest.json` | GPL-3.0 |
 | ffmpeg（Win） | 以首启下载源为准 | gyan.dev（备选 BtbN） | 上游构建原样分发 | 以下载校验为准 | LGPL-2.1+/GPL（依构建） |
 | ffmpeg-macos-x64/arm64 | 6.1.1（tag b6.1.1） | https://github.com/eugeneware/ffmpeg-static | 上游静态构建原样转发 | `binary-manifest.json` | GPL-3.0 |
