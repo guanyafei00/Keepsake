@@ -1,19 +1,69 @@
 // 文稿全文检索（#70 增长③）：转写出的 .txt 内容可搜
-// 实现：2-gram 倒排索引（中文按相邻 2 字切分，英文/数字按词），存 userData/text-index.json。
-// 刻意不引 SQLite（索引文件按需增量重建，千篇量级毫秒级可搜。
-// 只索引与媒体文件同名的 .txt 转写文稿（base.txt，如「视频 [BV1xx].txt」）。
+// 实现：2-gram 倒排索引（中文按相邻 2 字切分，英文/数字按词）。
+// S1 双驱动（2026-12-16）：默认 JSON（userData/text-index.json，旧行为零变化）；
+// configure({driver:'sqlite'}) 走 SQLite WAL（app/lib/sqlite_store.js，行级写入
+// 代替全量 stringify），JSON 快照只读保留——删 .db 即完整回落。召回语义零变化。
+// 刻意不引 SQLite/FTS5 于默认路径（索引文件按需增量重建，千篇量级毫秒级可搜。
 const fs = require('fs');
 const path = require('path');
 const { atomicWrite, readJson } = require('./jsonfile');
 const subtitles = require('./subtitles');
 const { insideDir } = require('./main_helpers');   // bug hunt P2 安全②：文稿候选 realpath 闸
+const sstore = require('./sqlite_store');
 
 let FILE = null;
 let READ_ONLY = false;   // P3 夜审计持久化⑤：MCP 只读工具以 readOnly 配置——不自愈落盘、不隔离损坏文件
 // docs/index 必须是 null 原型对象——普通对象的原型链上有 constructor/toString/hasOwnProperty，
 // 文稿内容含这些词时 reindex 写入会命中原型键、search 的 `data.index[tk]` 判断被原型污染
 let data = { version: 1, docs: Object.create(null), index: Object.create(null) };   // docs: path → { mtime, title, up, size } ; index: token → [path,...]
-let _revMap = null;   // doc → token[] 反向表（懒构建，见 removeDoc）
+let _revMap = null;   // doc → token[] 反向表（懒构建，见 removeDoc；仅 JSON 驱动用）
+
+// ---- S1 驱动开关 ----
+// driver: 'json'（默认，旧行为）| 'sqlite'（WAL；不可用时如实回落 JSON 并 warn）
+let DRIVER = 'json';
+let _db = null;   // sqlite_store.openDb 句柄（DRIVER==='sqlite' 时非 null）
+
+function dbPathOf(file) {
+  const p = String(file || '');
+  return p.replace(/\.[^.\\/]+$/, '') + '.db';
+}
+function dbGetDoc(key) {
+  const r = _db.prepare('SELECT key, mtime, size, title, up, tokens, src, kind, name_key FROM docs WHERE key = ?').get(key);
+  if (!r) return null;
+  const rec = { mtime: r.mtime, size: r.size, title: r.title, up: r.up, tokens: r.tokens };
+  if (r.src != null) rec.src = r.src;
+  if (r.kind != null) rec.kind = r.kind;
+  if (r.name_key != null) rec.nameKey = r.name_key;
+  return rec;
+}
+function dbPutDoc(key, rec, tokens) {
+  _db.exec('BEGIN');
+  try {
+    _db.prepare('DELETE FROM postings WHERE key = ?').run(key);
+    _db.prepare('INSERT OR REPLACE INTO docs (key, mtime, size, title, up, tokens, src, kind, name_key) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run(key, Number(rec.mtime) || 0, Number(rec.size) || 0, String(rec.title || ''), String(rec.up || ''),
+        tokens.length, rec.src != null ? String(rec.src) : null,
+        rec.kind != null ? String(rec.kind) : null,
+        rec.nameKey != null ? String(rec.nameKey) : null);
+    const ins = _db.prepare('INSERT OR IGNORE INTO postings (token, key) VALUES (?,?)');
+    for (const tk of tokens) ins.run(tk, key);
+    _db.exec('COMMIT');
+  } catch (e) { try { _db.exec('ROLLBACK'); } catch (e2) {} throw e; }
+}
+function dbDelDoc(key) {
+  _db.prepare('DELETE FROM postings WHERE key = ?').run(key);
+  _db.prepare('DELETE FROM docs WHERE key = ?').run(key);
+}
+function dbDocKeys() {
+  const out = [];
+  for (const r of _db.prepare('SELECT key FROM docs').iterate()) out.push(r.key);
+  return out;
+}
+function dbPostingsFor(token) {
+  const out = [];
+  for (const r of _db.prepare('SELECT key FROM postings WHERE token = ?').iterate(token)) out.push(r.key);
+  return out;
+}
 
 // JSON.parse（readJson 读回）产出普通对象，必须重建为 null 原型；非对象输入给空表
 function toNullProto(obj) {
@@ -22,12 +72,41 @@ function toNullProto(obj) {
     : Object.create(null);
 }
 
-function configure({ file, readOnly }) {
+function configure({ file, readOnly, driver }) {
   FILE = file;
   READ_ONLY = !!readOnly;
   _revMap = null;   // data 整体换新，反向表失效（懒重建，见 removeDoc）
   _saveDirty = false; _saveAttempts = 0;
   if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; }
+  // S1 驱动选择：显式 driver 优先；sqlite 不可用/损坏 DB 如实回落 JSON（保可用性）
+  if (_db) { try { _db.close(); } catch (e) {} _db = null; }
+  DRIVER = 'json';
+  if (driver === 'sqlite' && !READ_ONLY) {
+    if (!sstore.sqliteAvailable()) {
+      console.warn('[textindex] driver=sqlite 但 node:sqlite 不可用，回落 JSON');
+    } else {
+      try {
+        _db = sstore.openDb(dbPathOf(file));
+        sstore.ensureSchema(_db);
+        const n = _db.prepare('SELECT COUNT(*) c FROM docs').get().c;
+        if (n === 0) {
+          // 迁移：DB 空且 JSON 有货 → 无损导入（JSON 快照保留，删 .db 即回滚）
+          const j = readJson(file, null, v => v && typeof v === 'object' && !Array.isArray(v)
+            && v.docs && typeof v.docs === 'object' && !Array.isArray(v.docs)
+            && v.index && typeof v.index === 'object' && !Array.isArray(v.index));
+          if (j && Object.keys(j.docs).length) {
+            const r = sstore.importJson(_db, j);
+            console.log('[textindex] JSON → SQLite 迁移完成:', JSON.stringify(r));
+          }
+        }
+        DRIVER = 'sqlite';
+      } catch (e) {
+        if (_db) { try { _db.close(); } catch (e2) {} _db = null; }
+        console.warn('[textindex] SQLite 打开/迁移失败，回落 JSON:', e.message);
+      }
+    }
+  }
+  if (DRIVER === 'sqlite') { data = { version: 1, docs: Object.create(null), index: Object.create(null) }; return; }
   if (READ_ONLY) {
     // 只读：纯解析，损坏/缺失给空索引——绝不走 readJson 的隔离/degraded
     // 写路径（那是主进程的处置权，只读工具不得动用户数据文件）
@@ -121,6 +200,14 @@ function srcAllowed(src, anchorPath) {
 // 语义不变），reindexAsync() 每片让出事件循环供启动后台增量；同时同目录
 // 清单每轮只读一次（消平方级 readdirSync），removeDoc 走懒构建反向表
 // （旧实现每摘一篇扫全部 token 表）。
+// doc 记录构造（原 reindexGen 内联逻辑抽出，双驱动共用；src 为当前值——
+// 越界闸可能已置 null，与旧语义一致）
+function rec0(key, e, st, tokens, src, isName, text) {
+  const rec = { mtime: st.mtimeMs, title: e.title || path.basename(key), up: e.up || '', size: st.size, tokens: tokens.length, src: (key === src || isName) ? undefined : src };
+  if (isName) { rec.kind = 'filename'; rec.nameKey = text.slice(0, 500); }   // UI 标"仅文件名"；nameKey 供指纹比对语料变更
+  return rec;
+}
+
 function* reindexGen(entries, opts = {}) {
   // P3：opts.prune=false（上游扫描不完整时）只增量更新、不做全量摘除——
   // 残缺 entries 会把没扫到但仍存在的文稿误摘；完整扫描时才 prune 清僵尸。
@@ -197,7 +284,11 @@ function* reindexGen(entries, opts = {}) {
     // P2 安全②：候选源 realpath 越界（符号链接指向界外）→ 不读正文；
     // 有文件名语料则退化语料 doc，无则摘除旧 doc（不留界外内容索引）
     if (src && fs.existsSync(src) && !srcAllowed(src, e.path || key)) {
-      if (!e.nameCorpus) { if (data.docs[key]) { removeDoc(key); removed++; } continue; }
+      if (!e.nameCorpus) {
+        const had = DRIVER === 'sqlite' ? !!dbGetDoc(key) : !!data.docs[key];
+        if (had) { removeDoc(key); removed++; }
+        continue;
+      }
       src = null;
     }
     want.add(key);
@@ -207,7 +298,7 @@ function* reindexGen(entries, opts = {}) {
       if (e.nameCorpus) { isName = true; text = e.nameCorpus; st = { mtimeMs: 0, size: 0 }; }
       else { want.delete(key); continue; }   // P2：正文已删——移出 want，下方清理摘除僵尸条目（key 为目录时 existsSync 挡不住）
     }
-    const doc = data.docs[key];
+    const doc = DRIVER === 'sqlite' ? dbGetDoc(key) : data.docs[key];
     // P3 索引只比 mtime：同 mtime 内容被替换（备份还原/工具回写保留时间戳）、
     // 正文源切换（txt↔srt）、标题/作者变更、文件名语料变更都曾被跳过，索引
     // 长期指向旧内容。指纹 = mtime+size+src+title+up+kind（文件名语料另比语料本身）。
@@ -226,23 +317,26 @@ function* reindexGen(entries, opts = {}) {
     }
     removeDoc(key);   // 先摘除旧 token
     const tokens = tokenize(text);
-    for (const tk of tokens) {
-      const arr = data.index[tk] || (data.index[tk] = []);
-      // 不做 includes 全表扫：removeDoc 已摘除该 key 的全部旧 posting，
-      // 新 token 的 posting 里不可能已有 key（索引不变量；外部改坏索引
-      // 至多产生重复 posting，search 的 Set 交集与 removeDoc 均可容忍）
-      arr.push(key);
+    if (DRIVER === 'sqlite') {
+      dbPutDoc(key, rec0(key, e, st, tokens, src, isName, text), tokens);   // 行级事务：delete postings + upsert docs + 批量 insert
+    } else {
+      for (const tk of tokens) {
+        const arr = data.index[tk] || (data.index[tk] = []);
+        // 不做 includes 全表扫：removeDoc 已摘除该 key 的全部旧 posting，
+        // 新 token 的 posting 里不可能已有 key（索引不变量；外部改坏索引
+        // 至多产生重复 posting，search 的 Set 交集与 removeDoc 均可容忍）
+        arr.push(key);
+      }
+      if (_revMap) _revMap.set(key, tokens.slice());
+      data.docs[key] = rec0(key, e, st, tokens, src, isName, text);
     }
-    if (_revMap) _revMap.set(key, tokens.slice());
-    const rec = { mtime: st.mtimeMs, title: e.title || path.basename(key), up: e.up || '', size: st.size, tokens: tokens.length, src: (key === src || isName) ? undefined : src };
-    if (isName) { rec.kind = 'filename'; rec.nameKey = text.slice(0, 500); }   // UI 标"仅文件名"；nameKey 供指纹比对语料变更
-    data.docs[key] = rec;
     indexed++;
   }
   // 媒体已删除/移动的文稿：从索引摘除（仅完整扫描 prune 时）
   if (opts.prune !== false) {
+    const allKeys = DRIVER === 'sqlite' ? dbDocKeys() : Object.keys(data.docs);
     let _pslice = 0;
-    for (const p of Object.keys(data.docs)) {
+    for (const p of allKeys) {
       if (++_pslice % 500 === 0) yield;
       if (!want.has(p) || !fs.existsSync(p)) { removeDoc(p); removed++; }
     }
@@ -282,6 +376,7 @@ async function reindexAsync(entries, opts = {}) {
 // 只把 stringify 拆片让出事件循环；atomicWrite 本身自成一片）
 async function flushAsync() {
   if (READ_ONLY) return { ok: false, reason: '只读模式不落盘', readOnly: true };
+  if (DRIVER === 'sqlite') return flush();   // SQLite：写即持久（WAL），checkpoint 尽力而为
   if (!FILE) return { ok: false, reason: '索引未配置' };
   try {
     const parts = ['{"version":' + JSON.stringify(data.version == null ? 1 : data.version) + ',"docs":{'];
@@ -318,6 +413,12 @@ async function flushAsync() {
 // 时建一次表（稳态全 skip 永不建），之后摘除只碰该 doc 自己的 token；
 // reindex 新增同步维护，configure 换 data 时失效。
 function removeDoc(p) {
+  if (DRIVER === 'sqlite') {
+    // postings 有 key 反向索引，无需 _revMap：单事务删干净
+    if (!dbGetDoc(p)) return;
+    dbDelDoc(p);
+    return;
+  }
   if (!data.docs[p]) return;
   if (!_revMap) {
     _revMap = new Map();
@@ -362,6 +463,14 @@ function scheduleSaveRetry() {
 }
 function flush() {   // #46⑥/P3：索引持久化失败显形（warn + onSaveError 回调 + 结构化返回）
   if (READ_ONLY) return { ok: false, reason: '只读模式不落盘', readOnly: true };
+  if (DRIVER === 'sqlite') {
+    // 行级事务已持久（WAL + synchronous NORMAL，崩溃不丢已提交事务）；
+    // flush 语义 = 尽力 checkpoint 收拢 WAL，失败不影响数据安全
+    try { _db.exec('PRAGMA wal_checkpoint(PASSIVE);'); } catch (e) {}
+    _lastSaveError = null; _saveDirty = false; _saveAttempts = 0;
+    if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; }
+    return { ok: true };
+  }
   if (!FILE) return { ok: false, reason: '索引未配置' };
   try {
     atomicWrite(FILE, JSON.stringify(data));
@@ -392,17 +501,24 @@ function search(q, limit = 30) {
     if (!chars.length) return [];
     for (const ch of chars) {
       const set = new Set();
-      for (const tk of Object.keys(data.index)) if (tk.includes(ch)) for (const p of data.index[tk]) set.add(p);
-      for (const p of Object.keys(data.docs)) {
-        const d = data.docs[p];
-        if (String(d.title || '').toLowerCase().includes(ch) || String(d.up || '').toLowerCase().includes(ch)) set.add(p);
+      if (DRIVER === 'sqlite') {
+        for (const r of _db.prepare('SELECT DISTINCT key FROM postings WHERE instr(token, ?) > 0').iterate(ch)) set.add(r.key);
+        for (const r of _db.prepare('SELECT key, title, up FROM docs').iterate()) {
+          if (String(r.title || '').toLowerCase().includes(ch) || String(r.up || '').toLowerCase().includes(ch)) set.add(r.key);
+        }
+      } else {
+        for (const tk of Object.keys(data.index)) if (tk.includes(ch)) for (const p of data.index[tk]) set.add(p);
+        for (const p of Object.keys(data.docs)) {
+          const d = data.docs[p];
+          if (String(d.title || '').toLowerCase().includes(ch) || String(d.up || '').toLowerCase().includes(ch)) set.add(p);
+        }
       }
       candidates = candidates === null ? set : new Set([...candidates].filter(p => set.has(p)));
       if (!candidates.size) return [];
     }
   }
   for (const tk of tokens) {
-    const arr = data.index[tk];
+    const arr = DRIVER === 'sqlite' ? dbPostingsFor(tk) : data.index[tk];
     if (!arr || !arr.length) return [];   // 任一 token 无文档 → AND 必空
     // 交集改 Set 成员判断——原 `arr.includes(p)` 是 O(C×L) 线性扫，
     // 数万文档 × 常用 2-gram 会在主进程同步执行时卡死 IPC；改后每轮 O(C+L)。
@@ -421,15 +537,16 @@ function search(q, limit = 30) {
     if (!candidates.size) return [];
   }
   const qlower = query.toLowerCase();
-  const results = [...candidates].filter(p => data.docs[p]).map(p => {   // 幽灵引用不返回（自愈兜底）
-    const d = data.docs[p] || {};
+  const getDocP = p => (DRIVER === 'sqlite' ? dbGetDoc(p) : data.docs[p]);
+  const results = [...candidates].filter(p => getDocP(p)).map(p => {   // 幽灵引用不返回（自愈兜底）
+    const d = getDocP(p) || {};
     return { path: p, title: d.title || path.basename(p), up: d.up || '', hits: Math.max(1, tokens.length), snippet: '', kind: d.kind || 'text' };
   });
   // snippet：文件名 doc 直接回显文件名；正文读文件找首个命中位置（cap 30 篇，防大结果集读盘）
   for (const r of results.slice(0, limit)) {
     if (r.kind === 'filename') { r.snippet = '仅文件名匹配：' + r.title; continue; }
     try {
-      const d = data.docs[r.path] || {};
+      const d = getDocP(r.path) || {};
       const srcFile = d.src || r.path;   // 文章条目：key 是目录路径，正文实际在 article.md（docs.src 指路）
       if (!srcAllowed(srcFile, r.path)) continue;   // P2 安全②：存量索引里的越界 src 不回显原文
       // openSync/readSync 只读前 256KB——转写文稿可达数百 KB，整篇同步读会拖慢 IPC；
@@ -452,6 +569,17 @@ function search(q, limit = 30) {
   return results.slice(0, limit);
 }
 
-function stats() { return { docs: Object.keys(data.docs).length, tokens: Object.keys(data.index).length }; }
+function stats() {
+  if (DRIVER === 'sqlite') {
+    return { docs: Number(_db.prepare('SELECT COUNT(*) c FROM docs').get().c), tokens: Number(_db.prepare('SELECT COUNT(DISTINCT token) c FROM postings').get().c) };
+  }
+  return { docs: Object.keys(data.docs).length, tokens: Object.keys(data.index).length };
+}
 
-module.exports = { onSaveError, lastSaveError, savePending, flush, configure, reindex, reindexAsync, search, stats, _srcAllowed: srcAllowed };
+// S1 迁移演练：DB → JSON 同构导出（回滚快照/导出包用；JSON 驱动下返回当前内存态）
+function exportIndexJson() {
+  if (DRIVER === 'sqlite') return sstore.exportJson(_db);
+  return { version: 1, docs: Object.assign(Object.create(null), data.docs), index: Object.assign(Object.create(null), data.index) };
+}
+
+module.exports = { onSaveError, lastSaveError, savePending, flush, configure, reindex, reindexAsync, search, stats, _srcAllowed: srcAllowed, exportIndexJson, _driver: () => DRIVER };
