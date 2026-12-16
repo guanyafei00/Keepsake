@@ -1053,24 +1053,41 @@ function winExpand(zipPath, destDir, opts = {}) {
 function quickProbeOnce(p, args, timeoutMs) {
   return new Promise(resolve => {
     let child;
-    try { child = spawn(p, args, { windowsHide: true, stdio: 'ignore' }); }   // 夜审计⑧ 输出不用，管道不排空会堵死子进程
-    catch (e) { return resolve({ ok: false, reason: 'spawn', code: e && e.code }); }
-    let done = false;
-    const timer = setTimeout(() => { if (!done) { done = true; try { child.kill('SIGKILL'); } catch (e) {} resolve({ ok: false, reason: 'timeout' }); } }, timeoutMs);
-    child.on('error', e => { if (!done) { done = true; clearTimeout(timer); resolve({ ok: false, reason: 'spawn', code: e && e.code }); } });
-    child.on('close', code => { if (!done) { done = true; clearTimeout(timer); resolve({ ok: code === 0, reason: code === 0 ? 'ok' : 'exit', code }); } });
+    try { child = spawn(p, args, { windowsHide: true }); }
+    catch (e) { return resolve({ ok: false, reason: 'spawn', code: e && e.code, detail: String((e && e.message) || e).slice(0, 120) }); }
+    let done = false, errOut = '', outTxt = '';
+    // 排空但限长（夜审计⑧防狂刷撑爆）；stderr 保留尾部供失败显形——
+    // 旧实现 stdio:'ignore' 把真实原因（缺 DLL/架构不符/杀软拦截）全吞，
+    // 用户只看到「探测失败」无从定位（2026-12-16 真机反馈）
+    if (child.stdout) child.stdout.on('data', d => { if (outTxt.length < 4096) outTxt += d; });
+    if (child.stderr) child.stderr.on('data', d => { if (errOut.length < 4096) errOut += d; });
+    const timer = setTimeout(() => { if (!done) { done = true; try { child.kill('SIGKILL'); } catch (e) {} resolve({ ok: false, reason: 'timeout', detail: '探测超时' }); } }, timeoutMs);
+    child.on('error', e => { if (!done) { done = true; clearTimeout(timer); resolve({ ok: false, reason: 'spawn', code: e && e.code, detail: ((e && e.code) || '') + ' ' + String((e && e.message) || e).slice(0, 100) }); } });
+    child.on('close', code => { if (!done) { done = true; clearTimeout(timer); resolve({ ok: code === 0, reason: code === 0 ? 'ok' : 'exit', code, out: outTxt, err: errOut, detail: code === 0 ? '' : ('exit ' + code + (errOut.trim() ? '：' + errOut.trim().split(/\r?\n/).slice(-2).join(' ').slice(0, 120) : '')) }); } });
   });
 }
 // 复审第三批 P3 探活假阴性：PyInstaller 冷启动/杀软扫描/系统繁忙时首探
 // 超时或瞬时非零退出，旧实现直接判「引擎缺失/损坏」→ 重复下载覆盖好引擎
 // （甚至隔离好副本）。明确不可执行（ENOENT/EACCES/ENOEXEC）不重试；
 // 超时/非零退出等可瞬时失败重试一次，两次都失败才判坏。
+// 探测带细节+退避重试：换装后立即 spawn 新 exe，Windows 杀软扫描/文件
+// 占用常以 EACCES/EBUSY/EPERM 瞬时拒绝——旧实现把 EACCES 列入不重试
+// 且只重试一次无间隔，好新版被误判回滚（2026-12-16 真机）。明确不存在/
+// 架构不符（ENOENT/ENOEXEC）才不重试；其余退避重试 2 次。
+async function quickProbeDetailed(p, args, timeoutMs = 15000, opts = {}) {
+  const sleep = opts.sleepImpl || (ms => new Promise(r => setTimeout(r, ms)));
+  let last = null;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    last = await quickProbeOnce(p, args, timeoutMs);
+    if (last.ok) return last;
+    if ((args || []).includes('--help') && /usage/i.test(String(last.out || '') + String(last.err || ''))) return { ...last, ok: true, reason: 'ok-help' };
+    if (last.reason === 'spawn' && ['ENOENT', 'ENOEXEC'].includes(last.code)) return last;
+    if (attempt < 2) await sleep(attempt === 0 ? 600 : 1800);
+  }
+  return last;
+}
 async function quickProbe(p, args, timeoutMs = 15000) {
-  const first = await quickProbeOnce(p, args, timeoutMs);
-  if (first.ok) return true;
-  if (first.reason === 'spawn' && ['ENOENT', 'EACCES', 'ENOEXEC'].includes(first.code)) return false;
-  const second = await quickProbeOnce(p, args, timeoutMs);
-  return second.ok;
+  return (await quickProbeDetailed(p, args, timeoutMs)).ok;
 }
 
 // mac 装后加固（对齐 autoupdate.updateEngine 的 mac 通道）：chmod 0755 已由 dlOnce 做，
@@ -1595,14 +1612,16 @@ async function updateManifestEngineInner(engine, base, entry, binDir, onProgress
     // ④ 装后探测（mac 先 xattr/codesign 加固同 boot）；失败回滚旧版
     const mainDest = path.join(binDir, targets.find(t => t.asset.endsWith('.exe') || t.asset === 'whisper-cli' || t.asset === 'bili-probe').destRel);
     if (platform === 'darwin') await macHarden(mainDest);
-    const probe = opts.probeImpl || (p => quickProbe(p, PROBE_ARGS[base] || ['--version'], 30000));
-    let probeOk = false;
-    try { probeOk = await probe(mainDest, base); } catch (e) { probeOk = false; }   // P3④ 探测抛错同探测失败回滚，不留新版冒充
+    let probeOk = false, probeDetail = '';
+    try {
+      if (opts.probeImpl) probeOk = await opts.probeImpl(mainDest, base);
+      else { const pr = await quickProbeDetailed(mainDest, PROBE_ARGS[base] || ['--version'], 30000, opts); probeOk = pr.ok; probeDetail = pr.detail || ''; }
+    } catch (e) { probeOk = false; probeDetail = String((e && e.message) || e).slice(0, 120); }   // P3④ 探测抛错同探测失败回滚，不留新版冒充
     if (!probeOk) {
       const rb = await rollback();
       cleanup();
       return { engine, newVersion: null,
-        probeError: rb.ok ? '新版安装后探测失败' : '新版安装后探测失败且回滚未完全成功（' + rb.failures.join('、') + ' 恢复失败，旧版备份保留于 ' + backupDir + '，请手动恢复）',
+        probeError: (rb.ok ? '新版安装后探测失败' : '新版安装后探测失败且回滚未完全成功（' + rb.failures.join('、') + ' 恢复失败，旧版备份保留于 ' + backupDir + '，请手动恢复）') + (probeDetail ? '（' + probeDetail + '）' : ''),
         rolledBack: rb.ok, rollbackFailures: rb.failures, ...(rb.ok ? {} : { backupDir }),
         hashChecked: true, fromVersion: localVersion, installDir: binDir };
     }
@@ -2007,4 +2026,4 @@ function manifestExpect(m, arch, prefix) {
   if (ent && ent.asset === prefix + arch && ent.sha256 && m.version) return { sha: ent.sha256, ver: m.version, asset: ent.asset };
   return null;
 }
-module.exports = { ensureEngines, setFetchImpl, _runPool: runPool, DL_SEGMENTS, DL_SEGMENT_MIN, updateManifestEngine, recordEngineVersion, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, MIGRATE_MARKER, _migrateFingerprint: migrateFingerprint, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _dl: dl, _dlOnce: dlOnce, _mirrorCandidates: mirrorCandidates, _fetchTextDirect: fetchTextDirect, _fetchCandidate: fetchCandidate, FETCH_CANDIDATE_MAX_BYTES, _backupEngineFiles: backupEngineFiles, _resolveYtDlpBoot: resolveYtDlpBoot, _resolveGdlBoot: resolveGdlBoot, _raceCandidates: raceCandidates, _pruneBadCopies: pruneBadCopies, _gdlTag: gdlTag, _gdlExpected: gdlExpected, _whisperSetOk: whisperSetOk, _writeWhisperBaseline: writeWhisperBaseline, _whisperDiskFiles: whisperDiskFiles, WHISPER_BASELINE, _validateZipEntries: validateZipEntries, ZIP_MAX_UNCOMPRESSED, _gdlSources: gdlSources, _pruneStaleEngineTmp: pruneStaleEngineTmp, _setDlConnectionBudget: setDlConnectionBudget, _renameWithRetry: renameWithRetry, _dirSizeCapped: dirSizeCapped, _hasContentEncoding: hasContentEncoding, _dlConnStats: () => ({ inUse: _dlConnInUse, budget: _dlConnBudget, waiters: _dlConnWaiters.length }) };
+module.exports = { ensureEngines, setFetchImpl, _runPool: runPool, DL_SEGMENTS, DL_SEGMENT_MIN, updateManifestEngine, recordEngineVersion, manifestExpect, parseWinEngineManifest, WIN_WHISPER_FILES, _installWinReleaseEngine: installWinReleaseEngine, _platformEngines: platformEngines, winExpand, localEngineSpec, installLocalEngine, LOCAL_ENGINE_BASES, parseSums, validateStableEntry, fetchStableEntry, fetchManifestJson, FFMPEG_WIN_PIN, STABLE_ASSETS, migrateBundledEngines, MIGRATE_MARKER, _migrateFingerprint: migrateFingerprint, _needEngines: needEngines, _healBadCopies: healBadCopies, ALL_ENGINES, _engineMissing: engineMissing, _quickProbe: quickProbe, _quickProbeDetailed: quickProbeDetailed, _dl: dl, _dlOnce: dlOnce, _mirrorCandidates: mirrorCandidates, _fetchTextDirect: fetchTextDirect, _fetchCandidate: fetchCandidate, FETCH_CANDIDATE_MAX_BYTES, _backupEngineFiles: backupEngineFiles, _resolveYtDlpBoot: resolveYtDlpBoot, _resolveGdlBoot: resolveGdlBoot, _raceCandidates: raceCandidates, _pruneBadCopies: pruneBadCopies, _gdlTag: gdlTag, _gdlExpected: gdlExpected, _whisperSetOk: whisperSetOk, _writeWhisperBaseline: writeWhisperBaseline, _whisperDiskFiles: whisperDiskFiles, WHISPER_BASELINE, _validateZipEntries: validateZipEntries, ZIP_MAX_UNCOMPRESSED, _gdlSources: gdlSources, _pruneStaleEngineTmp: pruneStaleEngineTmp, _setDlConnectionBudget: setDlConnectionBudget, _renameWithRetry: renameWithRetry, _dirSizeCapped: dirSizeCapped, _hasContentEncoding: hasContentEncoding, _dlConnStats: () => ({ inUse: _dlConnInUse, budget: _dlConnBudget, waiters: _dlConnWaiters.length }) };
