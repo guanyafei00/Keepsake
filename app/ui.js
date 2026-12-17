@@ -3324,7 +3324,9 @@ async function saveAiConfig() {
 async function fetchAiModels() {
   const url = $('aiUrl').value.trim();
   const key = $('aiKey').value.trim();
-  if (!url || !key) { toast('请先填写接口地址和 API Key——填好后再拉取模型'); return; }
+  // Key 框常为空（安全回填清屏），已存 Key 时放行走主进程 settings——只拦接口地址缺失
+  // （2026-12-17 真机：保存成功后框被清，再点拉取误报「请先填写 API Key」）
+  if (!url) { toast('请先填写接口地址——填好后再拉取模型'); return; }
   // 先把 aiUrl/aiKey 落盘，确保主进程 settings 最新（ai:fetchModels 只读 settings）
   const _sv = await saveAiConfig();
   if (!_sv || _sv.ok === false) return;   // 保存失败已显形，不拿旧配置去拉模型谎报

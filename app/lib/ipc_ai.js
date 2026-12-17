@@ -72,8 +72,10 @@ function registerIpc(ipcMain) {
   });
   ipcMain.handle('ai:saveConfig', (e, cfg) => {
     const _k = String(cfg.key || '').trim();
-    const _newUrl = String(cfg.url || '').trim(); const _urlChanged = _newUrl !== (settings.get().aiUrl || '');
-    const _sr = settings.set({ aiUrl: _newUrl, ...(_k ? { aiKey: secure.encryptSecret(_k) } : (_urlChanged ? { aiKey: '' } : {})), aiModel: String(cfg.model || '').trim() });
+    const _newUrl = String(cfg.url || '').trim();
+    // Key 框留空 = 「留空不修改」（placeholder 承诺，2026-12-17 真机踩坑：换 url + 框空曾把已存
+    // Key 清掉——框空多因安全回填清屏而非用户删除，误清后徽章还亮着拉取必 401）；要换 Key 填新值覆盖
+    const _sr = settings.set({ aiUrl: _newUrl, ...(_k ? { aiKey: secure.encryptSecret(_k) } : {}), aiModel: String(cfg.model || '').trim() });
     if (_sr._saveOk === false) return settingsSaveResult(_sr, { ready: ai.ready() });   // 落盘失败不重配运行时
     const c = settings.get();
     ai.configure({ url: c.aiUrl, key: secure.decryptSecret(c.aiKey), model: c.aiModel });
