@@ -4484,7 +4484,39 @@ function relDateTxt(ms) {
   if (ms >= today.getTime() - 864e5) return '昨天 ' + hm;
   return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
 }
+// 大库滚动加载（2026-12-17）：档案列表初始只渲染最新 LIB_PAGE 条，滚近底部自动续载一页——
+// 数据全量在库，上限只约束 DOM 卡片数（渲染性能保护保留）；筛选/搜索/下钻/排序/视图
+// 任一变化时重置回首页（新口径从最新开始翻）。哨兵 = 底部 .lib-more 提示条，
+// IntersectionObserver 提前 600px 触发；进度 tick 的重渲染会重挂哨兵，天然防泄漏。
+const LIB_PAGE = 400;
+let _libLimit = LIB_PAGE, _libLimitSig = '', _libSentinelObs = null;
+function _libFilterSig() {
+  return [libView, libKind, libGroup, libKw, libSortAsc, authorTab, authorKind, authorGrid, libGrid, libManualOnly, JSON.stringify(libFacets)].join('|');
+}
+function _libMoreHtml(total, limit) {
+  const shownN = Math.min(total, limit);
+  const main = total > limit
+    ? `<span class="tag warn">已展示最新 ${shownN} / ${total} 条</span> 继续滚动自动加载更多；也可用上方搜索直接定位（文件名 / 作者 / 站点 / 文稿全文）。`
+    : (total > LIB_PAGE ? `<span class="tag ok">已展示全部 ${total} 条</span>` : '');
+  return `<div class="lib-more">${main}<span class="sp"></span><span class="meta">档案为只读扫描，不会自动删除本地文件 · 空格预览 · Enter 打开抽屉</span></div>`;
+}
+function _libObserveMore(el, hasMore) {
+  if (_libSentinelObs) { _libSentinelObs.disconnect(); _libSentinelObs = null; }
+  if (!hasMore) return;
+  const sentinel = el.querySelector('.lib-more');
+  if (!sentinel) return;
+  _libSentinelObs = new IntersectionObserver(entries => {
+    if (!entries.some(en => en.isIntersecting)) return;
+    if (_libSentinelObs) { _libSentinelObs.disconnect(); _libSentinelObs = null; }
+    _libLimit += LIB_PAGE;
+    const sy = window.scrollY;
+    requestAnimationFrame(() => { renderLibrary(); if (window.scrollY !== sy) window.scrollTo(0, sy); });
+  }, { rootMargin: '600px' });
+  _libSentinelObs.observe(sentinel);
+}
 function renderLibrary() {
+  const _sig = _libFilterSig();
+  if (_sig !== _libLimitSig) { _libLimitSig = _sig; _libLimit = LIB_PAGE; }
   const el=$('libList'); if(!el)return;
   _captureFocus(el);   // 夜审计⑩：转写进度 tick 触发的档案重建不打回键盘焦点
   if(!libData){
@@ -4533,7 +4565,7 @@ function renderLibrary() {
   if(libKind==='video')list=list.filter(it=>it.f.kind==='video');
   else if(libKind==='image')list=list.filter(it=>['image','article'].includes(it.f.kind));
   list.sort((a,b)=>libSortAsc?((a.f.mtime||0)-(b.f.mtime||0)):((b.f.mtime||0)-(a.f.mtime||0)));
-  const LIMIT=400, shown=list.slice(0,LIMIT);
+  const LIMIT=_libLimit, shown=list.slice(0,LIMIT);
   // 夜审计③：可见集 = 实际渲染出的文件，逐分支赋值——折叠组内文件
   // 没渲染就不算可见（旧实现一律 =shown，全选选入不可见文件、删除
   // 确认的隐藏项计数被自身口径绕过低报）
@@ -4578,12 +4610,12 @@ function renderLibrary() {
   const listHtml=arr=>libGrid?'<div class="works-grid lib-works">'+arr.map(it=>workCard(it,false)).join('')+'</div>':'<div class="card sub-list-card">'+arr.map(it=>row(it)).join('')+'</div>';
   if(libView==='only'){
     libVisibleItems = shown;
-    el.innerHTML=_errWarn+_scanWarn+_txtWarn+_hitBanner+listHtml(shown)+(list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'');return;
+    el.innerHTML=_errWarn+_scanWarn+_txtWarn+_hitBanner+listHtml(shown)+_libMoreHtml(list.length,LIMIT);_libObserveMore(el,list.length>LIMIT);return;
   }
   // 组内下钻（libGroup）/ 关键词搜索：直接平铺命中文件，不折叠进作者组
   // （P2 第四批④：搜索结果曾藏在折叠组里，看起来像搜不到）
   if (libGroup || kw) {
-    const moreIn=list.length>LIMIT?`<div class="lib-more">仅展示最新 ${LIMIT} 条，另有 ${list.length-LIMIT} 条可搜索定位</div>`:'';
+    const moreIn=_libMoreHtml(list.length,LIMIT);
     if (libGroup && !kw) {
       const g = libData.groups.find(x => x.key === libGroup);
       const sub = (subsItems || []).find(x => { const gg = findGroupForSub(x); return gg && gg.key === libGroup; });
@@ -4615,11 +4647,13 @@ function renderLibrary() {
       const body = susNote + (authorGrid ? '<div class="works-grid">' + view.map(it => workCard(it, isGone(it), isSus(it))).join('') + '</div>'
         : '<div class="inset-group">' + view.map(it => row(it)).join('') + '</div>');
       el.innerHTML = _errWarn + _scanWarn + _txtWarn + head.replace('<span class="sp"></span>', '<span class="sp"></span>' + kindSeg) + bulkBar + tabs + body + moreIn;   // 已选条在作者名称栏下方、主内容上方
+      _libObserveMore(el, list.length > LIMIT);
       syncLibBulk();
       return;
     }
     libVisibleItems = shown;
     el.innerHTML=_errWarn+_scanWarn+_txtWarn+_hitBanner+listHtml(shown)+moreIn;
+    _libObserveMore(el,list.length>LIMIT);
     return;
   }
   // 2026-12-06 主人拍板：按人名分文件夹；1:1 preview 组头——sticky 吸顶 + 组名/站点 + 条数/大小/时间 + 全选/收起
@@ -4637,8 +4671,8 @@ function renderLibrary() {
     return `<div class="lib-group${open?'':' collapsed'}"><div class="lib-group-head" role="button" tabindex="0" aria-expanded="${open}" title="${open?'点击收起':'点击展开'}「${escHtmlAttr(up)}」的归档" onclick="toggleLibFold('${escAttr(up)}')" onkeydown="if(event.key==='Enter'){this.click()}"><input type="checkbox" class="task-check" ${selN === its.length && its.length ? 'checked' : ''} data-indeterminate="${selN > 0 && selN < its.length ? '1' : ''}" onclick="event.stopPropagation();libGroupSelectAll('${escAttr(up)}',event)" title="全选本组可见项" aria-label="全选本组可见项">${authorAvatar(up,30)}<span class="row-title">${esc(up)} <span class="meta" style="display:inline">${esc(sites)}&nbsp;&nbsp;${its.length} 件${gSize} · 最近更新 ${esc(relDateTxt(newest))}</span></span><span class="sp"></span><span class="meta">${selTxt} ${open?'▾ 收起':'▸ 展开'}</span></div>${open?(libGrid?`<div class="works-grid lib-works" style="padding:12px">${its.map(it=>workCard(it,false)).join('')}</div>`:`<div class="lib-files">${its.map(it=>row(it)).join('')}</div>`):''}</div>`;
   }).join('');
   libVisibleItems = shown.filter(it => libUnfold.has(it.g.uploader || '—'));   // 夜审计③：只有展开组的文件真渲染
-  const more=(list.length>LIMIT?`<div class="lib-more"><span class="tag warn">仅展示最新 ${LIMIT} 条</span> 其余档案请用上方搜索定位（文件名 / 作者 / 站点 / 文稿全文）。<span class="sp"></span><span class="meta">档案为只读扫描，不会自动删除本地文件 · 空格预览 · Enter 打开抽屉</span></div>`:'<div class="lib-more"><span class="sp"></span><span class="meta">档案为只读扫描，不会自动删除本地文件 · 空格预览 · Enter 打开抽屉</span></div>');
-  el.innerHTML=_errWarn+_scanWarn+_txtWarn+_hitBanner+sections+more;
+  el.innerHTML=_errWarn+_scanWarn+_txtWarn+_hitBanner+sections+_libMoreHtml(list.length,LIMIT);
+  _libObserveMore(el,list.length>LIMIT);
   el.querySelectorAll('input[data-indeterminate="1"]').forEach(c => { c.indeterminate = true; });
   syncLibBulk();
 }
