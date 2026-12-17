@@ -15,8 +15,11 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-smoke-'));
 // ---- mock electron（ipcMain 记录通道；其余 Proxy 兜底链式安全）----
 const handleChannels = new Map();   // channel → 'handle'|'on'
 const ipcMainStub = {
-  handle: (ch) => handleChannels.set(ch, 'handle'),
-  on: (ch) => handleChannels.set(ch, 'on'),
+  // 重复注册即抛错，对齐真实 Electron 语义：此前 mock 静默吞掉重复，
+  // S3 双批迁移把 settings:setMcp 迁进 ipc_mcp/ipc_settings 各一份，
+  // 本测试假绿、真 E2E 启动即崩（Attempted to register a second handler）。
+  handle: (ch) => { if (handleChannels.has(ch)) throw new Error('Attempted to register a second handler for \'' + ch + '\''); handleChannels.set(ch, 'handle'); },
+  on: (ch) => { if (handleChannels.has(ch)) throw new Error('Attempted to register a second listener for \'' + ch + '\''); handleChannels.set(ch, 'on'); },
 };
 function autoStub(name) {
   const t = function () {};

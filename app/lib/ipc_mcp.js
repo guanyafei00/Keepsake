@@ -1,5 +1,5 @@
 // S3 B6：MCP 设置与配置片段域迁出（原 main.js 1924-2008 段原样文本，业务零改写）
-// 通道：settings:setMcp / mcp:conf / mcp:recent / mcp:page / mcp:clear / mcp:export（6 条）
+// 通道：mcp:conf / mcp:recent / mcp:page / mcp:clear / mcp:export（5 条；settings:setMcp 归 ipc_settings，重复注册 Electron 启动即崩）
 // 依赖经 configure 惰性解构注入（TDZ 防御：registerIpc 在 main.js 引导尾部才调用）
 'use strict';
 const fs = require('fs');
@@ -15,7 +15,6 @@ function configure(get) { _getCtx = get; }   // 惰性：createWindow 前段 con
 function registerIpc(ipcMain) {
   const { settings, settingsSaveResult, userData, dialog, win } = ctx();
 
-  ipcMain.handle('settings:setMcp', (e, { on }) => settingsSaveResult(settings.set({ mcpOn: !!on }), { on: !!on }));
   // [mcp-confs-pure] 配置生成纯函数（单测抽取本段真跑，勿依赖外层变量）：
   // 同一 stdio 命令，各家格式不同。Codex TOML：JSON.stringify 转义
   // （反斜杠/引号/控制符一并处理，JSON 字符串与 TOML basic string
