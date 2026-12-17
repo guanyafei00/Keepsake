@@ -15,7 +15,7 @@ function ctx() { return _ctx || (_ctx = _getCtx()); }
 function configure(get) { _getCtx = get; }   // 惰性：createWindow 前段 configure 时后段符号未初始化（TDZ），首次 handler 调用才求值
 
 function registerIpc(ipcMain) {
-  const { win, userData, settings, settingsSaveResult, insideOutDir, stripFileExt, aiTextSource, snapFfmpeg, probeDuration } = ctx();
+  const { win, userData, settings, settingsSaveResult, insideOutDir, stripFileExt, aiTextSource, snapFfmpeg, probeDuration, _engineFetchImpl } = ctx();
 
   // ===== 发给 AI（2026-11-29 功能⑤，借鉴 Captae share_video 思路 clean-room）：文字稿/原文案/关键帧组装进剪贴板 =====
   ipcMain.handle('ai:pack', async (e, { filePath }) => {
@@ -82,7 +82,8 @@ function registerIpc(ipcMain) {
   // 拉取模型列表：只读 settings 的 aiUrl/aiKey，避免依赖 CFG 是否最新（ai.js 的 fetchModels 自行处理 GET + 解析 + 兜底）
   ipcMain.handle('ai:fetchModels', () => {
     const s = settings.get();
-    return ai.fetchModels(s.aiUrl, secure.decryptSecret(s.aiKey));
+    // fetchImpl 吃用户/系统代理（DNS 污染域名直连必超时，2026-12-17 真机）；代理未就绪回退裸 fetch
+    return ai.fetchModels(s.aiUrl, secure.decryptSecret(s.aiKey), { fetchImpl: _engineFetchImpl || undefined });
   });
   // 对有文本源的条目跑 AI：读转写稿 / note.md / article.md（U1 统一走 aiTextSource），结果存同名 .ai.md
   // 补 insideOutDir 校验（同文件其他文件操作都有，唯独这里漏了 → 越界读写）
@@ -98,7 +99,7 @@ function registerIpc(ipcMain) {
       const src = src0 ? insideOutDir(src0) : null;   // 文本源（同名 txt/note.md/article.md）同样验界，防链接逃逸
       if (!src) return { ok: false, reason: '该内容还没有文本源——视频先点 📝 转写，笔记/文章需归档时保存正文（.md）' };
       const text = fs.readFileSync(src, 'utf-8');
-      const out = await ai.run(task, text);
+      const out = await ai.run(task, text, { fetchImpl: _engineFetchImpl || undefined });
       const outFile = insideOutDir(base + '.ai.md');
       if (!outFile) return { ok: false, reason: '路径不在下载目录内' };
       fs.writeFileSync(outFile, out);

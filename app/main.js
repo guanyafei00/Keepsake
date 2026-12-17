@@ -719,7 +719,7 @@ app.whenReady().then(() => {
         const out = base + '.ai.md';
         if (fs.existsSync(out)) return;   // 已有摘要不重跑（防对旧摘要再摘要）
         const text = fs.readFileSync(src, 'utf-8');
-        const md = await ai.run('summary', text);
+        const md = await ai.run('summary', text, { fetchImpl: _engineFetchImpl || undefined });   // AI 请求吃用户/系统代理（DNS 污染域名直连必挂）
         fs.writeFileSync(out, md);
         if (win && !win.isDestroyed()) win.webContents.send('library:changed');
         if (win && !win.isDestroyed() && (!win.isVisible() || win.isMinimized()) && Notification.isSupported()) {
@@ -761,7 +761,7 @@ app.whenReady().then(() => {
     }
     jobState(mediaPath, 'running', '翻译中…');
     const r = await srtLib.translateSrt(srcSub.path, {
-      translator: async (prompt, hint) => ai.run('srtTranslate', hint ? hint + prompt : prompt),
+      translator: async (prompt, hint) => ai.run('srtTranslate', hint ? hint + prompt : prompt, { fetchImpl: _engineFetchImpl || undefined }),
       onProgress: (d, t) => jobState(mediaPath, 'running', `翻译 ${d}/${t} 条`),
       keep: settings.get().srtKeep || 'all',   // 用户自主选择保留哪版（默认全部保留）
       mediaPath,
@@ -842,9 +842,9 @@ const mcpMod = require('./lib/ipc_mcp');
 const aiMod = require('./lib/ipc_ai');
 const appMod = require('./lib/ipc_app');
 mcpMod.configure(() => ({ settings, settingsSaveResult, userData, dialog, win }));
-aiMod.configure(() => ({ win, userData, settings, settingsSaveResult, insideOutDir, stripFileExt, aiTextSource, snapFfmpeg, probeDuration }));
+aiMod.configure(() => ({ win, userData, settings, settingsSaveResult, insideOutDir, stripFileExt, aiTextSource, snapFfmpeg, probeDuration, _engineFetchImpl }));   // _engineFetchImpl：AI 请求吃用户/系统代理（2026-12-17 真机：DNS 污染域名直连必挂）
 appMod.configure(() => ({ insideAllowedDir }));
-queueMod.configure(() => ({ queue, embed, win, insideOutDir, stripFileExt, aiTextSource, saveRemoteCover, markSelfCopiedUrl, queueEngine }));
+queueMod.configure(() => ({ queue, embed, win, insideOutDir, stripFileExt, aiTextSource, saveRemoteCover, markSelfCopiedUrl, queueEngine, _engineFetchImpl }));
 // S5b：注册增量广播——push() 附发 {changed,removed} 轻量 delta（queue:delta），全量 queue:snapshot 恒保留兜底
 const cookieMod = require('./lib/ipc_cookie');
 cookieMod.configure(() => ({ win, shell, dialog, enginePick, userData }));

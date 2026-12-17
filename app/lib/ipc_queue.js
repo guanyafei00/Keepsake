@@ -25,7 +25,7 @@ function ctx() {
 const toastState = { xhs: false, ks: false, zhihu: false };
 
 function registerIpc(ipcMain) {
-  const { queue, embed, win, insideOutDir, stripFileExt, aiTextSource, saveRemoteCover, markSelfCopiedUrl, queueEngine } = ctx();
+  const { queue, embed, win, insideOutDir, stripFileExt, aiTextSource, saveRemoteCover, markSelfCopiedUrl, queueEngine, _engineFetchImpl } = ctx();
   // P3 SSRF：netguard 逐跳校验协议/host/DNS（IPv4-mapped IPv6、DNS 解析内网全拒）
   // + 连接钉住已校验 IP 防重绑定；5s/2MB/重定向≤6/image-only 在 netguard 内
   const fetchCoverDataUrl = url => netguard.fetchPublicImageDataUrl(url);
@@ -46,7 +46,7 @@ function registerIpc(ipcMain) {
     }
     if (!txts.length) return { ok: false, reason: '该组还没有可总结的文本——先点「📝 全组转写」，或确认笔记/文章正文已归档（.md）' };
     const content = txts.map(t => `## ${stripFileExt(t.name)}\n${t.text}`).join('\n\n');
-    const md = await ai.run('groupSummary', content);
+    const md = await ai.run('groupSummary', content, { fetchImpl: _engineFetchImpl || undefined });
     // 组目录取第一个有效 path 的 dirname
     const outFile = path.join(path.dirname(list[0]), `AI摘要-${new Date().toISOString().slice(0, 10)}.md`);
     fs.writeFileSync(outFile, md, 'utf-8');
