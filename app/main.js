@@ -830,15 +830,13 @@ app.whenReady().then(() => {
 // configure 必须在队列构造（下方 new DownloadQueue）之前——queue.push() 启动恢复会同步触发回调调
 // drainBackfills()；deps 用惰性箭头闭包，运行时求值，防各符号声明位置 TDZ。
 const backfillMod = require('./lib/ipc_backfill');
-backfillMod.configure(() => ({ queue, win, toastMsg, subStillActive, kwMatch, engineForFeedItem, enqueueXhsNote, xhsDate, _wereadGate }));
-
-  queue = new DownloadQueue(snapshot => {
+backfillMod.configure(() => ({ queue, win, toastMsg, subStillActive, kwMatch, engineForFeedItem, enqueueXhsNote, xhsDate, _wereadGate, subs, strategy, log }));   // 找bug轮：补漏 deps subs/strategy/log（drainBackfills 解构缺了必炸）
 const wereadMod = require('./lib/ipc_weread');
 wereadMod.configure(() => ({ win, checkAllSubs, _wereadGate }));
 const asrMod = require('./lib/ipc_asr');
 asrMod.configure(() => ({ win, settingsSaveResult, insideOutDir, enqueueTranscribe, enqueueTranslate, enqueueBurn, asrQueue, toastMsg }));
 const subsMod = require('./lib/ipc_subs');
-subsMod.configure(() => ({ win, shell, dialog, queue, checkAllSubs, insideOutDir, CHECK_INTERVAL_MS, CHECK_ROUND_HOST_QUOTA, stripFileExt }));
+subsMod.configure(() => ({ win, shell, dialog, queue, checkAllSubs, insideOutDir, CHECK_INTERVAL_MS, CHECK_ROUND_HOST_QUOTA, stripFileExt, settings }));   // 找bug轮：补漏 settings
 const queueMod = require('./lib/ipc_queue');
 const mcpMod = require('./lib/ipc_mcp');
 const aiMod = require('./lib/ipc_ai');
@@ -848,17 +846,22 @@ aiMod.configure(() => ({ win, userData, settings, settingsSaveResult, insideOutD
 appMod.configure(() => ({ insideAllowedDir }));
 queueMod.configure(() => ({ queue, embed, win, insideOutDir, stripFileExt, aiTextSource, saveRemoteCover, markSelfCopiedUrl }));
 // S5b：注册增量广播——push() 附发 {changed,removed} 轻量 delta（queue:delta），全量 queue:snapshot 恒保留兜底
-queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webContents.send('queue:delta', d); } catch (e) {} });
 const cookieMod = require('./lib/ipc_cookie');
 cookieMod.configure(() => ({ win, shell, dialog, enginePick, userData }));
 const settingsMod = require('./lib/ipc_settings');
-settingsMod.configure(() => ({ win, dialog, userData, settingsSaveResult, settingsDto, applyClipboardWatch, toastMsg, queue, _engineProxyReady, _engineFetchImpl, STORE_DRIVER }));
+settingsMod.configure(() => ({ win, dialog, userData, settingsSaveResult, settingsDto, applyClipboardWatch, toastMsg, queue, _engineProxyReady, _engineFetchImpl, STORE_DRIVER, applyEngineDownloadProxy }));   // 找bug轮：补漏 applyEngineDownloadProxy
+
+  queue = new DownloadQueue(snapshot => {
     if (win && !win.isDestroyed()) win.webContents.send('queue:snapshot', snapshot);
     { const sig = snapshot.map(t => t.status).join(','); if (sig !== queue._traySig) { queue._traySig = sig; if (_refreshTray) _refreshTray(); } }
     store.save(snapshot);          // 每次状态变化持久化
     // 回溯补位兜底：回溯并发 3 路（不再等队列全空），有回溯结束即补位；
     // 队列每次状态变化都顺带判一次（代价仅是个 while 条件，绝大多数时候直接跳过）
-    try { backfillMod.drainBackfills(); } catch (e) {}
+    // 找bug轮：drainBackfills 是 async——其内部同步段抛错会变成 rejected promise，
+    // try/catch（非 await）捕获不到 → unhandled rejection 崩进程；且 ctx() 首调会读
+    // createWindow 后段才声明的 const（xhsDate 等）→ TDZ。微任务化：同步流跑完后再
+    // 求值（TDZ 消除），rejected 由 .catch 兜住。回溯补位延后一个微任务，无实质影响。
+    Promise.resolve().then(() => backfillMod.drainBackfills()).catch((e) => { try { log.warn('backfill', '补位失败: ' + (e && e.message || e)); } catch (e2) {} });
     // 媒体库自动刷新：有任务新进 done（排除恢复的存量）
     let freshDone = false;
     const doneTitles = [];
@@ -932,6 +935,8 @@ settingsMod.configure(() => ({ win, dialog, userData, settingsSaveResult, settin
       }
     }
   });
+// S5b：注册增量广播——push() 附发 {changed,removed} 轻量 delta（queue:delta），全量 queue:snapshot 恒保留兜底
+queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webContents.send('queue:delta', d); } catch (e) {} });
 
   // ===== UI v4 §7 数据前提（规格唯一授权的后端改动）：归档完成时补存删帖对比弹层快照 =====
   // ①封面（视频 ffmpeg 抽帧 → userData/thumbnails；图集直接引用首图，本地已有源图不复制）

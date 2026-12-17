@@ -10,8 +10,9 @@ const ai = require('./ai');
 const procreg = require('./procregistry');
 
 let _ctx = null;
-function ctx() { return _ctx; }
-function configure(get) { _ctx = get(); }
+let _getCtx = null;
+function ctx() { return _ctx || (_ctx = _getCtx()); }
+function configure(get) { _getCtx = get; }   // 惰性：createWindow 前段 configure 时后段符号未初始化（TDZ），首次 handler 调用才求值
 
 function registerIpc(ipcMain) {
   const { win, userData, settings, settingsSaveResult, insideOutDir, stripFileExt, aiTextSource, snapFfmpeg, probeDuration } = ctx();
