@@ -3305,19 +3305,19 @@ async function loadAiConfig() {
     // 复位「下拉 / 手动输入」切换态：默认隐藏下拉、显示手动输入，按已存模型回填
     $('aiModelSel').style.display = 'none';
     $('aiModel').style.display = 'block';
-    $('aiModelHint').textContent = '填好接口地址 + API Key 后点「拉取模型」自动获取；拉取失败可手动填写。';
+    $('aiModelHint').textContent = '填好接口地址 + API Key 后直接点「拉取模型」——会自动保存配置再拉取，不用先点保存；拉取失败可手动填模型名，再点「保存 AI 配置」落盘。';
     $('aiCfgState').textContent = '';   // 状态只由徽章表达，不再三处重复「未配置」
     const ab = $('aiCfgBadge'); if (ab) ab.innerHTML = c.ready ? '<span class="tag ok">已就绪</span>' + (c.hasKey ? ' <span class="tag neutral">Key 已加密存本机</span>' : '') : '<span class="tag warn">未配置完整</span>';
     const sum = document.querySelector('#set-ai > summary'); if (sum && !sum.querySelector('.ai-ready-badge')) { const sp = document.createElement('span'); sp.className = 'ai-ready-badge'; sp.style.marginLeft = '8px'; sum.appendChild(sp); }
     const rb = document.querySelector('#set-ai .ai-ready-badge'); if (rb) rb.innerHTML = c.ready ? '<span class="tag ok">已就绪</span>' : '<span class="tag warn">未配置</span>';
   } catch (e) {}
 }
-async function saveAiConfig() {
+async function saveAiConfig(silent) {
   const r = await saveCall(() => window.keepsake.aiSaveConfig({ url: $('aiUrl').value, key: $('aiKey').value, model: $('aiModel').value }));
-  if (!r || r.ok === false) { $('aiCfgState').textContent = '保存失败'; toast((r && r.reason) || 'AI 配置保存失败——检查磁盘空间与权限后重试'); return r; }
+  if (!r || r.ok === false) { $('aiCfgState').textContent = '保存失败'; if (!silent) toast((r && r.reason) || 'AI 配置保存失败——检查磁盘空间与权限后重试'); return r; }
   ['aiUrl','aiKey','aiModel'].forEach(id => { const el = $(id); if (el) delete el.dataset.dirty; });   // 已落盘，清 dirty 让回填能清掉 Key 明文框
   $('aiCfgState').textContent = ''; loadAiConfig();   // 保存后刷新徽章（标题+按钮旁），不再叠一行状态字
-  toast(r.ready ? 'AI 配置已保存 ✓' : '已保存（信息不完整，暂不可用）');
+  if (!silent) toast(r.ready ? 'AI 配置已保存 ✓' : '已保存（信息不完整，暂不可用）');
   return r;
 }
 // 「拉取模型」：从 OpenAI 兼容端点的 /models 拉取模型列表填充下拉框；失败/空则回退手动输入
@@ -3327,8 +3327,8 @@ async function fetchAiModels() {
   // Key 框常为空（安全回填清屏），已存 Key 时放行走主进程 settings——只拦接口地址缺失
   // （2026-12-17 真机：保存成功后框被清，再点拉取误报「请先填写 API Key」）
   if (!url) { toast('请先填写接口地址——填好后再拉取模型'); return; }
-  // 先把 aiUrl/aiKey 落盘，确保主进程 settings 最新（ai:fetchModels 只读 settings）
-  const _sv = await saveAiConfig();
+  // 先把 aiUrl/aiKey 落盘，确保主进程 settings 最新（ai:fetchModels 只读 settings）；silent 不弹「已保存」toast，成功后统一提示
+  const _sv = await saveAiConfig(true);
   if (!_sv || _sv.ok === false) return;   // 保存失败已显形，不拿旧配置去拉模型谎报
   $('aiCfgState').textContent = '拉取模型中…';
   try {
@@ -3342,8 +3342,9 @@ async function fetchAiModels() {
       $('aiModel').style.display = 'none';
       if (cur && ids.indexOf(cur) >= 0) sel.value = cur;
       else { sel.value = ids[0]; $('aiModel').value = ids[0]; }   // 默认选中第一项
-      $('aiModelHint').textContent = `已拉取 ${ids.length} 个模型，可在下拉中选择。`;
+      $('aiModelHint').textContent = `已保存配置并拉取 ${ids.length} 个模型，可在下拉中选择。`;
       $('aiCfgState').textContent = '✓ 已拉取模型';
+      toast(`配置已自动保存，拉取到 ${ids.length} 个模型 ✓`);
     } else {
       // 接口正常但无模型（空数组）：回退手动输入
       $('aiModelSel').style.display = 'none';
