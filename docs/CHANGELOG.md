@@ -4,6 +4,11 @@
 [GitHub Releases](https://github.com/guanyafei00/Keepsake/releases)，
 始终下最新版（Latest）即可，旧版本仅供查阅记录。
 
+## v0.5.6
+
+存储层 SQLite WAL（首次启动自动迁移，原 JSON 快照保留）、档案库增量扫描、队列调度优化与 7 项队列修复、任务列表增量刷新、主进程与前端拆分重构。
+详见 [release-notes/v0.5.6.md](release-notes/v0.5.6.md)。
+
 ## v0.5.5
 
 任务页粘贴栏置顶与三按钮恢复、取消任务详情区（错误/已忽略队列条内展开）、博主主页返回钮、AI 接口去重、引擎探测退避重试。
