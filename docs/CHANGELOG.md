@@ -4,6 +4,10 @@
 [GitHub Releases](https://github.com/guanyafei00/Keepsake/releases)，
 始终下最新版（Latest）即可，旧版本仅供查阅记录。
 
+## v0.5.7
+
+紧急修复：订阅检查 P0（r is not defined，0.5.6 每轮检查必失败）+ 5 处静态扫描盲区修复；更新进度条收敛为单条；档案列表改滚动加载可翻全量。详见 [release-notes/v0.5.7.md](release-notes/v0.5.7.md)。
+
 ## v0.5.6
 
 存储层 SQLite WAL（首次启动自动迁移，原 JSON 快照保留）、档案库增量扫描、队列调度优化与 7 项队列修复、任务列表增量刷新、主进程与前端拆分重构。
