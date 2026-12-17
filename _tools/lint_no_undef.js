@@ -5,12 +5,12 @@
 // 注入的合法全局（renderer 裸用），白名单放行。exit 1 阻断发布。
 const path = require('path');
 const fs = require('fs');
+const ROOT = path.join(__dirname, '..');
 let Linter;
-try { ({ Linter } = require('eslint')); } catch (e) {
+try { ({ Linter } = require(path.join(ROOT, 'app', 'node_modules', 'eslint'))); } catch (e) {
   console.log('SKIP | eslint 未安装（devDependency 缺失），no-undef 防线跳过——勿在生产分支常驻缺失');
   process.exit(0);
 }
-const ROOT = path.join(__dirname, '..');
 const FILES = ['app/main.js', 'app/ui.js', 'app/preload.js']
   .concat(fs.readdirSync(path.join(ROOT, 'app', 'lib')).filter(f => f.endsWith('.js')).map(f => 'app/lib/' + f));
 const linter = new Linter();
