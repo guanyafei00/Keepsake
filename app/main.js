@@ -391,7 +391,7 @@ function createWindow() {
               console.warn('[capture] capturePage 失败（预期内），改走屏幕捕获:', ce.message);
               img = await captureShot();
             }
-            if (!img || img.isEmpty()) throw new Error(page + ' 无可用帧');
+            if (!img || img.isEmpty()) throw new Error(file + ' 无可用帧');
             fsx.writeFileSync(path.join(outDir, file), img.toPNG());
             console.log('[capture] OK', file, fsx.statSync(path.join(outDir, file)).size, 'bytes');
           }
@@ -844,7 +844,7 @@ const appMod = require('./lib/ipc_app');
 mcpMod.configure(() => ({ settings, settingsSaveResult, userData, dialog, win }));
 aiMod.configure(() => ({ win, userData, settings, settingsSaveResult, insideOutDir, stripFileExt, aiTextSource, snapFfmpeg, probeDuration }));
 appMod.configure(() => ({ insideAllowedDir }));
-queueMod.configure(() => ({ queue, embed, win, insideOutDir, stripFileExt, aiTextSource, saveRemoteCover, markSelfCopiedUrl }));
+queueMod.configure(() => ({ queue, embed, win, insideOutDir, stripFileExt, aiTextSource, saveRemoteCover, markSelfCopiedUrl, queueEngine }));
 // S5b：注册增量广播——push() 附发 {changed,removed} 轻量 delta（queue:delta），全量 queue:snapshot 恒保留兜底
 const cookieMod = require('./lib/ipc_cookie');
 cookieMod.configure(() => ({ win, shell, dialog, enginePick, userData }));
@@ -1802,7 +1802,8 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
           if (p.clipboardWatch !== undefined) applyClipboardWatch(!!cur.clipboardWatch);
           if (p.asrMirror !== undefined) asr.setMirror(cur.asrMirror);
           if (p.autoStart !== undefined) {
-            applyAutoStart();
+            // 只落盘不 apply（同 1789 行口径）——旧实现调不存在的 applyAutoStart()
+            // 抛 ReferenceError 中断导入批次；autoStart 无启动时消费方，落盘即终态
             if (!app.isPackaged) needRestart.push('autoStart（开发模式未注册系统自启，正式版导入即生效）');
           }
           if (p.bridgeOn !== undefined || p.bridgePort !== undefined) {
@@ -2333,8 +2334,9 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
           if ((real.name || '').startsWith('订阅 ') || real._auto) { try { await subs.refreshName(real.id); } catch (e) {} }
           const gdlSeqs = [];   // gallery-dl 型订阅：新内容只有序号没有独立 URL，先收集再合并连续段
           queue.beginBatch();   // S-queue 批量入队：批内 add 查重走索引 O(1)/不 tick/push，结束统一一次（百条回溯不再 O(n²) 卡主进程）
+          let r;   // S-queue P0 修复：r 在 try 内赋值，但 finally 收批之后的回溯判定/results.push/通知还要读它——const 锁死在 try 块作用域，出块即 ReferenceError: r is not defined，0.5.6 每轮订阅检查必炸（2026-12-17 用户实测抓到）
           try {
-            const r = await subs.checkSub(real, (s, it) => {
+            r = await subs.checkSub(real, (s, it) => {
               if (!subStillActive(real.id)) return false;   // P2：拉清单期间暂停/删除 → 全批不入队（false=不记 known，恢复后下轮补查）
               if (it.type === 'text') return 'skip';   // 纯文字动态无媒体，只记录不入队
               // R4 观察档：发现新增不入队（返回 false 不记 known，下轮仍算 fresh；用户「批准执行」后自然入队）
@@ -2947,7 +2949,7 @@ app.on('before-quit', () => {
   try { if (queue) queue.killRunning(); } catch (e) { flushOk = false; }
   try { if (embed) embed.closeAll(); } catch (e) {}   // #32 退出前关受控窗口与轮询（persist 会话保留在磁盘）
   try { if (credClean) credClean(); } catch (e) { flushOk = false; }   // R1.4b：凭据收编加密 + 临时明文删除
-  try { killEngineSubprocesses(); } catch (e) {}
+  try { procreg.killAllRegistered(); } catch (e) {}   // P0 修复：killEngineSubprocesses 定义在 whenReady 闭包内，before-quit 作用域引用不到（旧调用被 try-catch 静默吞掉，引擎子进程退出不清理）
   try { const r = source.flush(); if (r && r.ok === false) flushOk = false; } catch (e) { flushOk = false; }
   try { const r = subs.save(); if (r && r.ok === false) flushOk = false; } catch (e) { flushOk = false; }
   try { const r = store.flushNow(); if (r && r.ok === false) flushOk = false; } catch (e) { flushOk = false; }

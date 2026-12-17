@@ -25,7 +25,7 @@ function ctx() {
 const toastState = { xhs: false, ks: false, zhihu: false };
 
 function registerIpc(ipcMain) {
-  const { queue, embed, win, insideOutDir, stripFileExt, aiTextSource, saveRemoteCover, markSelfCopiedUrl } = ctx();
+  const { queue, embed, win, insideOutDir, stripFileExt, aiTextSource, saveRemoteCover, markSelfCopiedUrl, queueEngine } = ctx();
   // P3 SSRF：netguard 逐跳校验协议/host/DNS（IPv4-mapped IPv6、DNS 解析内网全拒）
   // + 连接钉住已校验 IP 防重绑定；5s/2MB/重定向≤6/image-only 在 netguard 内
   const fetchCoverDataUrl = url => netguard.fetchPublicImageDataUrl(url);

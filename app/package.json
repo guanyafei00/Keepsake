@@ -10,11 +10,12 @@
   "scripts": {
     "start": "electron .",
     "dist": "electron-builder --win nsis",
-    "test": "npm run test:unit && npm run test:contract",
+    "test": "npm run test:static && npm run test:unit && npm run test:contract",
     "test:unit": "node ../_tools/test_unit.js",
     "test:contract": "node ../_tools/test_gates_contract.js",
     "test:e2e": "node tools/e2e/smoke.js",
-    "check:release": "node ../_tools/check_release.js"
+    "check:release": "node ../_tools/check_release.js",
+    "test:static": "node ../_tools/lint_no_undef.js"
   },
   "devDependencies": {
     "electron": "^45.7.0",

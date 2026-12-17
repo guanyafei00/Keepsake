@@ -270,7 +270,7 @@ async function runBackfill(real, opts = {}) {
 // 只下锚点之前的 range 段（不拉全历史）；锚点不在深窗内则下满 200 并
 // 保持 gapPending 显形未证补齐。逐条型走 subs.backfill untilId 锚点限定。
 async function runGapBackfill(real) {
-  const { subs, queue, strategy, log } = ctx();
+  const { subs, queue, strategy, log, subStillActive } = ctx();
   const anchor = real.gapAnchorId || null;
   const gapFail = (msg) => {
     const n = (Number(real.gapFailStreak) || 0) + 1;

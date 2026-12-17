@@ -128,3 +128,6 @@ _tools/_tl_sandbox.js
 评审材料/
 screenshots/demo-media/
 _tools/asar-staging/
+
+# 根目录 node_modules（eslint 防线 devDependency）
+node_modules/
