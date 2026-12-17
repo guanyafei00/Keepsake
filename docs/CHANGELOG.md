@@ -4,6 +4,10 @@
 [GitHub Releases](https://github.com/guanyafei00/Keepsake/releases)，
 始终下最新版（Latest）即可，旧版本仅供查阅记录。
 
+## v0.5.8
+
+AI 链路修复版：AI 请求（拉取模型/摘要/翻译/群组摘要）改走系统代理，治代理网络环境下的「fetch failed」；AI Key「留空不修改」语义修复；报错透出根因细节；待处置「对照」改软件内弹层。详见 [release-notes/v0.5.8.md](release-notes/v0.5.8.md)。
+
 ## v0.5.7
 
 紧急修复：订阅检查 P0（r is not defined，0.5.6 每轮检查必失败）+ 5 处静态扫描盲区修复；更新进度条收敛为单条；档案列表改滚动加载可翻全量。详见 [release-notes/v0.5.7.md](release-notes/v0.5.7.md)。
