@@ -154,7 +154,10 @@ async function fetchModels(baseUrl, apiKey, opts = {}) {
       return ids;   // 可能为空数组 —— 调用方据此回退手动输入
     } catch (e) {
       if (e && typeof e.message === 'string' && e.message.indexOf('拉取失败') === 0) throw e;  // 已封装的人话错误直接上抛
-      lastErr = new Error('拉取失败：请求出错（' + (e ? e.message : '未知') + '）');
+      // fetch failed 只有一层壳，真因（TLS 握手失败/连接被拒/超时）在 cause 里——透出可定位
+      // （2026-12-17 真机：端点 8317 是明文 http 服务，https 握手 EPROTO 报 fetch failed 用户无从判断）
+      const cause = e && e.cause ? String(e.cause.code || e.cause.message || '') : '';
+      lastErr = new Error('拉取失败：请求出错（' + (e ? e.message : '未知') + (cause ? '：' + cause.slice(0, 80) : '') + '）');
       continue;
     }
   }

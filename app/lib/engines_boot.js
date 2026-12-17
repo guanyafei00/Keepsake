@@ -1895,8 +1895,10 @@ async function ensureEngines(binDir, onProgress, opts = {}) {
       // macOS 配置下 exec 被拒）② 装后探测——文件就位 ≠ 能跑，跑不动要当场报错而非等下次启动
       if (isMac) await macHarden(enginePath(n));
       // 装后探测双平台（P2：win 此前不探，装上跑不动的引擎要等任务失败才暴露）
-      const okRun = await quickProbe(enginePath(n), probeArgs[n] || ['--version'], 30000);
-      if (!okRun) throw new Error('已下载并校验，但安装后探测失败（本机无法执行该二进制）——请截图报错反馈');
+      // 2026-12-17 真机反馈：quickProbe 丢 detail，用户只看到「无法执行」无从定位
+      // （真因多为杀软拦截 EACCES/EBUSY 或扫描超时）——改 quickProbeDetailed 透出细节+处置指引
+      const probe = await quickProbeDetailed(enginePath(n), probeArgs[n] || ['--version'], 30000);
+      if (!probe.ok) throw new Error('已下载并校验，但安装后探测失败（本机无法执行该二进制）' + (probe.detail ? '——探测细节：' + probe.detail : '') + '；最常见原因是杀毒软件拦截，请把安装目录（及 bili-probe.exe）加入杀软白名单后重启软件重试');
       installedBy.set(n, installedAs);
       if (bootBackup) bootBackup.discard();   // 装后探测过才丢弃旧版备份
     } catch (e) {
