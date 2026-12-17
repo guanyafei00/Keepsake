@@ -867,7 +867,7 @@ settingsMod.configure(() => ({ win, dialog, userData, settingsSaveResult, settin
     const doneTitles = [];
     for (const t of snapshot) {
       if (t.status === 'done' && !resumedDone.has(t.id)) { resumedDone.add(t.id); freshDone = true; doneTitles.push(t.title); log.info('queue', '下载完成: ' + t.title + ' → ' + (t.filePath || '?')); }
-      if (t.status === 'error' && !_errLogged.has(t.id)) { _errLogged.add(t.id); log.error('queue', '任务失败: ' + t.title + ' — ' + (t.error || '')); }
+      if (t.status === 'error' && !_errLogged.has(t.id)) { _errLogged.add(t.id); log.error('queue', '任务失败(历史存档,非本次新失败): ' + t.title + ' — ' + (t.error || '')); }
     }
       if (freshDone && win && !win.isDestroyed()) {
         win.webContents.send('library:changed');
