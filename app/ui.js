@@ -1956,15 +1956,15 @@ async function applyAppUpdate() {
   const u = window._pendingAppUpdate;
   if (!u || !u.url) return toast('请先检查更新');
   if (!confirm('下载新版本并安装？\n安装时 Keepsake 会自动退出：Windows 完成后手动重新打开，Mac 会自动重启。')) return;
-  // 内联进度条（2026-12-09 统一进度条）：百 MB 下载不再只有一条 toast 黑等
-  const el = $('appUpdateResult');
-  if (el) el.innerHTML = `开始下载新版本…
-    <div id="appUpProg" style="margin-top:8px;max-width:340px">
-      <div class="bar"><i id="appUpProgBar" style="width:2%"></i></div>
-      <div id="appUpProgTxt" class="d" style="margin-top:5px;font-size:12px;color:var(--txt2);font-variant-numeric:tabular-nums">连接中…</div>
-    </div>`;
+  // 进度条（2026-12-17 收敛「三处同显」→ 卡内单条 + 离开设置页右下角 chip 兜底）：
+  // 复用设置卡常驻条 appUpdateProg，不再注入重复的内联条（旧实现 appUpProg 与
+  // appUpdateProg 只隔一行「上次检查」，同屏两条相同进度条）
+  const wrap = $('appUpdateProg');
+  if (wrap) { wrap.style.display = 'block'; const _b = $('appUpdateProgBar'); if (_b) _b.style.width = '2%'; const _t = $('appUpdateProgTxt'); if (_t) _t.textContent = '连接中…'; }
   const r = await window.keepsake.appApplyUpdate(u.url, u.sha256);
   if (!r.ok) {
+    if (wrap) wrap.style.display = 'none';
+    const el = $('appUpdateResult');
     if (el) el.innerHTML = '更新失败：' + esc(r.reason || '') + ' <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="checkAppUpdate()">重试检查</button>';
     return toast('更新失败：' + (r.reason || ''));
   }
@@ -2226,20 +2226,20 @@ window.keepsake.onEngineProgress(d => {
   if (txt) txt.textContent = _ptxt;
   if (!bar || bar.offsetParent === null) dlChipSet(d.engine, d.pct != null ? d.pct : null, _ptxt.replace(/（\d+%）$/, ''), { boot: !!d.boot });   // 行内条不在视野才上状态卡
 });
-// 应用更新下载进度：设置页更新卡内联条 + 全局 chip（不在设置页也看得见）
+// 应用更新下载进度：设置页更新卡内联条（唯一卡内条，2026-12-17 收敛旧「三处同显」）+
+// 全局 chip 兜底（卡内条不在视野/不在设置页时才显示，与引擎下载同规则）
 window.keepsake.onAppUpdateProgress(d => {
-  // 进度三处同显：全局 chip + 更新模态(appUpProg) + 设置·软件更新卡(appUpdateProg)
   const mb = b => (b / 1048576).toFixed(1);
   const label = d.pct != null ? `下载中 ${mb(d.received)} / ${mb(d.total)} MB（${d.pct}%）` : `下载中 ${mb(d.received)} MB…`;
-  for (const [w, b, t] of [['appUpProg','appUpProgBar','appUpProgTxt'], ['appUpdateProg','appUpdateProgBar','appUpdateProgTxt']]) {
-    const wrap = $(w), bar = $(b), txt = $(t); if (!wrap) continue;
-    if (d.done) { if (w === 'appUpdateProg') wrap.style.display = 'none'; continue; }
-    if (w === 'appUpdateProg') wrap.style.display = 'block';
+  const wrap = $('appUpdateProg'), bar = $('appUpdateProgBar'), txt = $('appUpdateProgTxt');
+  if (d.done) { if (wrap) wrap.style.display = 'none'; dlChipClear('新版安装包'); return; }
+  if (wrap) {
+    wrap.style.display = 'block';
     if (bar && d.pct != null) bar.style.width = Math.max(2, d.pct) + '%';
     if (txt) txt.textContent = label;
   }
-  if (d.done) { dlChipClear('新版安装包'); return; }
-  dlChipSet('新版安装包', d.pct, label.replace(/（\d+%）$/, ''));
+  if (wrap && wrap.offsetParent !== null) dlChipClear('新版安装包');   // 卡内条在视野 → chip 让位
+  else dlChipSet('新版安装包', d.pct, label.replace(/（\d+%）$/, ''));
 });
 async function saveEngineAuto(on) {
   const r = await saveCall(() => window.keepsake.setEngineAuto(on));
