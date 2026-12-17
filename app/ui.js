@@ -1276,7 +1276,7 @@ function renderDash() {
   for (const s of goneSubs) todoRows.push({
     site: s.url, title: '「' + esc(s.name || s.url || '订阅') + '」检测到 ' + s.sourceDeleted + ' 条源头内容已删除',
     meta: '本地文件保留，完整性见档案清单（未记录不伪造）', gone: '<span class="tag gone">已删 ' + s.sourceDeleted + '</span>', status: '<span class="tag warn">源头异常</span>',
-    act: '<button type="button" class="ks-btn" onclick="exportGone()">对照</button>'
+    act: '<button type="button" class="ks-btn" onclick="openGoneCompare(\'' + escAttr(s.id) + '\')">对照</button>'
   });
   for (const s of subs) {
     // R4 观察档：全日冷却自动转/用户未批准——发现新内容暂不入队，待处置区显形批准入口
@@ -3047,7 +3047,7 @@ function openGoneCompare(subId) {
       `<span class="g-date">${local.length ? local.length + ' 个本地文件' : '本地文件未匹配'}${gAt ? ' · ' + gAt + ' 检测到删除' : ''}</span>` +
       `<span class="g-ok">${local.length ? '本地留存（未验完整性）' : ''}</span></button>`;
   }).join('');
-  openModal('源头已删清单 · ' + s.name, `<div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:8px">这些源帖连续 3 轮检查未再出现（含窗口滑动宽容与部分返回冻结），判定为源头删除；本地文件不受影响。点任意一行看源头与本地对照。</div><div class="gone-list">${rows || '明细将在下轮检查后同步'}</div>`);
+  openModal('源头已删清单 · ' + s.name, `<div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:8px">这些源帖连续 3 轮检查未再出现（含窗口滑动宽容与部分返回冻结），判定为源头删除；本地文件不受影响。点任意一行看源头与本地对照。<button type="button" class="btn-mini" style="color:var(--acc2);margin-left:8px" onclick="exportGone()">导出 CSV</button></div><div class="gone-list">${rows || '明细将在下轮检查后同步'}</div>`);
 }
 // A1 证据分级：疑似消失抽屉（橙）——未达确认阈值，只陈述观察事实不判定删帖
 function openGoneSuspected(subId) {
