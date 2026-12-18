@@ -348,6 +348,81 @@ const errRes = status => ({ ok: false, status, headers: { get: () => null },
     assert.ok(!fs.existsSync(dest + '.part.meta'), '成功后 meta 清理');
   });
 
+  // bughunt 2026-12-18 三修复回归：截断分片不记假账 / chunk0 跨网格不漏洞 /
+  // 分片现场遇单流源不误判整包已齐。三者旧实现都会产出缺块文件（sha 闸拦
+  // 下 → 续传静默失效整包重来）。
+  await T('P2 断点续传④：截断 Range 分片失败不记假账，重入按整片重下（缺块自愈）', async () => {
+    const data = payload(6 * 1024 * 1024, 43);
+    const dest = path.join(tmp, 'trunc-meta.bin');
+    const base = rangeFetch(data, {});
+    // 起点 3MB 的分片首次请求被源截断（Content-Range 与正文都只到 3.5MB-1）
+    // → 剩余段 [3.5MB,4MB) 回队；剩余段恒 500 → 整轮失败。旧实现在截断响应
+    // 落盘后立即 done.add(3MB)（假账）→ 两轮网格一致时重入跳过该分片 →
+    // [3.5MB,4MB) 永久缺块（sha 闸拦下=续传静默失效）。
+    const trunc206 = () => {
+      const start = 3 * 1024 * 1024, end = 3.5 * 1024 * 1024 - 1;
+      const slice = data.subarray(start, end + 1);
+      return { ok: true, status: 206,
+        headers: { get: k => { k = k.toLowerCase(); if (k === 'content-length') return String(slice.length); if (k === 'content-range') return 'bytes ' + start + '-' + end + '/' + data.length; return null; } },
+        body: (async function* () { yield slice; })() };
+    };
+    const f = async (url, init = {}) => {
+      const m = /bytes=(\d+)-(\d+)/.exec((init.headers && init.headers.Range) || '');
+      if (m && +m[1] === 3 * 1024 * 1024 && !f._trunc3m) { f._trunc3m = true; return trunc206(); }
+      if (m && +m[1] === 3.5 * 1024 * 1024) return errRes(500);
+      return base(url, init);
+    };
+    await assert.rejects(boot._dlOnce('https://example.com/e', dest, null, { fetchImpl: f, segments: 4, expectSha: sha(data) }),
+      /500|分片/, '剩余段 3 次重试耗尽应失败');
+    const meta = JSON.parse(fs.readFileSync(dest + '.part.meta', 'utf8'));
+    assert.ok(!meta.done.includes(3 * 1024 * 1024), '截断分片不得记账（旧实现记假账 → 重入跳过产出缺块）');
+    // 重入（正常源，网格一致）：3MB 分片按整片重下，落位完整（修复前 sha 必拦）
+    await boot._dlOnce('https://example.com/e', dest, null, { fetchImpl: base, segments: 4, expectSha: sha(data) });
+    assert.strictEqual(sha(fs.readFileSync(dest)), sha(data), '重入自愈后完整');
+  });
+
+  await T('P2 断点续传⑤：probeEnd 漂移（源截断逐轮可变）chunk0 重下不漏洞', async () => {
+    const data = payload(6 * 1024 * 1024, 44);
+    const dest = path.join(tmp, 'probe-drift.bin');
+    // 第一轮：探针被源截断到 1MB（probeEnd=1048575 < 常态 2MB-1），chunk0
+    // 记账 done={0}；其余分片恒 500 → 失败现场仅 [0,1MB) 已写。
+    const f = rangeFetch(data, { truncateTo: 1024 * 1024, onCall: (n, m) => (m && +m[1] > 0 ? errRes(500) : null) });
+    await assert.rejects(boot._dlOnce('https://example.com/e', dest, null, { fetchImpl: f, segments: 4, expectSha: sha(data) }),
+      /500|分片/);
+    const meta = JSON.parse(fs.readFileSync(dest + '.part.meta', 'utf8'));
+    assert.strictEqual(meta.probeEnd, 1024 * 1024 - 1, 'meta 记账本轮 chunk0 覆盖末尾');
+    assert.deepStrictEqual(meta.done, [0]);
+    // 第二轮：源正常（probeEnd=2MB-1 > 上轮 1MB-1）。旧实现 done.has(0)
+    // 直接跳过 chunk0 → [1MB,2MB) 洞 → sha 必拦；修复后按 probeEnd 判定重下。
+    const f2 = rangeFetch(data, {});
+    await boot._dlOnce('https://example.com/e', dest, null, { fetchImpl: f2, segments: 4, expectSha: sha(data) });
+    assert.strictEqual(sha(fs.readFileSync(dest)), sha(data), 'probeEnd 漂移后重入完整');
+    assert.ok(f2.stats.ranges.some(([s, e]) => s === 0 && e >= 2 * 1024 * 1024 - 1), 'chunk0 被重下覆盖到本轮探针末尾');
+  });
+
+  await T('P2 断点续传⑥：分片现场遇整包探针源不误判整包已齐', async () => {
+    const data = payload(6 * 1024 * 1024, 45);
+    const dest = path.join(tmp, 'whole-probe.bin');
+    // 第一轮：chunk0 记账后其余分片恒 500 → done={0} 的失败现场。
+    const f = rangeFetch(data, { onCall: (n, m) => (m && +m[1] > 0 ? errRes(500) : null) });
+    await assert.rejects(boot._dlOnce('https://example.com/e', dest, null, { fetchImpl: f, segments: 4, expectSha: sha(data) }),
+      /500|分片/);
+    // 第二轮：探针 Range 请求被源以 206 整包响应（无视请求末字节）→
+    // probeEnd===total-1 走单流形态。旧实现 done.has(0) 即跳过正文落位 →
+    // 缺 [2MB,…] 坏包被 sha 拦；修复后 probeEnd 不等于 total-1，全量重写。
+    const f2 = async (url, init = {}) => {
+      const m = /bytes=(\d+)-(\d+)/.exec((init.headers && init.headers.Range) || '');
+      if (m && +m[1] === 0) {
+        return { ok: true, status: 206,
+          headers: { get: k => { k = k.toLowerCase(); if (k === 'content-length') return String(data.length); if (k === 'content-range') return 'bytes 0-' + (data.length - 1) + '/' + data.length; return null; } },
+          body: (async function* () { for (let off = 0; off < data.length; off += 256 * 1024) yield data.subarray(off, Math.min(data.length, off + 256 * 1024)); })() };
+      }
+      return errRes(500);
+    };
+    await boot._dlOnce('https://example.com/e', dest, null, { fetchImpl: f2, segments: 4, expectSha: sha(data) });
+    assert.strictEqual(sha(fs.readFileSync(dest)), sha(data), '整包探针全量重写完整');
+  });
+
   await T('P3 runPool limit 设防（NaN/0/负数/小数）', async () => {
     for (const limit of [NaN, 0, -5, 2.7, Infinity, 'x']) {
       let cur = 0, maxCur = 0, done = 0;

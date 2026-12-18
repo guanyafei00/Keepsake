@@ -218,16 +218,20 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
   if (totalTimer.unref) totalTimer.unref();
   const part = dest + '.part';
   // 断点续传（2026-12-18）：分片下载失败不再整包清零。sidecar meta 记
-  // {url,total,done[chunkStart…]}，与 .part 配对；重入时 url 与 total 都吻合
-  // 才续传（换源/内容变更一律弃旧）。done 按分片起点偏移记账——分片网格由
-  // total+segments+probeLen 决定，同参数下确定性不变，乱序写盘互不污染。
+  // {url,total,probeEnd,done[chunkStart…]}，与 .part 配对；重入时 url 与
+  // total 都吻合才续传（换源/内容变更一律弃旧）。done 按分片起点偏移记账
+  // ——分片网格由 total+segments+probeLen 决定，同参数下确定性不变，乱序
+  // 写盘互不污染。probeEnd 记账时 chunk0 的实际覆盖末尾（本轮探针截断点）：
+  // 源截断行为逐轮可变 → 网格逐轮可漂移，probeEnd 是判定「已齐字节覆盖到
+  // 哪」的唯一凭据（缺失/无效一律视为不可信，安全降级重下覆盖）。
   const metaPath = part + '.meta';
   let resume = null, metaSaved = false;
   try {
     const m = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
     const mTotal = Number(m && m.total);
     if (m && m.url === url && mTotal > 0 && fs.statSync(part).size === mTotal) {
-      resume = { url: m.url, total: mTotal, done: new Set((Array.isArray(m.done) ? m.done : []).map(Number).filter(n => Number.isInteger(n) && n >= 0 && n < mTotal)) };
+      const mProbeEnd = Number(m.probeEnd);
+      resume = { url: m.url, total: mTotal, probeEnd: (Number.isInteger(mProbeEnd) && mProbeEnd >= 0 && mProbeEnd < mTotal) ? mProbeEnd : -1, done: new Set((Array.isArray(m.done) ? m.done : []).map(Number).filter(n => Number.isInteger(n) && n >= 0 && n < mTotal)) };
       metaSaved = true;   // 已有可续传现场：本轮失败保留 .part+meta 供下轮
     }
   } catch (e) { /* 无 meta/损坏：全新下载 */ }
@@ -374,7 +378,10 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
       if (fs.fstatSync(fd).size !== total) fs.ftruncateSync(fd, total);
       const probeEnd = Math.min(range.end, total - 1);
       if (probeEnd === total - 1) {
-        if (resume && resume.done.has(0) && fs.fstatSync(fd).size === total) { await discard(res); received = total; }   // 整包已续齐：跳过正文
+        // 整包已续齐才跳过正文：done.has(0) 只代表上轮 [0,上轮probeEnd]
+        // 已写，上轮是分片轮时远端可能是整包大头——误跳过会落缺块文件
+        // （bughunt 2026-12-18）。probeEnd===total-1 才证明 chunk0 覆盖过全包。
+        if (resume && resume.done.has(0) && resume.probeEnd === total - 1 && fs.fstatSync(fd).size === total) { await discard(res); received = total; }   // 整包已续齐：跳过正文
         else await consume(res, 0, total, 'seg:0');
       } else {
         // 分片并行：探针响应是首分片（源截断 Range 时按实际 Content-Range
@@ -384,10 +391,11 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
         fs.ftruncateSync(fd, total);
         const chunk = Math.max(1024 * 1024, Math.min(8 * 1024 * 1024, Math.ceil(total / (segments * 4))));
         const done = resume ? resume.done : new Set();
-        const saveMeta = () => { metaSaved = true; try { fs.writeFileSync(metaPath, JSON.stringify({ url, total, done: [...done] })); } catch (e2) {} };
+        const saveMeta = () => { metaSaved = true; try { fs.writeFileSync(metaPath, JSON.stringify({ url, total, probeEnd, done: [...done] })); } catch (e2) {} };
         // 网格：chunk0=[0,probeEnd]，此后按 chunk 递进（与上轮同参确定性一致）
         const starts = [];
         for (let off = probeEnd + 1; off < total; off += chunk) starts.push(off);
+        const startsSet = new Set(starts); startsSet.add(0);   // 记账仅认网格起点（0=chunk0）；截断续切子段不记，重入按整片重下
         let baseBytes = probeEnd + 1;
         for (const off of starts) if (done.has(off)) baseBytes += Math.min(chunk, total - off);
         const queue = [];
@@ -406,8 +414,12 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
                 throw new Error('分片 Content-Range 与请求不符');
               }
               await consume(r, start, c2.end - start + 1, 'seg:' + start);
+              // 记账时机（bughunt 2026-12-18）：仅当本响应覆盖到分片末尾
+              // （c2.end===end）且 start 是网格起点才记 done——源截断 Range
+              // 时剩余段还在队列里，提前记账会在崩溃后把只写了一半的分片
+              // 当已齐，重入跳过产出缺块文件（sha 闸拦下=续传静默失效）。
+              if (c2.end === end && startsSet.has(start) && !done.has(start)) { done.add(start); saveMeta(); }
               if (c2.end < end) queue.unshift([c2.end + 1, end]);   // 截断 Range：剩余段回队列续切
-              if (!done.has(start)) { done.add(start); saveMeta(); }
               return;
             } catch (e) {
               lastErr = e;
@@ -420,7 +432,9 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
         // 分片完成时才回队列的，只看 queue.length 会让剩余段无人处理。
         let activeChunks = 0;
         const proms = [];
-        if (done.has(0)) { proms.push(discard(res)); }   // chunk0 已续齐：探针响应只弃不收
+        // chunk0 跳过须上轮已齐范围覆盖到本轮 probeEnd（probeEnd 逐轮可随
+        // 源截断行为漂移，done.has(0) 只代表上轮的 [0,上轮probeEnd] 齐）。
+        if (done.has(0) && resume && resume.probeEnd >= probeEnd) { proms.push(discard(res)); }   // chunk0 已续齐：探针响应只弃不收
         else { activeChunks = 1; proms.push(fetchChunk([0, probeEnd], res).finally(() => { activeChunks--; })); }
         const workers = Array.from({ length: Math.max(segments - 1, 1) }, async () => {
           for (;;) {
