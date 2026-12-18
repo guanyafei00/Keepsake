@@ -217,6 +217,20 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
   const totalTimer = setTimeout(() => ctrl.abort(), opts.totalTimeoutMs || 600 * 1000);
   if (totalTimer.unref) totalTimer.unref();
   const part = dest + '.part';
+  // 断点续传（2026-12-18）：分片下载失败不再整包清零。sidecar meta 记
+  // {url,total,done[chunkStart…]}，与 .part 配对；重入时 url 与 total 都吻合
+  // 才续传（换源/内容变更一律弃旧）。done 按分片起点偏移记账——分片网格由
+  // total+segments+probeLen 决定，同参数下确定性不变，乱序写盘互不污染。
+  const metaPath = part + '.meta';
+  let resume = null, metaSaved = false;
+  try {
+    const m = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    const mTotal = Number(m && m.total);
+    if (m && m.url === url && mTotal > 0 && fs.statSync(part).size === mTotal) {
+      resume = { url: m.url, total: mTotal, done: new Set((Array.isArray(m.done) ? m.done : []).map(Number).filter(n => Number.isInteger(n) && n >= 0 && n < mTotal)) };
+      metaSaved = true;   // 已有可续传现场：本轮失败保留 .part+meta 供下轮
+    }
+  } catch (e) { /* 无 meta/损坏：全新下载 */ }
   const _reqMeta = new WeakMap();   // res -> { ctrl, release }（Response 可能冻结不可挂属性）
   let fd = null, received = 0, total = 0, lastSent = 0;
   // 进度竞态修复：按分片记各自已计字节的峰值，received=各片峰值和。
@@ -354,10 +368,14 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
     if (res.status === 206 && range) {
       total = range.total;
       if (!(total > 0) || total > 1024 * 1024 * 1024) { await discard(res); throw new Error('下载大小异常（' + total + ' 字节）'); }
-      fd = fs.openSync(part, 'w', 0o755);
+      // 续传闸：meta 的 total 与本次探针不符（源换了内容）→ 弃旧现场
+      if (resume && resume.total !== total) { try { fs.unlinkSync(metaPath); } catch (e2) {} resume = null; metaSaved = false; }
+      fd = fs.openSync(part, resume ? 'r+' : 'w', 0o755);
+      if (fs.fstatSync(fd).size !== total) fs.ftruncateSync(fd, total);
       const probeEnd = Math.min(range.end, total - 1);
       if (probeEnd === total - 1) {
-        await consume(res, 0, total, 'seg:0');
+        if (resume && resume.done.has(0) && fs.fstatSync(fd).size === total) { await discard(res); received = total; }   // 整包已续齐：跳过正文
+        else await consume(res, 0, total, 'seg:0');
       } else {
         // 分片并行：探针响应是首分片（源截断 Range 时按实际 Content-Range
         // 续切，probeEnd 以实际为准）；其余按 chunk 切队列，segments 个
@@ -365,8 +383,16 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
         // 失败同样重试（旧实现首分片一挂整源判死）。
         fs.ftruncateSync(fd, total);
         const chunk = Math.max(1024 * 1024, Math.min(8 * 1024 * 1024, Math.ceil(total / (segments * 4))));
+        const done = resume ? resume.done : new Set();
+        const saveMeta = () => { metaSaved = true; try { fs.writeFileSync(metaPath, JSON.stringify({ url, total, done: [...done] })); } catch (e2) {} };
+        // 网格：chunk0=[0,probeEnd]，此后按 chunk 递进（与上轮同参确定性一致）
+        const starts = [];
+        for (let off = probeEnd + 1; off < total; off += chunk) starts.push(off);
+        let baseBytes = probeEnd + 1;
+        for (const off of starts) if (done.has(off)) baseBytes += Math.min(chunk, total - off);
         const queue = [];
-        for (let off = probeEnd + 1; off < total; off += chunk) queue.push([off, Math.min(total, off + chunk) - 1]);
+        for (const off of starts) if (!done.has(off)) queue.push([off, Math.min(total, off + chunk) - 1]);
+        if (baseBytes > 0) { received = baseBytes; }   // 续传起点：进度从已齐字节起算，不回退
         const fetchChunk = async ([start, end], initialRes) => {
           let lastErr = null;
           for (let attempt = 0; attempt < 3; attempt++) {
@@ -381,6 +407,7 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
               }
               await consume(r, start, c2.end - start + 1, 'seg:' + start);
               if (c2.end < end) queue.unshift([c2.end + 1, end]);   // 截断 Range：剩余段回队列续切
+              if (!done.has(start)) { done.add(start); saveMeta(); }
               return;
             } catch (e) {
               lastErr = e;
@@ -391,8 +418,10 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
         };
         // worker 退出条件：队列空且无在飞分片——截断 Range 的剩余段是
         // 分片完成时才回队列的，只看 queue.length 会让剩余段无人处理。
-        let activeChunks = 1;   // 首分片
-        const first = fetchChunk([0, probeEnd], res).finally(() => { activeChunks--; });
+        let activeChunks = 0;
+        const proms = [];
+        if (done.has(0)) { proms.push(discard(res)); }   // chunk0 已续齐：探针响应只弃不收
+        else { activeChunks = 1; proms.push(fetchChunk([0, probeEnd], res).finally(() => { activeChunks--; })); }
         const workers = Array.from({ length: Math.max(segments - 1, 1) }, async () => {
           for (;;) {
             if (ctrl.signal.aborted) throw new Error('abort');
@@ -405,10 +434,10 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
           }
         });
         try {
-          await Promise.all([first, ...workers]);
+          await Promise.all(proms.concat(workers));
         } catch (e) {
           ctrl.abort();   // 一片彻底失败即停其余连接，交 dl() 换源
-          await Promise.allSettled([first, ...workers]);
+          await Promise.allSettled(proms.concat(workers));
           throw e;
         }
       }
@@ -436,7 +465,8 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
     fs.closeSync(fd); fd = null;
   } catch (e) {
     if (fd !== null) { try { fs.closeSync(fd); } catch (e2) {} }
-    try { fs.unlinkSync(part); } catch (e2) {}
+    // 续传现场（meta 有效）保留 .part 供下轮续传；无现场维持旧行为整包清理
+    if (!metaSaved) { try { fs.unlinkSync(part); } catch (e2) {} try { fs.unlinkSync(metaPath); } catch (e2) {} }
     throw e;
   } finally {
     clearTimeout(totalTimer);
@@ -445,6 +475,7 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
   const minBytes = opts.minBytes !== undefined ? opts.minBytes : 200 * 1024;
   if (received < minBytes) {
     try { fs.unlinkSync(part); } catch (e) {}
+    try { fs.unlinkSync(metaPath); } catch (e) {}
     throw new Error(`响应仅 ${Math.round(received / 1024)}KB，疑似错误页`);
   }
   if (opts.expectSha) {
@@ -454,15 +485,17 @@ async function dlOnce(url, dest, onProgress, opts = {}) {
       rs.on('data', c => hash.update(c));
       rs.on('end', resolve);
       rs.on('error', reject);
-    }).catch(e => { try { fs.unlinkSync(part); } catch (e2) {} throw e; });
+    }).catch(e => { try { fs.unlinkSync(part); } catch (e2) {} try { fs.unlinkSync(metaPath); } catch (e3) {} throw e; });
     if (hash.digest('hex') !== String(opts.expectSha).toLowerCase()) {
       try { fs.unlinkSync(part); } catch (e) {}
+      try { fs.unlinkSync(metaPath); } catch (e) {}
       throw new Error('sha256 校验失败（期望 ' + String(opts.expectSha).slice(0, 12) + '…），已丢弃');
     }
   }
   try {
     fs.chmodSync(part, 0o755);
     fs.renameSync(part, dest);
+    try { fs.unlinkSync(metaPath); } catch (e) {}   // 落位成功：清续传现场
   } catch (e) {
     try { fs.unlinkSync(part); } catch (e) {}
     throw e;
@@ -514,6 +547,7 @@ async function dl(urlOrList, dest, onProgress, opts = {}) {
       const tmp = dest + '.cand' + idx;
       try { fs.unlinkSync(tmp); } catch (e) {}
       try { fs.unlinkSync(tmp + '.part'); } catch (e) {}
+      try { fs.unlinkSync(tmp + '.part.meta'); } catch (e) {}
     };
     const settleCleanup = () => {
       if (hedgeTimer) clearInterval(hedgeTimer);

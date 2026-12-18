@@ -308,6 +308,46 @@ const errRes = status => ({ ok: false, status, headers: { get: () => null },
     } finally { boot._setDlConnectionBudget(prev); }
   });
 
+  await T('P2 断点续传①：中途失败保留 .part+.meta 现场（不再整包清零）', async () => {
+    const data = payload(6 * 1024 * 1024, 41);
+    const dest = path.join(tmp, 'resume.bin');
+    // 探针(chunk0)放行，起点 2MB 的分片恒 500 → 彻底失败
+    const f = rangeFetch(data, { onCall: (n, m) => (m && +m[1] === 2 * 1024 * 1024 ? errRes(500) : null) });
+    await assert.rejects(boot._dlOnce('https://example.com/e', dest, null, { fetchImpl: f, segments: 4, expectSha: sha(data) }),
+      /500|分片/, '该分片 3 次重试耗尽应失败');
+    const part = dest + '.part', metaPath = part + '.meta';
+    assert.strictEqual(fs.statSync(part).size, data.length, '.part 预分配全尺寸保留');
+    const meta = JSON.parse(fs.readFileSync(metaPath, 'utf8'));
+    assert.strictEqual(meta.url, 'https://example.com/e');
+    assert.strictEqual(meta.total, data.length);
+    assert.ok(meta.done.includes(0), 'chunk0 已记账');
+    assert.ok(!meta.done.includes(2 * 1024 * 1024), '失败分片不记账');
+  });
+
+  await T('P2 断点续传②：重入跳过已完成分片，只补缺口并落位完整', async () => {
+    const data = payload(6 * 1024 * 1024, 41);
+    const dest = path.join(tmp, 'resume.bin');
+    const f = rangeFetch(data, {});
+    await boot._dlOnce('https://example.com/e', dest, null, { fetchImpl: f, segments: 4, expectSha: sha(data) });
+    assert.strictEqual(sha(fs.readFileSync(dest)), sha(data), '续传后文件完整');
+    // 数据分片重取不得包含 chunk0（探针请求除外：探针恒发 0-2MB）
+    const dataRefetch = f.stats.ranges.filter(([s]) => s === 0).length;
+    assert.strictEqual(dataRefetch, 1, 'chunk0 只出现在探针，未被重取');
+    assert.ok(!fs.existsSync(dest + '.part'), '落位后 .part 清理');
+    assert.ok(!fs.existsSync(dest + '.part.meta'), '落位后 meta 清理');
+  });
+
+  await T('P2 断点续传③：换源/总量不符弃旧现场，全新下载', async () => {
+    const data = payload(3 * 1024 * 1024, 42);
+    const dest = path.join(tmp, 'resume2.bin');
+    fs.writeFileSync(dest + '.part', payload(data.length, 99));   // 同尺寸异内容
+    fs.writeFileSync(dest + '.part.meta', JSON.stringify({ url: 'https://other.example.com/x', total: data.length, done: [0, 1048576] }));
+    const f = rangeFetch(data, {});
+    await boot._dlOnce('https://example.com/e', dest, null, { fetchImpl: f, segments: 4, expectSha: sha(data) });
+    assert.strictEqual(sha(fs.readFileSync(dest)), sha(data), '换源后全新下载完整');
+    assert.ok(!fs.existsSync(dest + '.part.meta'), '成功后 meta 清理');
+  });
+
   await T('P3 runPool limit 设防（NaN/0/负数/小数）', async () => {
     for (const limit of [NaN, 0, -5, 2.7, Infinity, 'x']) {
       let cur = 0, maxCur = 0, done = 0;
