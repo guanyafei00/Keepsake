@@ -274,7 +274,43 @@ function isTempOutputFile(p) {
   const base = String(p || '').replace(/\\/g, '/').split('/').pop() || '';
   return /\.f\d+\.[a-z0-9]+(\.part(-frag\d+)?)?$/i.test(base)
     || /\.part(-frag\d+|-[a-z0-9]+-[a-z0-9]+)?$/i.test(base)   // P3 夜审计：direct 每尝试独立 .part-<seq>-<rand> 同属临时名
+    || /\.incomplete-\d+(\.meta)?$/i.test(base)   // 断点续传残件与记账 sidecar（2026-12-18）
     || /\.ytdl$/i.test(base);
+}
+
+// 断点续传（2026-12-18）：直链失败隔离出的 .incomplete-<ts> 残件即续传现场，
+// sidecar .meta 记 {url,total}。仅同 URL 才续——直链重提取常换签名链，跨链
+// 无法确认内容同一（「同大小≠同内容」原则不赌）；最新残件优先。
+function pickResumeSeed(destPath, url) {
+  try {
+    const dir = path.dirname(destPath);
+    const base = path.basename(destPath);
+    const cands = fs.readdirSync(dir)
+      .filter(n => n.startsWith(base + '.incomplete-') && n.endsWith('.meta'))
+      .map(n => {
+        const f = path.join(dir, n);
+        try {
+          const meta = JSON.parse(fs.readFileSync(f, 'utf8'));
+          const part = f.slice(0, -5);   // 去掉 .meta 得残件路径
+          const size = fs.statSync(part).size;
+          if (meta && meta.url === url && Number.isFinite(meta.total) && meta.total > 0 && size > 0 && size < meta.total) {
+            return { file: part, meta, size };
+          }
+        } catch (e) {}
+        return null;
+      })
+      .filter(Boolean);
+    cands.sort((a, b) => fs.statSync(b.file).mtimeMs - fs.statSync(a.file).mtimeMs);
+    return cands[0] || null;
+  } catch (e) { return null; }
+}
+function sweepResumeSeeds(destPath) {
+  try {
+    const dir = path.dirname(destPath); const base = path.basename(destPath);
+    for (const n of fs.readdirSync(dir)) {
+      if (n.startsWith(base + '.incomplete-')) { try { fs.unlinkSync(path.join(dir, n)); } catch (e) {} }
+    }
+  } catch (e) {}
 }
 function producedFiles(files) {
   return (Array.isArray(files) ? files : []).filter(f => f && !isTempOutputFile(f));
@@ -1762,6 +1798,11 @@ class DownloadQueue {
     let settled = false;   // 本条流的成败单次触发守卫
     const okOnce = () => { if (settled) return; settled = true; cbs.onOk(); };
     const errOnce = (msg) => { if (settled) return; settled = true; cbs.onErr(msg); };
+    // 断点续传决策（一次性，作用于本次全部跳）：残件记账与本次起始 URL 同链
+    // 才续，Range 头随每跳下发（CDN 直链常 302 到签名链，逐跳判断会丢）
+    const resumeSeed = pickResumeSeed(destPath, url);
+    const resetResumeSeed = () => { try { if (resumeSeed) { fs.unlinkSync(resumeSeed.file); fs.unlinkSync(resumeSeed.file + '.meta'); } } catch (e) {} };
+    const reqHeaders = resumeSeed ? Object.assign({}, headers, { Range: 'bytes=' + resumeSeed.size + '-' }) : headers;
     // 复审 P1：每跳（含首跳与每次重定向）都过 netguard.guardedMediaGet——
     // 协议/host/DNS 解析全校验 + 钉已校验 IP，302 到内网或 DNS 重绑定在连接前拒。
     const doReq = async (u, redirects) => {
@@ -1769,25 +1810,47 @@ class DownloadQueue {
       let failQuarantineRef = null;
       let req;
       try {
-        req = await netguard.guardedMediaGet(u, { headers }, res => {
+        req = await netguard.guardedMediaGet(u, { headers: reqHeaders }, res => {
         if (seq !== it._runSeq || it.status === 'canceled' || it.status === 'ignored' || it._removed) { res.resume(); return; }
         if ([301, 302, 303, 307, 308].includes(res.statusCode) && res.headers.location) {
           res.resume();
           return doReq(new URL(res.headers.location, u).href, redirects + 1);   // 3.5 相对重定向：location 为相对、u 为 base（旧版参数反了直接抛 Invalid URL）
         }
-        if (res.statusCode !== 200) { res.resume(); return errOnce('CDN 返回 HTTP ' + res.statusCode + '（直链可能已过期，重试会现取新链）'); }
-        const total = parseInt(res.headers['content-length'] || '0', 10) || 0;
-        let got = 0;
+        // 断点续传判定：206 且 content-range 起始位/总量与残件记账吻合→追加
+        // 续写；200（源忽略 Range）/416/不符→残件重置，本次全新下载。
+        if (res.statusCode !== 200 && res.statusCode !== 206 && res.statusCode !== 416) { res.resume(); return errOnce('CDN 返回 HTTP ' + res.statusCode + '（直链可能已过期，重试会现取新链）'); }
+        let total = parseInt(res.headers['content-length'] || '0', 10) || 0;
+        let append = false;
+        if (res.statusCode === 206) {
+          const cr = /^bytes (\d+)-\d+\/(\d+)$/i.exec(String(res.headers['content-range'] || ''));
+          if (resumeSeed && cr && Number(cr[1]) === resumeSeed.size && Number(cr[2]) === resumeSeed.meta.total) { total = Number(cr[2]); append = true; }
+          else { res.resume(); resetResumeSeed(); return errOnce('CDN 返回 HTTP 206（续传起始位与残件记账不符，已重置——重试将全新下载）'); }
+        } else if (res.statusCode === 416) {
+          res.resume(); resetResumeSeed();
+          return errOnce('CDN 返回 HTTP 416（残件超出源内容长度，已重置——重试将全新下载）');
+        } else if (resumeSeed) {
+          resetResumeSeed();   // 源忽略 Range 回 200：残件作废
+        }
         // 3.5 写 .part 暂存：校验通过才原子 rename 到最终路径，半截文件隔离显形
         // P3（夜审计·订阅/队列③）：每尝试独立 .part 名——取消后立即重试时
         // 旧流的隔离 rename（out close 迟到）曾把新尝试正在写的同名 .part
         // 搬走成 .incomplete，新流落位失败/文件丢失。独立名后旧流只动自己
         // 的暂存文件；崩溃残留为 .part-<seq>-<rand>（isTempOutputFile 已认）。
         const partPath = destPath + '.part-' + seq + '-' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
-        try { fs.mkdirSync(path.dirname(destPath), { recursive: true }); fs.writeFileSync(partPath, ''); } catch (e) {}
-        const out = fs.createWriteStream(partPath);
+        try {
+          fs.mkdirSync(path.dirname(destPath), { recursive: true });
+          if (append) fs.renameSync(resumeSeed.file, partPath);   // 残件就位续写
+          else fs.writeFileSync(partPath, '');
+          try { fs.writeFileSync(partPath + '.meta', JSON.stringify({ url, total })); } catch (e2) {}   // 记账随行：隔离时供下次续传判定
+        } catch (e) {
+          if (append) { append = false; try { fs.writeFileSync(partPath, ''); } catch (e2) {} }   // 残件被占/被清：降级全新
+        }
+        const out = fs.createWriteStream(partPath, { flags: append ? 'a' : 'w' });
+        let got = append ? resumeSeed.size : 0;
         const quarantine = () => {
-          try { if (fs.existsSync(partPath)) fs.renameSync(partPath, destPath + '.incomplete-' + Date.now()); } catch (e) {}
+          const ts = Date.now();
+          try { if (fs.existsSync(partPath)) fs.renameSync(partPath, destPath + '.incomplete-' + ts); } catch (e) {}
+          try { if (fs.existsSync(partPath + '.meta')) fs.renameSync(partPath + '.meta', destPath + '.incomplete-' + ts + '.meta'); } catch (e) {}   // 记账随行
         };
         // 等写流真正关闭再隔离（createWriteStream 懒打开，立即 rename 会漏掉半截文件）
         const failQuarantine = (msg) => {
@@ -1838,6 +1901,8 @@ class DownloadQueue {
             } else fs.renameSync(partPath, finalPath);
             it._directFinalPath = finalPath;
           } catch (e) { quarantine(); return errOnce('落位失败: ' + e.message); }
+          try { fs.unlinkSync(partPath + '.meta'); } catch (e) {}
+          sweepResumeSeeds(destPath);   // 落位成功：全部续传现场清账
           okOnce();
         });
         });

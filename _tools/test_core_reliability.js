@@ -136,6 +136,84 @@ test('3.5 direct 长度不符隔离半截文件不落位', async () => withFakeT
   } finally { srv.close(); }
 }));
 
+// ---------- 断点续传（2026-12-18） ----------
+test('断点续传 direct：半截失败隔离残件，同链重试 Range 206 续全落位', async () => withFakeTransport(async () => {
+  const FULL = 'A'.repeat(40) + 'B'.repeat(60);   // 100 字节
+  const srv = http.createServer((req, res) => {
+    const rg = req.headers.range || '';
+    if (!rg) {   // 第一轮：送 5 字节就断流
+      res.writeHead(200, { 'content-length': 100 }); res.write(FULL.slice(0, 5)); setTimeout(() => res.socket.destroy(), 30);
+      return;
+    }
+    const m = /^bytes=(\d+)-$/.exec(rg);
+    if (m && Number(m[1]) === 5) {
+      res.writeHead(206, { 'content-range': 'bytes 5-99/100', 'content-length': 95 });
+      res.end(FULL.slice(5));
+    } else { res.writeHead(416, { 'content-range': 'bytes */100' }); res.end(); }
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  try {
+    const d = tmp('direct3'); const dest = path.join(d, 'file.bin');
+    const q = mkQueue();
+    const startUrl = `http://127.0.0.1:${srv.address().port}/file.bin`;
+    const mkIt = seq => ({ id: 'x', url: 'https://example.com/x', status: 'downloading', _runSeq: seq, _files: [], progress: 0 });
+    const err = await new Promise(resolve => {
+      q._downloadDirectStream(startUrl, dest, {}, mkIt(1), 1, { onOk: () => resolve(null), onErr: resolve });
+    });
+    assert.ok(err, '第一轮应断流失败');
+    const inc = fs.readdirSync(d).filter(n => n.includes('.incomplete-') && !n.endsWith('.meta'));
+    assert.strictEqual(inc.length, 1, '残件隔离');
+    assert.ok(fs.existsSync(path.join(d, inc[0] + '.meta')), '记账 sidecar 随行');
+    const p = await new Promise((resolve, reject) => {
+      q._downloadDirectStream(startUrl, dest, {}, mkIt(2), 2, { onOk: () => resolve(dest), onErr: reject });
+    });
+    assert.strictEqual(fs.readFileSync(p, 'utf8'), FULL, '续传拼回完整内容');
+    assert.strictEqual(fs.readdirSync(d).filter(n => n.includes('.incomplete')).length, 0, '落位后残件与记账清空');
+  } finally { srv.close(); }
+}));
+test('断点续传 direct：换链不续传（旧残件不误接），成功后清场', async () => withFakeTransport(async () => {
+  const FULL = 'X'.repeat(50);
+  const srv = http.createServer((req, res) => {
+    if (req.headers.range) { res.writeHead(416); res.end(); return; }   // 换链不得发 Range
+    res.writeHead(200, { 'content-length': 50 }); res.end(FULL);
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  try {
+    const d = tmp('direct4'); const dest = path.join(d, 'file.bin');
+    fs.writeFileSync(dest + '.incomplete-123', 'AAAAA');   // 旧链残件
+    fs.writeFileSync(dest + '.incomplete-123.meta', JSON.stringify({ url: 'https://old.example/f', total: 50 }));
+    const q = mkQueue();
+    const it = { id: 'x', url: 'https://example.com/x', status: 'downloading', _runSeq: 1, _files: [], progress: 0 };
+    const p = await new Promise((resolve, reject) => {
+      q._downloadDirectStream(`http://127.0.0.1:${srv.address().port}/f`, dest, {}, it, 1, { onOk: () => resolve(dest), onErr: reject });
+    });
+    assert.strictEqual(fs.readFileSync(p, 'utf8'), FULL, '全新下载完整');
+    assert.strictEqual(fs.readdirSync(d).filter(n => n.includes('.incomplete')).length, 0, '旧残件与记账清场');
+  } finally { srv.close(); }
+}));
+test('断点续传 direct：同链但源忽略 Range 回 200，残件作废全新下载', async () => withFakeTransport(async () => {
+  const FULL = 'Y'.repeat(60);
+  let sawRange = false;
+  const srv = http.createServer((req, res) => {
+    if (req.headers.range) sawRange = true;
+    res.writeHead(200, { 'content-length': 60 }); res.end(FULL);   // 无视 Range
+  });
+  await new Promise(r => srv.listen(0, '127.0.0.1', r));
+  try {
+    const d = tmp('direct5'); const dest = path.join(d, 'file.bin');
+    fs.writeFileSync(dest + '.incomplete-9', 'YYYYY');
+    fs.writeFileSync(dest + '.incomplete-9.meta', JSON.stringify({ url: `http://127.0.0.1:${srv.address().port}/f`, total: 60 }));
+    const q = mkQueue();
+    const it = { id: 'x', url: 'https://example.com/x', status: 'downloading', _runSeq: 1, _files: [], progress: 0 };
+    const p = await new Promise((resolve, reject) => {
+      q._downloadDirectStream(`http://127.0.0.1:${srv.address().port}/f`, dest, {}, it, 1, { onOk: () => resolve(dest), onErr: reject });
+    });
+    assert.ok(sawRange, '带 Range 发起');
+    assert.strictEqual(fs.readFileSync(p, 'utf8'), FULL, '残件作废后全新下载完整');
+    assert.strictEqual(fs.readdirSync(d).filter(n => n.includes('.incomplete')).length, 0, '作废残件清空');
+  } finally { srv.close(); }
+}));
+
 // ---------- 1.8 jsonfile/store 持久化 ----------
 const jsonfile = require('../app/lib/jsonfile.js');
 test('1.8 readJson ENOENT 不隔离、损坏从 .bak 恢复、权限错误不隔离', () => {

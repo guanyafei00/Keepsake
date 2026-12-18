@@ -117,8 +117,11 @@ const big = byte => Buffer.alloc(300 * 1024, byte);
         await sleep(80);
         assert.strictEqual(fs.readFileSync(dest, 'utf8'), 'NEW!!', '旧流隔离不得搬走/覆盖新文件');
         const incomplete = fs.readdirSync(tmp).filter(f => f.startsWith('direct-race.mp4.incomplete-'));
-        assert.strictEqual(incomplete.length, 1, '旧半截文件应被隔离显形: ' + incomplete.join(','));
-        assert.strictEqual(fs.readFileSync(path.join(tmp, incomplete[0]), 'utf8'), 'OLD');
+        // 断点续传（2026-12-18）：隔离残件+记账 sidecar 成对显形
+        assert.strictEqual(incomplete.length, 2, '旧半截文件应被隔离显形（残件+记账）: ' + incomplete.join(','));
+        const incFile = incomplete.find(f => !f.endsWith('.meta'));
+        assert.ok(incFile && fs.existsSync(path.join(tmp, incFile + '.meta')), '记账随行');
+        assert.strictEqual(fs.readFileSync(path.join(tmp, incFile), 'utf8'), 'OLD');
         assert.ok(queueMod.isTempOutputFile(dest + '.part-2-abc123'), '独立 .part 名属临时名不记账');
       } finally { netguard.guardedMediaGet = orig; }
     });
