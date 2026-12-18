@@ -1218,6 +1218,17 @@ async function engineMissing(binDir, n, platform, opts = {}) {
   // 按 CPU 特征动态加载，缺失/混版要到真转写才崩）。全集/基线哈希不过判缺失，
   // needEngines 整套重下自愈。mac whisper 是静态单文件，不走此闸。
   if (n === 'whisper' && platform === 'win32' && !whisperSetOk(binDir, opts)) return done(true);
+  // 杀软拦截场景防重下死循环（2026-12-18 真机：下载+校验成功→装后探测被拦 exit 1→
+  // 回滚→下轮检查探测仍被拦判缺失→再下 8MB→无限循环）。文件在场+安装账本哈希与
+  // 实盘一致 → 视为已装，跳过探测——安装时已过全集 sha256 校验，探测被拦只影响
+  // 就绪态与任务报错，不应触发重新下载。哈希不符（被隔离/换版）仍判缺失走重下自愈。
+  try {
+    const ledger = JSON.parse(fs.readFileSync(path.join(binDir, '.engine-versions.json'), 'utf8'));
+    const rec = ledger && ledger[n];
+    if (rec && /^[0-9a-f]{64}$/i.test(String(rec.sha256 || ''))) {
+      if (sha256File(p).toLowerCase() === String(rec.sha256).toLowerCase()) return done(false);
+    }
+  } catch (e) { /* 无账本/读失败：照旧走探测 */ }
   if (platform !== 'win32') {
     try { fs.accessSync(p, fs.constants.X_OK); } catch (e) { return done(true); }
   }

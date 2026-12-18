@@ -191,6 +191,18 @@ const pinsFor = (name, j) => ({ releaseTag: 'v0.4.5', manifests: { [name]: mp.ma
       assert.strictEqual(await boot._engineMissing(dir, 'whisper', 'win32', Object.assign({ requireBaseline: false }, HM.probeOpts(boot))), false,
         '随包备用目录查法不要求基线（heal 回退不放弃）');
     });
+    await ok('③ 杀软拦截防重下：账本哈希一致+探测失败=已装；哈希不符/无账本仍判缺失', async () => {
+      const dir = path.join(tmp, 'bili-ledger'); fs.mkdirSync(dir);
+      const buf = HM.execFixture(0, 600 * 1024);
+      const exe = path.join(dir, 'bili-probe.exe');
+      fs.writeFileSync(exe, buf);
+      const failProbe = { probeImpl: async () => false };   // 模拟杀软拦截：装后探测 exit 1
+      assert.strictEqual(await boot._engineMissing(dir, 'bili-probe', 'win32', failProbe), true, '无账本探测失败=缺失（旧语义保留）');
+      boot.recordEngineVersion(dir, 'bili-probe', '2026.12.12', sha(buf));
+      assert.strictEqual(await boot._engineMissing(dir, 'bili-probe', 'win32', failProbe), false, '账本哈希一致+探测被拦=已装（防重下死循环）');
+      fs.writeFileSync(exe, HM.execFixture(0, 600 * 1024) + 'x');   // 内容变化（被隔离残留/换版）
+      assert.strictEqual(await boot._engineMissing(dir, 'bili-probe', 'win32', failProbe), true, '实盘哈希与账本不符=缺失（走重下自愈）');
+    });
     await ok('③ installWinReleaseEngine 写基线；迁移整套建基线', async () => {
       const contents = {};
       for (const f of boot.WIN_WHISPER_FILES)
