@@ -221,7 +221,9 @@ async function downloadModel(id, onProgress, opts = {}) {
             new Promise(r => setTimeout(r, 2000)),   // 病态不 close 不许挂死切源
           ]);
         }
-        try { fs.unlinkSync(tmp); } catch (e) {}
+        // 断点续传（2026-12-18）：失败不清残件——.part 留给下次 Range 续传
+        // （1.5GB 模型整包重来在慢源上永远凑不齐超时窗口）。损坏残件由响应
+        // 判定截断/重置；用户取消走 cancelDownload 清 .part。
       };
       const fail = (e, retryable = true) => {
         if (settled) return;
@@ -254,6 +256,32 @@ async function downloadModel(id, onProgress, opts = {}) {
         return last;
       };
 
+      // 断点续传（2026-12-18）：读上次失败留下的 .part 残件——已收字节数 +
+      // 前缀 sha256（分块读，1.5GB 秒级）。本轮请求带 Range 续传；源支持
+      // Range（206）且起始位与残件吻合才续，回 200（不支持 Range）或 416
+      // （残件与源内容长度不符）时作废残件全量重下。哈希从残件前缀接续，
+      // 最终仍过 m.sha256 全量闸——坏残件续出来的包落位前必被拦下。
+      const readPartState = () => {
+        try {
+          const st = fs.statSync(tmp);
+          if (!st.size) return null;
+          const h = crypto.createHash('sha256');
+          const fd = fs.openSync(tmp, 'r');
+          try {
+            const buf = Buffer.alloc(1024 * 1024);
+            let off = 0;
+            while (off < st.size) {
+              const n = fs.readSync(fd, buf, 0, Math.min(buf.length, st.size - off), off);
+              if (!n) break;
+              h.update(buf.subarray(0, n));
+              off += n;
+            }
+          } finally { fs.closeSync(fd); }
+          return { size: st.size, hash: h };
+        } catch (e) { return null; }
+      };
+      let resume = readPartState();
+
       if (fetchImpl) {
         // 注入 fetch 路径（生产：session_fetch 吃用户/系统代理，含带
         // 账密代理与 407 回退，口径与引擎通道一致）：逐跳 guard 只留
@@ -276,30 +304,55 @@ async function downloadModel(id, onProgress, opts = {}) {
           armStall();   // 连接/响应头阶段同样受停滞超时约束
           let res;
           try {
+            const hdrs = { 'User-Agent': 'Mozilla/5.0' };
+            if (resume && resume.size > 0) hdrs.Range = 'bytes=' + resume.size + '-';
             res = await netguard.fetchManualRedirect(netFetch, startUrl,
-              { headers: { 'User-Agent': 'Mozilla/5.0' }, signal: ctrl.signal },
+              { headers: hdrs, signal: ctrl.signal },
               { guard: true, skipDns: true, maxRedirects: 5 });
           } catch (e) {
             if (stallTimer) clearTimeout(stallTimer);
             if (timedOut) return fail(new Error('下载超时（网络不稳）'));
             return fail(e, !!(e && e._netErr) || /重定向次数过多/.test(String(e && e.message)));
           }
-          if (res.status !== 200) {
+          // 断点续传判定：206=源吃下 Range 且起始位吻合→追加续传；200=源
+          // 不支持 Range→残件作废全量重下；416=残件超出源内容长度（恰为
+          // 全量时直接落位，否则重置）。哈希/进度都从续传点接续。
+          if (res.status !== 200 && res.status !== 206 && res.status !== 416) {
             if (stallTimer) clearTimeout(stallTimer);
             try { if (res.body && res.body.cancel) await res.body.cancel(); } catch (e) {}
             return fail(new Error('下载失败 HTTP ' + res.status));
           }
-          const total = parseInt(res.headers.get('content-length') || '0', 10) || 0;
+          let total = parseInt(res.headers.get('content-length') || '0', 10) || 0;
+          let append = false;
+          if (res.status === 206) {
+            const cr = /^bytes (\d+)-\d+\/(\d+)$/i.exec(String(res.headers.get('content-range') || ''));
+            if (!cr || !resume || Number(cr[1]) !== resume.size) {
+              if (stallTimer) clearTimeout(stallTimer);
+              try { if (res.body && res.body.cancel) await res.body.cancel(); } catch (e) {}
+              try { fs.unlinkSync(tmp); } catch (e) {} resume = null;   // 对不上：残件重置，下次全新
+              return fail(new Error('续传起始位与残件不符（HTTP 206 content-range 异常），已重置'));
+            }
+            total = Number(cr[2]); append = true;
+          } else if (res.status === 416) {
+            const cr4 = /^bytes \*\/(\d+)$/i.exec(String(res.headers.get('content-range') || ''));
+            if (resume && cr4 && Number(cr4[1]) === resume.size) {   // 残件恰为全量：直接落位
+              return finishBody(Number(cr4[1]), resume.size, resume.hash);
+            }
+            try { fs.unlinkSync(tmp); } catch (e) {} resume = null;
+            return fail(new Error('残件与源内容长度不符（HTTP 416），已重置'));
+          } else if (resume && resume.size) {
+            try { fs.truncateSync(tmp, 0); } catch (e) {} resume = null;   // 源不支持 Range：残件作废
+          }
           if (total > maxBytes) {
             if (stallTimer) clearTimeout(stallTimer);
             try { if (res.body && res.body.cancel) await res.body.cancel(); } catch (e) {}
             return fail(capError());
           }
-          const out = fs.createWriteStream(tmp);
+          const out = fs.createWriteStream(tmp, { flags: append ? 'a' : 'w' });
           rec.out = out;
           out.on('error', e => { if (stallTimer) clearTimeout(stallTimer); fail(e, false); });
-          const hash = crypto.createHash('sha256');
-          let got = 0, last = -1;
+          const hash = append ? resume.hash : crypto.createHash('sha256');
+          let got = append ? resume.size : 0, last = -1;
           try {
             for await (const c of res.body) {
               if (rec.cancelled || settled) { try { ctrl.abort(); } catch (e) {} break; }
@@ -341,6 +394,7 @@ async function downloadModel(id, onProgress, opts = {}) {
           if (settled || rec.cancelled) return;
           const transport = opts.transport || https.get;
           const reqOpts = {};
+          if (resume && resume.size > 0) reqOpts.headers = { Range: 'bytes=' + resume.size + '-' };   // 断点续传
           if (g.addrs) reqOpts.lookup = netguard.pinnedLookup(g.addrs);
           let req;
           try {
@@ -352,13 +406,29 @@ async function downloadModel(id, onProgress, opts = {}) {
                 res.resume();
                 return go(urlMod.resolve(u, res.headers.location), redirectLeft - 1);   // 相对重定向也兜住
               }
-              if (res.statusCode !== 200) { res.resume(); return fail(new Error('下载失败 HTTP ' + res.statusCode)); }
-              const total = parseInt(res.headers['content-length'] || '0', 10) || 0;
+              // 断点续传判定（与 fetch 路径同口径）：206 续 / 200 残件作废 /
+              // 416 判全量。哈希/进度从续传点接续，最终仍过 m.sha256 全量闸。
+              const stc = res.statusCode;
+              if (stc !== 200 && stc !== 206 && stc !== 416) { res.resume(); return fail(new Error('下载失败 HTTP ' + stc)); }
+              let total = parseInt(res.headers['content-length'] || '0', 10) || 0;
+              let append = false;
+              if (stc === 206) {
+                const cr = /^bytes (\d+)-\d+\/(\d+)$/i.exec(String(res.headers['content-range'] || ''));
+                if (!cr || !resume || Number(cr[1]) !== resume.size) { res.resume(); try { fs.unlinkSync(tmp); } catch (e2) {} resume = null; return fail(new Error('续传起始位与残件不符（HTTP 206 content-range 异常），已重置')); }
+                total = Number(cr[2]); append = true;
+              } else if (stc === 416) {
+                const cr4 = /^bytes \*\/(\d+)$/i.exec(String(res.headers['content-range'] || ''));
+                if (resume && cr4 && Number(cr4[1]) === resume.size) { res.resume(); return finishBody(Number(cr4[1]), resume.size, resume.hash); }
+                res.resume(); try { fs.unlinkSync(tmp); } catch (e2) {} resume = null;
+                return fail(new Error('残件与源内容长度不符（HTTP 416），已重置'));
+              } else if (resume && resume.size) {
+                try { fs.truncateSync(tmp, 0); } catch (e2) {} resume = null;   // 源不支持 Range：残件作废
+              }
               if (total > maxBytes) { res.resume(); return fail(capError()); }   // 声明即超限，不等正文
-              const out = fs.createWriteStream(tmp);
+              const out = fs.createWriteStream(tmp, { flags: append ? 'a' : 'w' });
               rec.out = out;
-              let got = 0, last = -1;
-              const hash = crypto.createHash('sha256');
+              let got = append ? resume.size : 0, last = -1;
+              const hash = append ? resume.hash : crypto.createHash('sha256');
               res.on('data', c => {
                 if (settled || rec.cancelled) return;   // 取消后忽略缓冲区迟到数据/进度
                 got += c.length;

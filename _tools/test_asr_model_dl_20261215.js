@@ -46,8 +46,10 @@ const fileOf = dir => path.join(dir, 'ggml-tiny.bin');
 // {status,headers,chunks} | {error} | {hang:true} | {hangAfterChunk:true}
 function fakeTransport(handler) {
   const calls = [];
+  const callOpts = [];
   const transport = (url, opts, cb) => {
     calls.push(String(url));
+    callOpts.push(opts || {});
     const req = new EventEmitter();
     let timer = null;
     req.setTimeout = (ms, fn) => { timer = setTimeout(fn, ms); };
@@ -55,7 +57,7 @@ function fakeTransport(handler) {
       if (timer) clearTimeout(timer);
       if (e) process.nextTick(() => req.emit('error', e));
     };
-    const r = handler(String(url));
+    const r = handler(String(url), opts || {});
     if (r.error) { process.nextTick(() => req.emit('error', r.error)); return req; }
     if (r.hang) return req;   // 永不响应：靠 req.setTimeout 超时掐断
     process.nextTick(() => {
@@ -64,6 +66,12 @@ function fakeTransport(handler) {
         let sent = false;
         res = new Readable({ read() { if (!sent) { sent = true; this.push(payload.subarray(0, 1024)); } } });
         req.destroy = () => { res.destroy(); };
+      } else if (r.halfFail) {
+        // 半截后报错（断点续传用）：先推 halfFail 字节，冲刷 30ms 后 destroy(err)，
+        // 保证残件确定性落盘（hangAfterChunk 不发 error 事件会让正文挂死）
+        res = new Readable({ read() {} });
+        res.push(payload.subarray(0, r.halfFail));
+        setTimeout(() => res.destroy(new Error('connection reset mid-body')), 30);
       } else {
         res = Readable.from(r.chunks || []);
       }
@@ -74,6 +82,7 @@ function fakeTransport(handler) {
     return req;
   };
   transport.calls = calls;
+  transport.callOpts = callOpts;
   return transport;
 }
 const ok200 = () => ({ status: 200, headers: { 'content-length': String(payload.length) }, chunks: [payload] });
@@ -187,7 +196,9 @@ const fetchOk = () => ({ status: 200, headers: { 'content-length': String(payloa
     });
     assert.strictEqual(transport.calls.length, 2, '两源都超限只试两源，不无限重试');
     await sleep(50);
-    assert.ok(!fs.existsSync(partOf(dir)));
+    // 断点续传（2026-12-18）：失败不再清残件——.part 保留供下次 Range 续传
+    // （字节数取决于写流冲刷时机，不锚定具体值）
+    assert.ok(fs.existsSync(partOf(dir)), '残件保留（断点续传现场）');
   });
 
   await T('超时切源（首源永不响应）', async () => {
@@ -287,8 +298,90 @@ const fetchOk = () => ({ status: 200, headers: { 'content-length': String(payloa
     assert.ok(pauses >= 1 && resumes >= 1, `pause=${pauses} resume=${resumes}`);
   });
 
-  await T('main.js 接线：asr 与 enginesBoot/autoupdate 同一 session fetch 注入点', async () => {
-    const main = fs.readFileSync(path.join(ROOT, 'app/main.js'), 'utf8');
+  // ---------- 断点续传（2026-12-18） ----------
+
+  await T('续传·https 路径：半截失败留残件，重试 Range 206 续全', async () => {
+    const dir = setup();
+    // 第一轮：两源都只送 1KB 就断流 → 失败，残件 1KB
+    let t1 = fakeTransport(() => ({ halfFail: 1024, headers: { 'content-length': String(payload.length) } }));
+    await assert.rejects(asr.downloadModel('tiny', null, { transport: t1, timeoutMs: 30 }), /两个下载源/);
+    await sleep(50);
+    assert.ok(fs.existsSync(partOf(dir)) && fs.statSync(partOf(dir)).size === 1024, '残件保留 1KB');
+    // 第二轮：源吃下 Range 回 206，从 1024 续到底
+    const t2 = fakeTransport((url, opts) => {
+      const rg = opts.headers && opts.headers.Range;
+      if (!rg || rg !== 'bytes=1024-') return { status: 500, chunks: [] };
+      return { status: 206, headers: { 'content-range': 'bytes 1024-' + (payload.length - 1) + '/' + payload.length, 'content-length': String(payload.length - 1024) }, chunks: [payload.subarray(1024)] };
+    });
+    const p = await asr.downloadModel('tiny', null, { transport: t2 });
+    assert.ok(fs.readFileSync(p).equals(payload), '续传拼回的文件与原载荷一致');
+    assert.ok(!fs.existsSync(partOf(dir)), '落位后残件消失');
+  });
+
+  await T('续传·fetch 路径：残件 Range 206 续全（前缀哈希接续过全量闸）', async () => {
+    const dir = setup();
+    let reqN = 0;   // 前两个请求（第一轮两源）都断流；第三个请求起按 Range 服务
+    const fetchImpl = fakeFetch((url, init) => {
+      const rg = init.headers && (init.headers.Range || (init.headers.get && init.headers.get('range')));
+      if (++reqN <= 2) {   // 送 2KB 就断流（冲刷 30ms 保证残件确定性落盘）
+        return { status: 200, headers: { 'content-length': String(payload.length) }, body: {
+          cancel: async () => {},
+          [Symbol.asyncIterator]: async function* () {
+            yield payload.subarray(0, 2048);
+            await new Promise(r => setTimeout(r, 30));
+            throw new Error('connection reset');
+          },
+        } };
+      }
+      if (rg !== 'bytes=2048-') return { status: 500 };
+      return { status: 206, headers: { 'content-range': 'bytes 2048-' + (payload.length - 1) + '/' + payload.length, 'content-length': String(payload.length - 2048) }, chunks: [payload.subarray(2048)] };
+    });
+    await assert.rejects(asr.downloadModel('tiny', null, { fetchImpl }), /两个下载源/);
+    await sleep(50);
+    assert.ok(fs.existsSync(partOf(dir)) && fs.statSync(partOf(dir)).size === 2048, '残件保留 2KB');
+    const p = await asr.downloadModel('tiny', null, { fetchImpl });
+    assert.ok(fs.readFileSync(p).equals(payload), '续传文件完整');
+    asr.setFetchImpl(null);
+  });
+
+  await T('续传·源不支持 Range 回 200：残件作废全量重下', async () => {
+    const dir = setup();
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(partOf(dir), payload.subarray(0, 1024));   // 预置残件
+    const t = fakeTransport((url, opts) => {
+      assert.ok(opts.headers && opts.headers.Range, '带 Range 发起');
+      return ok200();   // 源忽略 Range 回 200 全量
+    });
+    const p = await asr.downloadModel('tiny', null, { transport: t });
+    assert.ok(fs.readFileSync(p).equals(payload), '残件作废后全新下载完整');
+    assert.strictEqual(t.calls.length, 1, '单源一次成功');
+  });
+
+  await T('续传·416 残件恰为全量：直接落位不再发正文请求', async () => {
+    const dir = setup();
+    fs.writeFileSync(partOf(dir), payload);   // 残件已是完整内容（上次死在落位前）
+    const t = fakeTransport((url, opts) => {
+      assert.ok(opts.headers && opts.headers.Range === 'bytes=' + payload.length + '-', 'Range 从残件尾发起');
+      return { status: 416, headers: { 'content-range': 'bytes */' + payload.length } };
+    });
+    const p = await asr.downloadModel('tiny', null, { transport: t });
+    assert.ok(fs.readFileSync(p).equals(payload), '残件即全量，直接验哈希落位');
+    assert.strictEqual(t.calls.length, 1, '不再发第二次请求');
+  });
+
+  await T('续传·416 残件与源不符：残件重置，下次全新下载自愈', async () => {
+    const dir = setup();
+    fs.writeFileSync(partOf(dir), Buffer.alloc(4096, 0x5a));   // 与源无关的垃圾残件
+    let round = 0;
+    let t = fakeTransport(() => (++round <= 2 ? { status: 416, headers: { 'content-range': 'bytes */' + payload.length } } : ok200()));
+    await assert.rejects(asr.downloadModel('tiny', null, { transport: t }), /残件与源内容长度不符/);
+    await sleep(50);
+    assert.ok(!fs.existsSync(partOf(dir)), '不符残件已重置');
+    const p = await asr.downloadModel('tiny', null, { transport: t });
+    assert.ok(fs.readFileSync(p).equals(payload), '重置后全新下载成功');
+  });
+
+  await T('main.js 接线：asr 与 enginesBoot/autoupdate 同一 session fetch 注入点', async () => {    const main = fs.readFileSync(path.join(ROOT, 'app/main.js'), 'utf8');
     assert.ok(main.includes('asr.setFetchImpl(fetchImpl)'), 'applyEngineDownloadProxy 须注入 asr');
     assert.ok(main.includes('enginesBoot.setFetchImpl(fetchImpl)'));
     assert.ok(main.includes('autoupdate.setFetchImpl(fetchImpl)'));

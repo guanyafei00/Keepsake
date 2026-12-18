@@ -160,7 +160,7 @@ function fakeReq() {
     await assert.rejects(asr.downloadModel('tiny', null, { transport }), /内网|拒绝/);
     assert.strictEqual(calls, 1);
   });
-  await ok('ASR 模型下载超大小上限掐断并清 .part', async () => {
+  await ok('ASR 模型下载超大小上限掐断、残件保留但不得超量落盘', async () => {
     const transport = (url, opts, cb) => {
       const res = Readable.from([Buffer.alloc(4096, 1), Buffer.alloc(4096, 2)]);
       res.statusCode = 200; res.headers = {};
@@ -169,7 +169,11 @@ function fakeReq() {
     };
     await assert.rejects(asr.downloadModel('tiny', null, { transport, maxBytes: 1024 }), /大小上限/);
     await new Promise(r => setTimeout(r, 50));
-    assert.ok(!fs.existsSync(path.join(tmp, 'asr-models', 'ggml-tiny.bin.part')), '.part 未清理');
+    // 断点续传（2026-12-18）：残件不再清（供下次 Range 续传），但安全属性
+    // 保留——超上限必须掐断，落盘字节数不得超量（1024 上限 + 单 chunk 余量）
+    const pp = path.join(tmp, 'asr-models', 'ggml-tiny.bin.part');
+    assert.ok(fs.existsSync(pp), '残件保留（续传现场）');
+    assert.ok(fs.statSync(pp).size <= 1024 + 8192, '超上限残件必须被掐断，不得超量落盘');
     const m = asr.MODELS.find(x => x.id === 'tiny');
     assert.ok(asr._modelMaxBytes(m) > m.sizeMB * 1024 * 1024, '上限应高于声明体积');
   });
