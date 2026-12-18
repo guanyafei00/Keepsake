@@ -1240,6 +1240,12 @@ function dashAgo(ts) {
   return Math.floor(d / 864e5) + ' 天前';
 }
 function dismissBlocking() { try { localStorage.setItem('ks-blocking-dismissed', window._blockingKey || new Date().toDateString()); } catch (e) {} const bc = $('dashBlocking'); if (bc) bc.innerHTML = ''; }
+// 删帖对照确认：按「订阅+当前删除数」记忆；删除数增长（新删帖）时重新显形
+function ackGoneDelete(id, n) {
+  try { localStorage.setItem('ks-gone-ack:' + id, String(n)); } catch (e) {}
+  try { renderDash(); } catch (e) {}
+  try { refreshGuardDot(); } catch (e) {}
+}
 function renderDash() {
   renderRiskSummary().catch(() => {});   // R4：账号风险摘要随巡检页刷新（本地 IPC，快）
   const subs = Array.isArray(subsItems) ? subsItems : [];
@@ -1276,11 +1282,17 @@ function renderDash() {
   const todo = $('dashTodo');
   const todoTitle = $('dashTodoTitle');
   const todoRows = [];
-  for (const s of goneSubs) todoRows.push({
-    site: s.url, title: '「' + esc(s.name || s.url || '订阅') + '」检测到 ' + s.sourceDeleted + ' 条源头内容已删除',
-    meta: '本地文件保留，完整性见档案清单（未记录不伪造）', gone: '<span class="tag gone">已删 ' + s.sourceDeleted + '</span>', status: '<span class="tag warn">源头异常</span>',
-    act: '<button type="button" class="ks-btn" onclick="openGoneCompare(\'' + escAttr(s.id) + '\')">对照</button>'
-  });
+  for (const s of goneSubs) {
+    // 删帖是事实记录不是可修故障：本地文件保留。已对照确认过（同删除数）的订阅不再占待处置行
+    let goneAcked = false;
+    try { goneAcked = (localStorage.getItem('ks-gone-ack:' + s.id) || '') === String(s.sourceDeleted); } catch (e) {}
+    if (goneAcked) continue;
+    todoRows.push({
+      site: s.url, title: '「' + esc(s.name || s.url || '订阅') + '」检测到 ' + s.sourceDeleted + ' 条源头内容已删除',
+      meta: '本地文件保留，完整性见档案清单（未记录不伪造）', gone: '<span class="tag gone">已删 ' + s.sourceDeleted + '</span>', status: '<span class="tag warn">源头异常</span>',
+      act: '<button type="button" class="ks-btn" onclick="openGoneCompare(\'' + escAttr(s.id) + '\')">对照</button><button type="button" class="ks-btn" onclick="ackGoneDelete(\'' + escAttr(s.id) + '\',' + Number(s.sourceDeleted) + ')" title="确认已看过对照，收起本条（订阅页红徽章保留；再删新内容会重新提醒）">知道了</button>'
+    });
+  }
   for (const s of subs) {
     // R4 观察档：全日冷却自动转/用户未批准——发现新内容暂不入队，待处置区显形批准入口
     if (s.observe) {
@@ -2809,7 +2821,7 @@ function refreshGuardDot() {
   const dot = $('guardDot'); if (!dot) return;
   let n = 0;
   try {
-    n += (subsItems || []).filter(s => (s.sourceDeleted || 0) > 0 || s.observe
+    n += (subsItems || []).filter(s => ((s.sourceDeleted || 0) > 0 && (localStorage.getItem('ks-gone-ack:' + s.id) || '') !== String(s.sourceDeleted)) || s.observe
       || (s.lastError && (!s.lastCheck || (s.lastFailAt || 0) > (s.lastCheck || 0)) && !s.paused && !s.userPaused)
       || (s._observability && s._observability.cooldownUntil > Date.now())).length;
     n += (typeof items !== 'undefined' && Array.isArray(items) ? items : []).filter(t => t.status === 'error' || t.status === 'interrupted').length;
