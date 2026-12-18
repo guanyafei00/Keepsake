@@ -1290,7 +1290,7 @@ function renderDash() {
     todoRows.push({
       site: s.url, title: '「' + esc(s.name || s.url || '订阅') + '」检测到 ' + s.sourceDeleted + ' 条源头内容已删除',
       meta: '本地文件保留，完整性见档案清单（未记录不伪造）', gone: '<span class="tag gone">已删 ' + s.sourceDeleted + '</span>', status: '<span class="tag warn">源头异常</span>',
-      act: '<button type="button" class="ks-btn" onclick="openGoneCompare(\'' + escAttr(s.id) + '\')">对照</button><button type="button" class="ks-btn" onclick="ackGoneDelete(\'' + escAttr(s.id) + '\',' + Number(s.sourceDeleted) + ')" title="确认已看过对照，收起本条（订阅页红徽章一并静音，订阅详情里仍可查看删帖清单；该订阅再删新内容会重新提醒）">知道了</button>'
+      act: '<button type="button" class="ks-btn" onclick="openGoneCompare(\'' + escAttr(s.id) + '\')">对照</button><button type="button" class="ks-btn" onclick="ackGoneDelete(\'' + escAttr(s.id) + '\',' + Number(s.sourceDeleted) + ')" title="确认已看过对照，收起本条（订阅页徽章转为灰色静音、随时可点开查对照；该订阅再删新内容会重新红色提醒）">知道了</button>'
     });
   }
   for (const s of subs) {
@@ -4178,7 +4178,10 @@ function renderSubsGallery() {
     const susMaxN = susIds.reduce((m, id) => Math.max(m, (s.goneSuspected[id].n || 0)), 0);
     const sus = susIds.length ? `<span class="tag warn" role="button" tabindex="0" onclick="event.stopPropagation();openGoneSuspected('${escAttr(s.id)}')" style="cursor:pointer" title="连续 ${susMaxN} 轮检查未在列表中观察到（不足 ${3} 轮确认阈值）——可能删帖、可能窗口滑动/接口瞬断，等待复核">疑似消失 ${susIds.length}</span>` : '';
     const goneAckedN = (() => { try { return Number(localStorage.getItem('ks-gone-ack:' + s.id)) || 0; } catch (e) { return 0; } })();
-    const gone = delN > goneAckedN ? `<span class="tag gone" role="button" tabindex="0" onclick="event.stopPropagation();openGoneCompare('${escAttr(s.id)}')" style="cursor:pointer">已删 ${delN}</span>` : '';
+    // 删帖徽章：未确认=红色警报；已确认=静音成中性样式但仍可点开对照（随时可查），删除数增长恢复红色
+    const gone = !delN ? '' : delN > goneAckedN
+      ? `<span class="tag gone" role="button" tabindex="0" onclick="event.stopPropagation();openGoneCompare('${escAttr(s.id)}')" style="cursor:pointer">已删 ${delN}</span>`
+      : `<span class="tag" role="button" tabindex="0" onclick="event.stopPropagation();openGoneCompare('${escAttr(s.id)}')" style="cursor:pointer" title="删帖记录（已确认过，静音中）——点击随时查看对照清单">已删 ${delN}</span>`;
     // P1：公众号待基线中间篇待补显形——articles 接口不可用期间只追最新篇，中间篇等接口恢复自动补
     const gap = s.baselineGapPending ? `<span class="tag warn" title="公众号文章列表接口暂不可用：当前只追到最新一篇，中间篇将在接口恢复后自动补齐">中间篇待补</span>` : '';
     // 夜审计②⑥①：增量断档/回溯窗口拉满/自动回溯连续失败显形，不静默假完成
