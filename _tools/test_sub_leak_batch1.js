@@ -162,7 +162,7 @@ const t = (name, cond) => { if (cond) { pass++; console.log('PASS ' + name); } e
     t('P2 重启恢复传 _playlistItems', mainSrc.includes('_playlistItems: raw._playlistItems'));
     const mainSrc2 = mainSrc + bfSrc;   // S3 B1：回溯段已迁模块
     t('P2 回溯跳过只认活跃任务',
-      mainSrc2.includes("(x._pageUrl || x.url) === url && ['queued', 'downloading', 'held'].includes(x.status)"));   // 第三批③身份键（含 _pageUrl）仍只认活跃任务
+      mainSrc2.includes("['queued', 'downloading', 'held'].includes(x.status)") && mainSrc2.includes("liveUrls.add(x._pageUrl || x.url)") && mainSrc2.includes('liveUrls.has(url)'));   // 第三批③身份键（含 _pageUrl）仍只认活跃任务（2026-12-19 改 Set O(1) 查重）
     t('P2 X/gdl 回溯 maxBackfill → range', (mainSrc2.match(/_range: real\.maxBackfill > 0 \? `1-\$\{real\.maxBackfill\}`/g) || []).length === 2);
     t('P2 feed 无链接返回 skip 记 known', mainSrc.includes("if (!url2) return 'skip';"));
   } finally {

@@ -1560,7 +1560,7 @@
   /* ===== 2026-12-13 参考图真复刻层（18 张终稿图）：壳层 ===== */
   .sidebar { padding:20px 14px 16px; }
   .ks-logo { display:flex; align-items:center; gap:9px; padding:2px 10px 4px; }
-  .ks-logo-mark { width:26px; height:26px; border-radius:var(--r); background:var(--acc-solid); color:var(--acc-solid-text); display:flex; align-items:center; justify-content:center; font-size:15px; font-weight:700; flex:none; }
+  .ks-logo-mark { width:28px; height:28px; border-radius:var(--r); background:url('data:image/png;base64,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') center/contain no-repeat; flex:none; }
   .ks-logo-txt { display:flex; flex-direction:column; line-height:1.25; }
   .ks-logo .logo-name { font-size:19px; font-weight:700; }
   .ks-logo-sub { font-size:12px; color:var(--text-secondary); }
@@ -1686,10 +1686,11 @@
   .sg-menu button.danger { color:var(--sem-err); }
 
   /* ===== 参考图复刻：作者作品 ===== */
-  .author-head { display:flex; align-items:center; gap:14px; padding:16px; }
-  .author-main { min-width:0; }
+  .author-head { display:flex; align-items:center; gap:14px; padding:16px; flex-wrap:wrap; row-gap:10px; }
+  .author-main { min-width:0; flex:1 1 320px; }
   .author-name { display:flex; align-items:center; gap:8px; font-size:17px; font-weight:700; flex-wrap:wrap; }
-  .author-main .meta { margin-top:3px; }
+  .author-main .meta { margin-top:3px; line-height:1.55; white-space:normal; }
+  .author-main .author-meta-2 { margin-top:1px; color:var(--txt3); }
   .author-tabs { display:flex; align-items:center; gap:18px; margin:2px 0 12px; }
   .atab { font-size:13px; color:var(--text-secondary); padding:6px 0; border-bottom:2px solid transparent; }
   .atab:hover { color:var(--text-primary); }

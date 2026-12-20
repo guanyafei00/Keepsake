@@ -49,7 +49,7 @@
 <aside class="rail sidebar" id="sidebar" aria-label="主导航">
   <div>
     <!-- 2026-12-13 参考图复刻：侧栏品牌块（K 标 + Keepsake + 本地媒体归档） -->
-    <div class="ks-logo"><span class="ks-logo-mark" aria-hidden="true">K</span><span class="ks-logo-txt"><span class="logo-name">Keepsake</span></span></div>
+    <div class="ks-logo"><span class="ks-logo-mark" aria-hidden="true"></span><span class="ks-logo-txt"><span class="logo-name">Keepsake</span></span></div>
     <div class="side-group-title">归档台</div>
     <nav class="side-nav" id="nav">
       <button class="side-item on" data-view="guard" data-testid="nav-guard" onclick="go('guard')" title="归档总览、待处置告警与引擎状态"><span class="side-item-left"><svg class="ric" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 13a8 8 0 1 1 16 0"/><path d="M12 13l4-4"/><circle cx="12" cy="13" r="1.4"/></svg><span>巡检</span></span><span class="side-dot" id="guardDot" style="display:none"></span></button>
@@ -79,7 +79,6 @@
 
   <!-- ============ Win 自绘标题栏（UI v4 §2.1：左图标+应用名，右最小化/最大化/关闭；仅 platform-win 显示） ============ -->
   <div class="win-titlebar" id="winTitlebar">
-    <span class="wt-gem" aria-hidden="true"></span><span class="wt-name">Keepsake</span>
     <span class="wt-btns">
       <button class="wt-btn" onclick="keepsake.winCtrl('min')" title="最小化" aria-label="最小化"><svg viewBox="0 0 10 10"><path d="M0 5h10" stroke="currentColor" stroke-width="1"/></svg></button>
       <button class="wt-btn" onclick="keepsake.winCtrl('max')" title="最大化 / 还原" aria-label="最大化或还原"><svg viewBox="0 0 10 10"><rect x="0.5" y="0.5" width="9" height="9" fill="none" stroke="currentColor"/></svg></button>
@@ -827,7 +826,7 @@
 <div class="ob-mask" id="onboardMask" style="display:none">
   <div class="ob-card" role="dialog" aria-modal="true" aria-label="首次使用引导">
     <div class="ob-visual" aria-hidden="true"><div class="obv-side"><span class="obv-dot"></span><span class="obv-dot"></span><span class="obv-dot"></span><span class="obv-dot obv-acc"></span></div><div class="obv-main"><div class="obv-bar"></div><div class="obv-row"><i class="obv-chip"></i><i style="width:52%"></i><i style="width:18%"></i></div><div class="obv-row"><i class="obv-chip obv-acc"></i><i style="width:64%"></i><i class="obv-prog"></i></div><div class="obv-row"><i class="obv-chip"></i><i style="width:40%"></i><i style="width:14%"></i></div></div></div>
-    <div class="ks-logo" style="padding:0 0 10px"><span class="ks-logo-mark">K</span><span class="ks-logo-name">Keepsake</span></div>
+    <div class="ks-logo" style="padding:0 0 10px"><span class="ks-logo-mark" aria-hidden="true"></span><span class="ks-logo-name">Keepsake</span></div>
     <h2 style="font-size:20px">欢迎使用 Keepsake</h2>
     <div class="ob-sub">本地媒体归档 · 只存这台电脑。三步上手。</div>
     <div class="ob-step">

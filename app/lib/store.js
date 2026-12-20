@@ -11,10 +11,12 @@ let tasksPath = null;
 let _rows = null;   // sqlite 行存储（null = JSON 路径）
 let _saveTimer = null;
 let _pendingItems = null;
+let _pendingDirty = undefined;   // undefined=尚无待落盘；null=需全量对账；Set=仅这些 id 变化（2026-12-19 二轮：只 stringify 脏任务）
 let _lastSaveError = null;
 let _onSaveError = null;
 let _retryTimer = null;
 let _retryDelayMs = 5000;   // P3 保存失败重试退避：5s→15s→60s 封顶，成功复位
+let _persisted = new Map(); // SQLite 模式：k → 上次落库的 JSON 串（脏行增量写基线）
 function onSaveError(cb) { _onSaveError = typeof cb === 'function' ? cb : null; }
 function lastSaveError() { return _lastSaveError; }
 function configure({ userData, driver }) {
@@ -22,15 +24,25 @@ function configure({ userData, driver }) {
   if (_rows) { _rows.close(); _rows = null; }   // 重开前关旧连接（Windows 文件锁 + 连接泄漏）
   if (driver === 'sqlite') {
     if (!sstore.sqliteAvailable()) { console.warn('[store] driver=sqlite 但 node:sqlite 不可用，回落 JSON'); return; }
+    let rows = null;
     try {
-      _rows = sstore.openRows(path.join(userData, 'tasks.db'), { table: 'tasks' });
-      if (_rows.count() === 0) {
-        // 迁移：DB 空 → tasks.json 无损导入（JSON 保留为回滚快照）
-        const legacy = readJson(tasksPath, [], Array.isArray).filter(validTask).map(({ _child, _wasActive, _files, _directReq, _articleCtl, _diskTimer, ...rest }) => rest);
-        if (legacy.length) _rows.reconcile(legacy.map(t => [String(t.id), t]));
+      rows = sstore.openRows(path.join(userData, 'tasks.db'), { table: 'tasks' });
+      // P1 迁移标记（2026-12-19）：只有「首次打开且 DB 空」才从 tasks.json 导入一次；
+      // 之后 DB 合法为空（用户清空任务）绝不回导旧快照。
+      if (sstore.getMeta(rows.db, 'imported') !== '1') {
+        if (rows.count() === 0) {
+          const legacy = readJson(tasksPath, [], Array.isArray).filter(validTask).map(({ _child, _wasActive, _files, _directReq, _articleCtl, _diskTimer, ...rest }) => rest);
+          if (legacy.length) rows.reconcile(legacy.map(t => [String(t.id), t]));
+        }
+        sstore.setMeta(rows.db, 'imported', '1');
       }
+      _rows = rows;
+      // 脏行增量写基线（与 DB 现状对齐）
+      _persisted = new Map();
+      for (const [k, v] of _rows.rowsOut()) { try { _persisted.set(String(k), JSON.stringify(v)); } catch (e) {} }
     } catch (e) {
-      _rows = null;
+      if (rows) { try { rows.close(); } catch (e2) {} }
+      _rows = null; _persisted = new Map();
       console.warn('[store] SQLite 打开/迁移失败，回落 JSON:', e.message);
     }
   }
@@ -43,11 +55,9 @@ function stripInternal(items) {
     .map(t => [String(t.id), t]);
 }
 function load() {
-  if (_rows) {
-    const items = _rows.rowsOut().map(([, t]) => t).filter(validTask);
-    if (items.length) return items;
-    // DB 空：首启（configure 已迁移）或迁移后清空——兜底再读 JSON
-  }
+  // P1 修复（2026-12-19）：DB 可用即权威——空表就是空队列，绝不回落旧 tasks.json（防清空后复活）。
+  // 只有 SQLite 未启用/打开失败（_rows===null）才走 JSON 路径。
+  if (_rows) return _rows.rowsOut().map(([, t]) => t).filter(validTask);
   // 必须是数组：损坏/类型不对时坏文件已被隔离为 .bad-*，返回空并让 save 重建
   return readJson(tasksPath, [], Array.isArray).filter(validTask);
 }
@@ -59,8 +69,14 @@ function snapshot(items) {
   catch (e) { return { ok: false, error: e, reason: e.message }; }
 }
 // 1s 防抖（下载高峰每次进度推送都全量同步写盘太重；flushNow 在退出前强制落盘
-function save(items) {
+// changedIds：可选——调用方（队列 push 回调）已知的变更任务 id 列表；缺省=全量对账
+function save(items, changedIds) {
   _pendingItems = items;
+  if (Array.isArray(changedIds)) {
+    if (_pendingDirty instanceof Set) { for (const id of changedIds) _pendingDirty.add(String(id)); }
+    else if (_pendingDirty === undefined) { _pendingDirty = new Set(changedIds.map(String)); }
+    // _pendingDirty === null（已排了全量）保持全量
+  } else _pendingDirty = null;
   if (_saveTimer) return { ok: true, deferred: true };
   _saveTimer = setTimeout(() => { _saveTimer = null; flushNow(); }, 1000);
   return { ok: true, deferred: true };
@@ -70,11 +86,42 @@ function flushNow() {
   if (_pendingItems === null || !tasksPath) return { ok: true, noop: true };
   const items = _pendingItems;
   if (_rows) {
-    // SQLite 行级路径：单事务全量对账（DB 恒等于内存态）。tasks.json 不在此刷新（快照走 snapshot()），
-    // 否则每次进度防抖都整文件 stringify——正是审计要消掉的写放大。
+    // 2026-12-19 脏行增量写：只 UPSERT 变化的行、只删消失的行（原来每次防抖全表 stringify+UPSERT）。
+    // tasks.json 不在此刷新（快照走 snapshot()），避免每次进度防抖整文件写。
     try {
-      const r = _rows.reconcile(stripInternal(items));
-      _pendingItems = null;
+      const entries = stripInternal(items);
+      const changed = []; const keep = new Set();
+      const dirtySet = _pendingDirty instanceof Set ? _pendingDirty : null;
+      const nextJson = new Map(_persisted);   // 脏行模式：保留未变行基线，只更新脏行/删除消失行
+      if (dirtySet) {
+        const byId = new Map();
+        for (let i = 0; i < entries.length; i++) { const [k] = entries[i]; keep.add(k); if (dirtySet.has(k)) byId.set(k, entries[i]); }
+        for (const [k, obj, i] of byId.values()) {
+          let js; try { js = JSON.stringify(obj); } catch (e) { js = ''; }
+          if (_persisted.get(k) !== js) { changed.push([k, obj, i]); nextJson.set(k, js); }
+        }
+        const removed = [];
+        for (const k of _persisted.keys()) if (!keep.has(k)) { removed.push(k); nextJson.delete(k); }
+        const r = _rows.reconcileDelta(changed, removed);
+        _persisted = nextJson;
+        _pendingItems = null; _pendingDirty = undefined;
+        _lastSaveError = null;
+        _retryDelayMs = 5000;
+        if (_retryTimer) { clearTimeout(_retryTimer); _retryTimer = null; }
+        return { ok: true, rows: r.rows };
+      }
+      for (let i = 0; i < entries.length; i++) {
+        const [k, obj] = entries[i];
+        keep.add(k);
+        let js; try { js = JSON.stringify(obj); } catch (e) { js = ''; }
+        nextJson.set(k, js);
+        if (_persisted.get(k) !== js) changed.push([k, obj, i]);
+      }
+      const removed = [];
+      for (const k of _persisted.keys()) if (!keep.has(k)) { removed.push(k); nextJson.delete(k); }
+      const r = _rows.reconcileDelta(changed, removed);
+      _persisted = nextJson;
+      _pendingItems = null; _pendingDirty = undefined;
       _lastSaveError = null;
       _retryDelayMs = 5000;
       if (_retryTimer) { clearTimeout(_retryTimer); _retryTimer = null; }
@@ -94,6 +141,7 @@ function flushNow() {
   try {
     atomicWrite(tasksPath, JSON.stringify(items.map(({ _child, _wasActive, _files, _directReq, _articleCtl, _diskTimer, ...rest }) => rest)));
     _pendingItems = null;
+    _pendingDirty = undefined;
     _lastSaveError = null;
     _retryDelayMs = 5000;
     if (_retryTimer) { clearTimeout(_retryTimer); _retryTimer = null; }

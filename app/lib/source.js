@@ -23,8 +23,23 @@ let manifests = Object.create(null);   // 同上
 // S1 第二增量：driver='sqlite' 时 source-index/manifests 行级落 SQLite（同一 DB 两表，k=索引键/archiveId）。
 // JSON 文件只读保留为回滚快照（显式 flushJsonSnapshot() 刷新：before-quit/备份前）。
 // 迁移口径：表空且 JSON 有货 → 无损导入；表非空 → DB 是主存储（JSON 视为过期快照不读）。失败如实回落 JSON。
-let _dbIdx = null;
-let _dbMan = null;
+let _dbIdx = null, _dbMan = null;
+let _persistedIdx = new Map(), _persistedMan = new Map();   // SQLite 脏行增量写基线（k → JSON 串）
+// 差异增量落库：entries 为当前全量 [k,obj]（顺序即 seq），只 UPSERT 变化的、只删消失的。
+function _writeDelta(rows, persisted, entries) {
+  const changed = []; const keep = new Set(); const next = new Map();
+  for (let i = 0; i < entries.length; i++) {
+    const k = entries[i][0], obj = entries[i][1];
+    keep.add(k);
+    let js; try { js = JSON.stringify(obj); } catch (e) { js = ''; }
+    next.set(k, js);
+    if (persisted.get(k) !== js) changed.push([k, obj, i]);
+  }
+  const removed = [];
+  for (const k of persisted.keys()) if (!keep.has(k)) removed.push(k);
+  const r = rows.reconcileDelta(changed, removed);
+  return { rows: entries.length, r, next };
+}
 const MAX_ARCHIVES = 2000;
 const MAX_FILES_PER_ARCHIVE = 5000;
 let _evictedIndex = 0;
@@ -121,21 +136,31 @@ function configure({ file, manifestFile, outDir, debounceMs, driver }) {
         const dbPath = String(FILE || '').replace(/\.[^.\\/]+$/, '') + '.db';
         const rowsIdx = sstore.openRows(dbPath, { table: 'source_index' });
         const rowsMan = sstore.openRows(dbPath, { table: 'manifests' });
-        if (rowsIdx.count() === 0) {
-          const entries = Object.entries(map);
-          if (entries.length) rowsIdx.reconcile(entries);
-        } else {
-          map = toNullProto(Object.fromEntries(rowsIdx.rowsOut()));
+        // P1 迁移标记（2026-12-19）：每张表只首次且空表时从 JSON 导入一次；清空后重启不回导。
+        if (sstore.getMeta(rowsIdx.db, 'index.imported') !== '1') {
+          if (rowsIdx.count() === 0) {
+            const entries = Object.entries(map);
+            if (entries.length) rowsIdx.reconcile(entries);
+          }
+          sstore.setMeta(rowsIdx.db, 'index.imported', '1');
         }
-        if (rowsMan.count() === 0) {
-          const entries = Object.entries(manifests);
-          if (entries.length) rowsMan.reconcile(entries);
-        } else {
-          manifests = toNullProto(Object.fromEntries(rowsMan.rowsOut()));
+        if (rowsIdx.count() > 0) map = toNullProto(Object.fromEntries(rowsIdx.rowsOut()));
+        if (sstore.getMeta(rowsMan.db, 'manifests.imported') !== '1') {
+          if (rowsMan.count() === 0) {
+            const entries = Object.entries(manifests);
+            if (entries.length) rowsMan.reconcile(entries);
+          }
+          sstore.setMeta(rowsMan.db, 'manifests.imported', '1');
         }
+        if (rowsMan.count() > 0) manifests = toNullProto(Object.fromEntries(rowsMan.rowsOut()));
         _dbIdx = rowsIdx; _dbMan = rowsMan;
+        // 脏行增量写基线（DB 当前态；后续清洗/迁移产生的改动由 flush 差异捕获）
+        _persistedIdx = new Map();
+        for (const [k, v] of Object.entries(map)) { try { _persistedIdx.set(k, JSON.stringify(v)); } catch (e) {} }
+        _persistedMan = new Map();
+        for (const [k, v] of Object.entries(manifests)) { try { _persistedMan.set(k, JSON.stringify(v)); } catch (e) {} }
       } catch (e) {
-        _dbIdx = null; _dbMan = null;
+        _dbIdx = null; _dbMan = null; _persistedIdx = new Map(); _persistedMan = new Map();
         console.warn('[source] SQLite 打开/迁移失败，回落 JSON:', e.message);
       }
     }
@@ -188,11 +213,12 @@ function _writeIndex() {
       _evictedIndex += drop.length;
     }
     if (_dbIdx) {
-      // 行级对账：淘汰已从内存摘除，reconcile 单事务同步删除对应行
-      const r = _dbIdx.reconcile(Object.entries(map));
+      // 2026-12-19 脏行增量写：只写变化/淘汰的行（原每次 flush 全表 stringify+UPSERT）
+      const out = _writeDelta(_dbIdx, _persistedIdx, Object.entries(map));
+      _persistedIdx = out.next;
       _dirtyIndex = false;
       _lastSaveError = null;
-      return { ok: true, evictedIndex: _evictedIndex, rows: r.rows };
+      return { ok: true, evictedIndex: _evictedIndex, rows: out.rows };
     }
     atomicWrite(FILE, JSON.stringify(map));
     _dirtyIndex = false;
@@ -211,9 +237,10 @@ function _writeManifests() {
       _evictedArchives += drop.length;
     }
     if (_dbMan) {
-      const r = _dbMan.reconcile(Object.entries(manifests));
+      const out = _writeDelta(_dbMan, _persistedMan, Object.entries(manifests));
+      _persistedMan = out.next;
       _dirtyManifest = false;
-      return { ok: true, evictedArchives: _evictedArchives, rows: r.rows };
+      return { ok: true, evictedArchives: _evictedArchives, rows: out.rows };
     }
     atomicWrite(MFILE, JSON.stringify(manifests));
     _dirtyManifest = false;

@@ -243,6 +243,9 @@ async function downloadModel(id, onProgress, opts = {}) {
           return fail(new Error(`下载不完整（${Math.round(got / 1048576)}MB / ${Math.round(total / 1048576)}MB）`));
         }
         if (m.sha256 && hash.digest('hex') !== m.sha256) {
+          // P1 修复（2026-12-19）：哈希不符的坏残件必须删除——旧实现只 fail 不删，整尺寸坏 .part
+          // 留盘后每次重试 416 分支都重新复核同一坏文件，永久失败（文案说「已丢弃」却没丢）。
+          try { fs.unlinkSync(tmp); } catch (e) {}
           return fail(new Error('模型 SHA-256 校验失败（下载源内容与官方模型不一致），已丢弃'));
         }
         try { fs.renameSync(tmp, modelPath(id)); } catch (e) { return fail(e, false); }

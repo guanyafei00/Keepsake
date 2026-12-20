@@ -1,6 +1,7 @@
 // 下载队列：并发控制 + 自适应风控（档位退避/站点熔断）+ 事件推送
 const { spawn } = require('child_process');
 const path = require('path');
+const { AsyncLocalStorage } = require('node:async_hooks');
 
 // 平台化引擎文件名：win 加 .exe，mac/linux 裸名
 function exe(n) { return process.platform === 'win32' ? n + '.exe' : n; }
@@ -610,7 +611,12 @@ class DownloadQueue {
     this.stopNew = false;   // 优雅停止：true 时不接新任务，已开始的跑完自然停
     this._dying = new Map();   // url → Set<child>：已发 kill 但还没真退出的旧进程（见 _trackDying）
     this._spawnImpl = null;   // 测试缝（hermetic）：注入后替代 spawn；产品恒为 null 走真 spawn
-    this._batchDepth = 0;      // S-queue 批量入队嵌套深度：>0 时 add 查表/不 tick/push，endBatch 统一一次
+    // 2026-12-19 二轮修复：批量上下文按异步调用链隔离（AsyncLocalStorage）——
+    // 旧实现是全局 _batchDepth 计数：主进程订阅检查/回溯回调里跨 await 持有批次时，
+    // 期间其他流程（用户手动 queue:add、别的 IPC）add 也被当成批内：不 tick/push，
+    // 新任务一直不开始下载且 UI 不更新，直到长网络请求结束。现只有同一异步链里的 add 受批次影响。
+    this._batchCtx = new AsyncLocalStorage();
+    this._batchActive = 0;     // 仍有未收批的异步链数量（共享索引引用计数）
     this._batchLookup = null;  // 批量期查重/忽略索引（N 次 O(n) 扫描 → O(n) 总）
     this._deltaBroadcast = null;   // S-queue 增量广播（未注册则零开销，全量 broadcast 恒保留兼容）
     this._lastSnapJson = null;
@@ -619,15 +625,24 @@ class DownloadQueue {
   // ---- S-queue 批量入队（审计原型移植，按 0.5.5+ 本轮修复后的代码重写）----
   // beginBatch 建一次查重索引；批内 add 走查表 O(1)、不 tick/push；endBatch 统一 tick+push 一次。
   // 场景：订阅检查/回溯一次入几十上百条，旧实现每条全表扫查重 + 每条全量广播 = O(n²)。
+  _inBatch() { const st = this._batchCtx.getStore(); return !!(st && st.depth > 0); }
   beginBatch() {
-    if (this._batchDepth === 0) this._batchLookup = this._buildLiveLookup();
-    this._batchDepth++;
+    let st = this._batchCtx.getStore();
+    if (!st) st = { depth: 0 };
+    if (st.depth === 0) {
+      if (this._batchActive === 0 || !this._batchLookup) this._batchLookup = this._buildLiveLookup();
+      this._batchActive++;
+    }
+    st.depth++;
+    this._batchCtx.enterWith(st);
   }
   endBatch() {
-    if (this._batchDepth <= 0) return;
-    this._batchDepth--;
-    if (this._batchDepth === 0) {
-      this._batchLookup = null;
+    const st = this._batchCtx.getStore();
+    if (!st || st.depth <= 0) return;
+    st.depth--;
+    if (st.depth === 0) {
+      this._batchActive = Math.max(0, this._batchActive - 1);
+      if (this._batchActive === 0) this._batchLookup = null;
       this.tick();
       this.push();
     }
@@ -722,7 +737,7 @@ class DownloadQueue {
       meta = { ...meta, _pageUrl: meta._directPayload.noteUrl || meta._directPayload.pageUrl };
     }
     const identity = String(meta._pageUrl || u);
-    const lookup = this._batchDepth > 0 ? this._batchLookup : null;   // S-queue：批内查表替代全表扫
+    const lookup = this._inBatch() ? this._batchLookup : null;   // S-queue：本异步链在批内才走查表
     if (!isContainerTask(meta) && (isIgnored(u) || isIgnored(identity))) {
       // P3（夜审计·订阅/队列②）：撞忽略名单落 ignored 终态同样要记 known——
       // 旧实现只在用户主动 ignore() 时走 onIgnore 记账，订阅每轮扫到被忽略
@@ -764,9 +779,9 @@ class DownloadQueue {
       };
       this.items.set(id, item);
       this.order.push(id);
-      if (lookup && identity && !lookup.ignoredByIdentity.has(identity)) lookup.ignoredByIdentity.set(identity, item);   // S-queue：批内新 ignored 入索引
+      if (this._batchLookup && identity && !this._batchLookup.ignoredByIdentity.has(identity)) this._batchLookup.ignoredByIdentity.set(identity, item);   // 共享索引同步（含批外并发 add）
       notifyIgnore();   // P3② 记 known 防每轮 fresh（见上）
-      if (this._batchDepth === 0) this.push();   // 批内由 endBatch 统一 tick+push
+      if (!this._inBatch()) this.push();   // 仅本异步链在批内时延后 tick/push
       return item;
     }
     // 查重（同 URL 活跃任务直接返回已有项并打 duplicate 标记，UI 提示不重复入队
@@ -855,8 +870,8 @@ class DownloadQueue {
     }
     this.items.set(id, item);
     this.order.push(id);
-    if (lookup) this._indexLive(item, lookup.liveByIdentity, lookup.liveByKnown);   // S-queue：批内新任务入索引
-    if (this._batchDepth === 0) { this.tick(); this.push(); }   // 批内由 endBatch 统一 tick+push
+    if (this._batchLookup) this._indexLive(item, this._batchLookup.liveByIdentity, this._batchLookup.liveByKnown);   // 共享索引同步（含批外并发 add）
+    if (!this._inBatch()) { this.tick(); this.push(); }   // 仅本异步链在批内时延后 tick/push
     return item;
   }
 
@@ -1054,15 +1069,20 @@ class DownloadQueue {
   push() {
     this.pruneFinished();   // 终态任务上限淘汰，防长驻内存/tasks.json 无限膨胀
     const snap = this.snapshot();
+    let deltaOnly = false;
+    let changed = null, removed = null;
     if (this._deltaBroadcast) {
       const cur = new Map(snap.map(i => [i.id, JSON.stringify(i)]));
       const prev = this._lastSnapJson || new Map();
-      const changed = snap.filter(i => prev.get(i.id) !== cur.get(i.id));
-      const removed = [...prev.keys()].filter(id => !cur.has(id));
+      changed = snap.filter(i => prev.get(i.id) !== cur.get(i.id));
+      removed = [...prev.keys()].filter(id => !cur.has(id));
       this._lastSnapJson = cur;
-      if (changed.length || removed.length) { try { this._deltaBroadcast({ type: 'queue-delta', changed, removed }); } catch (e) {} }
+      // 2026-12-19 性能（S5b 收尾）：delta 已发成功时不再同时发全量 queue:snapshot（原每 push 双发 + UI 双渲染）；
+      // 广播回调仍拿到 snap 用于落盘/托盘/完成事件，只是跳过向渲染层重复发送全量。渲染层启动/重载走 snapshot() IPC 兜底。
+      if (changed.length || removed.length) { try { this._deltaBroadcast({ type: 'queue-delta', changed, removed }); deltaOnly = true; } catch (e) {} }
     }
-    this.broadcast(snap);
+    // 变更项透传：主进程仅对变更任务做完成检测/脏行落盘（避免每次 push 全表 O(N) 扫描与 stringify）
+    this.broadcast(snap, deltaOnly ? { deltaOnly: true, changed, removed } : undefined);
   }
 
   pruneFinished() {

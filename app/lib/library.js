@@ -20,18 +20,21 @@ let SOURCE_GET = null;   // 来源索引 getter（main.js 注入）：path → {
 let CACHE_FILE = null;
 let _rows = null;
 let _dirCache = new Map();
+let _dirtyDirs = new Set();   // 2026-12-19：本次进程内新建/重算过的目录键——只增量写这些行（原每次 scan 全量 reconcile）
+let _dbKeys = new Set();      // 库中现有行键（删除/改名目录的淘汰依据）
 
 function configure({ outDir, sourceGet, cacheFile, driver }) {
   const outChanged = OUTDIR !== null && outDir !== undefined && outDir !== OUTDIR;
   OUTDIR = outDir;
   if (sourceGet !== undefined) SOURCE_GET = sourceGet;
   if (cacheFile !== undefined) CACHE_FILE = cacheFile;
-  if (outChanged) _dirCache = new Map();   // outDir 变了 → 旧路径键全部失配，清内存（DB 旧行由下次对账清掉）
+  if (outChanged) { _dirCache = new Map(); _dirtyDirs = new Set(); }   // outDir 变了 → 旧路径键全部失配，清内存（DB 旧行由下次对账清掉）
   if (_rows) { try { _rows.close(); } catch (e) {} _rows = null; }
   if (driver === 'sqlite' && CACHE_FILE && sstore.sqliteAvailable()) {
     try {
       _rows = sstore.openRows(CACHE_FILE, { table: 'library_dirs' });
-      if (_rows.count() && _dirCache.size === 0) {
+      _dbKeys = new Set(_rows.keys());
+      if (!outChanged && _dirCache.size === 0 && _dbKeys.size) {
         for (const [k, v] of _rows.rowsOut()) {
           if (v && typeof v === 'object' && typeof v.sig === 'string' && Array.isArray(v.files)) _dirCache.set(k, v);
         }
@@ -110,6 +113,14 @@ async function readArticleEntry(dir, rel) {
   } catch (e) { return { broken: true }; }   // meta 已确认是文章、后续 stat 失败：不完整而非非文章
 }
 
+async function mapLimit(items, limit, fn) {
+  let i = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (i < items.length) { const idx = i++; await fn(items[idx], idx); }
+  });
+  await Promise.all(workers);
+}
+
 function fmtSize(bytes) {
   if (bytes >= 1 << 30) return (bytes / (1 << 30)).toFixed(2) + ' GB';
   if (bytes >= 1 << 20) return (bytes / (1 << 20)).toFixed(1) + ' MB';
@@ -130,6 +141,7 @@ async function walk(dir, base, out, ctx) {
   if (ctx.files >= ctx.maxFiles) { ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'files'; return; }
   let entries;
   try { entries = await fsp.readdir(dir, { withFileTypes: true }); } catch { ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'errors'; ctx.errors = (ctx.errors || 0) + 1; return; }
+  if (ctx.visited) ctx.visited.add(dir);   // 本次扫描实际访问过的目录（用于淘汰缓存里的陈旧键）
   if (ctx.depth >= ctx.maxDepth) {
     const hasMedia = entries.some(e => e.isSymbolicLink() || e.isDirectory()
       || (e.isFile() && (VIDEO_EXT.has(path.extname(e.name).toLowerCase()) || IMG_EXT.has(path.extname(e.name).toLowerCase()))));
@@ -144,22 +156,42 @@ async function walk(dir, base, out, ctx) {
   const cached = ctx.incremental !== false && dst && _dirCache.get(dir);
   if (cached && cached.mtimeMs === dst.mtimeMs && cached.sig === sig) {
     ctx.cachedDirs = (ctx.cachedDirs || 0) + 1;
-    for (const f of cached.files) { out.push(f); ctx.files++; }
+    // 2026-12-19 修复（P1 缺陷 1）：旧实现先把 cached.files（含旧文章条目）整份 out.push，
+    // 再对 meta 指纹变化的文章目录重新 readArticleEntry 并再次 push → 旧+新并存、计数虚高。
+    // 现：只回放非文章条目；文章条目统一在下面的子目录循环「指纹一致复用，否则重读」，每目录只产一条。
+    const cachedArtByPath = new Map();
+    const newFiles = []; const newArtDirs = []; const newArtFp = {};
+    let artChanged = false;
+    for (const f of (Array.isArray(cached.files) ? cached.files : [])) {
+      if (f && f.kind === 'article') cachedArtByPath.set(f.path, f);
+      else { out.push(f); ctx.files++; newFiles.push(f); }
+    }
     for (const ent of entries) {
       if (!ent.isDirectory() || ent.name === '.keepsake') continue;
       const full = path.join(dir, ent.name);
-      if (cached.articleDirs && cached.articleDirs.includes(full)) {
+      const oldArt = cachedArtByPath.get(full);
+      if (oldArt) {
         // recheck 会原地写回 meta.json（不改目录 mtime）——文章目录按 meta 指纹复验，
-        // 指纹未变才复用缓存条目；变了落到下方全量识别重算（article/broken 状态刷新）
+        // 指纹未变复用缓存条目；变了落到下方重读刷新（status/editedAt 等），旧条目不再回放
         let fp = null;
         try { const ms = await fsp.stat(path.join(full, 'meta.json')); fp = ms.mtimeMs + ':' + ms.size; } catch (e) {}
-        if (fp !== null && (cached.articleFp || {})[full] === fp) continue;
+        if (fp !== null && (cached.articleFp || {})[full] === fp) {
+          out.push(oldArt); ctx.files++; newFiles.push(oldArt); newArtDirs.push(full); newArtFp[full] = fp;
+          continue;
+        }
+        artChanged = true;   // 指纹变化/缺失：旧条目作废，下面按最新 meta 重读
       }
       // 非文章子目录也要过一次文章识别：缓存建立后才出现的 index.html+meta.json
       // （用户自存网页/文章归档新落盘）靠这里检出；readArticleEntry 对无 index.html
       // 的目录是单次 access(ENOENT)，子目录数远小于文件数，增量收益不受影响
       const art = await readArticleEntry(full, path.relative(base, full));
-      if (art && !art.broken) { out.push(art); ctx.files++; ctx.rescannedArticles = (ctx.rescannedArticles || 0) + 1; continue; }
+      if (art && !art.broken) {
+        out.push(art); ctx.files++; newFiles.push(art); newArtDirs.push(full);
+        try { const ms = await fsp.stat(path.join(full, 'meta.json')); newArtFp[full] = ms.mtimeMs + ':' + ms.size; } catch (e) {}
+        if (!oldArt) artChanged = true;
+        ctx.rescannedArticles = (ctx.rescannedArticles || 0) + 1;
+        continue;
+      }
       if (art && art.broken) {
         ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'article'; ctx.errors = (ctx.errors || 0) + 1;
       }
@@ -167,14 +199,46 @@ async function walk(dir, base, out, ctx) {
       await walk(full, base, out, ctx);
       ctx.depth--;
     }
+    // 对账缓存记录：有变化才回写并标脏（零变更增量扫描不产生任何 DB 写）
+    if (artChanged || newArtDirs.length !== ((cached.articleDirs || []).length)) {
+      _dirCache.set(dir, { mtimeMs: dst.mtimeMs, sig, files: newFiles, articleDirs: newArtDirs, articleFp: newArtFp });
+      _dirtyDirs.add(dir);
+    }
     return;
   }
   // U2：同目录文本源清单（note.md / 同名 .txt/.srt/.md），零额外 IO——复用这次 readdir 结果。
   // 渲染层据此给小红书笔记的图片条目也挂 ✨（否则 AI 按钮只挂视频，笔记图组没入口）。
   const textNames = new Set(entries.filter(e => e.isFile() && /\.(md|txt|srt)$/i.test(e.name)).map(e => e.name.toLowerCase()));
+  // 2026-12-19 性能（60x+）：同目录「可作文本源的字幕」stem 集合预计算一次——
+  // 原实现每个媒体文件都 `[...textNames].some(classifySubtitleName)` = O(媒体数×字幕数)。
+  // 口径与 subtitles.classifySubtitleName 完全一致：去 .srt 后最多剥 0/1/2 段语言后缀，命中去重。
+  const subStems = new Set();
+  if (textNames.size) {
+    for (const nm of textNames) {
+      if (!nm.endsWith('.srt')) continue;
+      const segs = nm.slice(0, -4).split('.');
+      for (let cut = 0; cut <= 3 && cut < segs.length; cut++) {
+        const cand = segs.slice(0, segs.length - cut).join('.');
+        if (!cand) continue;
+        const c = subtitles.classifySubtitleName(cand, nm);
+        // 2026-12-20 三轮修复：cut=0 恒判 plain（cand 去 .srt 后即自身），旧写法命中即 break
+        // 导致 cut=1（真正媒体 stem，如 视频A.zh-Hans.srt → 视频A）永不尝试 → 官方字幕视频 hasText 恒 false。
+        // 现枚举并收下所有合法候选（plain/official/bilingual 等文本类），不提前 break。
+        if (c && c.kind !== 'danmaku' && c.kind !== 'ass') subStems.add(cand);
+      }
+    }
+  }
   const here = [];   // S2：本目录产出条目（成功走完后进缓存）
   const artDirs = [];
   const artFp = {};
+  // 2026-12-19 二轮性能：同目录媒体文件 stat 并发（上限 24）替代逐个 await 串行（libuv 线程池并行，本机 ~2.5-3x）
+  const mediaStat = new Map();
+  const mediaEnts = entries.filter(e => e.isFile() && !e.isSymbolicLink()
+    && (VIDEO_EXT.has(path.extname(e.name).toLowerCase()) || IMG_EXT.has(path.extname(e.name).toLowerCase()))
+    && !/\.(part|tmp)$/i.test(path.extname(e.name)));
+  await mapLimit(mediaEnts, 24, async ent => {
+    try { mediaStat.set(ent.name, await fsp.stat(path.join(dir, ent.name))); } catch (e) { mediaStat.set(ent.name, null); }
+  });
   for (const ent of entries) {
     // 复审第二批 P2：循环内达上限同样标 incomplete——旧实现静默 return，
     // 上层拿残缺清单做全量对账会误摘没扫到的文稿索引
@@ -216,8 +280,8 @@ async function walk(dir, base, out, ctx) {
       const ext = path.extname(ent.name).toLowerCase();
       if (ext === '.part' || ext === '.tmp') continue;
       if (!VIDEO_EXT.has(ext) && !IMG_EXT.has(ext)) continue;
-      let st;
-      try { st = await fsp.stat(full); } catch { ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'errors'; ctx.errors = (ctx.errors || 0) + 1; continue; }
+      const st = mediaStat.get(ent.name);
+      if (!st) { ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'errors'; ctx.errors = (ctx.errors || 0) + 1; continue; }
       ctx.files++;
       if (ctx.files % 200 === 0) await new Promise(r => setImmediate(r));   // 每 200 个文件让出主线程，IPC 不冻结
       const rel = path.relative(base, full);
@@ -230,10 +294,10 @@ async function walk(dir, base, out, ctx) {
         kind: fileKind(path.extname(ent.name)),
         // U2：该媒体是否有可总结的文本源（同名 .txt/.srt/.md 或目录内 note.md）——给渲染层挂 ✨ 用
         hasText: (() => {
-          const stem = ent.name.replace(/\.[^.]+$/, '');
-          // 官方字幕带语言后缀（.zh-Hans.srt/.en.srt）同样算文本源，与 subtitles 统一判定
-          return textNames.has('note.md') || textNames.has(stem.toLowerCase() + '.txt') || textNames.has(stem.toLowerCase() + '.md')
-            || [...textNames].some(n => { const c = subtitles.classifySubtitleName(stem, n); return c && c.kind !== 'danmaku' && c.kind !== 'ass'; });   // 弹幕 ASS 不是文本源（批次⑦）
+          const stemLower = ent.name.replace(/\.[^.]+$/, '').toLowerCase();
+          // 官方字幕带语言后缀（.zh-Hans.srt/.en.srt）同样算文本源，与 subtitles 统一判定（预计算集合 O(1) 判定）
+          return textNames.has('note.md') || textNames.has(stemLower + '.txt') || textNames.has(stemLower + '.md')
+            || subStems.has(stemLower);
         })()
       };
       out.push(entry); here.push(entry);
@@ -241,7 +305,7 @@ async function walk(dir, base, out, ctx) {
   }
   // S2：本目录完整走完（无上限截断中断）→ 写入目录缓存（ctx.incomplete 是全局标记，
   // 单目录条目本身仍有效；scan 末尾按全局 incomplete 决定是否持久化）
-  if (dst) _dirCache.set(dir, { mtimeMs: dst.mtimeMs, sig, files: here, articleDirs: artDirs, articleFp: artFp });
+  if (dst) { _dirCache.set(dir, { mtimeMs: dst.mtimeMs, sig, files: here, articleDirs: artDirs, articleFp: artFp }); _dirtyDirs.add(dir); }
 }
 
 // 扫描并聚合：rel 第一段=站点、第二段=UP主；不足两段的归入「未分类」（async：IPC 层自动等待）
@@ -251,13 +315,33 @@ async function scan(opts = {}) {
   if (!OUTDIR) return { groups: [], totalFiles: 0, totalSize: 0, scannedAt: Date.now(), complete: false };
   try { await fsp.access(OUTDIR); } catch { return { groups: [], totalFiles: 0, totalSize: 0, scannedAt: Date.now(), complete: false }; }
   const files = [];
-  const ctx = { files: 0, depth: 0, maxFiles: 50000, maxDepth: 12, incomplete: false, errors: 0, incremental: !(opts && opts.force) };
+  const ctx = { files: 0, depth: 0, maxFiles: 50000, maxDepth: 12, incomplete: false, errors: 0, incremental: !(opts && opts.force), visited: new Set() };
   await walk(OUTDIR, OUTDIR, files, ctx);
   // 恰好达上限也无法证明扫全（上限外可能还有文件）→ 一律 incomplete，不摘索引
   if (ctx.files >= ctx.maxFiles) { ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'files'; }
-  // S2：扫描完整才持久化目录缓存——残缺扫描缓存会给下次增量埋误摘雷
+  // S2：扫描完整才持久化目录缓存——残缺扫描缓存会给下次增量埋误摘雷。
+  // 2026-12-19（热 D：原每次 scan 全量 reconcile 3.9MB/88ms）→ 只写本次新建/重算的脏目录，
+  // 并淘汰本次未访问到的陈旧键（已删除/改名的目录不再永久回写）。
+  if (!ctx.incomplete) {
+    // 2026-12-19 二轮修复（陈旧缓存键淘汰）：完整扫描后内存缓存只保留本次实际访问过的目录——
+    // 旧实现 _dirCache 只增不删，已删除/改名目录永远留在内存与 DB（F 缺陷原修复漏了内存淘汰）。
+    for (const k of [..._dirCache.keys()]) if (!ctx.visited.has(k)) _dirCache.delete(k);
+  }
+  // S2：扫描完整才持久化目录缓存——残缺扫描缓存会给下次增量埋误摘雷。
+  // 2026-12-19（热 D：原每次 scan 全量 reconcile 3.9MB/88ms）→ 只写本次新建/重算的脏目录，
+  // 并淘汰本次未访问到的陈旧键（已删除/改名的目录不再永久回写）。
   if (!ctx.incomplete && _rows) {
-    try { _rows.reconcile([..._dirCache.entries()].map(([k, v]) => [k, v])); } catch (e) { console.warn('[library] 缓存持久化失败:', e.message); }
+    try {
+      const changed = [];
+      for (const k of _dirtyDirs) { const v = _dirCache.get(k); if (v) changed.push([k, v]); }
+      // 淘汰：DB 里有、本次完整扫描没访问到的键（已删除/改名的目录；outDir 变更后旧路径同此清理）
+      const stale = [];
+      for (const k of _dbKeys) if (!_dirCache.has(k)) { stale.push(k); _dbKeys.delete(k); }
+      const r = _rows.reconcileDelta(changed, stale);
+      for (const [k] of changed) _dbKeys.add(k);
+      _dirtyDirs.clear();
+      ctx.persisted = { upserts: changed.length, removed: stale.length };
+    } catch (e) { console.warn('[library] 缓存持久化失败:', e.message); }
   }
 
   const map = new Map(); // key: site|uploader

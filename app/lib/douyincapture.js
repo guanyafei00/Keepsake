@@ -75,7 +75,10 @@ function verifyHookItem(it, nonce) {
 
 // ---- 捕获一个视频的详情 ----
 function probe(url, { electron, note, statsDir } = {}) {
-  return new Promise(async resolve => {
+  // P3 修复（2026-12-19）：原 `new Promise(async resolve => {...})` 的 async executor
+  // 在 await 后抛错时外层 Promise 永不 settle（任务卡死）→ 改为显式 IIFE + catch 兜底。
+  return new Promise(resolve => {
+   (async () => {
     const { BrowserWindow } = electron;
     // 解析 id：直接取 → 短链跟跳再取
     let id = dy.videoId(url);
@@ -183,6 +186,10 @@ function probe(url, { electron, note, statsDir } = {}) {
       win.loadURL(pageUrl, { userAgent: UA_DESKTOP }).catch(() => {});
     };
     openPage();
+   })().catch(e => {
+     try { recordStats(statsDir, { ts: Date.now(), url: String(url || '').slice(0, 120), outcome: 'error' }); } catch (e2) {}
+     resolve({ ok: false, error: 'capture failed: ' + String((e && e.message) || e) });
+   });
   });
 }
 

@@ -851,10 +851,13 @@ cookieMod.configure(() => ({ win, shell, dialog, enginePick, userData }));
 const settingsMod = require('./lib/ipc_settings');
 settingsMod.configure(() => ({ win, dialog, userData, settingsSaveResult, settingsDto, applyClipboardWatch, toastMsg, queue, _engineProxyReady, _engineFetchImpl, STORE_DRIVER, applyEngineDownloadProxy }));   // 找bug轮：补漏 applyEngineDownloadProxy
 
-  queue = new DownloadQueue(snapshot => {
-    if (win && !win.isDestroyed()) win.webContents.send('queue:snapshot', snapshot);
+  queue = new DownloadQueue((snapshot, pushMeta) => {
+    // 2026-12-19 性能（S5b）：delta 已发成功时不再重复发全量快照（pushMeta.deltaOnly）；落盘/托盘/完成检测照旧用 snapshot
+    if (win && !win.isDestroyed() && !(pushMeta && pushMeta.deltaOnly)) win.webContents.send('queue:snapshot', snapshot);
     { const sig = snapshot.map(t => t.status).join(','); if (sig !== queue._traySig) { queue._traySig = sig; if (_refreshTray) _refreshTray(); } }
-    store.save(snapshot);          // 每次状态变化持久化
+    store.save(snapshot, pushMeta && Array.isArray(pushMeta.changed) ? pushMeta.changed.map(t => String(t.id)) : undefined);          // 每次状态变化持久化（有增量变更清单时只脏行落盘）
+    // 以下完成/自动转写/自动摘要检测只看本次变更项（无变更清单时退化为全量 snapshot 扫描）
+    const _scanItems = pushMeta && Array.isArray(pushMeta.changed) ? pushMeta.changed : snapshot;
     // 回溯补位兜底：回溯并发 3 路（不再等队列全空），有回溯结束即补位；
     // 队列每次状态变化都顺带判一次（代价仅是个 while 条件，绝大多数时候直接跳过）
     // 找bug轮：drainBackfills 是 async——其内部同步段抛错会变成 rejected promise，
@@ -865,7 +868,7 @@ settingsMod.configure(() => ({ win, dialog, userData, settingsSaveResult, settin
     // 媒体库自动刷新：有任务新进 done（排除恢复的存量）
     let freshDone = false;
     const doneTitles = [];
-    for (const t of snapshot) {
+    for (const t of _scanItems) {
       if (t.status === 'done' && !resumedDone.has(t.id)) { resumedDone.add(t.id); freshDone = true; doneTitles.push(t.title); log.info('queue', '下载完成: ' + t.title + ' → ' + (t.filePath || '?')); }
       if (t.status === 'error' && !_errLogged.has(t.id)) { _errLogged.add(t.id); log.error('queue', '任务失败(历史存档,非本次新失败): ' + t.title + ' — ' + (t.error || '')); }
     }
@@ -906,7 +909,7 @@ settingsMod.configure(() => ({ win, dialog, userData, settingsSaveResult, settin
       // 自动字幕总开关（S2）：全局开着时，视频下载完若没有 .srt 字幕则自动兜底本地转写。
       // 只处理视频/音频文件；已有 .srt（官方字幕或转写产物）跳过，避免重复吃 CPU。
       const autoSubFallback = !!settings.get().autoSubtitle;
-      for (const t of snapshot) {
+      for (const t of _scanItems) {
         if (t.status !== 'done' || !t.filePath) continue;
         const body = queue.items.get(t.id);   // 本体（标记写回这里才持久，P1-8）
         if (!t._transcribed && !_transcribeQueued.has(_postKey(t))) {

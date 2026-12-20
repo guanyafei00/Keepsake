@@ -22,13 +22,21 @@ let _revMap = null;   // doc → token[] 反向表（懒构建，见 removeDoc�
 // driver: 'json'（默认，旧行为）| 'sqlite'（WAL；不可用时如实回落 JSON 并 warn）
 let DRIVER = 'json';
 let _db = null;   // sqlite_store.openDb 句柄（DRIVER==='sqlite' 时非 null）
+let _stmts = null;      // 2026-12-19 性能：prepared statement 缓存（原每次查询/写入都重新 prepare）
+let _statsCache = null; // 2026-12-19 性能：stats() 缓存（原每次搜索都 COUNT(DISTINCT token) 全表扫）
 
 function dbPathOf(file) {
   const p = String(file || '');
   return p.replace(/\.[^.\\/]+$/, '') + '.db';
 }
+function st(sql) {
+  if (!_stmts) _stmts = new Map();
+  let s = _stmts.get(sql);
+  if (!s) { s = _db.prepare(sql); _stmts.set(sql, s); }
+  return s;
+}
 function dbGetDoc(key) {
-  const r = _db.prepare('SELECT key, mtime, size, title, up, tokens, src, kind, name_key FROM docs WHERE key = ?').get(key);
+  const r = st('SELECT key, mtime, size, title, up, tokens, src, kind, name_key FROM docs WHERE key = ?').get(key);
   if (!r) return null;
   const rec = { mtime: r.mtime, size: r.size, title: r.title, up: r.up, tokens: r.tokens };
   if (r.src != null) rec.src = r.src;
@@ -39,29 +47,31 @@ function dbGetDoc(key) {
 function dbPutDoc(key, rec, tokens) {
   _db.exec('BEGIN');
   try {
-    _db.prepare('DELETE FROM postings WHERE key = ?').run(key);
-    _db.prepare('INSERT OR REPLACE INTO docs (key, mtime, size, title, up, tokens, src, kind, name_key) VALUES (?,?,?,?,?,?,?,?,?)')
+    st('DELETE FROM postings WHERE key = ?').run(key);
+    st('INSERT OR REPLACE INTO docs (key, mtime, size, title, up, tokens, src, kind, name_key) VALUES (?,?,?,?,?,?,?,?,?)')
       .run(key, Number(rec.mtime) || 0, Number(rec.size) || 0, String(rec.title || ''), String(rec.up || ''),
         tokens.length, rec.src != null ? String(rec.src) : null,
         rec.kind != null ? String(rec.kind) : null,
         rec.nameKey != null ? String(rec.nameKey) : null);
-    const ins = _db.prepare('INSERT OR IGNORE INTO postings (token, key) VALUES (?,?)');
+    const ins = st('INSERT OR IGNORE INTO postings (token, key) VALUES (?,?)');
     for (const tk of tokens) ins.run(tk, key);
     _db.exec('COMMIT');
+    _statsCache = null;
   } catch (e) { try { _db.exec('ROLLBACK'); } catch (e2) {} throw e; }
 }
 function dbDelDoc(key) {
-  _db.prepare('DELETE FROM postings WHERE key = ?').run(key);
-  _db.prepare('DELETE FROM docs WHERE key = ?').run(key);
+  st('DELETE FROM postings WHERE key = ?').run(key);
+  st('DELETE FROM docs WHERE key = ?').run(key);
+  _statsCache = null;
 }
 function dbDocKeys() {
   const out = [];
-  for (const r of _db.prepare('SELECT key FROM docs').iterate()) out.push(r.key);
+  for (const r of st('SELECT key FROM docs').iterate()) out.push(r.key);
   return out;
 }
 function dbPostingsFor(token) {
   const out = [];
-  for (const r of _db.prepare('SELECT key FROM postings WHERE token = ?').iterate(token)) out.push(r.key);
+  for (const r of st('SELECT key FROM postings WHERE token = ?').iterate(token)) out.push(r.key);
   return out;
 }
 
@@ -75,33 +85,55 @@ function toNullProto(obj) {
 function configure({ file, readOnly, driver }) {
   FILE = file;
   READ_ONLY = !!readOnly;
+  // 2026-12-19 修复（MCP 只读桥 + 迁移标记）：
+//  - READ_ONLY 允许 sqlite 驱动：以只读连接（readOnly:true）查 text-index.db，绝不写盘；
+//  - 迁移只做一次：meta.imported=1 标记，DB 合法为空（清空文稿）后重启不再从旧 JSON 复活；
+//  - prepared statement 缓存随连接重建：_stmts 置空。
   _revMap = null;   // data 整体换新，反向表失效（懒重建，见 removeDoc）
   _saveDirty = false; _saveAttempts = 0;
+  _statsCache = null;
   if (_saveTimer) { clearTimeout(_saveTimer); _saveTimer = null; }
   // S1 驱动选择：显式 driver 优先；sqlite 不可用/损坏 DB 如实回落 JSON（保可用性）
   if (_db) { try { _db.close(); } catch (e) {} _db = null; }
+  _stmts = null;
   DRIVER = 'json';
-  if (driver === 'sqlite' && !READ_ONLY) {
+  if (driver === 'sqlite' && READ_ONLY) {
+    try {
+      const p = dbPathOf(file);
+      if (fs.existsSync(p)) {
+        _db = sstore.openDb(p, { readOnly: true });
+        // 只读连接：不建表/不迁移/不写 meta——表不存在由后续查询兜底（search 外层 try 保护）
+        _db.prepare('SELECT COUNT(*) c FROM docs').get();
+        _db.prepare('SELECT token, key FROM postings WHERE token = ? LIMIT 0');
+        DRIVER = 'sqlite';
+      }
+    } catch (e) { if (_db) { try { _db.close(); } catch (e2) {} _db = null; } _stmts = null; DRIVER = 'json'; }
+  } else if (driver === 'sqlite' && !READ_ONLY) {
     if (!sstore.sqliteAvailable()) {
       console.warn('[textindex] driver=sqlite 但 node:sqlite 不可用，回落 JSON');
     } else {
       try {
         _db = sstore.openDb(dbPathOf(file));
         sstore.ensureSchema(_db);
-        const n = _db.prepare('SELECT COUNT(*) c FROM docs').get().c;
-        if (n === 0) {
-          // 迁移：DB 空且 JSON 有货 → 无损导入（JSON 快照保留，删 .db 即回滚）
-          const j = readJson(file, null, v => v && typeof v === 'object' && !Array.isArray(v)
-            && v.docs && typeof v.docs === 'object' && !Array.isArray(v.docs)
-            && v.index && typeof v.index === 'object' && !Array.isArray(v.index));
-          if (j && Object.keys(j.docs).length) {
-            const r = sstore.importJson(_db, j);
-            console.log('[textindex] JSON → SQLite 迁移完成:', JSON.stringify(r));
+        // 迁移标记：只有首次打开（无 imported 标记）且 DB 为空才导入旧 JSON；之后空库是合法态。
+        if (sstore.getMeta(_db, 'imported') !== '1') {
+          const n = _db.prepare('SELECT COUNT(*) c FROM docs').get().c;
+          if (n === 0) {
+            // 迁移：DB 空且 JSON 有货 → 无损导入（JSON 快照保留，删 .db 即回滚）
+            const j = readJson(file, null, v => v && typeof v === 'object' && !Array.isArray(v)
+              && v.docs && typeof v.docs === 'object' && !Array.isArray(v.docs)
+              && v.index && typeof v.index === 'object' && !Array.isArray(v.index));
+            if (j && Object.keys(j.docs).length) {
+              const r = sstore.importJson(_db, j);
+              console.log('[textindex] JSON → SQLite 迁移完成:', JSON.stringify(r));
+            }
           }
+          sstore.setMeta(_db, 'imported', '1');
         }
         DRIVER = 'sqlite';
       } catch (e) {
         if (_db) { try { _db.close(); } catch (e2) {} _db = null; }
+        _stmts = null;
         console.warn('[textindex] SQLite 打开/迁移失败，回落 JSON:', e.message);
       }
     }
@@ -502,8 +534,8 @@ function search(q, limit = 30) {
     for (const ch of chars) {
       const set = new Set();
       if (DRIVER === 'sqlite') {
-        for (const r of _db.prepare('SELECT DISTINCT key FROM postings WHERE instr(token, ?) > 0').iterate(ch)) set.add(r.key);
-        for (const r of _db.prepare('SELECT key, title, up FROM docs').iterate()) {
+        for (const r of st('SELECT DISTINCT key FROM postings WHERE instr(token, ?) > 0').iterate(ch)) set.add(r.key);
+        for (const r of st('SELECT key, title, up FROM docs').iterate()) {
           if (String(r.title || '').toLowerCase().includes(ch) || String(r.up || '').toLowerCase().includes(ch)) set.add(r.key);
         }
       } else {
@@ -538,15 +570,20 @@ function search(q, limit = 30) {
   }
   const qlower = query.toLowerCase();
   const getDocP = p => (DRIVER === 'sqlite' ? dbGetDoc(p) : data.docs[p]);
-  const results = [...candidates].filter(p => getDocP(p)).map(p => {   // 幽灵引用不返回（自愈兜底）
-    const d = getDocP(p) || {};
-    return { path: p, title: d.title || path.basename(p), up: d.up || '', hits: Math.max(1, tokens.length), snippet: '', kind: d.kind || 'text' };
-  });
+  // 2026-12-19 性能：每条候选只取一次 doc 记录（原 filter/map/snippet 三处重复查 = 每候选 2~3 次 prepare+SELECT）
+  const docByPath = new Map();
+  const results = [];
+  for (const p of candidates) {
+    const d = getDocP(p);
+    if (!d) continue;   // 幽灵引用不返回（自愈兜底）
+    docByPath.set(p, d);
+    results.push({ path: p, title: d.title || path.basename(p), up: d.up || '', hits: Math.max(1, tokens.length), snippet: '', kind: d.kind || 'text' });
+  }
   // snippet：文件名 doc 直接回显文件名；正文读文件找首个命中位置（cap 30 篇，防大结果集读盘）
   for (const r of results.slice(0, limit)) {
     if (r.kind === 'filename') { r.snippet = '仅文件名匹配：' + r.title; continue; }
     try {
-      const d = getDocP(r.path) || {};
+      const d = docByPath.get(r.path) || {};
       const srcFile = d.src || r.path;   // 文章条目：key 是目录路径，正文实际在 article.md（docs.src 指路）
       if (!srcAllowed(srcFile, r.path)) continue;   // P2 安全②：存量索引里的越界 src 不回显原文
       // openSync/readSync 只读前 256KB——转写文稿可达数百 KB，整篇同步读会拖慢 IPC；
@@ -571,7 +608,11 @@ function search(q, limit = 30) {
 
 function stats() {
   if (DRIVER === 'sqlite') {
-    return { docs: Number(_db.prepare('SELECT COUNT(*) c FROM docs').get().c), tokens: Number(_db.prepare('SELECT COUNT(DISTINCT token) c FROM postings').get().c) };
+    // 2026-12-19 性能：缓存（原每次 text:search 都 COUNT(DISTINCT token) 全表扫，实测 17ms/次）
+    if (!_statsCache) {
+      _statsCache = { docs: Number(_db.prepare('SELECT COUNT(*) c FROM docs').get().c), tokens: Number(_db.prepare('SELECT COUNT(DISTINCT token) c FROM postings').get().c) };
+    }
+    return { docs: _statsCache.docs, tokens: _statsCache.tokens };
   }
   return { docs: Object.keys(data.docs).length, tokens: Object.keys(data.index).length };
 }

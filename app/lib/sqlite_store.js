@@ -31,8 +31,22 @@ function openDb(dbPath, { readOnly = false } = {}) {
   return db;
 }
 
+// 迁移标记/元数据（P1 修复 2026-12-19：空表 ≠ 未迁移——清空后重启不得从旧 JSON 复活）：
+// 每个库的 meta 表记录 imported=1，只迁移一次；旧库（无 meta 行）按「首次打开」处理。
+function getMeta(db, key) {
+  try { const r = db.prepare('SELECT value FROM meta WHERE key = ?').get(String(key)); return r ? r.value : undefined; } catch (e) { return undefined; }
+}
+function setMeta(db, key, val) {
+  db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  db.prepare('INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)').run(String(key), String(val));
+}
+
 function ensureSchema(db) {
   db.exec(`
+    CREATE TABLE IF NOT EXISTS meta (
+      key   TEXT PRIMARY KEY,
+      value TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS docs (
       key      TEXT PRIMARY KEY,
       mtime    REAL    NOT NULL,
@@ -116,13 +130,18 @@ function openRows(dbPath, { table, readOnly = false } = {}) {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(String(table || ''))) throw new Error('rows 表名非法: ' + table);
   const db = openDb(dbPath, { readOnly });
   const T = '"' + table + '"';
-  db.exec(`CREATE TABLE IF NOT EXISTS ${T} (k TEXT PRIMARY KEY, seq INTEGER NOT NULL DEFAULT 0, v TEXT NOT NULL)`);
+  if (!readOnly) {
+    db.exec(`CREATE TABLE IF NOT EXISTS ${T} (k TEXT PRIMARY KEY, seq INTEGER NOT NULL DEFAULT 0, v TEXT NOT NULL)`);
+    db.exec('CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+  }
   const qAll = db.prepare(`SELECT k, v FROM ${T} ORDER BY seq, rowid`);
   const qCount = db.prepare(`SELECT COUNT(*) AS c FROM ${T}`);
   const qKeys = db.prepare(`SELECT k FROM ${T}`);
   const get1 = db.prepare(`SELECT v FROM ${T} WHERE k = ?`);
   const up1 = db.prepare(`INSERT OR REPLACE INTO ${T} (k, seq, v) VALUES (?, ?, ?)`);
   const del1 = db.prepare(`DELETE FROM ${T} WHERE k = ?`);
+  const updV = db.prepare(`UPDATE ${T} SET v = ? WHERE k = ?`);
+  const insAuto = db.prepare(`INSERT OR REPLACE INTO ${T} (k, seq, v) VALUES (?, (SELECT COALESCE(MAX(seq), -1) + 1 FROM ${T}), ?)`);
 
   // [k, obj] 有序数组（seq 序；坏行 JSON.parse 失败跳过——与 readJson 容错口径一致，不中断整体）
   function rowsOut() {
@@ -157,9 +176,35 @@ function openRows(dbPath, { table, readOnly = false } = {}) {
       return { rows: keep.size, removed: stale.length };
     } catch (e) { try { db.exec('ROLLBACK'); } catch (e2) {} throw e; }
   }
+  // 脏行增量写（100x 优化 2026-12-19）：只 UPSERT 变化的行、只删消失的行，单事务。
+  // changed = Array<[k, obj, seq?]>：带 seq 用 INSERT OR REPLACE 保序；不带 seq 先 UPDATE 保原 seq，缺行再追加。
+  // removed = 要删除的键数组。语义与全量 reconcile 一致（调用方负责给出完整变更集）。
+  function reconcileDelta(changed, removed) {
+    if (readOnly) throw new Error('rows 只读模式不可写');
+    const ch = Array.isArray(changed) ? changed : [];
+    const rm = Array.isArray(removed) ? removed : [];
+    if (!ch.length && !rm.length) return { rows: 0, removed: 0, skipped: true };
+    db.exec('BEGIN');
+    try {
+      let n = 0;
+      for (const e of ch) {
+        const k = e && e[0], obj = e && e[1];
+        if (typeof k !== 'string' || !k) throw new Error('rows 键非法: ' + JSON.stringify(k));
+        const js = JSON.stringify(obj);
+        if (e.length >= 3 && Number.isFinite(Number(e[2]))) up1.run(k, Number(e[2]), js);
+        else { const r = updV.run(js, k); if (!r || !r.changes) insAuto.run(k, js); }
+        n++;
+      }
+      let d = 0;
+      for (const k of rm) { if (typeof k === 'string' && k) { del1.run(k); d++; } }
+      db.exec('COMMIT');
+      return { rows: n, removed: d };
+    } catch (e) { try { db.exec('ROLLBACK'); } catch (e2) {} throw e; }
+  }
   function count() { return qCount.get().c; }
+  function keys() { const out = []; for (const r of qKeys.iterate()) out.push(r.k); return out; }
   function close() { try { db.close(); } catch (e) {} }
-  return { db, rowsOut, get, reconcile, count, close };
+  return { db, rowsOut, keys, get, reconcile, reconcileDelta, count, close };
 }
 
-module.exports = { sqliteAvailable, openDb, ensureSchema, importJson, exportJson, openRows };
+module.exports = { sqliteAvailable, openDb, ensureSchema, importJson, exportJson, openRows, getMeta, setMeta };

@@ -119,6 +119,8 @@ async function runMpBackfill(real) {
       });
       if (plan.deletedDone.length) subs.recordGone(real.id, plan.deletedDone);   // 源头已删且本地已处置存档：删帖账本记账（P1②）
       st.skipped += plan.skippedDone + plan.skippedQueued;
+      if (plan.enqueue.length) queue.beginBatch();   // 2026-12-19 性能：整页入队包批，避免每条独立 tick+push
+      try {
       for (const { item, knownId } of plan.enqueue) {
         const t = queue.add(item.link, {
           engine: 'article',
@@ -127,6 +129,7 @@ async function runMpBackfill(real) {
         });
         if (t && t.duplicate) st.skipped++; else st.added++;
       }
+      } finally { if (plan.enqueue.length) queue.endBatch(); }
       st.scanned += pageItems.length;   // 只计本轮新扫条目（capWindow 已跳过已扫前缀）
       st.pageOffset = win.pageDone ? 0 : win.nextOffset;
       st.pageAnchor = win.pageDone ? null : (mpadmin.itemAnchorKey(pageItems[pageItems.length - 1]) || st.pageAnchor);
@@ -172,7 +175,14 @@ async function _runBackfillNow(real, opts = {}) {
     subs.refreshName(real.id);
   }
   const xhsBackfillQueue = [];   // 小红书回溯暂存：统一按发帖时间旧→新入队（下载顺序 = 发帖顺序）
-  const r = await subs.backfill(real.id, async (s, it) => {
+  // 2026-12-19 性能修复（P1 缺陷 5）：整轮回溯包 beginBatch（批内索引 O(1) 查重、结束统一 tick+push）；
+  // 活跃判定改 Set O(1)，替代每条的 [...queue.items.values()].some O(n)（3128ms → ~12ms 实测 265x）。
+  const liveUrls = new Set();
+  for (const x of queue.items.values()) if (x && ['queued', 'downloading', 'held'].includes(x.status)) liveUrls.add(x._pageUrl || x.url);
+  queue.beginBatch();
+  let r = null;
+  try {
+  r = await subs.backfill(real.id, async (s, it) => {
     if (!subStillActive(real.id)) { skipped++; return; }   // P2：拉清单/逐条入队期间暂停/删除，剩余条目不再入队
     const url = subs.itemUrl(s, it);
     if (!url) return;
@@ -183,7 +193,7 @@ async function _runBackfillNow(real, opts = {}) {
       return;
     }
     // P2：只认活跃任务跳过——失败/取消/已完成旧任务不得永久挡住回溯重入队
-    if ([...queue.items.values()].some(x => (x._pageUrl || x.url) === url && ['queued', 'downloading', 'held'].includes(x.status))) { skipped++; pendingActive++; return; }
+    if (liveUrls.has(url)) { skipped++; pendingActive++; return; }
     // RSS feed 条目回溯：同样按链接分流引擎（与增量检查同一套规则）；知乎/B站专栏文章 type=article → article 引擎；
     // 快手单作品走 direct（P1-3 第二处：旧分流 video→yt-dlp/normal→gallery-dl 均下不了）
     const engine = s.kind === 'kuaishou-user' ? 'direct'
@@ -191,7 +201,7 @@ async function _runBackfillNow(real, opts = {}) {
     // P2（第三批⑤）：回溯任务带 _knownIds——旧实现不带，下载完成不记
     // known/doneIds，下轮回溯全量重下、失败条目也无从记尝试账。
     const bt = queue.add(url, { engine, _guestDownload: subs.shouldGuestDownload(real), title: `[订阅回溯] ${s.name} · ${(it.text || it.type || '').slice(0, 30)}`, _subId: s.id, _knownIds: [it.id], _backfill: true, _backfillAuto: !!opts.auto , _subs: !!s.autoSubs, _audio: !!s.autoAudio, _transcribe: !!s.autoTranscribe });
-    if (bt && bt.duplicate) { skipped++; pendingActive++; } else added++;
+    if (bt && bt.duplicate) { skipped++; pendingActive++; } else { added++; liveUrls.add(url); }
   }, { force: !opts.auto && !opts.gap, untilId: opts.untilId || null });   // 夜审计② gap 锚点限定
   // 小红书回溯统一入队：cut.enqueue 是最新在前，反转后旧→新逐条解析（标题带发帖日期）
   for (const { url, it } of xhsBackfillQueue.slice().reverse()) {
@@ -204,6 +214,7 @@ async function _runBackfillNow(real, opts = {}) {
       if (code === 'resolve-fail') { try { subs.recordItemFailures(real.id, [it.id], '小红书笔记解析失败'); } catch (e) {} }
     }
   }
+  } finally { queue.endBatch(); }
   if (win && !win.isDestroyed()) win.webContents.send('queue:snapshot', queue.snapshot());
   return { ok: true, added, skipped, pendingActive, skippedDone: r.skippedDone || 0, skippedFailed: r.skippedFailed || 0, skippedBackoff: r.skippedBackoff || 0, total: r.total, media: r.media, partial: !!r.partial, partialReason: r.partialReason || undefined, windowCapped: !!r.windowCapped, anchorFound: r.anchorFound };   // P1：残缺清单显形（调用方据此不清 autoBackfill、UI 提示）；夜审计⑥ windowCapped 透传
 }

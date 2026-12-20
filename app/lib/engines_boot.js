@@ -559,9 +559,10 @@ async function dl(urlOrList, dest, onProgress, opts = {}) {
     let hedgeTimer = null;
     const cleanupTmp = (idx) => {
       const tmp = dest + '.cand' + idx;
+      // P1 修复（2026-12-19）：失败候选不得删 `.part` / `.part.meta`——那是断点续传现场
+      // （dlOnce 失败时特意保留，旧这里一删全丢，默认镜像竞速下续传永远从 0 开始）。
+      // 仅清理裸临时文件；残件由 dlOnce 的分片账本/ SHA 校验与 pruneStaleEngineTmp 管理。
       try { fs.unlinkSync(tmp); } catch (e) {}
-      try { fs.unlinkSync(tmp + '.part'); } catch (e) {}
-      try { fs.unlinkSync(tmp + '.part.meta'); } catch (e) {}
     };
     const settleCleanup = () => {
       if (hedgeTimer) clearInterval(hedgeTimer);
@@ -1752,7 +1753,7 @@ function pruneStaleEngineTmp(binDir, now = Date.now()) {
     for (const f of names) {
       const fp = path.join(dir, f);
       try {
-        if ((f.endsWith('.part') || /\.cand\d+(\.part)?$/.test(f)) && stale(fp)) { fs.unlinkSync(fp); removed++; }
+        if ((f.endsWith('.part') || f.endsWith('.part.meta') || /\.cand\d+(\.part(\.meta)?)?$/.test(f)) && stale(fp)) { fs.unlinkSync(fp); removed++; }
         else if ((f.startsWith('.update-staging-') || f.startsWith('.boot-backup-') || f.startsWith('.boot-staging-')) && stale(fp)) {
           fs.rmSync(fp, { recursive: true, force: true }); removed++;
         }

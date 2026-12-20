@@ -162,13 +162,23 @@ function listSemanticsOf(sub) {
 }
 function isCollectionSub(sub) { return listSemanticsOf(sub) === 'collection'; }
 // 移除派生状态：removedEvents append-only（removed/readded），最新事件决定当前状态
+// 2026-12-19 二轮性能：WeakMap 绑定已派生的 removedEvents 数组引用——同一份账本多次读
+// （list() 每次 IPC、judgeCollection 每轮检查）不再重复 O(事件数) 重算。
+const _removedCacheRef = new WeakMap();
 function deriveRemovedState(s) {
+  const ev = s.removedEvents || [];
   const latest = new Map();
-  for (const e of (s.removedEvents || [])) if (e && e.id) latest.set(e.id, e);
+  for (const e of ev) if (e && e.id) latest.set(e.id, e);
   const removedIds = [...latest.values()].filter(e => e.type === 'removed').map(e => e.id);
   s.removedIds = removedIds;
   s.removedCount = removedIds.length;
+  _removedCacheRef.set(s, ev);
   return removedIds;
+}
+function removedIdsOf(s) {
+  const ev = s.removedEvents || [];
+  if (Array.isArray(s.removedIds) && _removedCacheRef.get(s) === ev) return s.removedIds;
+  return deriveRemovedState(s);
 }
 // P2 账本截断丢账：append-only 账本超上限旧实现 slice(-5000) 丢最旧——
 // 若最旧恰是某 id 的最新事件（removed/gone 后再无事件），派生状态里它
@@ -200,7 +210,7 @@ function judgeCollection(sub, items, nowMs, opts = {}) {
   const known = new Set(sub.known || []);
   const done = new Set(sub.doneIds || []);
   const visible = new Set(items.map(it => it.id));
-  const removedNow = new Set(deriveRemovedState({ removedEvents: sub.removedEvents || [] }));
+  const removedNow = new Set(removedIdsOf(sub));
   // 失效条目（源头已删/转私有，清单里留占位）：算可见（不判移出）、不入队重试下载，
   // 单独报 invalid 显形——与「用户移出清单」是两种事，不混账（批次③④）
   const invalid = [...new Set(items.filter(it => it.unavailable).map(it => it.id))];
@@ -362,6 +372,7 @@ let subs = [];
 // subs.json 只读保留为回滚快照（显式 flushJsonSnapshot() 刷新：before-quit/备份前）。
 // 迁移口径：表空且 JSON 有货 → 无损导入；表非空 → DB 是主存储（JSON 视为过期快照不读）。失败如实回落 JSON。
 let _rows = null;
+let _persisted = new Map();   // SQLite 模式：id → 上次落库 JSON 串（脏行增量写基线）
 
 // M-A5 公众号追更：weread 抓取器由 main.js 注入（subs.js 不硬依赖 electron 侧 weread 模块，
 // 保持离线可测；签名 fetcher(sub, pages) → Promise<items[{id,type:'feed',text,url}]>）
@@ -395,14 +406,22 @@ function configure({ binDir, cookiePath, file, enginesDir, driver }) {
     else {
       try {
         _rows = sstore.openRows(String(FILE || '').replace(/\.[^.\\/]+$/, '') + '.db', { table: 'subs' });
-        if (_rows.count() === 0) {
-          const entries = subs.filter(s => s && s.id).map(s => [String(s.id), s]);
-          if (entries.length) _rows.reconcile(entries);
-        } else {
+        // P1 迁移标记（2026-12-19）：只首次打开且 DB 空才从 subs.json 导入一次；清空后重启不回导。
+        if (sstore.getMeta(_rows.db, 'imported') !== '1') {
+          if (_rows.count() === 0) {
+            const entries = subs.filter(s => s && s.id).map(s => [String(s.id), s]);
+            if (entries.length) _rows.reconcile(entries);
+          }
+          sstore.setMeta(_rows.db, 'imported', '1');
+        }
+        if (_rows.count() > 0) {
           subs = _rows.rowsOut().map(([, s]) => s).filter(s => s && typeof s === 'object' && !Array.isArray(s));
           for (const s of subs) { if (!Array.isArray(s.known)) s.known = []; }
         }
-      } catch (e) { _rows = null; console.warn('[subs] SQLite 打开/迁移失败，回落 JSON:', e.message); }
+        // 脏行增量写基线（DB 当前态；后续 configure 内迁移改动会被 save() 差异捕获）
+        _persisted = new Map();
+        for (const s of subs) { if (s && s.id) { try { _persisted.set(String(s.id), JSON.stringify(s)); } catch (e) {} } }
+      } catch (e) { _rows = null; _persisted = new Map(); console.warn('[subs] SQLite 打开/迁移失败，回落 JSON:', e.message); }
     }
   }
   // 小红书订阅检查频率下限迁移（旧数据 intervalMin=0 → 30）：小红书检查走隐藏窗加载页面，
@@ -656,11 +675,22 @@ function save() {
   if (!FILE) return { ok: false, reason: '未配置 subs 文件' };
   try {
     if (_rows) {
-      // 行级对账：单事务把内存态全量同步进 DB（DB 恒等于内存态，正确性可对账证明）。
-      // subs.json 不在此刷新——每次变更整文件 stringify 正是审计要消掉的写放大，快照走 flushJsonSnapshot()。
-      const r = _rows.reconcile(subs.filter(s => s && s.id).map(s => [String(s.id), s]));
+      // 2026-12-19 脏行增量写：只 UPSERT 变化的订阅、只删移除的订阅（原每次 save 全表 stringify+UPSERT）。
+      const entries = subs.filter(s => s && s.id).map(s => [String(s.id), s]);
+      const changed = []; const keep = new Set(); const next = new Map();
+      for (let i = 0; i < entries.length; i++) {
+        const [k, obj] = entries[i];
+        keep.add(k);
+        let js; try { js = JSON.stringify(obj); } catch (e) { js = ''; }
+        next.set(k, js);
+        if (_persisted.get(k) !== js) changed.push([k, obj, i]);
+      }
+      const removed = [];
+      for (const k of _persisted.keys()) if (!keep.has(k)) removed.push(k);
+      const r = _rows.reconcileDelta(changed, removed);
+      _persisted = next;
       _lastSaveError = null;
-      return { ok: true, rows: r.rows };
+      return { ok: true, rows: entries.length };
     }
     atomicWrite(FILE, JSON.stringify(subs, null, 2)); _lastSaveError = null; return { ok: true };
   } catch (e) {
@@ -770,7 +800,7 @@ function list() {
   return subs.map(s => ({
     ...s, known: undefined, knownCount: (s.known || []).length, goneSeen: undefined,
     removedEvents: undefined, removedSeen: undefined, removedIds: undefined,
-    removedCount: deriveRemovedState({ removedEvents: s.removedEvents || [] }).length,
+    removedCount: removedIdsOf(s).length,
     invalidCount: (s.invalidIds || []).length,   // P2 invalidIds 数据透出（UI 徽章用；invalidIds 本体随 ...s 透出）
     doneIds: undefined, doneCount: (s.doneIds || []).length,
     failAttempts: undefined, ...failedSummary(s),
@@ -890,10 +920,12 @@ function recordGone(id, ids) {
   const s = get(id);
   if (!s || !Array.isArray(ids) || !ids.length) return { ok: false, added: 0 };
   const ev = s.goneEvents || (s.goneEvents = []);
-  const latestType = gid => { const m = ev.filter(e => e.id === gid); return m.length ? (m[m.length - 1].type || 'gone') : null; };
+  // 2026-12-19 二轮性能：先建 latestType 索引 O(账本) 后逐条查 O(1)（原每条 events.filter = O(n²)）
+  const latest = new Map();
+  for (const e of ev) if (e && e.id) latest.set(e.id, e.type || 'gone');
   let added = 0;
   for (const gid of ids) {
-    if (gid && latestType(gid) !== 'gone') { ev.push({ id: gid, at: Date.now(), rounds: GONE_CONFIRM_ROUNDS, type: 'gone' }); added++; }
+    if (gid && latest.get(gid) !== 'gone') { ev.push({ id: gid, at: Date.now(), rounds: GONE_CONFIRM_ROUNDS, type: 'gone' }); latest.set(gid, 'gone'); added++; }
   }
   if (added) { deriveGoneState(s); save(); }
   return { ok: true, added };
@@ -2141,8 +2173,11 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
     sub.emptyStreak = judgment.emptyStreak || 0;
     sub.firstEmptyAt = judgment.firstEmptyAt || 0;
     const ev = sub.removedEvents || (sub.removedEvents = []);
-    const latestType = id => { const m = ev.filter(e => e.id === id); return m.length ? m[m.length - 1].type : null; };
-    for (const id of judgment.removed) if (latestType(id) !== 'removed') ev.push({ id, at: Date.now(), type: 'removed' });
+    // 2026-12-19 二轮性能：latestType 索引一次建好（原每个 id 扫全账本 → O(移除数×账本)）
+    const latestRemoved = new Map();
+    for (const e of ev) if (e && e.id) latestRemoved.set(e.id, e.type || null);
+    const pushRemovedEv = (id, type) => { ev.push({ id, at: Date.now(), type }); latestRemoved.set(id, type); };
+    for (const id of judgment.removed) if (latestRemoved.get(id) !== 'removed') pushRemovedEv(id, 'removed');
     // P1 readded 落账时序：加回事件旧实现入队前就落账——入队失败/被拒
     // 后最新事件已是 readded，条目又在 known 里，下轮不再 fresh，永久
     // 漏下。现延迟到入队处置确定后（见下方 settleReadded）：已下载过
@@ -2150,8 +2185,8 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
     // 失败保持 removed 状态下轮继续 fresh 重试。
     const doneSet0 = new Set(sub.doneIds || []);
     for (const id of judgment.readded) {
-      if (latestType(id) !== 'removed') continue;
-      if (doneSet0.has(id)) ev.push({ id, at: Date.now(), type: 'readded' });
+      if (latestRemoved.get(id) !== 'removed') continue;
+      if (doneSet0.has(id)) pushRemovedEv(id, 'readded');
       else pendingReadded.push(id);
     }
     const compacted = compactLedger(ev, 5000);
@@ -2163,13 +2198,15 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
   sub.evidenceBlocked = (judgment.blocked || !!items.partial || judgment.shrinkFrozen > 0) || undefined;   // shrinkFrozen：窗口收缩尾部证据冻结（夜审计③）   // 本轮证据不可用（部分返回，含公众号 cover-only 降级），UI 可显形「暂时无法判断」
   {
     const ev = sub.goneEvents || [];
-    const latestType = id => { const m = ev.filter(e => e.id === id); return m.length ? (m[m.length - 1].type || 'gone') : null; };
+    const latestGone = new Map();
+    for (const e of ev) if (e && e.id) latestGone.set(e.id, e.type || 'gone');
+    const pushGoneEv = (obj) => { ev.push(obj); latestGone.set(obj.id, obj.type || 'gone'); };
     for (const id of judgment.gone) {
-      if (latestType(id) !== 'gone') ev.push({ id, at: judgment.goneAtNew[id] || Date.now(), rounds: judgment.rounds[id] || GONE_CONFIRM_ROUNDS, type: 'gone' });
+      if (latestGone.get(id) !== 'gone') pushGoneEv({ id, at: judgment.goneAtNew[id] || Date.now(), rounds: judgment.rounds[id] || GONE_CONFIRM_ROUNDS, type: 'gone' });
     }
     // 1.6 复活写撤销事件（账本可查、派生状态撤销），不删历史事件
     for (const id of (judgment.revived || [])) {
-      if (latestType(id) === 'gone') ev.push({ id, at: Date.now(), type: 'retracted' });
+      if (latestGone.get(id) === 'gone') pushGoneEv({ id, at: Date.now(), type: 'retracted' });
     }
     // 账本压实（P2 截断丢账同 removedEvents）：每 id 最新事件必留，
     // 淘汰计数显形并抬 sourceDeleted 下限不回退

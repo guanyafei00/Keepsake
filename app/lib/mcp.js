@@ -55,13 +55,33 @@ function readJsonSafe(p) {
   try { return JSON.parse(fs.readFileSync(p, 'utf-8')); } catch (e) { return null; }
 }
 
+// 2026-12-19 修复（P1 缺陷 4 + A/C）：默认 SQLite 主存储下，MCP 只读桥直接以只读连接读 *.db
+// （SQLite WAL 支持多进程并发读），不再依赖只在退出/备份时刷新的 JSON 回滚快照。*.db 不存在才回落 JSON。
+function readRowsRO(userData, dbFile, table) {
+  try {
+    const p = path.join(userData, dbFile);
+    if (!fs.existsSync(p)) return null;
+    const sstore = require('./sqlite_store');
+    if (!sstore.sqliteAvailable()) return null;
+    const rows = sstore.openRows(p, { table, readOnly: true });
+    try { return rows.rowsOut(); } finally { rows.close(); }
+  } catch (e) { return null; }
+}
+
 function loadLibrary(userData) {
   const settings = readJsonSafe(path.join(userData, 'settings.json')) || {};
   const outDir = settings.outDir;
   if (!outDir || !fs.existsSync(outDir)) return null;
   const library = require('./library');
-  const source = readJsonSafe(path.join(userData, 'source-index.json'));
-  library.configure({ outDir, sourceGet: p => (source && source[p]) || null });
+  // 来源索引：有 source-index.db 读 DB（只读），否则回落 JSON 快照
+  let source = null;
+  const srcRows = readRowsRO(userData, 'source-index.db', 'source_index');
+  if (srcRows) { source = Object.fromEntries(srcRows); }
+  else source = readJsonSafe(path.join(userData, 'source-index.json'));
+  const cfg = { outDir, sourceGet: p => (source && source[p]) || null };
+  const cacheFile = path.join(userData, 'library-cache.db');
+  if (fs.existsSync(cacheFile)) { cfg.cacheFile = cacheFile; cfg.driver = 'sqlite'; }
+  library.configure(cfg);
   return library;
 }
 
@@ -75,26 +95,64 @@ async function toolLibraryQuery(userData, a) {
   let docs = null;
   if (kw) {
     const ti = require('./textindex');
-    const idx = readJsonSafe(path.join(userData, 'text-index.json'));
-    if (idx && idx.index) {
-      // P3 夜审计持久化⑤：只读工具不得写盘——readOnly 配置不自愈落盘、
-      // 不隔离损坏索引（旧实现 configure 触发 atomicWrite，与主进程抢
-      // 固定 tmp 且违背 readOnlyHint 承诺）
-      ti.configure({ file: path.join(userData, 'text-index.json'), readOnly: true });
+    const idxDb = path.join(userData, 'text-index.db');
+    const idxJson = path.join(userData, 'text-index.json');
+    if (fs.existsSync(idxDb)) {
+      // 只读连接查 SQLite（不建表/不迁移/不写盘）
+      ti.configure({ file: idxJson, driver: 'sqlite', readOnly: true });
+      try { if (ti._driver() === 'sqlite') docs = ti.search(kw, 60); } catch (e) {}
+    }
+    if (!docs && fs.existsSync(idxJson)) {
+      // 旧 JSON 驱动环境：只读解析 JSON（P3 夜审计持久化⑤：不写盘、不隔离损坏索引）
+      ti.configure({ file: idxJson, readOnly: true });
       try { docs = ti.search(kw, 60); } catch (e) {}
     }
   }
-  const hitPaths = docs ? new Set((docs.results || docs).map ? [].concat(docs.results || docs).map(d => d.path || d) : []) : null;
+  const docList = docs ? [].concat(docs.results || docs) : [];
+  const hitPaths = docs ? new Set(docList.map(d => (d && (d.path || d)) || '')) : null;
+  // 文稿命中归属：精确文件路径命中，或文稿 key 是所在目录（文章/笔记图组以目录为 key）→ 该目录下文件也算命中
+  // 2026-12-19 二轮修复：字幕/转写稿 doc 的 key 是 .txt/.srt 路径，而库条目是媒体文件（同目录同 stem）——
+// 命中路径需按「同目录 + 同 stem（或 stem.语言后缀）」映射回媒体文件，否则字幕命中时 groups 恒为空。
+  const hitDirPrefixes = [];
+  const hitStemsByDir = new Map();   // dir(lower) → [fileStemLower...]
+  if (hitPaths) {
+    for (const p of hitPaths) {
+      if (!p) continue;
+      hitDirPrefixes.push(p.replace(/[\\/]+$/, '') + path.sep);
+      const d = path.dirname(p).toLowerCase();
+      const stem = path.basename(p).replace(/\.[^.]+$/, '').toLowerCase();
+      if (!stem) continue;
+      if (!hitStemsByDir.has(d)) hitStemsByDir.set(d, []);
+      hitStemsByDir.get(d).push(stem);
+    }
+  }
+  const pathHit = fp => {
+    if (!hitPaths) return false;
+    if (hitPaths.has(fp)) return true;
+    for (const pre of hitDirPrefixes) if (String(fp).startsWith(pre)) return true;
+    const stems = hitStemsByDir.get(path.dirname(String(fp)).toLowerCase());
+    if (stems && stems.length) {
+      const fs0 = path.basename(String(fp)).replace(/\.[^.]+$/, '').toLowerCase();
+      for (const s of stems) {
+        if (fs0 === s || fs0.startsWith(s + '.') || s.startsWith(fs0 + '.')) return true;
+      }
+    }
+    return false;
+  };
   const groups = (r.groups || [])
     .filter(g => !site || String(g.site).toLowerCase() === site)
-    .filter(g => !kw || String(g.uploader || '').toLowerCase().includes(kw) || (g.files || []).some(f => String(f.name).toLowerCase().includes(kw)) || (hitPaths && (g.files || []).some(f => hitPaths.has(f.path))))
+    .filter(g => !kw || String(g.uploader || '').toLowerCase().includes(kw) || (g.files || []).some(f => String(f.name).toLowerCase().includes(kw)) || (hitPaths && (g.files || []).some(f => pathHit(f.path))))
     .slice(0, limit)
-    .map(g => ({ key: g.key, site: g.site, uploader: g.uploader, files: (g.files || []).length, totalSizeText: g.totalSizeText || null, sample: (g.files || []).slice(0, 5).map(f => ({ name: f.name, path: f.path, sizeText: f.sizeText })) }));
-  return { groups, hitsFromSubtitles: docs ? [].concat(docs.results || docs).slice(0, 20).map(d => (d && d.path) || d) : undefined };
+    .map(g => ({ key: g.key, site: g.site, uploader: g.uploader, files: (g.files || []).length, totalSizeText: g.sizeText || g.totalSizeText || null, sample: (g.files || []).slice(0, 5).map(f => ({ name: f.name, path: f.path, sizeText: f.sizeText })) }));
+  return { groups, hitsFromSubtitles: docs ? docList.slice(0, 20).map(d => (d && d.path) || d) : undefined };
 }
 
 function toolSubsList(userData) {
-  const subs = readJsonSafe(path.join(userData, 'subs.json')) || [];
+  // 主存储 SQLite 优先（只读连接），无 DB 才回落 subs.json 快照（修复：运行期新增订阅 MCP 不可见）
+  let subs = null;
+  const rows = readRowsRO(userData, 'subs.db', 'subs');
+  if (rows) subs = rows.map(([, s]) => s).filter(s => s && typeof s === 'object');
+  if (!subs) subs = readJsonSafe(path.join(userData, 'subs.json')) || [];
   const now = Date.now();
   return { count: subs.length, subs: subs.map(s => ({
     id: s.id, name: s.name, kind: s.kind, url: s.url ? (() => { try { const u = new URL(s.url); return u.origin + u.pathname; } catch (e) { return null; } })() : null,
@@ -106,8 +164,14 @@ function toolSubsList(userData) {
 }
 
 function toolTasksStatus(userData) {
-  const tasks = readJsonSafe(path.join(userData, 'tasks.json'));
-  const list = Array.isArray(tasks) ? tasks : (tasks && Array.isArray(tasks.tasks) ? tasks.tasks : (tasks && Array.isArray(tasks.items) ? tasks.items : []));
+  // 主存储 SQLite 优先（只读连接），无 DB 才回落 tasks.json 快照（修复：运行期任务状态陈旧）
+  let list = null;
+  const rows = readRowsRO(userData, 'tasks.db', 'tasks');
+  if (rows) list = rows.map(([, t]) => t).filter(t => t && typeof t === 'object');
+  if (!list) {
+    const tasks = readJsonSafe(path.join(userData, 'tasks.json'));
+    list = Array.isArray(tasks) ? tasks : (tasks && Array.isArray(tasks.tasks) ? tasks.tasks : (tasks && Array.isArray(tasks.items) ? tasks.items : []));
+  }
   const by = {};
   for (const t of list) by[t.status || 'unknown'] = (by[t.status || 'unknown'] || 0) + 1;
   return { total: list.length, byState: by, recent: list.slice(-10).reverse().map(t => ({ title: t.title || null, status: t.status, engine: t.engine || null })) };

@@ -72,6 +72,10 @@ function registerIpc(ipcMain) {
     const added = [];
     const duplicates = [];
     const invalid = [];
+    // 2026-12-19 二轮修复：识别/封面拉取（跨网络 await）移出批量段——只把最终同步 queue.add 循环包批，
+    // 避免批上下文跨 await 抑制其他流程入队（与 queue.js 异步链隔离批次双保险）。
+    const autoSubOn = !!settings.get().autoSubtitle;
+    const prepared = [];
     for (const url of (Array.isArray(urls) ? urls : [urls])) {
       if (!url || !url.trim()) continue;
       const meta = await identify.identify(url.trim());
@@ -84,12 +88,19 @@ function registerIpc(ipcMain) {
         continue;
       }
       // 自动字幕总开关：全局开着时，手动下载默认也抓官方字幕（用户可再手动取消胶囊）
-      const autoSubOn = !!settings.get().autoSubtitle;
       const coverPath = meta.thumbnail ? await saveRemoteCover(meta.thumbnail) : null;
-      const item = queue.add(url.trim(), { ...meta, coverPath, _subs: !!(opts && opts.subs) || autoSubOn, _audio: !!(opts && opts.audio), _transcribe: !!(opts && opts.trans), _playlistItems: (opts && opts.playlistItems) || null });
-      if (!item) continue;
-      if (item.duplicate) duplicates.push(url.trim());
-      else added.push(item.id);
+      prepared.push({ url: url.trim(), meta: { ...meta, coverPath, _subs: !!(opts && opts.subs) || autoSubOn, _audio: !!(opts && opts.audio), _transcribe: !!(opts && opts.trans), _playlistItems: (opts && opts.playlistItems) || null } });
+    }
+    if (prepared.length) {
+      queue.beginBatch();
+      try {
+        for (const { url, meta } of prepared) {
+          const item = queue.add(url, meta);
+          if (!item) continue;
+          if (item.duplicate) duplicates.push(url);
+          else added.push(item.id);
+        }
+      } finally { queue.endBatch(); }
     }
     return { added, duplicates, invalid };
   });

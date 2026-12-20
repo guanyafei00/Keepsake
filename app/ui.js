@@ -4660,7 +4660,7 @@ function renderLibrary() {
       libVisibleItems = view;
       const vN = all.filter(it => it.f.kind === 'video').length, iN = all.filter(it => it.f.kind === 'image').length, aN = all.filter(it => it.f.kind === 'article').length;
       const ui = sub ? subUiState(sub) : null;
-      const head = `<section class="card author-head"><button type="button" class="lib-back" onclick="backLibGroup()" title="返回订阅列表">‹ 返回</button>${authorAvatar(g ? g.uploader : '', 52)}<div class="author-main"><div class="author-name">${esc(g ? g.uploader : '')} ${ui ? `<span class="tag ${ui.tone === 'ok' ? 'ok' : ui.tone === 'err' ? 'err' : ui.tone === 'warn' ? 'warn' : 'neutral'}">${esc(ui.label)}${goneN && /源站已删/.test(ui.label) ? ' ' + goneN : ''}</span>` : ''}${goneN && !(ui && /源站已删/.test(ui.label)) ? `<span class="tag gone">源站已删 ${goneN}</span>` : ''}</div><div class="meta">${esc(siteLabel(g ? g.site : ''))} · 已归档 ${all.length} 件（视频 ${vN} · 图文 ${iN} · 文章 ${aN}）${g && g.sizeText ? ' · 占用 ' + esc(g.sizeText) : ''}${weekNewN ? ' · 近 7 天新增 ' + weekNewN + ' 件' : ''}${sub && sub.lastCheck ? ' · 上次同步 ' + new Date(sub.lastCheck).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) + '（' + esc(timeAgo(sub.lastCheck)) + '）' : ''}</div></div><span class="sp"></span>${g && g.files && g.files[0] ? `<button type="button" class="ks-btn" onclick="openPath('${escAttr(g.files[0].path)}')">打开文件夹</button>` : ''}${sub ? `<button type="button" class="ks-btn" onclick="editSubOpts('${escAttr(sub.id)}')">订阅设置</button><button type="button" class="ks-btn pri" onclick="subSmartAct('${escAttr(sub.id)}',event)">同步</button>` : ''}</section>`;
+      const head = `<section class="card author-head"><button type="button" class="lib-back" onclick="backLibGroup()" title="返回订阅列表">‹ 返回</button>${authorAvatar(g ? g.uploader : '', 52)}<div class="author-main"><div class="author-name">${esc(g ? g.uploader : '')} ${ui ? `<span class="tag ${ui.tone === 'ok' ? 'ok' : ui.tone === 'err' ? 'err' : ui.tone === 'warn' ? 'warn' : 'neutral'}">${esc(ui.label)}${goneN && /源站已删/.test(ui.label) ? ' ' + goneN : ''}</span>` : ''}${goneN && !(ui && /源站已删/.test(ui.label)) ? `<span class="tag gone">源站已删 ${goneN}</span>` : ''}</div><div class="meta author-meta-1">${esc(siteLabel(g ? g.site : ''))} · 已归档 ${all.length} 件${g && g.sizeText ? ' · 占用 ' + esc(g.sizeText) : ''}${weekNewN ? ' · 近 7 天 +' + weekNewN : ''}</div><div class="meta author-meta-2">视频 ${vN} · 图文 ${iN} · 文章 ${aN}${sub && sub.lastCheck ? ' · 上次同步 ' + new Date(sub.lastCheck).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) + '（' + esc(timeAgo(sub.lastCheck)) + '）' : ''}</div></div><span class="sp"></span>${g && g.files && g.files[0] ? `<button type="button" class="ks-btn" onclick="openPath('${escAttr(g.files[0].path)}')">打开文件夹</button>` : ''}${sub ? `<button type="button" class="ks-btn" onclick="editSubOpts('${escAttr(sub.id)}')">订阅设置</button><button type="button" class="ks-btn pri" onclick="subSmartAct('${escAttr(sub.id)}',event)">同步</button>` : ''}</section>`;
       const kindBtn = (k, lb) => `<button type="button" class="libseg-item${authorKind===k?' active':''}" aria-pressed="${authorKind===k}" data-kind="${k}" onclick="authorKind=this.dataset.kind;renderLibrary()">${lb}</button>`;
       const kindSeg = `<span class="libseg author-kind-seg" role="group" aria-label="按类型筛选">${kindBtn('all','全部')}${kindBtn('video','视频')}${kindBtn('image','图片')}${kindBtn('text','文本')}</span>`;
       const bulkBar = `<div class="bulk-bar" id="authorBulkBar" role="toolbar" aria-label="已选批量操作" style="margin-bottom:12px"><b>已选 <span id="authorBulkN" class="rv-num">${libSelSet.size}</span> 件</b><span class="meta">共 <span id="authorBulkSize">${esc(fmtBytes(all.filter(it => libSelSet.has(it.f.path)).reduce((a, it) => a + (Number(it.f.size) || 0), 0)))}</span></span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibTranscribe()">批量转写</button><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibAi()">发给 AI</button><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" onclick="bulkLibDelete()">移入回收站</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearLibSel()">取消选择</button></div>`;
@@ -5155,13 +5155,51 @@ window.keepsake.onInterrupted(d => { if (d && d.count) toast(document.getElement
 window.keepsake.snapshot().then(s => { if (!_queuePushSeen) { items = s; render(); refreshInterruptBanner(); } });
 // S5b：消费 queue:delta 增量广播（{changed,removed}）——高频进度 tick 下比整包快照反序列化轻；
 // 全量 queue:snapshot 恒保留并权威覆盖（delta patch 幂等，两者任一到达都收敛到同一状态）。
+// 2026-12-19 二轮性能：队列进度型 delta 只原位重绘变更行（原每帧 render() 全量重建最多 200 行 DOM）。
+// 仅当状态等结构字段均未变、行已存在且未展开/未聚焦时才走快路径，其余情况回落全量 render()。
+const _ROW_STRUCT_KEYS = ['status','title','uploader','error','filePath','_destPath','fileCount','totalFiles','engine','coverPath','cbz','_subs','_audio','_transcribe','retryCount','maxRetries','url','site','article'];
+function _deltaRowsFast(d, prevById) {
+  if (!Array.isArray(d.changed) || !d.changed.length) return null;
+  if (d.removed && d.removed.length) return null;
+  const body = document.getElementById('rvQueueRows');
+  if (!body || !document.getElementById('page-tasks')?.classList.contains('on') || _taskGrouped) return null;
+  const out = [];
+  for (const c of d.changed) {
+    const prev = prevById.get(String(c.id));
+    if (!prev || prev.status !== c.status) return null;
+    for (const k of _ROW_STRUCT_KEYS) {
+      const a = prev[k], b = c[k];
+      if (a === b) continue;
+      if (JSON.stringify(a) !== JSON.stringify(b)) return null;
+    }
+    let row = null;
+    try { row = body.querySelector('.taskrow[data-task-id="' + CSS.escape(String(c.id)) + '"]'); } catch (e) { return null; }
+    if (!row || row.classList.contains('expanded') || row.contains(document.activeElement)) return null;
+    out.push([c, row]);
+  }
+  return out;
+}
 window.keepsake.onQueueDelta(d => {
   if (!d || d.type !== 'queue-delta' || (!(d.changed && d.changed.length) && !(d.removed && d.removed.length))) return;
+  const prevById = new Map(items.map(t => [String(t.id), t]));
   const map = new Map(items.map(t => [t.id, t]));
   for (const c of d.changed) map.set(c.id, c);
   for (const id of d.removed) map.delete(id);
   items = [...map.values()];
+  _queuePushSeen = true;   // 2026-12-19：delta 为常规推送通道，避免启动 snapshot() 晚到覆盖较新状态
+  const _fast = _deltaRowsFast(d, prevById);
+  if (_fast) {
+    for (const [c, row] of _fast) { try { row.outerHTML = renderTaskRow(c); } catch (e) { /* 单行失败回落全量 */ } }
+    refreshInterruptBanner();
+    return;
+  }
   render(); refreshInterruptBanner();
+  // 回溯进度节流重绘（与 onQueue 口径一致）
+  const hasBf = items.some(t => t._subId && String(t.title || '').startsWith('[订阅回溯]') && ['queued', 'downloading', 'held'].includes(t.status));
+  if (hasBf && libView === 'subs') {
+    const now = Date.now();
+    if (now - _lastBfRender > 2000) { _lastBfRender = now; try { renderLibrary(); } catch (e) {} }
+  }
 });
 // 侧栏角标首刷（用户反馈：不点开订阅/媒体库就看不到现有数量）
 // 订阅数立即取（读 json 秒回）；媒体库后台静默全扫一次（大目录不卡界面，扫完角标自然更新）
