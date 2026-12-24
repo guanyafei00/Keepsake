@@ -1,7 +1,7 @@
 {
   "name": "keepsake",
   "productName": "Keepsake",
-  "version": "0.6.1",
+  "version": "0.6.2",
   "description": "Keepsake — subscription-style personal media archiver for Windows and macOS",
   "author": "Keepsake",
   "license": "MIT",
@@ -36,6 +36,7 @@
       "lib/**/*"
     ],
     "compression": "maximum",
+    "afterPack": "build/afterPack.js",
     "electronFuses": {
       "runAsNode": false,
       "enableCookieEncryption": true,
@@ -113,8 +114,7 @@
     },
     "electronLanguages": [
       "zh-CN",
-      "en-US",
-      "en-GB"
+      "en-US"
     ]
   },
   "dependencies": {

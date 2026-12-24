@@ -132,10 +132,11 @@ function configure({ file, manifestFile, outDir, debounceMs, driver }) {
   if (driver === 'sqlite') {
     if (!sstore.sqliteAvailable()) console.warn('[source] driver=sqlite 但 node:sqlite 不可用，回落 JSON');
     else {
+      let rowsIdx = null, rowsMan = null;
       try {
         const dbPath = String(FILE || '').replace(/\.[^.\\/]+$/, '') + '.db';
-        const rowsIdx = sstore.openRows(dbPath, { table: 'source_index' });
-        const rowsMan = sstore.openRows(dbPath, { table: 'manifests' });
+        rowsIdx = sstore.openRows(dbPath, { table: 'source_index' });
+        rowsMan = sstore.openRows(dbPath, { table: 'manifests' });
         // P1 迁移标记（2026-12-19）：每张表只首次且空表时从 JSON 导入一次；清空后重启不回导。
         if (sstore.getMeta(rowsIdx.db, 'index.imported') !== '1') {
           if (rowsIdx.count() === 0) {
@@ -144,7 +145,8 @@ function configure({ file, manifestFile, outDir, debounceMs, driver }) {
           }
           sstore.setMeta(rowsIdx.db, 'index.imported', '1');
         }
-        if (rowsIdx.count() > 0) map = toNullProto(Object.fromEntries(rowsIdx.rowsOut()));
+        // DB 是权威主存储：即使 0 行也必须覆盖内存，防止清空/淘汰后旧 JSON 快照复活
+        map = toNullProto(Object.fromEntries(rowsIdx.rowsOut()));
         if (sstore.getMeta(rowsMan.db, 'manifests.imported') !== '1') {
           if (rowsMan.count() === 0) {
             const entries = Object.entries(manifests);
@@ -152,7 +154,7 @@ function configure({ file, manifestFile, outDir, debounceMs, driver }) {
           }
           sstore.setMeta(rowsMan.db, 'manifests.imported', '1');
         }
-        if (rowsMan.count() > 0) manifests = toNullProto(Object.fromEntries(rowsMan.rowsOut()));
+        manifests = toNullProto(Object.fromEntries(rowsMan.rowsOut()));
         _dbIdx = rowsIdx; _dbMan = rowsMan;
         // 脏行增量写基线（DB 当前态；后续清洗/迁移产生的改动由 flush 差异捕获）
         _persistedIdx = new Map();
@@ -160,6 +162,8 @@ function configure({ file, manifestFile, outDir, debounceMs, driver }) {
         _persistedMan = new Map();
         for (const [k, v] of Object.entries(manifests)) { try { _persistedMan.set(k, JSON.stringify(v)); } catch (e) {} }
       } catch (e) {
+        if (rowsIdx) { try { rowsIdx.close(); } catch (e2) {} }
+        if (rowsMan) { try { rowsMan.close(); } catch (e2) {} }
         _dbIdx = null; _dbMan = null; _persistedIdx = new Map(); _persistedMan = new Map();
         console.warn('[source] SQLite 打开/迁移失败，回落 JSON:', e.message);
       }
@@ -455,20 +459,32 @@ function archiveByPath(p) {
 function archiveCount() { return Object.keys(manifests).length; }
 
 // 1.7 复核：重 stat 每个文件，缺失/大小变化显形；opts.sha256=true 时真算哈希（可选档）
+function _sha256FileSync(file) {
+  const h = crypto.createHash('sha256');
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(1 << 20);
+    let n;
+    while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) h.update(buf.subarray(0, n));
+  } finally { try { fs.closeSync(fd); } catch (e) {} }
+  return h.digest('hex');
+}
 function verifyArchive(urlOrId, opts = {}) {
   const m = archiveGet(urlOrId);
   if (!m) return null;
   const now = Date.now();
   let actual = 0, missing = 0;
   if (!Array.isArray(m.files)) m.files = [];
+  let realBase = null;
+  try { realBase = fs.realpathSync(OUTDIR); } catch (e) {}
   for (const f of m.files) {
     const abs = fromRp(f.rp);
     try {
       if (!abs) throw new Error('unsafe rp');   // P3 安全①：穿越/绝对 rp 不 stat、不读（防任意路径 oracle）
       // symlink 出界同样拒：rp 本身在 OUTDIR 内但指向外部文件时 realpath
       // 必须仍在 realpath(OUTDIR) 内（OUTDIR 本身是 symlink 时以其真身为准）
+      if (!realBase) throw new Error('outDir unavailable');
       const real = fs.realpathSync(abs);
-      const realBase = fs.realpathSync(OUTDIR);
       if (real !== realBase && !real.startsWith(realBase + path.sep)) throw new Error('rp escapes outDir');
       const st = fs.statSync(real);
       if (!st.isFile()) throw new Error('not file');
@@ -476,7 +492,7 @@ function verifyArchive(urlOrId, opts = {}) {
       f.size = st.size;
       f.verifiedAt = now;
       f.missing = false;
-      if (opts.sha256) f.sha256 = crypto.createHash('sha256').update(fs.readFileSync(real)).digest('hex');
+      if (opts.sha256) f.sha256 = _sha256FileSync(real);   // 流式哈希：大文件不再整包读进内存/超限误判缺失
       actual++;
     } catch (e) {
       f.missing = true;

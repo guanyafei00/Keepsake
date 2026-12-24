@@ -870,9 +870,12 @@ settingsMod.configure(() => ({ win, dialog, userData, settingsSaveResult, settin
     const doneTitles = [];
     for (const t of _scanItems) {
       if (t.status === 'done' && !resumedDone.has(t.id)) { resumedDone.add(t.id); freshDone = true; doneTitles.push(t.title); log.info('queue', '下载完成: ' + t.title + ' → ' + (t.filePath || '?')); }
+      else if (t.status !== 'done' && resumedDone.has(t.id)) resumedDone.delete(t.id);   // done 重试后重新排队：再次完成仍须通知与自动后处理
       if (t.status === 'error' && !_errLogged.has(t.id)) { _errLogged.add(t.id); log.error('queue', '任务失败(历史存档,非本次新失败): ' + t.title + ' — ' + (t.error || '')); }
     }
-      if (freshDone && win && !win.isDestroyed()) {
+    if (freshDone) {
+      const doneCount = doneTitles.length;
+      if (win && !win.isDestroyed()) {
         win.webContents.send('library:changed');
         // 完成通知（设置页可关/选模式）：notifyMode=each 单项即通知 / batch 全部下载完成后统一通知。
         // 仅窗口隐藏/最小化时弹通知（前台时不打扰）；body 带保存位置（
@@ -897,18 +900,21 @@ settingsMod.configure(() => ({ win, dialog, userData, settingsSaveResult, settin
           }
         } else if (notifyOn && (!win.isVisible() || win.isMinimized()) && Notification.isSupported()) {
           const n = new Notification({
-            title: freshDone === 1 ? '下载完成 ✓' : `下载完成 ✓（${freshDone} 个任务）`,
-            body: doneTitles[0] + (freshDone > 1 ? ` 等 ${freshDone} 个` : '') + '\n保存在：' + sc.outDir,
+            title: doneCount === 1 ? '下载完成 ✓' : `下载完成 ✓（${doneCount} 个任务）`,
+            body: doneTitles[0] + (doneCount > 1 ? ` 等 ${doneCount} 个` : '') + '\n保存在：' + sc.outDir,
             silent: false
           });
           n.on('click', () => { if (win) { win.show(); win.focus(); } });
           n.show();
-          pushEvent('queueDone', `下载完成 ✓（${freshDone} 个）`, doneTitles.slice(0, 5).join('\n') + `\n保存在：${sc.outDir}`);   // 通知渠道增强
+          pushEvent('queueDone', `下载完成 ✓（${doneCount} 个）`, doneTitles.slice(0, 5).join('\n') + `\n保存在：${sc.outDir}`);   // 通知渠道增强
         }
+      }
       // 勾了「转写」的任务：下载完成自动转写产物（视频/音频都可，whisper 吃 ffmpeg 提的音轨）
       // 自动字幕总开关（S2）：全局开着时，视频下载完若没有 .srt 字幕则自动兜底本地转写。
       // 只处理视频/音频文件；已有 .srt（官方字幕或转写产物）跳过，避免重复吃 CPU。
-      const autoSubFallback = !!settings.get().autoSubtitle;
+      // 与窗口状态解耦：窗口关闭/销毁期间完成的任务，仍需在后台补齐转写与摘要。
+      const autoSc = settings.get();
+      const autoSubFallback = !!autoSc.autoSubtitle;
       for (const t of _scanItems) {
         if (t.status !== 'done' || !t.filePath) continue;
         const body = queue.items.get(t.id);   // 本体（标记写回这里才持久，P1-8）
@@ -927,7 +933,7 @@ settingsMod.configure(() => ({ win, dialog, userData, settingsSaveResult, settin
         // 归档后自动 AI 总结（2026-12-02 主理人拍板立项，默认关）：有文本源且无旧摘要才跑；
         // 已有官方 .srt 的视频立即可摘，纯视频无文本源等转写完成后在 asr 链尾自动接上。
         // 与转写独立判定（旧实现被 _transcribed 的 continue 连带跳过，标记持久后更会永久跳过）
-        if (settings.get().autoSummary && !t._summarized && !_summaryQueued.has(_postKey(t))) {
+        if (autoSc.autoSummary && !t._summarized && !_summaryQueued.has(_postKey(t))) {
           if (aiTextSource(t.filePath) && !fs.existsSync(stripFileExt(t.filePath) + '.ai.md')) {
             _summaryQueued.add(_postKey(t));
             if (body) body._summarized = true;

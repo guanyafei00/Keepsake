@@ -17,6 +17,7 @@ let _onSaveError = null;
 let _retryTimer = null;
 let _retryDelayMs = 5000;   // P3 保存失败重试退避：5s→15s→60s 封顶，成功复位
 let _persisted = new Map(); // SQLite 模式：k → 上次落库的 JSON 串（脏行增量写基线）
+let _persistedOrder = [];   // 上次落库顺序：顺序变化时退回全量对账，避免 seq 漂移/重复
 function onSaveError(cb) { _onSaveError = typeof cb === 'function' ? cb : null; }
 function lastSaveError() { return _lastSaveError; }
 function configure({ userData, driver }) {
@@ -38,11 +39,11 @@ function configure({ userData, driver }) {
       }
       _rows = rows;
       // 脏行增量写基线（与 DB 现状对齐）
-      _persisted = new Map();
-      for (const [k, v] of _rows.rowsOut()) { try { _persisted.set(String(k), JSON.stringify(v)); } catch (e) {} }
+      _persisted = new Map(); _persistedOrder = [];
+      for (const [k, v] of _rows.rowsOut()) { const ks = String(k); try { _persisted.set(ks, JSON.stringify(v)); } catch (e) {} _persistedOrder.push(ks); }
     } catch (e) {
       if (rows) { try { rows.close(); } catch (e2) {} }
-      _rows = null; _persisted = new Map();
+      _rows = null; _persisted = new Map(); _persistedOrder = [];
       console.warn('[store] SQLite 打开/迁移失败，回落 JSON:', e.message);
     }
   }
@@ -91,36 +92,40 @@ function flushNow() {
     try {
       const entries = stripInternal(items);
       const changed = []; const keep = new Set();
-      const dirtySet = _pendingDirty instanceof Set ? _pendingDirty : null;
+      let orderChanged = entries.length !== _persistedOrder.length;
+      if (!orderChanged) for (let i = 0; i < entries.length; i++) if (entries[i][0] !== _persistedOrder[i]) { orderChanged = true; break; }
+      const dirtySet = !orderChanged && _pendingDirty instanceof Set ? _pendingDirty : null;
       const nextJson = new Map(_persisted);   // 脏行模式：保留未变行基线，只更新脏行/删除消失行
       if (dirtySet) {
         const byId = new Map();
-        for (let i = 0; i < entries.length; i++) { const [k] = entries[i]; keep.add(k); if (dirtySet.has(k)) byId.set(k, entries[i]); }
-        for (const [k, obj, i] of byId.values()) {
+        for (let i = 0; i < entries.length; i++) { const [k] = entries[i]; keep.add(k); if (dirtySet.has(k)) byId.set(k, i); }
+        for (const [k, i] of byId) {
+          const obj = entries[i][1];
           let js; try { js = JSON.stringify(obj); } catch (e) { js = ''; }
           if (_persisted.get(k) !== js) { changed.push([k, obj, i]); nextJson.set(k, js); }
         }
         const removed = [];
         for (const k of _persisted.keys()) if (!keep.has(k)) { removed.push(k); nextJson.delete(k); }
         const r = _rows.reconcileDelta(changed, removed);
-        _persisted = nextJson;
+        _persisted = nextJson; _persistedOrder = entries.map(e => e[0]);
         _pendingItems = null; _pendingDirty = undefined;
         _lastSaveError = null;
         _retryDelayMs = 5000;
         if (_retryTimer) { clearTimeout(_retryTimer); _retryTimer = null; }
         return { ok: true, rows: r.rows };
       }
+      const persistedPos = orderChanged ? new Map(_persistedOrder.map((k, i) => [k, i])) : null;
       for (let i = 0; i < entries.length; i++) {
         const [k, obj] = entries[i];
         keep.add(k);
         let js; try { js = JSON.stringify(obj); } catch (e) { js = ''; }
         nextJson.set(k, js);
-        if (_persisted.get(k) !== js) changed.push([k, obj, i]);
+        if (_persisted.get(k) !== js || (persistedPos && persistedPos.get(k) !== i)) changed.push([k, obj, i]);
       }
       const removed = [];
       for (const k of _persisted.keys()) if (!keep.has(k)) { removed.push(k); nextJson.delete(k); }
       const r = _rows.reconcileDelta(changed, removed);
-      _persisted = nextJson;
+      _persisted = nextJson; _persistedOrder = entries.map(e => e[0]);
       _pendingItems = null; _pendingDirty = undefined;
       _lastSaveError = null;
       _retryDelayMs = 5000;

@@ -291,8 +291,11 @@ async function runGapBackfill(real) {
     log.warn('subs', `断档补回溯失败（第 ${n} 次，退避中）: ${real.name} ${msg || ''}`);
   };
   if (real.kind === 'gdl' || real.kind === 'x') {
-    if ([...queue.items.values()].some(t => t._subId === real.id && t._gapBackfill
-        && ['queued', 'downloading', 'held'].includes(t.status))) return { ok: false, queued: true };
+    let gapBusy = false;
+    for (const t of queue.items.values()) {
+      if (t._subId === real.id && t._gapBackfill && ['queued', 'downloading', 'held'].includes(t.status)) { gapBusy = true; break; }
+    }
+    if (gapBusy) return { ok: false, queued: true };
     if (strategy.isBreakered(real.url) || strategy.budgetExceeded(real.url, real.kind)) {
       real.gapNextAt = Date.now() + 30 * 60e3; subs.save(); return { ok: false, reason: '冷却/预算中，断档补回溯顺延' };
     }

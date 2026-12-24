@@ -46,12 +46,16 @@ function judgeGone(sub, items, nowMs, opts = {}) {
   const confirmRounds = opts.confirmRounds || GONE_CONFIRM_ROUNDS;
   const confirmSpanMs = opts.confirmSpanMs !== undefined ? opts.confirmSpanMs : GONE_CONFIRM_SPAN_MS;
   // 复活：账本里已确认删除的 id 再次可见 → revived（调用方写 retraction 事件派生撤销）
-  const revived = [...new Set((sub.goneEvents || []).filter(e => e && e.type !== 'retracted' && visible.has(e.id)).map(e => e.id))]
-    .filter(id => {
-      const evs = (sub.goneEvents || []).filter(e => e && e.id === id);
-      const last = evs[evs.length - 1];
-      return last && last.type !== 'retracted';
-    });
+  const goneEv = sub.goneEvents || [];
+  const goneLatest = new Map();
+  for (const e of goneEv) if (e && e.id) goneLatest.set(e.id, e.type || 'gone');
+  const revived = [];
+  const revSeen = new Set();
+  for (const e of goneEv) {
+    if (!e || !e.id || revSeen.has(e.id)) continue;
+    revSeen.add(e.id);
+    if (goneLatest.get(e.id) !== 'retracted' && visible.has(e.id)) revived.push(e.id);
+  }
   if (sub.kind === 'rss' || sub.kind === 'weread') {
     return { fresh, gone, goneAtNew, rounds, suspected: {}, gs: {}, blocked: false, revived };
   }
@@ -414,14 +418,13 @@ function configure({ binDir, cookiePath, file, enginesDir, driver }) {
           }
           sstore.setMeta(_rows.db, 'imported', '1');
         }
-        if (_rows.count() > 0) {
-          subs = _rows.rowsOut().map(([, s]) => s).filter(s => s && typeof s === 'object' && !Array.isArray(s));
-          for (const s of subs) { if (!Array.isArray(s.known)) s.known = []; }
-        }
+        // DB 是权威主存储：即使 0 行也必须覆盖内存（空队列/清空后不得回读过期 subs.json）
+        subs = _rows.rowsOut().map(([, s]) => s).filter(s => s && typeof s === 'object' && !Array.isArray(s));
+        for (const s of subs) { if (!Array.isArray(s.known)) s.known = []; }
         // 脏行增量写基线（DB 当前态；后续 configure 内迁移改动会被 save() 差异捕获）
         _persisted = new Map();
         for (const s of subs) { if (s && s.id) { try { _persisted.set(String(s.id), JSON.stringify(s)); } catch (e) {} } }
-      } catch (e) { _rows = null; _persisted = new Map(); console.warn('[subs] SQLite 打开/迁移失败，回落 JSON:', e.message); }
+      } catch (e) { if (_rows) { try { _rows.close(); } catch (e2) {} } _rows = null; _persisted = new Map(); console.warn('[subs] SQLite 打开/迁移失败，回落 JSON:', e.message); }
     }
   }
   // 小红书订阅检查频率下限迁移（旧数据 intervalMin=0 → 30）：小红书检查走隐藏窗加载页面，
