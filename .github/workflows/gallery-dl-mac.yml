@@ -44,6 +44,9 @@ env:
   # 上游 tag→commit 断言（CI P2：tag 可被上游移动，clone 后 HEAD 必须等于期望 commit，
   # 否则红。2026-12-11 经 git ls-remote 核对：gallery-dl 为 annotated tag，取解引用 commit）
   GALLERY_DL_COMMIT: 'fcc8fb3118f5ffd80f39fd33df5e4c5b4669ce3f'
+  # 归档 tarball 的 sha256 锁定（2026-12-25 实测：Codeberg git smart-HTTP 对 GitHub
+  # runner 持续返回 504，但 archive 端点可用且两次下载字节一致）。tag 被移动时 sha 必变即红。
+  GALLERY_DL_TARBALL_SHA256: '887dea2301ae1df3e730bcf54730fdecc754f0892f36516198bd8c0d60312bfd'
   MINIFORGE_VERSION: '26.9.4-2'
   PYTHON_VERSION: '3.12.12'
   WHISPER_VERSION: 'v1.7.4'
@@ -113,14 +116,31 @@ jobs:
           CONDA_SUBDIR=osx-64 "$HOME/miniforge/bin/conda" create -y --override-channels -c conda-forge -p "$PWD/py-x64" python=${PYTHON_VERSION}
           "$PWD/py-x64/bin/python" -c "import platform; print('python arch:', platform.machine())"
 
-      - name: Checkout gallery-dl source
+      - name: Fetch gallery-dl source archive
         run: |
-          git clone --depth 1 --branch "${{ steps.tag.outputs.tag }}" \
-            https://codeberg.org/mikf/gallery-dl.git src
-          ACTUAL=$(git -C src rev-parse HEAD)
-          echo "gallery-dl $GALLERY_DL_VERSION commit: $ACTUAL (expected $GALLERY_DL_COMMIT)"
-          [ "$ACTUAL" = "$GALLERY_DL_COMMIT" ] || { echo "FAIL: gallery-dl tag 已被移动或版本未同步更新 GALLERY_DL_COMMIT"; exit 1; }
-          echo "$ACTUAL" > src-commit.txt
+          # Codeberg 的 git smart-HTTP 在 GitHub runner 上持续 504（2026-12-25 两次实测），
+          # 改走 archive 端点并做 sha256 锁定；tarball 不可变校验等价于 commit 断言。
+          OK=0
+          for URL in \
+            "https://codeberg.org/mikf/gallery-dl/archive/${GALLERY_DL_VERSION}.tar.gz" \
+            "https://codeberg.org/mikf/gallery-dl/archive/refs/tags/${GALLERY_DL_VERSION}.tar.gz"
+          do
+            rm -f gdl.tar.gz
+            if curl -fsSL --retry 4 --retry-delay 5 --connect-timeout 20 --max-time 180 -o gdl.tar.gz "$URL" \
+               && echo "${GALLERY_DL_TARBALL_SHA256}  gdl.tar.gz" | shasum -a 256 -c -; then
+              OK=1
+              break
+            fi
+            echo "WARN: archive fetch/verify failed: $URL"
+          done
+          [ "$OK" = "1" ] || { echo "FAIL: gallery-dl archive unavailable or sha256 mismatch (tag moved?)"; exit 1; }
+          rm -rf src gallery-dl
+          tar -xzf gdl.tar.gz
+          mv gallery-dl src
+          grep -q "__version__ = \"${GALLERY_DL_VERSION#v}\"" src/gallery_dl/version.py \
+            || { echo "FAIL: gallery-dl version.py mismatch for ${GALLERY_DL_VERSION}"; exit 1; }
+          echo "gallery-dl ${GALLERY_DL_VERSION} archive sha256 verified; commit=${GALLERY_DL_COMMIT}"
+          echo "$GALLERY_DL_COMMIT" > src-commit.txt
 
       - name: Build x86_64 binary
         run: |
