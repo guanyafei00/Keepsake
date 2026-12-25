@@ -83,7 +83,7 @@ function registerIpc(ipcMain) {
       webhookUrl: cfg.clearWebhook ? null : ((typeof cfg.webhookUrl === 'string' && cfg.webhookUrl.trim() && !cfg.webhookUrl.includes('…')) ? cfg.webhookUrl.trim() : (cur.webhookUrl || '')),
       events: { ...(cur.events || {}) },
     };
-    for (const k of ['gone', 'subNew', 'queueDone', 'subPaused']) if (cfg.events && cfg.events[k] !== undefined) next.events[k] = !!cfg.events[k];
+    for (const k of ['gone', 'subNew', 'queueDone', 'subPaused', 'backupFailed']) if (cfg.events && cfg.events[k] !== undefined) next.events[k] = !!cfg.events[k];
     return settingsSaveResult(settings.set({ notifyRemote: next }));
   });
   ipcMain.handle('notify:testPush', () => notify.testPush({ settings, secure, log: require('./log') }));

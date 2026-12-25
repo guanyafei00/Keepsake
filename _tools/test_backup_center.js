@@ -613,6 +613,83 @@ function collectFiles(dir) {
     assert.ok(fs.existsSync(path.join(rr2.rollback.userDataDir, 'v2.txt')), '第二份回滚点应保留 v2.txt');
   });
 
+  // T20：createBackup onProgress——阶段单调、首条 prepare、末条 done 且 current=total、节流、回调抛错不阻断
+  await T('T20 createBackup onProgress 阶段单调 + 节流 + done 收尾 + 回调抛错不阻断', async () => {
+    const base = path.join(tmpRoot, 't20');
+    const fx = buildFixture(base);
+    const evs = [];
+    const r = await createBackup({
+      userDataDir: fx.userData, outDir: fx.outDir, destRoot: path.join(base, 'backups'),
+      include: { media: true, transcripts: true, thumbnails: true },
+      onProgress: (p) => evs.push(p),
+    });
+    assert.strictEqual(r.ok, true, '带 onProgress 的备份应成功: ' + (r.reason || ''));
+    assert.ok(evs.length >= 4, '应有多条进度事件: ' + evs.length);
+    assert.ok(evs.length < 60, '进度事件应被节流，不得逐文件上报: ' + evs.length);
+    assert.strictEqual(evs[0].phase, 'prepare', '首条应为 prepare: ' + JSON.stringify(evs[0]));
+    const order = ['prepare', 'copy', 'db', 'verify', 'rotate', 'done'];
+    let last = -1;
+    for (const p of evs) {
+      const idx = order.indexOf(p.phase);
+      assert.ok(idx >= last, '阶段应单调不回退: ' + p.phase + ' after ' + order[last]);
+      last = idx;
+      assert.strictEqual(typeof p.current, 'number');
+      assert.strictEqual(typeof p.total, 'number');
+      assert.strictEqual(typeof p.path, 'string');
+      assert.ok(!/[A-Za-z]:[\\/]/.test(p.path) && !p.path.startsWith('/'), 'path 应为相对路径或空: ' + p.path);
+    }
+    const done = evs[evs.length - 1];
+    assert.strictEqual(done.phase, 'done', '末条应为 done');
+    assert.strictEqual(done.current, done.total, 'done 时 current 应等于 total');
+    assert.ok(done.total > 0, 'done 的 total 应大于 0');
+    assert.strictEqual(done.path, '', 'done 的 path 应为空');
+    // 回调抛错：任务仍须成功
+    const base2 = path.join(tmpRoot, 't20b');
+    const fx2 = buildFixture(base2);
+    let called = 0;
+    const r2 = await createBackup({
+      userDataDir: fx2.userData, outDir: fx2.outDir, destRoot: path.join(base2, 'backups'),
+      onProgress: () => { called++; throw new Error('boom'); },
+    });
+    assert.strictEqual(r2.ok, true, 'onProgress 抛错不应影响备份成功: ' + (r2.reason || ''));
+    assert.ok(called >= 1, '抛错的回调也应被调用过');
+  });
+
+  // T21：restoreBackup onProgress——verify 起、done 收尾；isSameOrInside 已导出
+  await T('T21 restoreBackup onProgress + isSameOrInside 导出', async () => {
+    const base = path.join(tmpRoot, 't21');
+    const fx = buildFixture(base);
+    const r = await createBackup({ userDataDir: fx.userData, outDir: fx.outDir, destRoot: path.join(base, 'backups') });
+    assert.strictEqual(r.ok, true, 'prep 备份: ' + (r.reason || ''));
+    const evs = [];
+    const target = path.join(base, 'restored');
+    const rr = await restoreBackup(r.backupDir, { targetUserDataDir: target, onProgress: (p) => evs.push(p) });
+    assert.strictEqual(rr.ok, true, '带 onProgress 的恢复应成功: ' + (rr.reason || ''));
+    assert.ok(evs.length >= 3, '恢复应有多条进度事件: ' + evs.length);
+    assert.strictEqual(evs[0].phase, 'verify', '恢复首条应为 verify: ' + JSON.stringify(evs[0]));
+    const order = ['verify', 'stage', 'rollback', 'switch', 'recheck', 'done'];
+    let last = -1;
+    for (const p of evs) {
+      const idx = order.indexOf(p.phase);
+      assert.ok(idx >= last, '恢复阶段应单调: ' + p.phase);
+      last = idx;
+    }
+    const done = evs[evs.length - 1];
+    assert.strictEqual(done.phase, 'done');
+    assert.strictEqual(done.current, done.total);
+    assert.ok(done.total >= 1);
+    // 回调抛错不阻断恢复
+    const target2 = path.join(base, 'restored2');
+    const rr2 = await restoreBackup(r.backupDir, { targetUserDataDir: target2, onProgress: () => { throw new Error('x'); } });
+    assert.strictEqual(rr2.ok, true, 'onProgress 抛错不应影响恢复成功: ' + (rr2.reason || ''));
+    // 辅助导出
+    assert.strictEqual(typeof backupCenter.isSameOrInside, 'function', '应导出 isSameOrInside');
+    assert.strictEqual(backupCenter.isSameOrInside('/a/b', '/a/b'), true);
+    assert.strictEqual(backupCenter.isSameOrInside('/a/b/c', '/a/b'), true);
+    assert.strictEqual(backupCenter.isSameOrInside('/a/b', '/a/b/c'), false);
+    assert.strictEqual(backupCenter.isSameOrInside('/a/bc', '/a/b'), false);
+  });
+
   // 清理临时目录
   try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch (e) { /* 清理失败可忽略 */ }
   console.log(`\n---- 通过 ${pass}/${pass + fail} ----`);

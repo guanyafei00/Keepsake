@@ -105,6 +105,23 @@ function notify(onNotify, ev) {
   } catch (e) { /* 通知回调自身不得打断主流程 */ }
 }
 
+// 进度上报（W2）：同一阶段内节流 ≥100ms，阶段切换/prepare/done 必发；回调抛错不影响任务；
+// path 只传相对路径或空串（不把绝对路径送进 UI 事件）。
+const PROGRESS_MIN_MS = 100;
+function makeProgress(onProgress) {
+  if (typeof onProgress !== 'function') return () => {};
+  let lastAt = 0, lastPhase = '';
+  return (phase, current, total, relPath) => {
+    const now = Date.now();
+    const must = phase === 'prepare' || phase === 'done' || phase !== lastPhase;
+    if (!must && now - lastAt < PROGRESS_MIN_MS) return;
+    lastAt = now; lastPhase = phase;
+    try {
+      onProgress({ phase, current: current || 0, total: total || 0, path: typeof relPath === 'string' ? relPath : '' });
+    } catch (e) { /* 进度回调抛错不得影响任务 */ }
+  };
+}
+
 // 设置敏感键剥离：aiKey / 密文或带凭据的代理 / 通知 token 与 webhookUrl。
 // 与 ./backup.js 的脱敏口径对齐；被剥离键逐条进 manifest.excluded。
 function sanitizeSettings(raw) {
@@ -247,6 +264,24 @@ async function createBackup(opts = {}) {
   const excluded = [];
   const files = [];
   const dbs = [];
+  const progress = makeProgress(opts.onProgress);
+  progress('prepare', 0, 0, '');
+
+  // 进度总数预估（只用于显示 current/total）：白名单 JSON + 缩略图 + outDir 可纳入文件 + DB 快照
+  let copyTotal = 0, copyDone = 0, dbTotal = 0, dbDone = 0;
+  for (const n of JSON_FILES) if (fs.existsSync(path.join(userDataDir, n))) copyTotal++;
+  if (include.thumbnails) { const th = path.join(userDataDir, 'thumbnails'); if (fs.existsSync(th)) { try { copyTotal += collectDirFiles(th, '').length; } catch (e) { /* 计数失败不影响主流程 */ } } }
+  if ((include.media || include.transcripts) && opts.outDir && fs.existsSync(opts.outDir)) {
+    try {
+      copyTotal += collectDirFiles(opts.outDir, '', (ent) => {
+        if (CREDENTIAL_FILES.includes(ent.name)) return true;
+        if (ent.isDirectory() && (EXCLUDED_DIRS.includes(ent.name) || ent.name.startsWith('backup-'))) return true;
+        if (!ent.isDirectory() && isRuntimeArtifact(ent.name)) return true;
+        return false;
+      }).length;
+    } catch (e) { /* 计数失败不影响主流程 */ }
+  }
+  dbTotal = DB_FILES.filter(n => fs.existsSync(path.join(userDataDir, n))).length;
 
   const recordExcluded = (p, kind, reason) => excluded.push({ path: normalizeRel(p), kind, reason });
 
@@ -271,6 +306,7 @@ async function createBackup(opts = {}) {
             fs.mkdirSync(path.dirname(dest), { recursive: true });
             fs.copyFileSync(f.abs, dest);
             addFileEntry(f.abs, f.rel, fs.statSync(f.abs));
+            progress('copy', ++copyDone, copyTotal, f.rel);
           }
         } else {
           recordExcluded(name + '/', 'unlisted-dir', '未列入备份白名单的目录，默认排除: ' + name);
@@ -311,6 +347,7 @@ async function createBackup(opts = {}) {
         fs.copyFileSync(abs, dest);
       }
       addFileEntry(dest, 'files/' + name, fs.statSync(dest));
+      progress('copy', ++copyDone, copyTotal, 'files/' + name);
     }
 
     // 1b) SQLite 在线快照
@@ -323,6 +360,7 @@ async function createBackup(opts = {}) {
       const entry = { name, path: normalizeRel(path.join('files', 'dbs', name)), snapshotMethod: 'sqlite-online-backup', bytes: stat.size, sha256: sha256File(dest), mtime: Math.round(stat.mtimeMs), integrityCheck: 'ok' };
       dbs.push(entry);
       files.push({ path: entry.path, bytes: entry.bytes, sha256: entry.sha256, mtime: entry.mtime });
+      progress('db', ++dbDone, dbTotal, 'files/dbs/' + name);
     }
 
     // 2) outDir：媒体 / 转写 / sidecar 按开关分类纳入；复用根层排除口径（凭据、排除目录、运行态文件、备份目录、符号链接一律不跟随）
@@ -347,6 +385,7 @@ async function createBackup(opts = {}) {
           fs.mkdirSync(path.dirname(dest), { recursive: true });
           fs.copyFileSync(f.abs, dest);
           addFileEntry(f.abs, kind + '/' + f.rel, fs.statSync(f.abs));
+          progress('copy', ++copyDone, copyTotal, kind + '/' + f.rel);
         }
         if (skipped) warnings.push('outDir 有 ' + skipped + ' 个文件既非媒体也非转写/sidecar，未纳入备份');
         if (outCredSkipped) warnings.push('outDir 有 ' + outCredSkipped + ' 个凭据文件已排除，未纳入备份');
@@ -375,6 +414,7 @@ async function createBackup(opts = {}) {
     fs.renameSync(tmp, manifestPath);
 
     // 4) 自检：不过则清理半成品，按失败处理
+    progress('verify', 0, 1, '');
     const v = verifyBackup(backupDir);
     if (!v.ok) {
       fs.rmSync(backupDir, { recursive: true, force: true });
@@ -382,8 +422,11 @@ async function createBackup(opts = {}) {
     }
 
     // 5) 成功后轮转
+    progress('rotate', 0, 1, '');
     try { rotateBackups(destRoot, { keepN }); } catch (e) { warnings.push('轮转清理失败: ' + String(e.message || e).slice(0, 100)); }
 
+    const totalEntries = files.length;
+    progress('done', totalEntries, totalEntries, '');
     return { ok: true, backupDir, manifest, warnings };
   } catch (e) {
     try { fs.rmSync(backupDir, { recursive: true, force: true }); } catch (e2) {}
@@ -493,9 +536,13 @@ function copyEntryToStaging(backupDir, entry, stagingUd, stagingOut) {
 
 async function restoreBackup(backupDir, opts = {}) {
   const fail = (reason) => ({ ok: false, reason, warnings: [] });
+  const progress = makeProgress(opts.onProgress);
+  progress('verify', 0, 1, '');
   const v = verifyBackup(backupDir);
   if (!v.ok) return fail('备份校验未通过，中止恢复: ' + v.errors.map(e => e.path + ' ' + e.reason).slice(0, 3).join('; '));
   const manifest = v.manifest;
+  const allEntries = manifest.files || [];
+  const totalEntries = allEntries.length;
 
   const targetUserDataDir = opts.targetUserDataDir;
   if (typeof targetUserDataDir !== 'string' || !targetUserDataDir) return fail('缺少 targetUserDataDir 参数');
@@ -539,8 +586,9 @@ async function restoreBackup(backupDir, opts = {}) {
 
   try {
     // 1) 暂存区复制 + 哈希复核
-    for (const entry of manifest.files || []) copyEntryToStaging(backupDir, entry, stagingUd, stagingOut);
-    for (const entry of manifest.files || []) {
+    let stagedCount = 0;
+    for (const entry of allEntries) { copyEntryToStaging(backupDir, entry, stagingUd, stagingOut); progress('stage', ++stagedCount, totalEntries, entry.path); }
+    for (const entry of allEntries) {
       const staged = entryTarget(entry, stagingUd, stagingOut);
       if (!fs.existsSync(staged)) throw new Error('暂存区缺文件: ' + entry.path);
       if (fs.statSync(staged).size !== entry.bytes) throw new Error('暂存区字节数不符: ' + entry.path);
@@ -550,6 +598,7 @@ async function restoreBackup(backupDir, opts = {}) {
     // 2) 目标已存在且非空 → 先建回滚点（用户目录与归档目录对称处理；回滚点带随机后缀防同秒撞名）
     let rollbackUd = null, rollbackOut = null;
     const tag = timestampTag(new Date());
+    if (udNonEmpty || outNonEmpty) progress('rollback', 0, 1, '');
     if (udNonEmpty) {
       rollbackUd = targetUserDataDir + '.rollback-' + tag + '-' + rand6();
       moveToRollback(targetUserDataDir, rollbackUd);
@@ -562,6 +611,7 @@ async function restoreBackup(backupDir, opts = {}) {
     }
 
     // 3) 切换暂存区 → 目标
+    progress('switch', 0, 1, '');
     fs.mkdirSync(targetUserDataDir, { recursive: true });
     moveDir(stagingUd, targetUserDataDir);
     if (fs.existsSync(stagingOut) && fs.readdirSync(stagingOut).length) {
@@ -571,14 +621,16 @@ async function restoreBackup(backupDir, opts = {}) {
 
     // 4) 目标侧复核
     let restoredFiles = 0, restoredBytes = 0;
-    for (const entry of manifest.files || []) {
+    for (const entry of allEntries) {
       const staged = entryTarget(entry, targetUserDataDir, targetOutDir);
       if (!fs.existsSync(staged)) throw new Error('恢复后缺文件: ' + entry.path);
       if (sha256File(staged) !== entry.sha256) throw new Error('恢复后哈希不符: ' + entry.path);
       restoredFiles++;
       restoredBytes += entry.bytes;
+      progress('recheck', restoredFiles, totalEntries, entry.path);
     }
 
+    progress('done', totalEntries, totalEntries, '');
     return { ok: true, restored: { files: restoredFiles, bytes: restoredBytes }, rollback: { userDataDir: rollbackUd, outDir: rollbackOut }, warnings };
   } catch (e) {
     cleanupStaging();
@@ -688,5 +740,5 @@ function rotateBackups(destRoot, opts = {}) {
 module.exports = {
   createBackup, verifyBackup, restoreBackup, listBackups, rotateBackups,
   // 辅助导出（W2 的 ipc_backup 层与测试复用）
-  safeRelPath, sanitizeSettings, SCHEMA_VERSION,
+  safeRelPath, sanitizeSettings, SCHEMA_VERSION, isSameOrInside,
 };

@@ -116,6 +116,15 @@ contextBridge.exposeInMainWorld('keepsake', {
   settingsSetDanmaku: (on) => ipcRenderer.invoke('settings:setDanmaku', { on }),   // B站弹幕转 ASS（批次⑦）
   settingsSetNotifyRemote: (cfg) => ipcRenderer.invoke('settings:setNotifyRemote', cfg),   // 2026-12-04 通知渠道增强
   notifyTestPush: () => ipcRenderer.invoke('notify:testPush'),
+  // V07-01 W2：备份中心（backup:* 六通道 + 进度事件）
+  backupSetConfig: (cfg) => ipcRenderer.invoke('backup:setConfig', cfg || {}),
+  backupPickDir: (purpose) => ipcRenderer.invoke('backup:pickDir', { purpose }),
+  backupCreate: (opts) => ipcRenderer.invoke('backup:create', opts || {}),
+  backupList: (opts) => ipcRenderer.invoke('backup:list', opts || {}),
+  backupVerify: (backupDir) => ipcRenderer.invoke('backup:verify', { backupDir }),
+  backupRestore: (opts) => ipcRenderer.invoke('backup:restore', opts || {}),
+  onBackupProgress: (cb) => evBind('backup:progress', cb),
+  offBackupProgress: (cb) => evUnbind('backup:progress', cb),
   settingsSetAutoSubtitle: (on) => ipcRenderer.invoke('settings:setAutoSubtitle', { on }),   // 自动字幕总开关（S2）
   settingsSetSrtKeep: (keep) => ipcRenderer.invoke('settings:setSrtKeep', { keep }),   // 双语字幕保留选项
   settingsSetUi: (ui) => ipcRenderer.invoke('settings:setUi', ui),   // U6 外观（theme/accent/layout）

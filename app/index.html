@@ -567,6 +567,7 @@
             <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="nrEvSubNew" onchange="saveNotifyRemote()">订阅新内容</label>
             <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="nrEvQueueDone" onchange="saveNotifyRemote()">任务完成</label>
             <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="nrEvSubPaused" onchange="saveNotifyRemote()">订阅异常暂停</label>
+            <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="nrEvBackupFailed" onchange="saveNotifyRemote()">备份/恢复失败</label>
           </div>
         </div>
         <div class="row" style="margin-bottom:0">
@@ -601,6 +602,51 @@
         </div>
       </div>
       <div class="note" style="margin:6px 0 0">导出 = 一份 JSON 文件（含全部设置 + 订阅清单及跟踪进度 + AI 配置）；导入 = 设置覆盖恢复、订阅按链接合并不重复。不含 Cookie（换机请重新登录）与媒体文件本体（拷下载目录即可）</div>
+    </div>
+
+    <div class="card">
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-box"></use></svg> 备份与恢复 <span class="rec">整库快照</span></h3>
+      <div class="desc">把设置、数据库与文本快照打成一份<b>整库快照</b>（默认不含 Cookie、AI Key、代理凭据等任何凭据）。可先校验再<b>恢复到新文件夹</b>（不会覆盖当前正在使用的数据目录）。</div>
+      <div class="row">
+        <label>备份目录</label>
+        <input id="bkDirInput" type="text" placeholder="留空使用默认：数据目录同级的 Keepsake-backups" style="flex:1">
+        <button class="btn-mini" type="button" id="bkPickBtn" onclick="pickBackupDir()">选择目录…</button>
+      </div>
+      <div class="row">
+        <label>保留份数</label>
+        <input id="bkKeepInput" type="number" min="1" max="30" step="1" value="5" style="width:90px">
+        <span class="note">自动轮转旧备份；最后一份有效备份永不删除（1–30 份）</span>
+      </div>
+      <div class="row">
+        <label>包含媒体文件</label>
+        <input type="checkbox" id="bkIncMedia">
+        <span class="note">下载目录里的视频/音频/图片与 sidecar（.nfo/.json/.html）</span>
+      </div>
+      <div class="row">
+        <label>包含转写稿/文稿</label>
+        <input type="checkbox" id="bkIncAsr">
+        <span class="note">下载目录里的 .srt/.txt/.md 字幕与文稿</span>
+      </div>
+      <div class="row">
+        <label>包含缩略图缓存</label>
+        <input type="checkbox" id="bkIncThumbs">
+        <span class="note">数据目录下的 thumbnails 缓存</span>
+      </div>
+      <div class="row">
+        <label></label>
+        <button class="btn-mini" type="button" id="bkSaveBtn" onclick="saveBackupSettings()">保存备份设置</button>
+        <button class="ks-btn pri" type="button" id="bkNowBtn" onclick="doBackupNow()">立即备份</button>
+        <button class="btn-mini" type="button" id="bkRefreshBtn" onclick="loadBackupList()">刷新列表</button>
+        <button class="btn-mini" type="button" id="bkPickPkgBtn" onclick="pickRestorePackage()">从文件夹选择备份包…</button>
+      </div>
+      <div class="note" id="bkEffective" style="margin:6px 0 0"></div>
+      <div id="bkProg" style="display:none;margin-top:10px">
+        <div style="height:6px;border-radius:var(--r-xs);background:var(--panel2);overflow:hidden"><i id="bkProgBar" style="display:block;height:100%;width:0;background:var(--acc2);transition:width .2s"></i></div>
+        <div class="note" id="bkProgTxt" style="margin:4px 0 0"></div>
+      </div>
+      <div id="bkResult" class="note" style="margin:8px 0 0"></div>
+      <div id="bkList" style="margin-top:8px"></div>
+      <div class="note" style="margin:8px 0 0">恢复说明：恢复只写入你选定的<b>新文件夹</b>（不会改动当前正在使用的数据目录）；若所选文件夹非空，现有内容会先移到同级的 <code>.rollback-*</code> 目录作为回滚点。备份/恢复失败会通过前台提示、系统通知与已开启的手机推送告知。</div>
     </div>
 
     <div class="card">

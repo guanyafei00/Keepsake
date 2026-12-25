@@ -19,10 +19,12 @@ const BUNDLE_VERSION = 2;
 const SETTINGS_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'aiUrl', 'aiModel', 'asrMirror', 'minFreeMB', 'maxConcurrent', 'rateLimitMB',
   'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled',
   'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'downloadSource', 'updateUrl', 'proxy', 'autoStart', 'autoSummary',
-  'closeAction', 'notifyRemote', 'appAutoUpdate', 'asrModel', 'appUpdateLastCheckAt', 'appUpdateLastResult'];   // P3：appAutoUpdate/asrModel 曾不在白名单，换机丢更新开关与转写模型选择
+  'closeAction', 'notifyRemote', 'appAutoUpdate', 'asrModel', 'appUpdateLastCheckAt', 'appUpdateLastResult',
+  'backupDir', 'backupRetentionCount', 'backupIncludeMedia', 'backupIncludeAsr', 'backupIncludeThumbs'];   // V07-01 W2：备份中心 5 键（backupDir 见 NO_MIGRATE_KEYS，不随迁移包跨机）
 // A3：aiKey 永不随包（导出剔除 + 导入剔除双闸）。settings.json 里它是 safeStorage 密文，
 // 跨机器解不开——导出只会得到一串废密文，导入还会被当明文 key 配给 AI（换机 AI 必坏的根因）
-const NO_MIGRATE_KEYS = ['aiKey'];
+// W2：backupDir 是本机绝对路径，跨机随包会指向不存在的旧机目录 —— 同样不迁移，换机在设置里重选
+const NO_MIGRATE_KEYS = ['aiKey', 'backupDir'];
 // 代理 URL 剥凭据（密码不随包明文迁移，换机重填）；解析失败返回原值由导入侧再钳
 function stripProxyCreds(v) {
   if (typeof v !== 'string' || !v) return v;
@@ -52,7 +54,7 @@ function cleanNotifyRemote(v) {
   if (['serverchan', 'pushplus', 'webhook'].includes(v.channel)) out.channel = v.channel;
   if (v.events && typeof v.events === 'object') {
     out.events = {};
-    for (const k of ['gone', 'subNew', 'queueDone', 'subPaused']) if (v.events[k] !== undefined) out.events[k] = !!v.events[k];
+    for (const k of ['gone', 'subNew', 'queueDone', 'subPaused', 'backupFailed']) if (v.events[k] !== undefined) out.events[k] = !!v.events[k];
   }
   return out;
 }
@@ -60,6 +62,7 @@ function cleanSettingsForBundle(settings) {
   const out = {};
   for (const k of SETTINGS_KEYS) {
     if (!settings || settings[k] === undefined) continue;
+    if (NO_MIGRATE_KEYS.includes(k)) continue;   // aiKey/backupDir 不随迁移包（导出即剔除；导入侧 apply 同样跳过）
     const v = settings[k];
     if (k === 'notifyRemote') { const nr = cleanNotifyRemote(v); if (nr && Object.keys(nr).length) out[k] = nr; }
     else if (k === 'proxy') out[k] = stripProxyCreds(v);

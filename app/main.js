@@ -850,6 +850,9 @@ const cookieMod = require('./lib/ipc_cookie');
 cookieMod.configure(() => ({ win, shell, dialog, enginePick, userData }));
 const settingsMod = require('./lib/ipc_settings');
 settingsMod.configure(() => ({ win, dialog, userData, settingsSaveResult, settingsDto, applyClipboardWatch, toastMsg, queue, _engineProxyReady, _engineFetchImpl, STORE_DRIVER, applyEngineDownloadProxy }));   // 找bug轮：补漏 applyEngineDownloadProxy
+// V07-01 W2：备份中心 IPC（backup:* 六通道 + 失败通知接线）
+const backupMod = require('./lib/ipc_backup');
+backupMod.configure(() => ({ win, dialog, userData, settings, toastMsg, notifyTray, pushEvent, log }));
 
   queue = new DownloadQueue((snapshot, pushMeta) => {
     // 2026-12-19 性能（S5b）：delta 已发成功时不再重复发全量快照（pushMeta.deltaOnly）；落盘/托盘/完成检测照旧用 snapshot
@@ -1941,6 +1944,9 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
   // 识别/队列/受控窗域已迁 app/lib/ipc_queue.js（S3 B4）
 
   settingsMod.registerIpc(ipcMain);
+
+  // V07-01 W2：备份中心（backup:* 六通道）
+  backupMod.registerIpc(ipcMain);
 
   cookieMod.registerIpc(ipcMain);
 

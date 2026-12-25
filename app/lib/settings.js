@@ -130,6 +130,19 @@ function scrubBak() {
   return report;
 }
 
+// 备份设置归一化（configure 与 set 共用同一规则）：目录只收干净字符串，含控制字符/超长拒绝为空（回默认）；保留份数 1-30
+function normBackupDir(v) {
+  if (typeof v !== 'string') return '';
+  const s = v.trim();
+  if (!s || s.length > 400 || /[\u0000-\u001f\u007f]/.test(s)) return '';
+  return s;
+}
+function normBackupKeep(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n)) return 5;
+  return Math.min(30, Math.max(1, Math.round(n)));
+}
+
 function configure({ file, defaultOutDir }) {
   FILE = file;
   _secretErrors = []; _preservedCipher = {};
@@ -186,8 +199,14 @@ function configure({ file, defaultOutDir }) {
     if (typeof nr.token !== 'string') nr.token = '';
     if (typeof nr.webhookUrl !== 'string' || !isHttpsOrLocalhost(nr.webhookUrl)) nr.webhookUrl = '';   // 3.4 webhook https-only（localhost 例外）
     if (!nr.events || typeof nr.events !== 'object') nr.events = {};
-    for (const k of ['gone', 'subNew', 'queueDone', 'subPaused']) if (nr.events[k] === undefined) nr.events[k] = true;
+    for (const k of ['gone', 'subNew', 'queueDone', 'subPaused', 'backupFailed']) if (nr.events[k] === undefined) nr.events[k] = true;
   }
+  // 备份中心设置（W2）：backupDir='' 表示用默认（userData 同级的 Keepsake-backups）；保留份数 1-30 默认 5；三项纳入开关默认关
+  data.backupDir = normBackupDir(data.backupDir);
+  data.backupRetentionCount = normBackupKeep(data.backupRetentionCount);
+  data.backupIncludeMedia = !!data.backupIncludeMedia;
+  data.backupIncludeAsr = !!data.backupIncludeAsr;
+  data.backupIncludeThumbs = !!data.backupIncludeThumbs;
   // 自动字幕总开关（S2 附加）：开→新下载默认抓官方字幕，下载后无字幕则本地 whisper 兜底转写；
   // 默认关——whisper 串行吃 CPU，交给用户显式开启。与订阅各自的 autoSubs/autoTranscribe 独立叠加。
   if (data.autoSubtitle === undefined) data.autoSubtitle = false; else data.autoSubtitle = !!data.autoSubtitle;
@@ -247,6 +266,12 @@ function set(patch) {
   // P2：updateUrl 写入校验——非 https（localhost 例外）拒绝并保留旧值，不落盘坏源
   if (p.updateUrl !== undefined && p.updateUrl !== '' && !isHttpsOrLocalhost(p.updateUrl)) p.updateUrl = data.updateUrl || '';
   if (p.wereadEnabled !== undefined) p.wereadEnabled = !!p.wereadEnabled;
+  // 备份设置写入归一化（与 configure 同规则，双保险）
+  if (p.backupDir !== undefined) p.backupDir = normBackupDir(p.backupDir);
+  if (p.backupRetentionCount !== undefined) p.backupRetentionCount = normBackupKeep(p.backupRetentionCount);
+  if (p.backupIncludeMedia !== undefined) p.backupIncludeMedia = !!p.backupIncludeMedia;
+  if (p.backupIncludeAsr !== undefined) p.backupIncludeAsr = !!p.backupIncludeAsr;
+  if (p.backupIncludeThumbs !== undefined) p.backupIncludeThumbs = !!p.backupIncludeThumbs;
   // U6 外观：写路径与 configure 同规则（局部 merge，坏值归一化）
   if (p.ui !== undefined) {
     const cur = { ...data.ui };
@@ -305,7 +330,7 @@ function validateDir(dir) {
 }
 
 // 3.1 渲染层 DTO：字段白名单，永不返回 bridgeDeviceKey/bridgeDevices/bridgePairToken/aiKey/notifyRemote.token
-const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'downloadSource', 'aiUrl', 'aiModel', 'updateUrl', 'proxy', 'autoStart', 'autoSummary', 'appUpdateLastCheckAt', 'appUpdateLastResult'];
+const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'downloadSource', 'aiUrl', 'aiModel', 'updateUrl', 'proxy', 'autoStart', 'autoSummary', 'appUpdateLastCheckAt', 'appUpdateLastResult', 'backupDir', 'backupRetentionCount', 'backupIncludeMedia', 'backupIncludeAsr', 'backupIncludeThumbs'];
 function publicGet() {
   const out = {};
   for (const k of PUBLIC_KEYS) if (data[k] !== undefined) out[k] = data[k];

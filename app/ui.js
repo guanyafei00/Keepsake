@@ -1866,10 +1866,18 @@ async function loadSettings(opts) {
     _setChk('nrEvSubNew', ev.subNew !== false);
     _setChk('nrEvQueueDone', ev.queueDone !== false);
     _setChk('nrEvSubPaused', ev.subPaused !== false);
+    _setChk('nrEvBackupFailed', ev.backupFailed !== false);
     nrChannelUi(); nrEnableUi();
   }
   _setChk('autoStartChk', !!s.autoStart);
   _setVal('minFreeInput', s.minFreeMB !== undefined ? s.minFreeMB : 1000); window._minFreeMB = s.minFreeMB !== undefined ? s.minFreeMB : 1000;
+  // V07-01 W2：备份与恢复设置回填（目录/保留份数/包含内容）+ 刷新备份列表
+  _setVal('bkDirInput', s.backupDir || '');
+  _setVal('bkKeepInput', s.backupRetentionCount !== undefined ? s.backupRetentionCount : 5);
+  _setChk('bkIncMedia', !!s.backupIncludeMedia);
+  _setChk('bkIncAsr', !!s.backupIncludeAsr);
+  _setChk('bkIncThumbs', !!s.backupIncludeThumbs);
+  try { loadBackupList(); } catch (e) {}
   { const el = $('appUpdateLast'); if (el && s.appUpdateLastCheckAt) el.textContent = '上次检查：' + new Date(s.appUpdateLastCheckAt).toLocaleString('zh-CN', { hour12: false }) + (s.appUpdateLastResult ? ' · ' + s.appUpdateLastResult : ''); }
   _queueConcurrency = Number.isFinite(+s.maxConcurrent) ? +s.maxConcurrent : null;
   _backfillParallel = Math.min(6, Math.max(1, Number(s.backfillParallel) || 3));
@@ -2583,7 +2591,7 @@ async function saveAutoStart() {
 // 手机推送（2026-12-04 通知渠道增强）：渠道切换换输入行/占位符；token 留空=不更新已存密文
 function nrEnableUi() {   // 手机推送关闭时子控件全部禁用，避免改了不生效的死控件
   const on = $('nrEnableChk').checked;
-  for (const id of ['nrChannelSel','nrTokenInput','nrWebhookInput','nrEvGone','nrEvSubNew','nrEvQueueDone','nrEvSubPaused','nrTestBtn','nrTokenClearBtn','nrWebhookClearBtn']) { const el = $(id); if (el) el.disabled = !on; }
+  for (const id of ['nrChannelSel','nrTokenInput','nrWebhookInput','nrEvGone','nrEvSubNew','nrEvQueueDone','nrEvSubPaused','nrEvBackupFailed','nrTestBtn','nrTokenClearBtn','nrWebhookClearBtn']) { const el = $(id); if (el) el.disabled = !on; }
 }
 function nrChannelUi() {
   const ch = $('nrChannelSel').value;
@@ -2597,7 +2605,7 @@ async function saveNotifyRemote(clear) {
   const cfg = {
     enable: $('nrEnableChk').checked,
     channel: $('nrChannelSel').value,
-    events: { gone: $('nrEvGone').checked, subNew: $('nrEvSubNew').checked, queueDone: $('nrEvQueueDone').checked, subPaused: $('nrEvSubPaused').checked },
+    events: { gone: $('nrEvGone').checked, subNew: $('nrEvSubNew').checked, queueDone: $('nrEvQueueDone').checked, subPaused: $('nrEvSubPaused').checked, backupFailed: $('nrEvBackupFailed').checked },
   };
   const _tok = $('nrTokenInput').value.trim();
   if (_tok) cfg.token = _tok;
@@ -2623,6 +2631,213 @@ async function testNotifyPush() {
   const r = await window.keepsake.notifyTestPush();
   toast(r && r.ok ? '测试推送已送达 ✓ 请看手机' : '推送失败：' + ((r && r.reason) || '未知原因') + ((r && r.skipped) ? '（未开启或事件关闭时不发）' : ''));
 }
+// ===== V07-01 W2：备份与恢复（设置卡 + 恢复向导） =====
+// 与主进程 backup:* 通道对接：保存配置 / 立即备份 / 列表 / 校验 / 恢复向导（校验 → 选目标+勾选确认 → 执行+结果）。
+let _bkBusy = false;      // 备份任务进行中（防连点）
+let _bkList = [];         // 最近一次 backup:list 结果（按钮按索引取用，避免把路径拼进内联 JS）
+let _bkWizard = null;     // 恢复向导状态 { backupDir, verified, manifest, errors, reason, targetDir, acked, running, prog, pct, result }
+function _bkFmtBytes(n) { const v = Number(n) || 0; if (v >= 1048576) return (v / 1048576).toFixed(1) + ' MB'; if (v >= 1024) return (v / 1024).toFixed(1) + ' KB'; return v + ' B'; }
+function _bkFmtTime(iso) { if (!iso) return '时间未知'; const d = new Date(iso); return isNaN(d.getTime()) ? String(iso) : d.toLocaleString('zh-CN', { hour12: false }); }
+function _bkProgPhase(op, phase) {
+  const map = op === 'restore'
+    ? { verify: '校验备份包', stage: '复制到暂存区并复核', rollback: '建立回滚点', switch: '切换到恢复目录', recheck: '复核恢复结果', done: '完成' }
+    : { prepare: '准备', copy: '复制文件', db: '快照数据库', verify: '自检备份', rotate: '轮转旧备份', done: '完成' };
+  return map[phase] || phase || '处理中';
+}
+function _bkProgPct(d) { return (d && d.total > 0) ? Math.max(2, Math.min(100, Math.round(d.current / d.total * 100))) : 8; }
+function _bkShowProg(op, d) {
+  const wrap = $('bkProg'), bar = $('bkProgBar'), txt = $('bkProgTxt');
+  if (!wrap) return;
+  if (d && d.phase === 'done') { wrap.style.display = 'none'; return; }
+  wrap.style.display = 'block';
+  const label = _bkProgPhase(op, d && d.phase);
+  if (txt) txt.textContent = label + ((d && d.total > 0) ? ` ${d.current}/${d.total}` : '…');
+  if (bar) bar.style.width = _bkProgPct(d) + '%';
+}
+if (window.keepsake && window.keepsake.onBackupProgress) {
+  window.keepsake.onBackupProgress(d => {
+    try {
+      _bkShowProg(d && d.op, d);
+      if (_bkWizard && _bkWizard.running) {   // 恢复向导运行中：只更新进度节点，不整块重绘（避免按钮焦点丢失）
+        const w = _bkWizard;
+        w.pct = _bkProgPct(d);
+        w.prog = _bkProgPhase('restore', d && d.phase) + ((d && d.total > 0) ? ` ${d.current}/${d.total}` : '…');
+        const txt = $('bkWizProgTxt'), bar = $('bkWizProgBar');
+        if (txt) txt.textContent = w.prog;
+        if (bar) bar.style.width = w.pct + '%';
+      }
+    } catch (e) { /* 进度渲染失败不影响主进程任务 */ }
+  });
+}
+async function saveBackupSettings() {
+  const dir = (($('bkDirInput') && $('bkDirInput').value) || '').trim();
+  const rawKeep = parseInt(($('bkKeepInput') && $('bkKeepInput').value) || '', 10);
+  const cfg = { dir, keepN: Number.isFinite(rawKeep) ? rawKeep : 5, includeMedia: !!($('bkIncMedia') && $('bkIncMedia').checked), includeAsr: !!($('bkIncAsr') && $('bkIncAsr').checked), includeThumbs: !!($('bkIncThumbs') && $('bkIncThumbs').checked) };
+  const r = await window.keepsake.backupSetConfig(cfg).catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  if (!r || !r.ok) { toast('备份设置保存失败：' + ((r && r.reason) || '未知原因'), { kind: 'err' }); return r; }
+  if ($('bkDirInput')) $('bkDirInput').value = r.backupDir || '';
+  if ($('bkKeepInput')) $('bkKeepInput').value = r.backupRetentionCount;
+  toast('备份设置已保存 ✓', { kind: 'ok' });
+  loadBackupList();
+  return r;
+}
+async function pickBackupDir() {
+  const r = await window.keepsake.backupPickDir('backupRoot').catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  if (!r || !r.ok) { if (!(r && r.cancel)) toast('选择目录失败：' + ((r && r.reason) || '未知原因'), { kind: 'err' }); return; }
+  if ($('bkDirInput')) $('bkDirInput').value = r.path || '';
+  toast('已填入备份目录，点「保存备份设置」后生效');
+}
+async function loadBackupList() {
+  const host = $('bkList'); if (!host || !window.keepsake.backupList) return;
+  const r = await window.keepsake.backupList().catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  if (!r || !r.ok) { _bkList = []; host.innerHTML = '<div class="note">读取备份列表失败：' + esc((r && r.reason) || '未知原因') + '</div>'; return; }
+  const eff = $('bkEffective'); if (eff) eff.textContent = '当前生效备份目录：' + (r.destRoot || '') + ((r.warnings && r.warnings.length) ? '（' + r.warnings.join('；') + '）' : '');
+  _bkList = Array.isArray(r.backups) ? r.backups : [];
+  if (!_bkList.length) { host.innerHTML = '<div class="note">还没有备份。配置好上方选项后点「立即备份」创建第一份。</div>'; return; }
+  host.innerHTML = _bkList.map((b, i) => {
+    const t = b.totals || {};
+    return '<div class="row" style="align-items:center;gap:8px;padding:6px 0;border-top:1px solid var(--line)">'
+      + '<div style="flex:1;min-width:0"><b>' + esc(_bkFmtTime(b.createdAt)) + '</b>'
+      + (b.label ? ' · ' + esc(b.label) : '')
+      + ' <span class="tag ' + (b.manifestOk ? 'ok' : 'warn') + '">' + (b.manifestOk ? '完好' : '包损坏') + '</span>'
+      + '<div class="note" style="margin:2px 0 0">' + (Number(t.files) || 0) + ' 个文件 · ' + _bkFmtBytes(t.bytes) + ' · ' + esc(b.dir || '') + '</div></div>'
+      + '<button type="button" class="btn-mini" onclick="verifyBackupUi(' + i + ')">校验</button>'
+      + '<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="openRestoreWizard(' + i + ')">恢复…</button>'
+      + '</div>';
+  }).join('');
+}
+async function doBackupNow() {
+  if (_bkBusy) return;
+  const btn = $('bkNowBtn'), res = $('bkResult');
+  _bkBusy = true; if (btn) btn.disabled = true;
+  if (res) res.textContent = '备份中…';
+  try {
+    const r = await window.keepsake.backupCreate({}).catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+    const reason = (r && r.reason) || '';
+    if (r && r.ok) {
+      const t = r.totals || {};
+      if (res) res.textContent = '备份完成 ✓ ' + (Number(t.files) || 0) + ' 个文件（' + _bkFmtBytes(t.bytes) + '，含 ' + (Number(t.dbFiles) || 0) + ' 个数据库）· ' + (r.backupDir || '') + ((r.warnings && r.warnings.length) ? ' · 提示：' + r.warnings.join('；') : '');
+      toast('备份完成 ✓（' + (Number(t.files) || 0) + ' 文件 · ' + _bkFmtBytes(t.bytes) + '）— ' + (r.backupDir || '见列表最新一项'), { kind: 'ok' });
+    } else {
+      if (res) res.textContent = '备份失败：' + (reason || '未知原因');
+      // 失败的 toast/系统通知/手机推送由主进程统一发出（避免前台双重 toast）；仅「已有任务进行中」这类未通知的拒绝在这里提示
+      if (/进行中/.test(reason)) toast('备份失败：' + reason, { kind: 'err' });
+    }
+    loadBackupList();
+  } finally {
+    _bkBusy = false; if (btn) btn.disabled = false;
+    if ($('bkProg')) $('bkProg').style.display = 'none';
+  }
+}
+// 入参可为列表索引（按钮用，路径不经内联 JS）或备份包目录字符串（兼容直接调用）
+function _bkDirArg(arg) { return typeof arg === 'number' ? ((_bkList[arg] && _bkList[arg].dir) || '') : String(arg || ''); }
+async function verifyBackupUi(i) {
+  const dir = _bkDirArg(i); if (!dir) { toast('列表已刷新，请重试'); return null; }
+  toast('正在校验备份包…', { kind: 'run' });
+  const r = await window.keepsake.backupVerify(dir).catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  const res = $('bkResult');
+  if (r && r.ok) {
+    const m = r.manifest || {}; const t = m.totals || {};
+    if (res) res.textContent = '校验通过 ✓（' + _bkFmtTime(m.createdAt) + ' 的备份 · ' + (Number(t.files) || 0) + ' 个文件 · ' + _bkFmtBytes(t.bytes) + '）';
+    toast('备份包校验通过 ✓', { kind: 'ok' });
+  } else {
+    const errs = Array.isArray(r && r.errors) ? r.errors : [];
+    const head = (r && r.reason) || '未知原因';
+    if (res) res.textContent = '校验未通过：' + head + (errs.length ? ' —— ' + errs.slice(0, 5).map(e => (e.path || '') + ' ' + (e.reason || '')).join('；') : '');
+    toast('备份包校验未通过：' + head, { kind: 'err' });
+  }
+  return r;
+}
+// ---- 恢复向导（3 步）：① 校验备份包 ② 选恢复目标 + 勾选确认 ③ 执行并展示结果/回滚点/切换指引 ----
+function _bkWizardOpen(w) {
+  _bkWizard = w;
+  openModal('恢复向导 · 从备份包恢复', '<div id="bkWizBody"></div>');
+  _bkWizardRender();
+  _bkWizardVerify();
+}
+function openRestoreWizard(i) {
+  const dir = _bkDirArg(i); if (!dir) { toast('列表已刷新，请重试'); return; }
+  _bkWizardOpen({ backupDir: dir, verified: false, manifest: null, errors: [], reason: '', targetDir: '', acked: false, running: false, prog: '', pct: 8, result: null });
+}
+async function pickRestorePackage() {
+  const p = await window.keepsake.backupPickDir('restoreSource').catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  if (!p || !p.ok) { if (!(p && p.cancel)) toast('选择备份包失败：' + ((p && p.reason) || '未知原因'), { kind: 'err' }); return; }
+  _bkWizardOpen({ backupDir: p.path || '', verified: false, manifest: null, errors: [], reason: '', targetDir: '', acked: false, running: false, prog: '', pct: 8, result: null });
+}
+async function _bkWizardVerify() {
+  const w = _bkWizard; if (!w) return;
+  const r = await window.keepsake.backupVerify(w.backupDir).catch(e => ({ ok: false, reason: String(e && e.message || e), errors: [] }));
+  if (_bkWizard !== w) return;   // 用户已关闭或换了备份包
+  w.verified = !!(r && r.ok);
+  w.reason = (r && r.reason) || '';
+  w.manifest = (r && r.manifest) || null;
+  w.errors = (r && Array.isArray(r.errors)) ? r.errors : [];
+  _bkWizardRender();
+}
+function _bkWizardRender() {
+  const w = _bkWizard; if (!w) return;
+  const host = $('bkWizBody'); if (!host) return;
+  if (w.running && $('bkWizProgTxt')) {   // 运行中只刷新进度条文本
+    const txt = $('bkWizProgTxt'), bar = $('bkWizProgBar');
+    if (txt) txt.textContent = w.prog || '正在恢复…';
+    if (bar) bar.style.width = (w.pct || 8) + '%';
+    return;
+  }
+  const m = w.manifest || {}; const t = m.totals || {};
+  let body = '';
+  if (w.result) {
+    const rr = w.result;
+    if (rr.ok) {
+      const t2 = rr.restored || {}; const rb = rr.rollback || {};
+      body = '<div><b style="color:var(--acc2)">恢复完成 ✓</b> ' + (Number(t2.files) || 0) + ' 个文件（' + _bkFmtBytes(t2.bytes) + '）</div>'
+        + '<div class="note" style="margin:6px 0 0">恢复位置：' + esc(w.targetDir) + '</div>'
+        + (rb.userDataDir ? '<div class="note" style="margin:4px 0 0">回滚点（原内容）：' + esc(rb.userDataDir) + '</div>' : '')
+        + (rb.outDir ? '<div class="note" style="margin:4px 0 0">归档目录回滚点：' + esc(rb.outDir) + '</div>' : '')
+        + ((rr.warnings && rr.warnings.length) ? '<div class="note" style="margin:4px 0 0">提示：' + esc(rr.warnings.join('；')) + '</div>' : '')
+        + '<div class="note" style="margin:8px 0 0">如需使用恢复后的数据：退出 Keepsake → 将当前数据目录改名保留 → 把恢复后的目录内容移到当前数据目录位置 → 重新启动。当前界面不会自动切换。</div>'
+        + '<div style="text-align:right;margin-top:10px"><button class="btn-mini" type="button" onclick="closeModal()">关闭</button></div>';
+    } else {
+      body = '<div><b style="color:var(--err,#d33)">恢复失败</b>：' + esc(rr.reason || '未知原因') + '</div>'
+        + '<div class="note" style="margin:6px 0 0">失败已由主进程通过前台提示/系统通知/手机推送告知。</div>'
+        + '<div style="text-align:right;margin-top:10px"><button class="btn-mini" type="button" onclick="wizardRetry()">返回重试</button> <button class="btn-mini" type="button" onclick="closeModal()">关闭</button></div>';
+    }
+  } else if (!w.verified) {
+    const waiting = !w.reason && !(w.errors && w.errors.length);
+    const errs = (w.errors || []).slice(0, 6).map(e => '<li>' + esc((e.path || '') + ' ' + (e.reason || '')) + '</li>').join('');
+    body = '<div>备份包：<code>' + esc(w.backupDir) + '</code></div>'
+      + (waiting ? '<div class="note" style="margin:8px 0 0">正在校验备份包…</div>'
+        : '<div class="note" style="margin:8px 0 0">校验未通过：' + esc(w.reason || '未知原因') + '</div>' + (errs ? '<ul class="note">' + errs + '</ul>' : ''))
+      + '<div style="text-align:right;margin-top:10px"><button class="btn-mini" type="button" onclick="closeModal()">关闭</button></div>';
+  } else {
+    const ready = !!w.targetDir && !!w.acked && !w.running;
+    body = '<div><b>1 · 备份包已校验 ✓</b> <span class="note">' + esc(_bkFmtTime(m.createdAt)) + (m.label ? ' · ' + esc(m.label) : '') + ' · ' + (Number(t.files) || 0) + ' 个文件（' + _bkFmtBytes(t.bytes) + '，' + (Number(t.dbFiles) || 0) + ' 个数据库）</span></div>'
+      + '<div style="margin-top:10px"><b>2 · 选择恢复位置</b> <button class="btn-mini" type="button" id="bkPickTargetBtn" onclick="wizardPickTarget()"' + (w.running ? ' disabled' : '') + '>选择恢复位置…</button>'
+      + (w.targetDir ? '<div class="note" style="margin:4px 0 0">恢复目标：' + esc(w.targetDir) + '</div>' : '<div class="note" style="margin:4px 0 0">请选一个新文件夹（不要选正在使用的数据目录或下载目录）。</div>') + '</div>'
+      + '<div class="row" style="margin-top:10px;align-items:flex-start"><input type="checkbox" id="bkRestoreAck" ' + (w.acked ? 'checked' : '') + (w.running ? ' disabled' : '') + ' onchange="wizardSetAck(this.checked)"><span class="note">我知道：所选文件夹将写入恢复数据；若文件夹非空，现有内容会先被移到同级的 <code>.rollback-*</code> 目录作为回滚点；不会覆盖当前正在使用的数据目录。</span></div>'
+      + (w.running ? '<div style="margin-top:10px"><div style="height:6px;border-radius:var(--r-xs);background:var(--panel2);overflow:hidden"><i id="bkWizProgBar" style="display:block;height:100%;width:' + (w.pct || 8) + '%;background:var(--acc2);transition:width .2s"></i></div><div class="note" id="bkWizProgTxt" style="margin:4px 0 0">' + esc(w.prog || '正在恢复…') + '</div></div>' : '')
+      + '<div style="text-align:right;margin-top:10px"><button class="btn-mini" type="button" onclick="closeModal()"' + (w.running ? ' disabled' : '') + '>取消</button> <button class="ks-btn pri" type="button" id="bkRestoreGoBtn" onclick="wizardStartRestore()"' + (ready ? '' : ' disabled') + '>开始恢复</button></div>';
+  }
+  host.innerHTML = body;
+}
+async function wizardPickTarget() {
+  const w = _bkWizard; if (!w || w.running) return;
+  const p = await window.keepsake.backupPickDir('restoreTarget').catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  if (_bkWizard !== w) return;
+  if (!p || !p.ok) { if (!(p && p.cancel)) toast('选择恢复位置失败：' + ((p && p.reason) || '未知原因'), { kind: 'err' }); _bkWizardRender(); return; }
+  w.targetDir = p.path || ''; w.acked = false; _bkWizardRender();
+}
+function wizardSetAck(on) { const w = _bkWizard; if (!w || w.running) return; w.acked = !!on; _bkWizardRender(); }
+async function wizardStartRestore() {
+  const w = _bkWizard; if (!w || w.running) return;
+  if (!w.targetDir || !w.acked) { toast('请先选择恢复位置并勾选确认'); return; }
+  w.running = true; w.pct = 8; w.prog = '准备恢复…'; _bkWizardRender();
+  const r = await window.keepsake.backupRestore({ backupDir: w.backupDir, targetUserDataDir: w.targetDir, overwrite: true }).catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  if (_bkWizard !== w) return;
+  w.running = false; w.result = r || { ok: false, reason: '未知原因' };
+  _bkWizardRender();
+  try { loadBackupList(); } catch (e) {}
+}
+function wizardRetry() { const w = _bkWizard; if (!w) return; w.result = null; w.running = false; _bkWizardRender(); }
 async function pickOutDir() {
   const r = await window.keepsake.settingsPickDir();
   if (!r.ok) { if (r.reason !== '已取消') toast('更改失败：' + r.reason); return; }
@@ -5253,6 +5468,7 @@ const SET_GROUPS = [   // 设置页（六视图改版 2026-12-06：单页制，�
   ]},
   { name: '维护', hint: '备份与迁移', items: [
     ['set-data', 'db', '数据安全', '备份迁移'],
+    ['set-backup', 'db', '备份与恢复', '整库快照'],
     ['set-about', 'doc', '关于 Keepsake', '版本 / 更新日志'],
   ]},
 ];
@@ -5323,7 +5539,7 @@ const RV_SET_GROUPS = [
   {name:'站点通行证',hint:'登录态、Cookie 与公众号 · 设置即时保存，保存失败自动回滚并提示',items:['set-bili','set-native','set-cookies','set-direct','set-pixiv','set-proxy','set-weread'],columns:[['set-bili','set-cookies','set-pixiv','set-weread'],['set-native','set-direct','set-proxy']]},
   {name:'下载与引擎',hint:'并发与引擎（本地安装在引擎卡内） · 设置即时保存，保存失败自动回滚并提示',items:['set-conc','set-engines'],fullBefore:['set-conc','set-engines']},
   {name:'转写与 AI',hint:'Whisper、字幕自动化、AI 与 MCP · 设置即时保存，保存失败自动回滚并提示',items:['set-asr','set-automation','set-ai','set-mcp','set-mcplog','set-bridge'],columns:[['set-asr','set-ai','set-mcplog'],['set-automation','set-mcp','set-bridge']]},   // P3 10/13 双列行向逻辑序：Whisper|自动化、AI|MCP、调用记录|插件桥（旧排 bridge 抢在 MCP 前）
-  {name:'存储与同步',hint:'外观与通知即时生效 · 失败回滚',items:['set-appearance','set-notify','set-downloads','set-update','set-subs','set-data','set-about','set-strategy'],columns:[['set-appearance','set-downloads','set-subs','set-about'],['set-notify','set-update','set-data']],fullAfter:['set-strategy']},
+  {name:'存储与同步',hint:'外观与通知即时生效 · 失败回滚',items:['set-appearance','set-notify','set-downloads','set-update','set-subs','set-backup','set-data','set-about','set-strategy'],columns:[['set-appearance','set-downloads','set-subs','set-backup','set-about'],['set-notify','set-update','set-data']],fullAfter:['set-strategy']},
 ];
 function _setPanel(group, primary) {
   // 2026-12-06 主人截图反馈「扩展卡只剩标题+大片空白」：根因是 ext 卡用 <details> 默认收起，
@@ -5424,7 +5640,7 @@ function initSettingsPages() {
       const h3=c.querySelector('h3'),title=(h3||{}).textContent||id;
       const details=document.createElement('details');details.className='setCard';details.id=id;details.dataset.setId=id;details.open=true;   // 2026-12-06 主人要求：条目不折叠，内容直接可见，超高的靠卡内滚动
       const summary=document.createElement('summary');
-      const TITLE_MAP={'set-ai':'AI 接口（自带 Key）','set-mcp':'MCP 服务器','set-bridge':'浏览器插件桥','set-asr':'本地转写模型（Whisper）','set-automation':'字幕与文稿自动化','set-bili':'B站登录态','set-native':'受控浏览窗口','set-cookies':'Cookie 导入','set-direct':'浏览器登录态直读','set-pixiv':'Pixiv 授权','set-proxy':'网络代理','set-engines':'下载引擎','set-conc':'并发与限速','set-localeng':'本地文件安装引擎','set-mcplog':'AI 调用记录','set-appearance':'外观','set-notify':'通知与自启','set-downloads':'数据目录与容量','set-update':'软件更新','set-subs':'删帖账本与迁移','set-data':'迁移与磁盘保护','set-about':'关于 Keepsake','set-strategy':'限流策略 · 远程规则 · 运行自适应','set-weread':'公众号追更'};
+      const TITLE_MAP={'set-ai':'AI 接口（自带 Key）','set-mcp':'MCP 服务器','set-bridge':'浏览器插件桥','set-asr':'本地转写模型（Whisper）','set-automation':'字幕与文稿自动化','set-bili':'B站登录态','set-native':'受控浏览窗口','set-cookies':'Cookie 导入','set-direct':'浏览器登录态直读','set-pixiv':'Pixiv 授权','set-proxy':'网络代理','set-engines':'下载引擎','set-conc':'并发与限速','set-localeng':'本地文件安装引擎','set-mcplog':'AI 调用记录','set-appearance':'外观','set-notify':'通知与自启','set-downloads':'数据目录与容量','set-update':'软件更新','set-subs':'删帖账本与迁移','set-backup':'备份与恢复','set-data':'迁移与磁盘保护','set-about':'关于 Keepsake','set-strategy':'限流策略 · 远程规则 · 运行自适应','set-weread':'公众号追更'};
       summary.textContent=TITLE_MAP[id]||title;
       if(h3)for(const node of [...h3.children])if(node.id)summary.appendChild(node);   // 保留版本号等标题内真实状态挂点
       details.appendChild(summary);

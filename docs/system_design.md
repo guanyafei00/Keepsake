@@ -249,6 +249,13 @@ interface DirectPayload {
 | `xhs:state` | 渲染进程 | `{}` | `{ isOpen: boolean, hasCaptured: boolean, currentTitle?: string }` | 查询当前小红书窗口与拦截状态 |
 | `xhs:clearSession` | 渲染进程 | `{}` | `{ ok: boolean }` | 清理小红书 `persist:xhs` 会话 Cookie |
 | `queue:addDirect` | 内嵌窗口/渲染进程 | `{ payload: DirectPayload }` | `QueueItem` | 快速直链入队（跳过二次嗅探，直接走 direct 引擎） |
+| `backup:create` | 渲染进程（备份卡） | `{ include?, label?, keepN? }` | `{ ok, backupDir, createdAt, appVersion, label, include, totals, warnings }` 或 `{ ok:false, reason, warnings }` | 立即备份（整库快照，成功后按保留份数轮转）；失败走本地+远程通知；同一时刻仅允许一个备份/恢复任务 |
+| `backup:list` | 渲染进程 | `{ destRoot? }` | `{ ok, destRoot, backups[], warnings }` | 列出备份根（或经授权的外部备份目录）下的备份包，createdAt 倒序；目录不存在返回空列表不建目录 |
+| `backup:verify` | 渲染进程 | `{ backupDir }` | `{ ok, errors[], manifest }` | 校验备份包（文件哈希 + DB 完整性 + dbs/files 交叉一致）；仅限备份根内或经授权的外部包 |
+| `backup:restore` | 渲染进程（恢复向导） | `{ backupDir, targetUserDataDir, targetOutDir?, overwrite? }` | `{ ok, restored, rollback, warnings }` 或 `{ ok:false, reason }` | 恢复到经目录选择器授权的新位置（禁止与运行中数据目录重叠，不覆盖当前运行数据）；失败通知 |
+| `backup:pickDir` | 渲染进程 | `{ purpose: 'backupRoot'\|'restoreSource'\|'restoreTarget' }` | `{ ok, path }` 或 `{ ok:false, reason }` | 主进程目录选择器；restoreSource/restoreTarget 选中路径记入授权集（restoreTarget 拒收运行中数据目录） |
+| `backup:setConfig` | 渲染进程 | `{ dir, keepN, includeMedia, includeAsr, includeThumbs }` | `{ ok, backupDir, backupRetentionCount, backupIncludeMedia, backupIncludeAsr, backupIncludeThumbs, effectiveDir }` | 保存备份设置（目录须绝对路径/可写/不与数据目录或下载目录重叠） |
+| `backup:progress`（事件） | 主进程 → 渲染进程 | `{ op:'backup'\|'restore', phase, current, total, path }` | — | 备份/恢复进度（节流 ≥100ms，done 时 current=total；path 仅相对路径） |
 
 ---
 
