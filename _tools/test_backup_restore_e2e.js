@@ -73,7 +73,10 @@ let origDbStats = null;     // db 名 -> dbRowCounts
     assert.strictEqual(v.ok, true, '备份校验失败: ' + JSON.stringify(v.errors.slice(0, 3)));
     assert.ok(manifest.totals.files > 1000, '备份文件数应 > 1000，实际 ' + manifest.totals.files);
     assert.strictEqual(manifest.dbs.length, 5, '应含 5 个 DB 快照，实际 ' + manifest.dbs.length);
-    console.log('  备份文件数=' + manifest.totals.files + ' 体积=' + (manifest.totals.bytes / 1048576).toFixed(1) + 'MB DB=' + manifest.dbs.length + ' 耗时=' + (Date.now() - t0) + 'ms');
+    // 媒体 sidecar（.nfo / .info.json / meta.json / index.html）随 media 一并纳入，保证恢复后归档目录与源一致
+    const sidecars = manifest.files.filter(f => /^media\/.*\.(nfo|html|json)$/.test(f.path));
+    assert.ok(sidecars.length > 0, '备份应包含媒体 sidecar（.nfo/.json/.html）');
+    console.log('  备份文件数=' + manifest.totals.files + ' 体积=' + (manifest.totals.bytes / 1048576).toFixed(1) + 'MB DB=' + manifest.dbs.length + ' sidecar=' + sidecars.length + ' 耗时=' + (Date.now() - t0) + 'ms');
   });
 
   // ③ 排除项：凭据不进备份且 excluded 有记录
@@ -163,12 +166,14 @@ let origDbStats = null;     // db 名 -> dbRowCounts
     assert.ok(s.outDir, 'settings.outDir 应存在');
   });
 
-  // ⑨ 列表：1 份有效备份
-  await T('⑨ listBackups 识别 1 份有效备份', async () => {
+  // ⑨ 列表：1 份有效备份；暂存区无残留
+  await T('⑨ listBackups 识别 1 份有效备份，且无 .restore-* 暂存残留', async () => {
     const list = bc.listBackups(BACKUPS);
     assert.strictEqual(list.length, 1);
     assert.strictEqual(list[0].manifestOk, true);
     assert.strictEqual(list[0].dir, backupDir);
+    const residue = fs.readdirSync(tmpRoot).filter(n => n.startsWith('.restore-'));
+    assert.deepStrictEqual(residue, [], '恢复成功后不得残留暂存目录: ' + residue.join(','));
   });
 
   await T('⑩ 清理临时目录', async () => {

@@ -99,13 +99,16 @@ const FORBIDDEN_SEGMENTS = new Set([
 function assertSafeRoot(root) {
   if (typeof root !== 'string' || !root.trim()) throw new Error('root 为空路径，拒绝执行');
   const resolved = path.resolve(root);
+  if (resolved === path.parse(resolved).root) throw new Error('root 不能是盘符根目录: ' + resolved);
   const home = os.homedir();
   if (resolved === home) throw new Error('root 不能是用户主目录: ' + resolved);
   if (home.startsWith(resolved + path.sep)) throw new Error('root 不能是用户主目录的上级路径: ' + resolved);
   const lower = resolved.toLowerCase();
-  // 真实应用 userData 位于 AppData/Roaming/<应用名>；AppData/Local/Temp 是允许的临时区
+  // 真实应用 userData 位于 AppData/Roaming/<应用名>；AppData/Local/Temp 是允许的临时区，其余 AppData/Local 一律拒绝
   if (/appdata[\\/]roaming/.test(lower)) throw new Error('root 命中 AppData/Roaming 真实数据目录: ' + resolved);
-  if (/appdata[\\/]local[\\/](keepsake|dgo|fetchie)/.test(lower)) throw new Error('root 命中 AppData/Local 应用数据目录: ' + resolved);
+  if (/appdata[\\/]local[\\/]/.test(lower) && !/appdata[\\/]local[\\/]temp([\\/]|$)/.test(lower)) {
+    throw new Error('root 命中 AppData/Local 应用数据目录（仅允许 Temp）: ' + resolved);
+  }
   if (lower.includes('keepsake-audit') || lower.includes('.dsh')) throw new Error('root 命中审计仓库目录: ' + resolved);
   const segs = resolved.split(path.sep).filter(Boolean).map(s => s.toLowerCase());
   for (const seg of segs) {
@@ -208,16 +211,23 @@ function profileFor(count, profile) {
 function generate(root, opts) {
   opts = opts || {};
   const seed = Number.isFinite(Number(opts.seed)) ? Number(opts.seed) : 42;
-  const count = Number.isFinite(Number(opts.count)) ? Math.floor(Number(opts.count)) : 1000;
+  let count = 1000;
+  if (opts.count !== undefined) {
+    const n = Number(opts.count);
+    if (!Number.isFinite(n) || Math.floor(n) !== n || n <= 0) throw new Error('count 必须为正整数（收到: ' + String(opts.count) + '）');
+    count = n;
+  }
   const reset = opts.reset !== false;
-  if (count <= 0) throw new Error('count 必须为正整数');
 
   const resolved = assertSafeRoot(root);
+  if (fs.existsSync(resolved) && !fs.statSync(resolved).isDirectory()) throw new Error('root 必须是目录: ' + resolved);
 
   if (fs.existsSync(resolved)) {
     const marker = path.join(resolved, MANIFEST_NAME);
-    if (fs.existsSync(marker)) { if (reset) _wipeMarked(resolved); }
-    else {
+    if (fs.existsSync(marker)) {
+      if (reset) _wipeMarked(resolved);
+      else throw new Error('目标目录已有夹具（' + MANIFEST_NAME + '），reset:false 会残留旧夹具文件；请用 reset:true 或换新目录: ' + resolved);
+    } else {
       const names = fs.readdirSync(resolved);
       if (names.length) throw new Error('目标目录非空且无夹具标记，拒绝覆盖: ' + resolved);
     }
@@ -290,6 +300,11 @@ function generate(root, opts) {
   ctx.counts.dbTextDocs = writeTextIndexDb(ctx);
   ctx.counts.dbLibraryDirs = writeLibraryCacheDb(ctx);
   registerDbFiles(ctx, ['subs.db', 'source-index.db', 'tasks.db', 'text-index.db', 'library-cache.db']);
+  // DB 内容摘要（行数之外的第二道对账）：只比行数会漏掉"行数不变、内容被改"
+  ctx.dbDigests = {};
+  for (const rel of ['subs.db', 'source-index.db', 'tasks.db', 'text-index.db', 'library-cache.db']) {
+    ctx.dbDigests[rel] = _dbDigest(safeJoin(resolved, rel));
+  }
   cleanupSidecars(resolved);
 
   // ---- 占位目录与文件 ----
@@ -307,6 +322,7 @@ function generate(root, opts) {
     root: resolved,
     totalBytes,
     files: ctx.files.map(f => ({ rp: f.rp, size: f.size, sha256: f.sha256, kind: f.kind, scenario: f.scenario || null })),
+    dbs: ctx.dbDigests,
     counts: ctx.counts,
     scenarios: ctx.scenarios,
     note: 'Keepsake v0.7 离线测试夹具；cookies.enc 为占位字节，不含真实凭据；媒体文件为确定性 stub。',
@@ -718,6 +734,40 @@ function _dbCount(dbRel, table) {
   } finally { db.close(); }
 }
 
+// 全表逐行序列化后排序哈希：行数不变但内容被改也能发现
+function _dbDigest(absPath) {
+  const db = sstore.openDb(absPath, { readOnly: true });
+  try {
+    const tables = db.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all();
+    const h = crypto.createHash('sha256');
+    const per = {};
+    for (const t of tables) {
+      const rows = db.prepare('SELECT * FROM "' + String(t.name).replace(/"/g, '""') + '"').all();
+      const strs = rows.map(r => JSON.stringify(r, Object.keys(r || {}).sort())).sort();
+      h.update(String(t.name) + '\u0000' + strs.length + '\u0000' + strs.join('\n') + '\u0000');
+      per[t.name] = rows.length;
+    }
+    return { sha256: h.digest('hex'), tables: per };
+  } finally { db.close(); }
+}
+
+function _sidecars(root) {
+  try { return fs.readdirSync(root).filter(n => /\.(db-wal|db-shm)$/.test(n)); } catch (e) { return []; }
+}
+
+function _listAllFiles(root) {
+  const out = [];
+  const walk = (dir, rel) => {
+    for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
+      const r = rel ? rel + '/' + ent.name : ent.name;
+      if (ent.isDirectory()) walk(path.join(dir, ent.name), r);
+      else out.push(r);
+    }
+  };
+  walk(root, '');
+  return out;
+}
+
 function verify(root) {
   const resolved = assertSafeRoot(root);
   const errors = [];
@@ -728,6 +778,7 @@ function verify(root) {
   let manifest;
   try { manifest = JSON.parse(fs.readFileSync(manifestAbs, 'utf-8')); }
   catch (e) { return { ok: false, errors: [{ type: 'manifest-parse', path: MANIFEST_NAME, reason: String(e && e.message) }], counts: {} }; }
+  const preSidecars = new Set(_sidecars(resolved));
 
   for (const f of manifest.files || []) {
     const abs = safeJoin(resolved, f.rp);
@@ -740,7 +791,17 @@ function verify(root) {
     }
   }
 
-  // DB 行数对账
+  // 多余文件检查：目录里存在但清单未登记的文件（-wal/-shm 侧车与清单自身除外）
+  try {
+    const listed = new Set((manifest.files || []).map(f => f.rp));
+    listed.add(MANIFEST_NAME);
+    for (const rp of _listAllFiles(resolved)) {
+      if (listed.has(rp) || /\.(db-wal|db-shm)$/.test(rp)) continue;
+      errors.push({ type: 'extra', path: rp, reason: '目录中存在但清单未登记的文件' });
+    }
+  } catch (e) { errors.push({ type: 'extra-scan', path: '', reason: String(e && e.message) }); }
+
+  // DB 行数 + 内容摘要对账（摘要仅在生成器写入了 dbs 节点时校验）
   const counts = manifest.counts || {};
   const dbChecks = [
     ['subs.db', 'subs', counts.dbSubs],
@@ -750,13 +811,30 @@ function verify(root) {
     ['text-index.db', 'docs', counts.dbTextDocs],
     ['library-cache.db', 'library_dirs', counts.dbLibraryDirs],
   ];
-  for (const [rel, table, expected] of dbChecks) {
-    const abs = safeJoin(resolved, rel);
-    if (!fs.existsSync(abs)) { errors.push({ type: 'missing', path: rel, reason: 'DB 缺失' }); continue; }
-    try {
-      const n = _dbCount(abs, table);
-      if (expected !== undefined && n !== expected) errors.push({ type: 'db-rows', path: rel, reason: `表 ${table} 行数 ${n} ≠ 清单 ${expected}` });
-    } catch (e) { errors.push({ type: 'db-open', path: rel, reason: String(e && e.message) }); }
+  try {
+    for (const [rel, table, expected] of dbChecks) {
+      const abs = safeJoin(resolved, rel);
+      if (!fs.existsSync(abs)) { errors.push({ type: 'missing', path: rel, reason: 'DB 缺失' }); continue; }
+      try {
+        const n = _dbCount(abs, table);
+        if (expected !== undefined && n !== expected) errors.push({ type: 'db-rows', path: rel, reason: `表 ${table} 行数 ${n} ≠ 清单 ${expected}` });
+      } catch (e) { errors.push({ type: 'db-open', path: rel, reason: String(e && e.message) }); }
+    }
+    if (manifest.dbs && typeof manifest.dbs === 'object') {
+      for (const [rel, exp] of Object.entries(manifest.dbs)) {
+        const abs = safeJoin(resolved, rel);
+        if (!fs.existsSync(abs)) continue; // 已报 missing
+        try {
+          const now = _dbDigest(abs);
+          if (now.sha256 !== exp.sha256) errors.push({ type: 'db-digest', path: rel, reason: 'DB 内容摘要与清单不一致（行数可能未变但内容被改）' });
+        } catch (e) { errors.push({ type: 'db-open', path: rel, reason: String(e && e.message) }); }
+      }
+    }
+  } finally {
+    // verify 只读校验不得在夹具目录留下副作用：清掉本次只读查询新生成的 -wal/-shm 侧车
+    for (const n of _sidecars(resolved)) {
+      if (!preSidecars.has(n)) { try { fs.rmSync(path.join(resolved, n), { force: true }); } catch (e) { /* 清理失败可忽略 */ } }
+    }
   }
 
   return { ok: errors.length === 0, errors, counts };
@@ -779,20 +857,26 @@ function readChecksums(root) {
 // CLI
 // ---------------------------------------------------------------------------
 function parseArgs(argv) {
-  const out = { root: null, count: 1000, seed: 42, verify: false, reset: false };
+  const out = { root: null, count: undefined, seed: undefined, verify: false, reset: false, error: null };
+  const needVal = (i, flag) => {
+    const v = argv[i + 1];
+    if (v === undefined || v.startsWith('--')) { out.error = flag + ' 缺少参数值'; return undefined; }
+    return v;
+  };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--verify') out.verify = true;
     else if (a === '--reset') out.reset = true;
-    else if (a === '--root') out.root = argv[++i];
-    else if (a === '--count') out.count = Number(argv[++i]);
-    else if (a === '--seed') out.seed = Number(argv[++i]);
+    else if (a === '--root') { const v = needVal(i, '--root'); if (v !== undefined) { out.root = v; i++; } }
+    else if (a === '--count') { const v = needVal(i, '--count'); if (v !== undefined) { out.count = Number(v); i++; } }
+    else if (a === '--seed') { const v = needVal(i, '--seed'); if (v !== undefined) { out.seed = Number(v); i++; } }
   }
   return out;
 }
 
 function main() {
   const args = parseArgs(process.argv.slice(2));
+  if (args.error) { console.error(args.error); process.exit(2); }
   if (!args.root) { console.error('缺少 --root <dir>'); process.exit(2); }
   try {
     if (args.verify) {

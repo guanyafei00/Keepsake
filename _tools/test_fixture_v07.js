@@ -162,6 +162,79 @@ test('SQLite 库只读可开且行数与清单一致', () => {
   assert.strictEqual(dbCount(rootA, 'text-index.db', 'docs'), summaryA.counts.textDocs);
 });
 
+test('verify 只读校验不留副作用：不产生 -wal/-shm 侧车', () => {
+  // 用全新 rootC，避免 rootA/rootB 前面已被其他测试打开过
+  const rootC = path.join(tmp, 'C');
+  fx.generate(rootC, { count: 30, seed: 7 });
+  const before = fs.readdirSync(rootC).filter(n => /\.(db-wal|db-shm)$/.test(n));
+  assert.deepStrictEqual(before, [], '生成后不应有侧车');
+  const r = fx.verify(rootC);
+  assert.ok(r.ok, 'verify 应通过; errors=' + JSON.stringify(r.errors));
+  const after = fs.readdirSync(rootC).filter(n => /\.(db-wal|db-shm)$/.test(n));
+  assert.deepStrictEqual(after, [], 'verify 后不应残留侧车: ' + after.join(','));
+  // 再验一次仍通过且仍无侧车
+  assert.ok(fx.verify(rootC).ok);
+  assert.deepStrictEqual(fs.readdirSync(rootC).filter(n => /\.(db-wal|db-shm)$/.test(n)), []);
+});
+
+test('verify 检测多余文件（目录存在但清单未登记）与 DB 内容被改（行数不变）', () => {
+  const rootD = path.join(tmp, 'D');
+  fx.generate(rootD, { count: 30, seed: 9 });
+  assert.ok(fx.verify(rootD).ok);
+
+  // 多余文件
+  fs.writeFileSync(path.join(rootD, 'stray-file.txt'), 'not in manifest');
+  let r = fx.verify(rootD);
+  assert.ok(!r.ok, '有清单外文件时 verify 应失败');
+  assert.ok(r.errors.some(e => e.type === 'extra' && e.path === 'stray-file.txt'), '应报 extra: ' + JSON.stringify(r.errors.slice(0, 5)));
+  fs.rmSync(path.join(rootD, 'stray-file.txt'), { force: true });
+  assert.ok(fx.verify(rootD).ok, '删除多余文件后应恢复通过');
+
+  // DB 行数不变、内容被改（subs 表结构：k / seq / v）
+  const dbAbs = path.join(rootD, 'subs.db');
+  const db = sstore.openDb(dbAbs);
+  try {
+    const first = db.prepare('SELECT k, v FROM "subs" LIMIT 1').get();
+    assert.ok(first && first.k, 'subs 表应有数据行');
+    db.prepare('UPDATE "subs" SET v = ? WHERE k = ?').run('{"tampered":true}', first.k);
+  } finally { db.close(); }
+  r = fx.verify(rootD);
+  assert.ok(!r.ok, 'DB 内容被改（行数不变）时 verify 应失败');
+  assert.ok(r.errors.some(e => e.type === 'db-digest' && e.path === 'subs.db'), '应报 db-digest: ' + JSON.stringify(r.errors.slice(0, 5)));
+});
+
+test('reset:false 遇已有夹具明确拒绝，避免旧文件残留', () => {
+  const rootE = path.join(tmp, 'E');
+  fx.generate(rootE, { count: 30, seed: 1 });
+  assert.throws(() => fx.generate(rootE, { count: 10, seed: 2, reset: false }), /reset:false|已有夹具/);
+  // 原夹具不受影响
+  assert.ok(fx.verify(rootE).ok, '拒绝后原夹具应保持完好');
+  // reset:true 正常重建
+  fx.generate(rootE, { count: 10, seed: 2, reset: true });
+  assert.ok(fx.verify(rootE).ok, 'reset:true 重建后 verify 应通过');
+});
+
+test('非法入参受控报错：count 非正整数 / root 是普通文件 / 盘符根 / AppData 其它应用目录', () => {
+  const rootF = path.join(tmp, 'F');
+  assert.throws(() => fx.generate(rootF, { count: 'abc' }), /count 必须为正整数/);
+  assert.throws(() => fx.generate(rootF, { count: 0 }), /count 必须为正整数/);
+  assert.throws(() => fx.generate(rootF, { count: -3 }), /count 必须为正整数/);
+  assert.throws(() => fx.generate(rootF, { count: 1.5 }), /count 必须为正整数/);
+  const fileRoot = path.join(tmp, 'not-a-dir.txt');
+  fs.writeFileSync(fileRoot, 'x');
+  assert.throws(() => fx.generate(fileRoot, { count: 5 }), /root 必须是目录/);
+  const driveRoot = path.parse(process.cwd()).root;
+  assert.throws(() => fx.assertSafeRoot(driveRoot), /盘符根目录/);
+  assert.throws(() => fx.assertSafeRoot(path.join(driveRoot, 'Users', 'GG', 'AppData', 'Local', 'SomeOtherApp', 'data')), /AppData\/Local/);
+});
+
+test('CLI 缺参退出码 2（--count 后无值）', () => {
+  const { spawnSync } = require('child_process');
+  const r = spawnSync(process.execPath, [path.join(__dirname, 'fixture_v07.js'), '--root', path.join(tmp, 'cli'), '--count'], { encoding: 'utf-8' });
+  assert.strictEqual(r.status, 2, '缺参应退出 2，实际 ' + r.status + ' stderr=' + r.stderr);
+  assert.ok(/count/.test(r.stderr || ''), 'stderr 应指明缺少 --count 参数值: ' + r.stderr);
+});
+
 const elapsed = ((Date.now() - t0) / 1000).toFixed(2);
 console.log(`\n== 结果: ${passed} 通过 / ${fail} 失败 · 耗时 ${elapsed}s ==`);
 
