@@ -72,11 +72,35 @@ function normalizeRel(rp) { return rp.split(path.sep).join('/'); }
 // W2 审核 axis2 A-01/A-02：win32/darwin 默认文件系统大小写不敏感，仅大小写不同的
 // 两个路径指向同一目录——折叠大小写后再比较，防「C:\USERS\X」绕过重叠闸。
 // darwin（APFS 默认不敏感）同口径；误折叠只会在大小写敏感 FS 上过严拒绝（fail-safe 方向）。
+// 对抗探针第二轮：仅折叠大小写仍可被绕过——Windows 把「尾部点/空格」「8.3 短名
+// （APPA~1）」「\\?\ 设备前缀」都指到同一目录。canon 用 fs.realpathSync.native
+// （GetFinalPathNameByHandle：展开 8.3/剥 \\?\ 前缀）+ 最深存在祖先回退（备份根常
+// 尚未创建）；不存在段逐段剥尾部点/空格（Win32 创建时本来就会剥）。UNC（\\server\…）
+// 与本地盘符的等价映射不展开，由调用方 validateBackupDirInput 显式拒绝 UNC。
 const PATH_CASE_FOLD = process.platform === 'win32' || process.platform === 'darwin';
+function canonPath(p) {
+  let x = path.resolve(String(p));
+  try {
+    x = fs.realpathSync.native(x);
+  } catch (e) {
+    // 目标不存在（备份根首次使用是常态）：对最深的存在祖先 realpath，失败的段逐段记下再拼回
+    const tail = [];
+    let cur = x;
+    for (;;) {
+      const parent = path.dirname(cur);
+      if (parent === cur) break;
+      tail.push(path.basename(cur));   // 先记当前失败段，再对父级试探 realpath
+      try { cur = fs.realpathSync.native(parent); break; }
+      catch (e2) { cur = parent; }
+    }
+    x = path.resolve(cur, ...tail.reverse().map(s => s.replace(/[. ]+$/, '')));
+  }
+  if (/^\\\\\?\\/.test(x)) x = x.slice(4);   // 剥 \\?\ 设备前缀（realpath 输出可能带）
+  return PATH_CASE_FOLD ? x.toLowerCase() : x;
+}
 function isSameOrInside(child, parent) {
-  const fold = (p) => (PATH_CASE_FOLD ? String(p).toLowerCase() : String(p));
-  const c = path.resolve(fold(child));
-  const p = path.resolve(fold(parent));
+  const c = canonPath(child);
+  const p = canonPath(parent);
   if (c === p) return true;
   const rel = path.relative(p, c);
   return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);

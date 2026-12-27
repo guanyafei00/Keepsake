@@ -133,6 +133,8 @@ function validateBackupDirInput(raw) {
   if (/[\u0000-\u001f\u007f]/.test(s)) return { ok: false, reason: '备份目录含非法控制字符' };
   if (s.length > 400) return { ok: false, reason: '备份目录过长（最多 400 字符）' };
   if (!path.isAbsolute(s)) return { ok: false, reason: '备份目录必须是绝对路径（如 D:\\KeepsakeBackups）' };
+  // UNC（\\server\share\…）与本地盘符无可靠等价映射，重叠闸可能被 \\localhost\c$\… 绕过——一律拒绝
+  if (/^\\\\/.test(s)) return { ok: false, reason: '备份目录不支持网络路径（UNC），请选本机磁盘目录' };
   const dir = path.resolve(s);
   const c = ctx();
   const ud = c.userData ? path.resolve(c.userData) : '';
@@ -204,6 +206,8 @@ function registerIpc(ipcMain) {
       const r = await c.dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'], title: PICK_TITLES[purpose], defaultPath });
       if (!r || r.canceled || !Array.isArray(r.filePaths) || !r.filePaths.length) return { ok: false, cancel: true, reason: '已取消' };
       const picked = path.resolve(String(r.filePaths[0]));
+      // UNC 与本地盘符无可靠等价映射，恢复目标走 UNC 可绕过 overlapsLive 撞到运行中 userData——除 restoreSource（只读备份包）外一律拒
+      if (purpose !== 'restoreSource' && /^\\\\/.test(picked)) return { ok: false, reason: '不支持网络路径（UNC），请选本机磁盘目录' };
       if (purpose === 'restoreSource') { approvedSources.add(picked); return { ok: true, path: picked }; }
       if (purpose === 'restoreTarget') {
         if (overlapsLive(picked)) return { ok: false, reason: '不能选择正在使用的数据目录（或其上级/下级目录），请另选一个新文件夹' };

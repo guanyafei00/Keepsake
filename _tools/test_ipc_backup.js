@@ -740,6 +740,29 @@ const B = path.join(tmpRoot, 'bkdir-placeholder');
     assert.ok(calls.toast.some(m => m.includes('<备份目录>')), '备份根应替换为占位符: ' + JSON.stringify(calls.toast));
   });
 
+  // X4（对抗探针二轮）：UNC 一律拒；尾部点/空格变体（Win32 剥除后指向同一目录）必须判重叠
+  await T('X4 setConfig UNC/尾部点空格：UNC 拒绝；userData 尾部点/空格变体判重叠拒绝', async () => {
+    const { fx, call } = setup('x4');
+    const rUnc = await call('backup:setConfig', { dir: '\\\\localhost\\c$\\tmp\\bk', keepN: 5 });
+    assert.strictEqual(rUnc.ok, false, JSON.stringify(rUnc));
+    assert.ok(/UNC|网络/.test(rUnc.reason), rUnc.reason);
+    const rDot = await call('backup:setConfig', { dir: fx.userData + '.', keepN: 5 });
+    assert.strictEqual(rDot.ok, false, '尾部点变体应判重叠: ' + JSON.stringify(rDot));
+    const rSp = await call('backup:setConfig', { dir: fx.userData + ' ', keepN: 5 });
+    assert.strictEqual(rSp.ok, false, '尾部空格变体应判重叠: ' + JSON.stringify(rSp));
+  });
+
+  // X5（对抗探针二轮）：对话框选 UNC 作恢复目标必须拒（overlapsLive 对 UNC 与盘符无法等价）
+  await T('X5 pickDir restoreTarget UNC：拒绝且不入授权集合', async () => {
+    const { call, dialogQueue } = setup('x5');
+    dialogQueue.push({ canceled: false, filePaths: ['\\\\localhost\\c$\\restore-target'] });
+    const r = await call('backup:pickDir', { purpose: 'restoreTarget' });
+    assert.strictEqual(r.ok, false, JSON.stringify(r));
+    assert.ok(/UNC|网络/.test(r.reason), r.reason);
+    const rr = await call('backup:restore', { backupDir: path.join(tmpRoot, 'x5-none'), targetUserDataDir: '\\\\localhost\\c$\\restore-target' });
+    assert.strictEqual(rr.ok, false, '未授权目标不得恢复');
+  });
+
   // 清理
   try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch (e) { /* 清理失败可忽略 */ }
   console.log(`\n---- 通过 ${pass}/${pass + fail} ----`);
