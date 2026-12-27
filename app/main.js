@@ -558,7 +558,7 @@ app.whenReady().then(() => {
     const moved = enginesBoot.migrateBundledEngines({ fromDir: binDir(), toDir: enginesDir });
     if (moved.length) log.info('boot', '引擎迁移到 userData/engines: ' + moved.join(', '));
   } catch (e) {}
-  configure({ binDir: binDir(), enginesDir, cookiePath, outDir, userDataDir: userData, proxy: settings.get().proxy, minFreeMB: settings.get().minFreeMB, maxConcurrent: settings.get().maxConcurrent, rateLimitMB: settings.get().rateLimitMB });
+  configure({ binDir: binDir(), enginesDir, cookiePath, outDir, userDataDir: userData, proxy: settings.get().proxy, minFreeMB: settings.get().minFreeMB, storageQuotaMB: settings.get().storageQuotaMB, usedBytesFn: () => { try { return storageGovernance.usageStat(outDir).bytes; } catch (e) { return null; } }, maxConcurrent: settings.get().maxConcurrent, rateLimitMB: settings.get().rateLimitMB });
   identify.setBinDir(binDir(), enginesDir);
   identify.setCookiePath(cookiePath);   // 登录后识别探针也带 cookie（原先断链，登录对识别无效）
   identify.setProxy(settings.get().proxy);
@@ -853,6 +853,10 @@ settingsMod.configure(() => ({ win, dialog, userData, settingsSaveResult, settin
 // V07-01 W2：备份中心 IPC（backup:* 六通道 + 失败通知接线）
 const backupMod = require('./lib/ipc_backup');
 backupMod.configure(() => ({ win, dialog, userData, settings, toastMsg, notifyTray, pushEvent, log }));
+// V07-02 W3：存储治理 IPC（storage:* 四通道：用量/清理预览/清理/保护清单）
+const storageGovernance = require('./lib/storage');
+const storageMod = require('./lib/ipc_storage');
+storageMod.configure(() => ({ getOutDir: () => settings.get().outDir, settings, log }));
 
   queue = new DownloadQueue((snapshot, pushMeta) => {
     // 2026-12-19 性能（S5b）：delta 已发成功时不再重复发全量快照（pushMeta.deltaOnly）；落盘/托盘/完成检测照旧用 snapshot
@@ -1947,6 +1951,7 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
 
   // V07-01 W2：备份中心（backup:* 六通道）
   backupMod.registerIpc(ipcMain);
+  storageMod.registerIpc(ipcMain);   // V07-02 W3 存储治理
 
   cookieMod.registerIpc(ipcMain);
 

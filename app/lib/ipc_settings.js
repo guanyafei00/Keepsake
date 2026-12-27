@@ -95,6 +95,14 @@ function registerIpc(ipcMain) {
     configure({ minFreeMB: mbN });   // 热更新必须调模块级 configure——DownloadQueue 实例没有 reconfigure 方法
     return { ok: true, minFreeMB: mbN };
   });
+  // V07-02 W3 存储配额（0=不限）：热生效进 queue 的 409 语义 held 判定
+  ipcMain.handle('settings:setStorageQuota', (e, { mb }) => {
+    const mbN = Math.min(10 * 1048576, Math.max(0, Math.floor(Number(mb) || 0)));   // 上限 10TB，防手滑
+    const _sr = settings.set({ storageQuotaMB: mbN });
+    if (_sr._saveOk === false) return settingsSaveResult(_sr);
+    configure({ storageQuotaMB: mbN });
+    return { ok: true, storageQuotaMB: mbN };
+  });
   // 并发数/限速设置（v0.1.9：队列参数进设置页，外部
   // 浏览器登录态：设了浏览器 → 引擎 --cookies-from-browser 直读（免导出 cookies.txt）；清空回落 cookies.txt
   ipcMain.handle('settings:setCookieBrowser', (e, { b }) => {

@@ -125,6 +125,12 @@ contextBridge.exposeInMainWorld('keepsake', {
   backupRestore: (opts) => ipcRenderer.invoke('backup:restore', opts || {}),
   onBackupProgress: (cb) => evBind('backup:progress', cb),
   offBackupProgress: (cb) => evUnbind('backup:progress', cb),
+  // V07-02 W3：存储治理（storage:* 四通道）
+  storageUsage: () => ipcRenderer.invoke('storage:usage'),
+  storageCleanupPreview: (rule) => ipcRenderer.invoke('storage:cleanupPreview', rule || {}),
+  storageCleanup: (rule, confirm, paths) => ipcRenderer.invoke('storage:cleanup', { rule: rule || {}, confirm: confirm === true, paths: Array.isArray(paths) ? paths : undefined }),
+  storageSetProtected: (add, remove) => ipcRenderer.invoke('storage:setProtected', { add: add || [], remove: remove || [] }),
+  settingsSetStorageQuota: (mb) => ipcRenderer.invoke('settings:setStorageQuota', { mb }),
   settingsSetAutoSubtitle: (on) => ipcRenderer.invoke('settings:setAutoSubtitle', { on }),   // 自动字幕总开关（S2）
   settingsSetSrtKeep: (keep) => ipcRenderer.invoke('settings:setSrtKeep', { keep }),   // 双语字幕保留选项
   settingsSetUi: (ui) => ipcRenderer.invoke('settings:setUi', ui),   // U6 外观（theme/accent/layout）

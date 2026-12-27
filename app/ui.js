@@ -1878,6 +1878,10 @@ async function loadSettings(opts) {
   _setChk('bkIncAsr', !!s.backupIncludeAsr);
   _setChk('bkIncThumbs', !!s.backupIncludeThumbs);
   try { loadBackupList(); } catch (e) {}
+  // V07-02 W3：存储治理回填（配额/用量/保护计数）
+  _setVal('stgQuotaInput', s.storageQuotaMB !== undefined ? s.storageQuotaMB : 0);
+  if ($('stgProtCount')) $('stgProtCount').textContent = (Array.isArray(s.storageProtected) && s.storageProtected.length) ? ('已保护 ' + s.storageProtected.length + ' 个文件') : '';
+  try { loadStorageUsage(); } catch (e) {}
   { const el = $('appUpdateLast'); if (el && s.appUpdateLastCheckAt) el.textContent = '上次检查：' + new Date(s.appUpdateLastCheckAt).toLocaleString('zh-CN', { hour12: false }) + (s.appUpdateLastResult ? ' · ' + s.appUpdateLastResult : ''); }
   _queueConcurrency = Number.isFinite(+s.maxConcurrent) ? +s.maxConcurrent : null;
   _backfillParallel = Math.min(6, Math.max(1, Number(s.backfillParallel) || 3));
@@ -2845,6 +2849,85 @@ async function pickOutDir() {
   toast('下载目录已更新 ✓ 新任务将保存到新位置');
   // P2：换目录后媒体库缓存失效重扫（订阅清单不变，无需 loadSubs）
   libDirty = true; scheduleLibRefresh();
+}
+
+// ===== V07-02 W3：存储治理（配额/用量/清理预览/保护清单） =====
+let _stgLastRule = null;          // 最近一次预览用的规则（执行清理与预览同规则，防止改条件后误删）
+let _stgLastPreview = [];         // 最近一次预览的候选（执行清理只删用户勾选确认的，防 TOCTOU）
+function _stgRule() {
+  const kinds = [];
+  if ($('stgKVideo') && $('stgKVideo').checked) kinds.push('video');
+  if ($('stgKAudio') && $('stgKAudio').checked) kinds.push('audio');
+  if ($('stgKImage') && $('stgKImage').checked) kinds.push('image');
+  if ($('stgKArticle') && $('stgKArticle').checked) kinds.push('article');
+  const age = parseInt(($('stgAgeDays') && $('stgAgeDays').value) || '0', 10);
+  const minSize = parseInt(($('stgMinSize') && $('stgMinSize').value) || '0', 10);
+  const rule = { kinds };
+  if (Number.isFinite(age) && age > 0) rule.maxAgeDays = age;
+  if (Number.isFinite(minSize) && minSize > 0) rule.minSizeMB = minSize;
+  if ($('stgHasText') && $('stgHasText').checked) rule.hasText = true;
+  return rule;
+}
+function _stgFmtBytes(n) { const v = Number(n) || 0; if (v >= 1048576) return (v / 1048576).toFixed(1) + ' MB'; if (v >= 1024) return (v / 1024).toFixed(1) + ' KB'; return v + ' B'; }
+async function loadStorageUsage() {
+  if (!window.keepsake.storageUsage) return;
+  const r = await window.keepsake.storageUsage().catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  const el = $('stgUsageTxt'); if (!el) return;
+  if (!r || !r.ok) { el.textContent = '读取失败：' + ((r && r.reason) || '未知原因'); return; }
+  const q = r.quotaMB > 0 ? ('，配额 ' + r.quotaMB + ' MB（已用 ' + Math.round(r.bytes / 1048576) + ' MB' + (r.over ? '，已超限——新任务将挂起' : '') + '）') : '，未设配额';
+  el.textContent = (r.exists ? (_stgFmtBytes(r.bytes) + ' / ' + r.files + ' 个文件') : '目录不存在') + q + (r.freeMB != null ? ('，盘剩余 ' + r.freeMB + ' MB') : '');
+}
+async function saveStorageQuota() {
+  const raw = parseInt(($('stgQuotaInput') && $('stgQuotaInput').value) || '0', 10);
+  const mb = Number.isFinite(raw) ? Math.max(0, raw) : 0;
+  const r = await window.keepsake.settingsSetStorageQuota(mb).catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  if (!r || !r.ok) { toast('配额保存失败：' + ((r && r.reason) || '未知原因'), { kind: 'err' }); return; }
+  toast(mb > 0 ? ('存储配额已设为 ' + mb + ' MB ✓') : '存储配额已关闭（不限）✓', { kind: 'ok' });
+  loadStorageUsage();
+}
+async function previewStorageCleanup() {
+  if (!window.keepsake.storageCleanupPreview) return;
+  const rule = _stgRule();
+  if (!rule.kinds.length) { toast('请先勾选至少一种要清理的文件类型'); return; }
+  const r = await window.keepsake.storageCleanupPreview(rule).catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  const host = $('stgPreview'); if (!host) return;
+  _stgLastRule = rule; _stgLastPreview = Array.isArray(r.candidates) ? r.candidates : [];
+  if (!r || !r.ok) { host.innerHTML = '<div class="note">预览失败：' + esc((r && r.reason) || '未知原因') + '</div>'; return; }
+  if (!$('stgRunBtn')) return;
+  $('stgRunBtn').style.display = r.candidateCount > 0 ? '' : 'none';
+  if (!r.candidates.length) {
+    host.innerHTML = '<div class="note">没有符合条件的候选（共扫到 ' + r.entryCount + ' 个文件' + (r.skippedProtectedCount ? ('，' + r.skippedProtectedCount + ' 个受保护已排除') : '') + '）。预览不物理删，可放心操作。</div>';
+    return;
+  }
+  host.innerHTML = '<div class="note">候选 <b>' + r.candidateCount + '</b> 个文件，合计 <b>' + _stgFmtBytes(r.totalBytes) + '</b>' + (r.skippedProtectedCount ? ('（另有 ' + r.skippedProtectedCount + ' 个受保护文件已排除）') : '') + '。预览不物理删。取消勾选的文件不会删除：</div>'
+    + '<div style="max-height:260px;overflow:auto;margin-top:6px">'
+    + r.candidates.map((f, i) => '<label class="row" style="gap:6px;margin:0 0 2px"><input type="checkbox" class="stg-pick" data-i="' + i + '" checked><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(f.path) + '">' + esc(f.path.split(/[\\\\/]/).pop()) + '</span><span class="note">' + esc(_stgFmtBytes(f.size)) + '</span></label>').join('')
+    + '</div>';
+}
+async function runStorageCleanup() {
+  if (!window.keepsake.storageCleanup || !_stgLastRule) return;
+  const picks = [...document.querySelectorAll('.stg-pick')];
+  if (!picks.length || !_stgLastPreview.length) { toast('请先做清理预览'); return; }
+  // 预览列表里取消勾选的 → 加入保护清单（本次与今后都不删）；勾选的才进实删名单
+  const keep = [], kill = [];
+  for (const c of picks) {
+    const i = Number(c.dataset.i); const f = _stgLastPreview[i];
+    if (!f) continue;
+    if (c.checked) kill.push(f.path); else keep.push(f.path);
+  }
+  if (!kill.length) { toast('没有勾选要删除的文件'); return; }
+  if (keep.length) {
+    const r = await window.keepsake.storageSetProtected(keep, []).catch(() => null);
+    if (!r || !r.ok) { toast('保护清单保存失败，清理已中止', { kind: 'err' }); return; }
+    toast('已把 ' + keep.length + ' 个文件加入保护清单（今后清理都不会碰它们）', { kind: 'ok' });
+  }
+  if (!confirm('确认物理删除所选 ' + kill.length + ' 个文件？此操作不可撤销（回收站不经过）。')) return;
+  const r = await window.keepsake.storageCleanup(_stgLastRule, true, kill).catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  if (!r || !r.ok) { toast('清理失败：' + ((r && r.reason) || '未知原因'), { kind: 'err' }); return; }
+  const host = $('stgPreview'); if (host) host.innerHTML = '<div class="note">已删除 <b>' + r.deleted.length + '</b> 个文件，释放 <b>' + _stgFmtBytes(r.freedBytes) + '</b>' + (r.failed.length ? ('；失败 ' + r.failed.length + ' 个（占用中的文件下次再试）') : '') + '。</div>';
+  $('stgRunBtn').style.display = 'none';
+  toast('清理完成：释放 ' + _stgFmtBytes(r.freedBytes), { kind: 'ok' });
+  loadStorageUsage();
 }
 
 // ===== Cookie 管理 =====
@@ -5469,6 +5552,7 @@ const SET_GROUPS = [   // 设置页（六视图改版 2026-12-06：单页制，�
   { name: '维护', hint: '备份与迁移', items: [
     ['set-data', 'db', '数据安全', '备份迁移'],
     ['set-backup', 'db', '备份与恢复', '整库快照'],
+    ['set-storage', 'db', '存储治理', '配额 / 清理'],
     ['set-about', 'doc', '关于 Keepsake', '版本 / 更新日志'],
   ]},
 ];
@@ -5539,7 +5623,7 @@ const RV_SET_GROUPS = [
   {name:'站点通行证',hint:'登录态、Cookie 与公众号 · 设置即时保存，保存失败自动回滚并提示',items:['set-bili','set-native','set-cookies','set-direct','set-pixiv','set-proxy','set-weread'],columns:[['set-bili','set-cookies','set-pixiv','set-weread'],['set-native','set-direct','set-proxy']]},
   {name:'下载与引擎',hint:'并发与引擎（本地安装在引擎卡内） · 设置即时保存，保存失败自动回滚并提示',items:['set-conc','set-engines'],fullBefore:['set-conc','set-engines']},
   {name:'转写与 AI',hint:'Whisper、字幕自动化、AI 与 MCP · 设置即时保存，保存失败自动回滚并提示',items:['set-asr','set-automation','set-ai','set-mcp','set-mcplog','set-bridge'],columns:[['set-asr','set-ai','set-mcplog'],['set-automation','set-mcp','set-bridge']]},   // P3 10/13 双列行向逻辑序：Whisper|自动化、AI|MCP、调用记录|插件桥（旧排 bridge 抢在 MCP 前）
-  {name:'存储与同步',hint:'外观与通知即时生效 · 失败回滚',items:['set-appearance','set-notify','set-downloads','set-update','set-subs','set-backup','set-data','set-about','set-strategy'],columns:[['set-appearance','set-downloads','set-subs','set-backup','set-about'],['set-notify','set-update','set-data']],fullAfter:['set-strategy']},
+  {name:'存储与同步',hint:'外观与通知即时生效 · 失败回滚',items:['set-appearance','set-notify','set-downloads','set-update','set-subs','set-backup','set-storage','set-data','set-about','set-strategy'],columns:[['set-appearance','set-downloads','set-subs','set-backup','set-storage','set-about'],['set-notify','set-update','set-data']],fullAfter:['set-strategy']},
 ];
 function _setPanel(group, primary) {
   // 2026-12-06 主人截图反馈「扩展卡只剩标题+大片空白」：根因是 ext 卡用 <details> 默认收起，
@@ -5640,7 +5724,7 @@ function initSettingsPages() {
       const h3=c.querySelector('h3'),title=(h3||{}).textContent||id;
       const details=document.createElement('details');details.className='setCard';details.id=id;details.dataset.setId=id;details.open=true;   // 2026-12-06 主人要求：条目不折叠，内容直接可见，超高的靠卡内滚动
       const summary=document.createElement('summary');
-      const TITLE_MAP={'set-ai':'AI 接口（自带 Key）','set-mcp':'MCP 服务器','set-bridge':'浏览器插件桥','set-asr':'本地转写模型（Whisper）','set-automation':'字幕与文稿自动化','set-bili':'B站登录态','set-native':'受控浏览窗口','set-cookies':'Cookie 导入','set-direct':'浏览器登录态直读','set-pixiv':'Pixiv 授权','set-proxy':'网络代理','set-engines':'下载引擎','set-conc':'并发与限速','set-localeng':'本地文件安装引擎','set-mcplog':'AI 调用记录','set-appearance':'外观','set-notify':'通知与自启','set-downloads':'数据目录与容量','set-update':'软件更新','set-subs':'删帖账本与迁移','set-backup':'备份与恢复','set-data':'迁移与磁盘保护','set-about':'关于 Keepsake','set-strategy':'限流策略 · 远程规则 · 运行自适应','set-weread':'公众号追更'};
+      const TITLE_MAP={'set-ai':'AI 接口（自带 Key）','set-mcp':'MCP 服务器','set-bridge':'浏览器插件桥','set-asr':'本地转写模型（Whisper）','set-automation':'字幕与文稿自动化','set-bili':'B站登录态','set-native':'受控浏览窗口','set-cookies':'Cookie 导入','set-direct':'浏览器登录态直读','set-pixiv':'Pixiv 授权','set-proxy':'网络代理','set-engines':'下载引擎','set-conc':'并发与限速','set-localeng':'本地文件安装引擎','set-mcplog':'AI 调用记录','set-appearance':'外观','set-notify':'通知与自启','set-downloads':'数据目录与容量','set-update':'软件更新','set-subs':'删帖账本与迁移','set-backup':'备份与恢复','set-storage':'存储治理','set-data':'迁移与磁盘保护','set-about':'关于 Keepsake','set-strategy':'限流策略 · 远程规则 · 运行自适应','set-weread':'公众号追更'};
       summary.textContent=TITLE_MAP[id]||title;
       if(h3)for(const node of [...h3.children])if(node.id)summary.appendChild(node);   // 保留版本号等标题内真实状态挂点
       details.appendChild(summary);

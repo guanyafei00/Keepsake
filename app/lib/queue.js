@@ -17,6 +17,7 @@ const procreg = require('./procregistry');   // 退出只杀登记 PID（P2）
 const { createResolver } = require('./engine_paths');   // P1-10 统一 pick 优先级（engines 优先、随包回退）
 const netguard = require('./netguard');   // 复审 P1：直链下载每跳 SSRF 闸（协议/host/DNS/钉 IP）
 const guestFallback = require('./guest_fallback');   // 游客回落分类器+按站 hasAuth（与 subs 共用口径）
+const storage = require('./storage');   // V07-02 W3 存储治理：配额判定（409 语义 held）
 const _resolver = createResolver();
 
 let BIN = path.join(__dirname, '..', 'resources', 'bin');
@@ -26,6 +27,8 @@ let OUTDIR = null;
 let USERDATA_DIR = null;   // 3.5 磁盘双卷：userData 卷与 outDir 卷分别检查
 let PROXY = null;
 let MIN_FREE_MB = 1000;   // #70①：目标盘剩余空间低于此值任务挂起（0=关闭检测）
+let QUOTA_MB = 0;         // V07-02 W3：下载目录配额 MB（0=不限）；超限任务 held（409 语义：保留任务可恢复）
+let _usedBytesFn = null;  // outDir 已用字节回调（ipc/main 提供 storage.usageStat 结果，60s 缓存）；null=跳过检测
 let MAX_CONCURRENT = 2;   // 同时下载任务数（设置页可调 1-5，热更新即时生效）
 let RATE_LIMIT = 0;       // 下载限速字节/秒（0=不限；yt-dlp --limit-rate + 直连引擎节流；gallery-dl 图文站不适用）
 let GDL_CFG = null;   // gallery-dl 配置：stdout/stderr 强制 UTF-8（韩/日/emoji 否则被内部替换成 '???')
@@ -87,7 +90,7 @@ function errCodeOf(msg) {
   return null;
 }
 
-function configure({ binDir, cookiePath, outDir, userDataDir, proxy, minFreeMB, enginesDir, watchdogTotalMin, watchdogStallMin, maxConcurrent, rateLimitMB, dyingStepMs, dyingMaxMs }) {
+function configure({ binDir, cookiePath, outDir, userDataDir, proxy, minFreeMB, storageQuotaMB, usedBytesFn, enginesDir, watchdogTotalMin, watchdogStallMin, maxConcurrent, rateLimitMB, dyingStepMs, dyingMaxMs }) {
   if (binDir) BIN = binDir;
   _resolver.configure({ bundledDir: BIN, enginesDir: enginesDir || ENGINES });
   if (cookiePath) COOKIE = cookiePath;
@@ -95,6 +98,8 @@ function configure({ binDir, cookiePath, outDir, userDataDir, proxy, minFreeMB, 
   if (userDataDir) USERDATA_DIR = userDataDir;
   if (proxy !== undefined) PROXY = proxy || null;   // 空串清除
   if (minFreeMB !== undefined) MIN_FREE_MB = Math.max(0, Number(minFreeMB) || 0);
+  if (storageQuotaMB !== undefined) QUOTA_MB = Math.max(0, Math.floor(Number(storageQuotaMB) || 0));
+  if (usedBytesFn !== undefined) _usedBytesFn = typeof usedBytesFn === 'function' ? usedBytesFn : null;
   if (enginesDir) ENGINES = enginesDir;
   _resolver.configure({ bundledDir: BIN, enginesDir: ENGINES });
   if (watchdogTotalMin !== undefined) WATCHDOG_TOTAL_MIN = Math.max(0, Number(watchdogTotalMin) || 0);   // 0=关闭
@@ -259,6 +264,15 @@ function diskStatus() {
   });
 }
 function diskLow() { return diskStatus().some(v => v.low); }
+// V07-02 W3 配额检测：与 diskLow 同口径——检测失败/未配置一律放行（绝不因检测失败阻断下载）
+function quotaStateNow() {
+  if (!QUOTA_MB) return { quotaMB: 0, over: false };
+  let used = null;
+  try { used = _usedBytesFn ? _usedBytesFn() : null; } catch (e) { used = null; }
+  return storage.quotaState({ usedBytes: used, quotaMB: QUOTA_MB });
+}
+function quotaFull() { return quotaStateNow().over; }
+const QUOTA_HELD_MSG = '存储配额已满（409 语义：任务保留，清理下载目录或调大配额后自动继续）';
 // 1.3 统一终态集合：partial 是终态（可重试补齐/清理/淘汰/忽略），不得再各处手写漏项
 const TERMINAL_STATUSES = ['done', 'partial', 'error', 'canceled', 'ignored', 'interrupted'];
 const FINISHED_STATUSES = ['done', 'partial', 'error', 'canceled'];
@@ -955,6 +969,7 @@ class DownloadQueue {
     it._guestFallbackUsed = !!it._forceAuthRetry;
     it._forceAuthRetry = false;
     it._diskHeld = false;   // 手动重试 = 用户确认空间已处理，清磁盘挂起标记
+    it._quotaHeld = false;   // V07-02 W3：手动重试同样越过配额挂起（用户显式意图优先，409 不拦重试）
     this.tick(); this.push();
     return { ok: true, status: it.status };
   }
@@ -1055,7 +1070,7 @@ class DownloadQueue {
       // _runSeq 是 run 序号（内部幂等标记），_directPayload 是内嵌归档载荷（含媒体直链/UA，不外泄渲染层）；
       // _directReq 是下载中挂着的 http.ClientRequest（含 TLSSocket 循环引用）：不剔除会导致
       // JSON.stringify 抛 circular structure（store 落盘全断）+ IPC 结构化克隆失败（UI 停更）——均不得泄漏
-      const { _child, _wasActive, _files, _diskTimer, _diskHeld, _runSeq, _articleCtl, _directPayload, _directPayloadAt, _directReq, _removed, _lineBufs, _infoJson, _infoPlaylist, _coverFiles, _infoFiles, _metaById, _spdT, _spdB, _probing, _rateBytes, _ratePaused, _directFinalPath, _watchdogRetries, _watchdogRetry, _lastOutput, _startedAt, _lastOutSize, ...rest } = this.items.get(id);   // 夜审计④ _infoJson 是带时效的捕获文件，落盘重启复用必过期——不入快照，恢复后重新捕获；🔴#12 补运行态字段：_probing 落盘会让重启恢复的任务恒显「正在读取视频信息」，_rateBytes/_ratePaused/_directFinalPath/_watchdogRetries/_watchdogRetry/_lastOutput/_startedAt/_lastOutSize 均为单次 run 内的瞬时值
+      const { _child, _wasActive, _files, _diskTimer, _diskHeld, _quotaHeld, _runSeq, _articleCtl, _directPayload, _directPayloadAt, _directReq, _removed, _lineBufs, _infoJson, _infoPlaylist, _coverFiles, _infoFiles, _metaById, _spdT, _spdB, _probing, _rateBytes, _ratePaused, _directFinalPath, _watchdogRetries, _watchdogRetry, _lastOutput, _startedAt, _lastOutSize, ...rest } = this.items.get(id);   // 夜审计④ _infoJson 是带时效的捕获文件，落盘重启复用必过期——不入快照，恢复后重新捕获；🔴#12 补运行态字段：_probing 落盘会让重启恢复的任务恒显「正在读取视频信息」，_rateBytes/_ratePaused/_directFinalPath/_watchdogRetries/_watchdogRetry/_lastOutput/_startedAt/_lastOutSize 均为单次 run 内的瞬时值；V07-02 _quotaHeld 是运行态挂起标记，不入快照（重启后 quotaFull() 重新判定）
       // 3.5 产出文件增量持久化：_files 本体不入快照，但 outputFiles 随 tasks.json 落盘，
       // 启动对账（collectOutputs）据此补 source/manifest
       rest.outputFiles = producedFiles([...new Set([...(Array.isArray(_files) ? _files : []), ...(Array.isArray(rest.outputFiles) ? rest.outputFiles : [])])]);   // P1① 临时分片名不落盘记账
@@ -1115,10 +1130,10 @@ class DownloadQueue {
   }
 
   tick() {
-    // 熔断解除的 held 任务回队（_diskHeld 除外——磁盘挂起要等空间恢复，见 diskWatch）
+    // 熔断解除的 held 任务回队（_diskHeld/_quotaHeld 除外——磁盘/配额挂起要等空间恢复，见 wakeHeld）
     for (const id of this.order) {
       const it = this.items.get(id);
-      if (it.status === 'held' && !it._diskHeld && !strategy.isBreakered(it.url)) {
+      if (it.status === 'held' && !it._diskHeld && !it._quotaHeld && !strategy.isBreakered(it.url)) {
         it.status = 'queued';
         it.error = null;
       }
@@ -1131,6 +1146,17 @@ class DownloadQueue {
           it.status = 'held';
           it._diskHeld = true;
           it.error = '磁盘空间不足（剩余 ' + freeMB() + ' MB < ' + MIN_FREE_MB + ' MB），已暂停——清理空间后自动继续';
+        }
+      }
+    }
+    // V07-02 W3：配额已满 → queued 全量挂起（409 语义：任务保留不丢，腾出后 wakeHeld 自动继续）
+    if (quotaFull()) {
+      for (const id of this.order) {
+        const it = this.items.get(id);
+        if (it.status === 'queued') {
+          it.status = 'held';
+          it._quotaHeld = true;
+          it.error = QUOTA_HELD_MSG;
         }
       }
     }
@@ -1153,6 +1179,7 @@ class DownloadQueue {
       }
       if (!next) break;
       if (diskLow()) { next.status = 'held'; next._diskHeld = true; next.error = '磁盘空间不足，已暂停——清理空间后自动继续'; continue; }
+      if (quotaFull()) { next.status = 'held'; next._quotaHeld = true; next.error = QUOTA_HELD_MSG; continue; }   // V07-02 W3
       this.run(next);
     }
     // 定时回查：held（熔断/磁盘）或被熔断卡住的 queued，30 秒一轮。
@@ -1223,13 +1250,17 @@ class DownloadQueue {
     }
   }
 
-  // 磁盘挂起任务：空间恢复即回队（#70①）
+  // 磁盘/配额挂起任务：空间恢复或配额腾出即回队（#70① / V07-02 W3）
   wakeHeld() {
-    if (diskLow()) return;
     for (const id of this.order) {
       const it = this.items.get(id);
-      if (it.status === 'held' && it._diskHeld) {
+      if (it.status !== 'held') continue;
+      if (it._diskHeld && !diskLow()) {
         it._diskHeld = false;
+        it.status = 'queued';
+        it.error = null;
+      } else if (it._quotaHeld && !diskLow() && !quotaFull()) {
+        it._quotaHeld = false;
         it.status = 'queued';
         it.error = null;
       }
@@ -1326,6 +1357,15 @@ class DownloadQueue {
         it.status = 'held';
         it._diskHeld = true;
         it.error = '磁盘空间不足（剩余 ' + freeMB() + ' MB），已暂停——清理空间后自动继续';
+        this.active = Math.max(0, this.active - 1);
+        it._wasActive = false;
+        clearInterval(it._diskTimer); it._diskTimer = null;
+        this.tick(); this.push();
+      } else if (quotaFull()) {   // V07-02 W3：配额超限，409 语义保留任务
+        killTree(child);
+        it.status = 'held';
+        it._quotaHeld = true;
+        it.error = QUOTA_HELD_MSG;
         this.active = Math.max(0, this.active - 1);
         it._wasActive = false;
         clearInterval(it._diskTimer); it._diskTimer = null;
@@ -1581,6 +1621,15 @@ class DownloadQueue {
         it.status = 'held';
         it._diskHeld = true;
         it.error = '磁盘空间不足（剩余 ' + freeMB() + ' MB），已暂停——清理空间后自动继续';
+        this.active = Math.max(0, this.active - 1);
+        it._wasActive = false;
+        clearInterval(it._diskTimer); it._diskTimer = null;
+        this.tick(); this.push();
+      } else if (quotaFull()) {   // V07-02 W3：配额超限，409 语义保留任务
+        if (it._directReq) { try { it._directReq.destroy(); } catch (e) {} }
+        it.status = 'held';
+        it._quotaHeld = true;
+        it.error = QUOTA_HELD_MSG;
         this.active = Math.max(0, this.active - 1);
         it._wasActive = false;
         clearInterval(it._diskTimer); it._diskTimer = null;
@@ -2022,6 +2071,15 @@ class DownloadQueue {
         it.status = 'held';
         it._diskHeld = true;
         it.error = '磁盘空间不足（剩余 ' + freeMB() + ' MB），已暂停——清理空间后自动继续';
+        this.active = Math.max(0, this.active - 1);
+        it._wasActive = false;
+        clearInterval(it._diskTimer); it._diskTimer = null;
+        this.tick(); this.push();
+      } else if (quotaFull()) {   // V07-02 W3：配额超限，409 语义保留任务
+        if (it._articleCtl) { it._articleCtl.canceled = true; try { if (it._articleCtl.win) it._articleCtl.win.destroy(); } catch (e) {} it._articleCtl = null; }
+        it.status = 'held';
+        it._quotaHeld = true;
+        it.error = QUOTA_HELD_MSG;
         this.active = Math.max(0, this.active - 1);
         it._wasActive = false;
         clearInterval(it._diskTimer); it._diskTimer = null;
