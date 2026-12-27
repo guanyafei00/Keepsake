@@ -1127,6 +1127,14 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
   // 期才重试、耗尽停推并在订阅卡显形。旧实现失败不记 known 即每轮 fresh
   // 重入队，确定性失败（404/私密/已删）每 10 分钟重打站点无限循环。
   // done 的未记账部分是 range 漂移未命中（下轮按新序号自愈），不算失败。
+  // V07-03：掉盘恢复边沿（wakeHeld 内掉盘挂起回队时触发）→ 档案库自动重扫：
+  // 推 library:changed（渲染层 scheduleLibRefresh 单飞重扫，GAP-08 机制复用）+
+  // 文稿索引对账。恢复重扫必须 force 全量——掉盘期间缓存签名可能整体失配。
+  queue.onOutDirRestore = () => {
+    try { log.info('queue', '下载目录恢复接入，自动重扫媒体库与文稿索引'); } catch (e) {}
+    try { library.scan({ force: true }).then(r => { try { scheduleTextReindex(r); } catch (e) {} }).catch(() => {}); } catch (e) {}
+    if (win && !win.isDestroyed()) { try { win.webContents.send('library:changed'); } catch (e) {} }
+  };
   queue.onTerminal = it => {
     // 夜审计①②：回溯终态证据当刻落 sub（不靠下轮检查从队列任务反推，
     // 任务被淘汰/清终态后证据不丢）。gdl/x 整页型：done/canceled/ignored/

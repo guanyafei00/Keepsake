@@ -273,6 +273,17 @@ function quotaStateNow() {
 }
 function quotaFull() { return quotaStateNow().over; }
 const QUOTA_HELD_MSG = '存储配额已满（409 语义：任务保留，清理下载目录或调大配额后自动继续）';
+// V07-03 掉盘保护：下载目录不可达（移动硬盘拔出/盘符变更/目录被删）→ 全局 hold。
+// 口径与 diskLow/quotaFull 的「检测失败放行」铁律区分：只有 statfs 明确报
+// ENOENT/EIO/ENXIO（目录不存在或设备层不可读 = 确凿的掉盘特征）才判 down；
+// EBUSY/EACCES 等不确定状况仍放行，绝不因检测失败阻断下载。下载挂起不丢任务
+// （409 同语义），盘恢复后 wakeHeld 自动回队并触发恢复重扫（onOutDirRestore）。
+function outDirDown() {
+  if (!OUTDIR) return false;
+  try { fs.statfsSync(OUTDIR); return false; }
+  catch (e) { return !!(e && (e.code === 'ENOENT' || e.code === 'EIO' || e.code === 'ENXIO')); }
+}
+const OUTDIR_DOWN_MSG = '下载目录不可用（可能已拔出或盘符变更），已暂停——重新接入后自动继续，任务不丢失';
 // 1.3 统一终态集合：partial 是终态（可重试补齐/清理/淘汰/忽略），不得再各处手写漏项
 const TERMINAL_STATUSES = ['done', 'partial', 'error', 'canceled', 'ignored', 'interrupted'];
 const FINISHED_STATUSES = ['done', 'partial', 'error', 'canceled'];
@@ -1070,7 +1081,7 @@ class DownloadQueue {
       // _runSeq 是 run 序号（内部幂等标记），_directPayload 是内嵌归档载荷（含媒体直链/UA，不外泄渲染层）；
       // _directReq 是下载中挂着的 http.ClientRequest（含 TLSSocket 循环引用）：不剔除会导致
       // JSON.stringify 抛 circular structure（store 落盘全断）+ IPC 结构化克隆失败（UI 停更）——均不得泄漏
-      const { _child, _wasActive, _files, _diskTimer, _diskHeld, _quotaHeld, _runSeq, _articleCtl, _directPayload, _directPayloadAt, _directReq, _removed, _lineBufs, _infoJson, _infoPlaylist, _coverFiles, _infoFiles, _metaById, _spdT, _spdB, _probing, _rateBytes, _ratePaused, _directFinalPath, _watchdogRetries, _watchdogRetry, _lastOutput, _startedAt, _lastOutSize, ...rest } = this.items.get(id);   // 夜审计④ _infoJson 是带时效的捕获文件，落盘重启复用必过期——不入快照，恢复后重新捕获；🔴#12 补运行态字段：_probing 落盘会让重启恢复的任务恒显「正在读取视频信息」，_rateBytes/_ratePaused/_directFinalPath/_watchdogRetries/_watchdogRetry/_lastOutput/_startedAt/_lastOutSize 均为单次 run 内的瞬时值；V07-02 _quotaHeld 是运行态挂起标记，不入快照（重启后 quotaFull() 重新判定）
+      const { _child, _wasActive, _files, _diskTimer, _diskHeld, _quotaHeld, _diskDownHeld, _runSeq, _articleCtl, _directPayload, _directPayloadAt, _directReq, _removed, _lineBufs, _infoJson, _infoPlaylist, _coverFiles, _infoFiles, _metaById, _spdT, _spdB, _probing, _rateBytes, _ratePaused, _directFinalPath, _watchdogRetries, _watchdogRetry, _lastOutput, _startedAt, _lastOutSize, ...rest } = this.items.get(id);   // 夜审计④ _infoJson 是带时效的捕获文件，落盘重启复用必过期——不入快照，恢复后重新捕获；🔴#12 补运行态字段：_probing 落盘会让重启恢复的任务恒显「正在读取视频信息」，_rateBytes/_ratePaused/_directFinalPath/_watchdogRetries/_watchdogRetry/_lastOutput/_startedAt/_lastOutSize 均为单次 run 内的瞬时值；V07-02 _quotaHeld 是运行态挂起标记，不入快照（重启后 quotaFull() 重新判定）；V07-03 _diskDownHeld 同口径（重启后 outDirDown() 重新判定）
       // 3.5 产出文件增量持久化：_files 本体不入快照，但 outputFiles 随 tasks.json 落盘，
       // 启动对账（collectOutputs）据此补 source/manifest
       rest.outputFiles = producedFiles([...new Set([...(Array.isArray(_files) ? _files : []), ...(Array.isArray(rest.outputFiles) ? rest.outputFiles : [])])]);   // P1① 临时分片名不落盘记账
@@ -1130,10 +1141,10 @@ class DownloadQueue {
   }
 
   tick() {
-    // 熔断解除的 held 任务回队（_diskHeld/_quotaHeld 除外——磁盘/配额挂起要等空间恢复，见 wakeHeld）
+    // 熔断解除的 held 任务回队（_diskHeld/_quotaHeld/_diskDownHeld 除外——磁盘/配额/掉盘挂起要等恢复，见 wakeHeld）
     for (const id of this.order) {
       const it = this.items.get(id);
-      if (it.status === 'held' && !it._diskHeld && !it._quotaHeld && !strategy.isBreakered(it.url)) {
+      if (it.status === 'held' && !it._diskHeld && !it._quotaHeld && !it._diskDownHeld && !strategy.isBreakered(it.url)) {
         it.status = 'queued';
         it.error = null;
       }
@@ -1160,6 +1171,18 @@ class DownloadQueue {
         }
       }
     }
+    // V07-03 掉盘保护：下载目录不可达 → queued 全量挂起（任务保留不丢；正在跑的
+    // 让它自然失败，不杀进程——引擎报错后可重试，避免杀进程产生半截文件）
+    if (outDirDown()) {
+      for (const id of this.order) {
+        const it = this.items.get(id);
+        if (it.status === 'queued') {
+          it.status = 'held';
+          it._diskDownHeld = true;
+          it.error = OUTDIR_DOWN_MSG;
+        }
+      }
+    }
     while (this.active < MAX_CONCURRENT && !this.stopNew) {   // 并发数热更新：读模块级值，调小立即生效；优雅停止时不接新
       // S-queue O(n) 调度（审计原型移植）：一次预计算「忙碌身份/knownId 集合」再线性找首个可启动任务。
       // 旧实现 find 内嵌 order.some → O(n²)（1000 排队实测 157ms/tick，回溯批量入队卡主进程）。
@@ -1180,6 +1203,7 @@ class DownloadQueue {
       if (!next) break;
       if (diskLow()) { next.status = 'held'; next._diskHeld = true; next.error = '磁盘空间不足，已暂停——清理空间后自动继续'; continue; }
       if (quotaFull()) { next.status = 'held'; next._quotaHeld = true; next.error = QUOTA_HELD_MSG; continue; }   // V07-02 W3
+      if (outDirDown()) { next.status = 'held'; next._diskDownHeld = true; next.error = OUTDIR_DOWN_MSG; continue; }   // V07-03 掉盘保护
       this.run(next);
     }
     // 定时回查：held（熔断/磁盘）或被熔断卡住的 queued，30 秒一轮。
@@ -1250,12 +1274,20 @@ class DownloadQueue {
     }
   }
 
-  // 磁盘/配额挂起任务：空间恢复或配额腾出即回队（#70① / V07-02 W3）
+  // 磁盘/配额/掉盘挂起任务：空间恢复、配额腾出或盘重新接入即回队（#70① / V07-02 W3 / V07-03）
+  // V07-03：掉盘挂起恢复的边沿触发 this.onOutDirRestore()（main 注入 → 档案库自动重扫，
+  // 恢复后 UI/索引立即对账，不等用户手动刷新）。无 hook 或回调异常不影响回队。
   wakeHeld() {
+    let outDirRestored = false;
     for (const id of this.order) {
       const it = this.items.get(id);
       if (it.status !== 'held') continue;
-      if (it._diskHeld && !diskLow()) {
+      if (it._diskDownHeld && !outDirDown()) {
+        it._diskDownHeld = false;
+        it.status = 'queued';
+        it.error = null;
+        outDirRestored = true;
+      } else if (it._diskHeld && !diskLow()) {
         it._diskHeld = false;
         it.status = 'queued';
         it.error = null;
@@ -1264,6 +1296,9 @@ class DownloadQueue {
         it.status = 'queued';
         it.error = null;
       }
+    }
+    if (outDirRestored && typeof this.onOutDirRestore === 'function') {
+      try { this.onOutDirRestore(); } catch (e) { console.warn('[queue] onOutDirRestore hook fail:', e.message); }
     }
   }
 
@@ -2264,4 +2299,4 @@ function engineState() {
   return { ready: missing.length === 0, missing };
 }
 
-module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setMediaLibMode, setDanmaku, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, isContainerTask, reconcileKnownIds, knownIdsToMark, failedIdsToRecord, unproducedIds, isTempOutputFile, producedFiles, taskIdentity, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash, coverArgs, pruneCovers, isCoverFilePath, matchCoverForFile, infoJsonArgs, isInfoFilePath, matchInfoForFile, metaPrintArgs, parseMetaLine, metaForFile, guestDownloadActive, guestFallbackEligible, classifyGuestFailure: guestFallback.classifyGuestFailure, hasAuthAvailable };   // isRateLimitError：#46③ 词边界单测用
+module.exports = { DownloadQueue, configure, reconfigure: configure, setCookieBrowser, setAutoCbz, setMediaLibMode, setDanmaku, setBiliLine, isRateLimitError, engineState, TERMINAL_STATUSES, FINISHED_STATUSES, RETRYABLE_STATUSES, collectOutputs, diskStatus, outDirDown, isContainerTask, reconcileKnownIds, knownIdsToMark, failedIdsToRecord, unproducedIds, isTempOutputFile, producedFiles, taskIdentity, recordProduced, normFileKey, sameDownloadIntent, directPayloadFingerprint, isRiskError, sameFileHash, coverArgs, pruneCovers, isCoverFilePath, matchCoverForFile, infoJsonArgs, isInfoFilePath, matchInfoForFile, metaPrintArgs, parseMetaLine, metaForFile, guestDownloadActive, guestFallbackEligible, classifyGuestFailure: guestFallback.classifyGuestFailure, hasAuthAvailable };   // isRateLimitError：#46③ 词边界单测用；outDirDown：V07-03 掉盘判定单测用

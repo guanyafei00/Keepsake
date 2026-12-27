@@ -313,7 +313,13 @@ async function walk(dir, base, out, ctx) {
 async function scan(opts = {}) {
   // complete=false 表示本次扫描不完整（目录不可达/读失败/超上限截断）：调用方不得据此做全量摘除对账
   if (!OUTDIR) return { groups: [], totalFiles: 0, totalSize: 0, scannedAt: Date.now(), complete: false };
-  try { await fsp.access(OUTDIR); } catch { return { groups: [], totalFiles: 0, totalSize: 0, scannedAt: Date.now(), complete: false }; }
+  // V07-03 掉盘保护：下载目录不可达（拔盘/盘符变更）→ offline=true + complete=false。
+  // 调用方（UI loadLibrary）据此保留上次快照显形，绝不拿空结果当「库已清空」渲染；
+  // textindex prune 已由 complete=false 拦住，不会误摘任何文稿索引。
+  try { await fsp.access(OUTDIR); }
+  catch (e) {
+    return { groups: [], totalFiles: 0, totalSize: 0, scannedAt: Date.now(), complete: false, offline: true, offlineReason: '下载目录不可达（' + ((e && e.code) || '未知') + '）——可能已拔出或盘符变更，恢复接入后自动重扫' };
+  }
   const files = [];
   const ctx = { files: 0, depth: 0, maxFiles: 50000, maxDepth: 12, incomplete: false, errors: 0, incremental: !(opts && opts.force), visited: new Set() };
   await walk(OUTDIR, OUTDIR, files, ctx);

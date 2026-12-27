@@ -13,6 +13,7 @@ const t = (name, cond) => { if (cond) { pass++; console.log('PASS ' + name); } e
   try {
     // ---------- queue：P1-4 去重键 / 同 URL 串行 / P1-7 取消闸 / P1-5 对账 ----------
     const queueMod = require(path.join(APP, 'lib', 'queue'));
+    fs.mkdirSync(path.join(tmp, 'out'), { recursive: true });   // V07-03：产品启动即 mkdir outDir（main.js），测试环境对齐不变式
     queueMod.configure({ binDir: tmp, cookiePath: path.join(tmp, 'cookies.txt'), outDir: path.join(tmp, 'out'), userDataDir: tmp, minFreeMB: 0 });
     const q = new queueMod.DownloadQueue(() => {});
     q.setGracefulStop(true);   // 不真跑任务，只测入队/状态机

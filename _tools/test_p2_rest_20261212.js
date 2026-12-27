@@ -60,6 +60,7 @@ const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'keepsake-p2rest-'));
 
   // ---------- ② 优雅停止恢复 tick ----------
   const { DownloadQueue, configure } = require('../app/lib/queue');
+  fs.mkdirSync(path.join(tmp, 'out'), { recursive: true });   // V07-03：产品启动即 mkdir outDir（main.js），测试环境对齐不变式，否则掉盘保护会 hold 任务
   configure({ cookiePath: path.join(tmp, 'cookies.txt'), outDir: path.join(tmp, 'out'), maxConcurrent: 1 });
   const q = new DownloadQueue(() => {});
   q.setGracefulStop(true);

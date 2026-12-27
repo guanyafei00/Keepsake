@@ -23,6 +23,7 @@ const preload = fs.readFileSync(path.join(__dirname, '../app/preload.js'), 'utf-
 (async () => {
   console.log('== 壳层+01-09 evals ==');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'keepsake-ui0109-'));
+  fs.mkdirSync(path.join(tmp, 'out'), { recursive: true });   // V07-03：产品启动即 mkdir outDir（main.js），测试环境对齐不变式
   configure({ cookiePath: path.join(tmp, 'cookies.txt'), outDir: path.join(tmp, 'out'), maxConcurrent: 1 });
   strategy.configure({ stateFile: path.join(tmp, 'site-state.json') });
   const q = new DownloadQueue(() => {});

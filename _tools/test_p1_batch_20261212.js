@@ -21,6 +21,7 @@ const HOME = 'https://x.com/someuser';
   const strategy = require('../app/lib/strategy');
   // 存量毒化：旧版已把订阅主页写进黑名单
   fs.writeFileSync(path.join(tmp, 'ignored-urls.json'), JSON.stringify([{ url: HOME, title: '旧毒化', at: 1 }]));
+  fs.mkdirSync(path.join(tmp, 'out'), { recursive: true });   // V07-03：产品启动即 mkdir outDir（main.js），测试环境对齐不变式，否则掉盘保护会 hold 任务
   configure({ cookiePath: path.join(tmp, 'cookies.txt'), outDir: path.join(tmp, 'out'), maxConcurrent: 1 });
   strategy.configure({ stateFile: path.join(tmp, 'site-state.json') });
   const q = new DownloadQueue(() => {});

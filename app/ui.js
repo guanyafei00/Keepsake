@@ -4346,7 +4346,12 @@ async function loadLibrary(force) {
   if (!libData) { try { renderLibrary(); } catch (e) {} }
   try {
     const data = await window.keepsake.libraryScan();
-    if (seq === _libScanSeq) { libData = data; _libScanError = ''; renderLibrary(); }
+    if (seq !== _libScanSeq) return;
+    // V07-03 掉盘保护：扫描返回 offline（下载目录不可达）→ 保留旧 libData 继续显形，
+    // 只出提示横幅。绝不拿 offline 的空结果当「库已清空」渲染（拔盘不清库）。
+    if (data && data.offline) { _libScanError = data.offlineReason || '下载目录不可达'; try { renderLibrary(); } catch (e) {} return; }
+    _libScanError = '';
+    libData = data; renderLibrary();
   } catch (e) {
     if (seq === _libScanSeq) {
       _libScanError = '媒体库扫描失败：' + String((e && e.message) || e).slice(0, 120);
