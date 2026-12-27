@@ -704,8 +704,14 @@ const B = path.join(tmpRoot, 'bkdir-placeholder');
     const { fx, call } = setup('x1');
     const variant = (fx.userData === fx.userData.toUpperCase()) ? fx.userData.toLowerCase() : fx.userData.toUpperCase();
     const r = await call('backup:setConfig', { dir: variant, keepN: 5 });
-    assert.strictEqual(r.ok, false, JSON.stringify(r));
-    assert.ok(/重叠/.test(r.reason), '应提示重叠: ' + r.reason);
+    if (process.platform === 'win32' || process.platform === 'darwin') {
+      // 大小写不敏感 FS：变体与 userData 同目录 → 重叠拒绝
+      assert.strictEqual(r.ok, false, JSON.stringify(r));
+      assert.ok(/重叠/.test(r.reason), '应提示重叠: ' + r.reason);
+    } else {
+      // Linux 大小写敏感：变体是不同目录（常不可创建）——无论何种原因都不得成功保存
+      assert.strictEqual(r.ok, false, JSON.stringify(r));
+    }
     assert.strictEqual(settings.get().backupDir, '', '坏目录不得落盘');
   });
 
@@ -742,6 +748,7 @@ const B = path.join(tmpRoot, 'bkdir-placeholder');
 
   // X4（对抗探针二轮）：UNC 一律拒；尾部点/空格变体（Win32 剥除后指向同一目录）必须判重叠
   await T('X4 setConfig UNC/尾部点空格：UNC 拒绝；userData 尾部点/空格变体判重叠拒绝', async () => {
+    if (process.platform !== 'win32') return;   // UNC/尾部点归一均为 win 文件系统语义，posix 无此形态
     const { fx, call } = setup('x4');
     const rUnc = await call('backup:setConfig', { dir: '\\\\localhost\\c$\\tmp\\bk', keepN: 5 });
     assert.strictEqual(rUnc.ok, false, JSON.stringify(rUnc));
@@ -754,6 +761,7 @@ const B = path.join(tmpRoot, 'bkdir-placeholder');
 
   // X5（对抗探针二轮）：对话框选 UNC 作恢复目标必须拒（overlapsLive 对 UNC 与盘符无法等价）
   await T('X5 pickDir restoreTarget UNC：拒绝且不入授权集合', async () => {
+    if (process.platform !== 'win32') return;   // UNC 仅 win 语义
     const { call, dialogQueue } = setup('x5');
     dialogQueue.push({ canceled: false, filePaths: ['\\\\localhost\\c$\\restore-target'] });
     const r = await call('backup:pickDir', { purpose: 'restoreTarget' });

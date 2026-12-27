@@ -85,14 +85,16 @@ T('⑤b 坏规则 fail-safe：NaN/负数维度一律不产生候选（绝不因�
 
 // ---------- isInsideRoot / applyCleanup ----------
 T('⑥b isInsideRoot 尾部点目录名（win 归一同目录）', () => {
-  eq(storage.isInsideRoot(path.join(OUT, 'up1.', 'x.mp4').replace('up1.', 'up1.'), path.join(OUT, 'up1')), true);
+  if (process.platform !== 'win32') return;   // 尾部点归一是 win 文件系统语义
+  eq(storage.isInsideRoot('C:\\tmp\\ks-audit\\out.\\x.mp4', 'C:\\tmp\\ks-audit\\out'), true);
+  eq(storage.isInsideRoot('C:\\tmp\\ks-audit\\out .\\x.mp4', 'C:\\tmp\\ks-audit\\out'), true);
 });
 
-T('⑦ isInsideRoot：根外/root 本身/盘符根拒绝，子路径允许', () => {
+T('⑦ isInsideRoot：根外/root 本身/文件系统根拒绝，子路径允许', () => {
   eq(storage.isInsideRoot(path.join(OUT, 'a.mp4'), OUT), true);
   eq(storage.isInsideRoot(OUT, OUT), false);
   eq(storage.isInsideRoot(path.join(TMP, 'else', 'a.mp4'), OUT), false);
-  eq(storage.isInsideRoot('C:\\x', 'C:\\'), false);
+  if (process.platform === 'win32') eq(storage.isInsideRoot('C:\\x', 'C:\\'), false);   // 盘符根仅 win 语义；posix 由 parse().root 分支覆盖（见⑨）
 });
 T('⑧ applyCleanup：删对/保护不删/root 外拒绝/空目录上清', () => {
   const f1 = mk('bilibili/up1/c1.mp4', 10); const f2 = mk('bilibili/up1/c2.mp4', 10); const f3 = mk('weixin/g1/c3.html', 10);
@@ -107,9 +109,11 @@ T('⑧ applyCleanup：删对/保护不删/root 外拒绝/空目录上清', () =>
   eq(fs.existsSync(OUT), true);   // root 本身保留
   eq(r.freedBytes, 20);
 });
-T('⑨ applyCleanup 盘符根拒绝 + 不存在文件进 failed', () => {
-  const r = storage.applyCleanup('C:\\', [{ path: 'C:\\x\\y.mp4' }], new Set());
-  eq(r.ok, false);
+T('⑨ applyCleanup 盘符根/文件系统根拒绝 + 不存在文件进 failed', () => {
+  const fsRoot = path.parse(OUT).root;   // win='C:\'，posix='/'
+  const outside = path.join(fsRoot, 'x', 'y.mp4');
+  const r = storage.applyCleanup(fsRoot, [{ path: outside }], new Set());
+  eq(r.ok, false, '文件系统根一律拒绝清理');
   const r2 = storage.applyCleanup(OUT, [{ path: path.join(OUT, 'gone.mp4') }], new Set());
   eq(r2.ok, true); eq(r2.failed.length, 1);
 });
