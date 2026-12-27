@@ -1884,6 +1884,28 @@ function refreshSettingsCards() {
   loadEngines(); loadXhsState();
   try { initMcpCard(); } catch (e) {}
   try { refreshBridgeCard(); } catch (e) {}
+  try { syncQuotaBanner(); } catch (e) {}   // W3 收尾：配额超限横幅（系统/守护页顶部醒目提示）
+}
+// ===== W3 收尾：配额超限横幅（D-025 409 语义的用户可见面）=====
+// 数据源 storage:usage 的 quotaState（over=已用≥配额）；_quotaHeld 运行态不入快照（设计），
+// 横幅以现实配额判定为准：超限即提示，腾出自动消失——与队列 wakeHeld 回队条件同口径。
+async function syncQuotaBanner() {
+  if (!window.keepsake.storageUsage) return;
+  const r = await window.keepsake.storageUsage().catch(() => null);
+  const over = !!(r && r.ok && r.over);
+  for (const pid of ['page-settings', 'page-guardian']) {
+    const page = document.getElementById(pid); if (!page) continue;
+    let bar = document.getElementById('quotaBanner-' + pid);
+    if (!over) { if (bar) bar.remove(); continue; }
+    if (!bar) {
+      bar = document.createElement('div');
+      bar.id = 'quotaBanner-' + pid;
+      bar.className = 'quota-banner';
+      bar.setAttribute('role', 'alert');
+      bar.innerHTML = '<span class="tag warn">存储配额已超限</span><span class="meta">新任务已暂停（任务保留，不丢弃）——清理下载目录或调大配额后自动继续下载。</span><button type="button" class="ks-btn sm pri" onclick="switchPage(\'guardian\');switchSet(\'set-storage\')">去存储治理</button>';
+      page.prepend(bar);
+    }
+  }
 }
 // ===== 设置回填守卫（2026-12-16 前端批）=====
 // seq：并发 load* 只有最新一轮能回填，旧轮晚到不覆盖新值。
@@ -5423,6 +5445,14 @@ async function trashFile(p) {
   if (isLibDrawerOpen()) closeLibDrawer();   // P3：抽屉里删文件后抽屉不关闭，仍展示已删文件且操作钮可点
   loadLibrary(true);
 }
+// W3 收尾②：档案抽屉单条「保护」快捷入口——与存储治理页保护清单同一份（storage:setProtected）。
+// 加入后任何存储清理都会跳过它；回收站删除/订阅不受影响，移除仍去守护页存储治理。
+async function protectFile(p) {
+  const name = p.split('\\').pop().split('/').pop();
+  const r = await window.keepsake.storageSetProtected([p], []).catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  if (!r || !r.ok) return toast('加入保护清单失败：' + ((r && r.reason) || '未知原因'), { kind: 'err' });
+  toast('「' + name + '」已加入保护清单 ✓ 今后清理不会碰它', { kind: 'ok' });
+}
 // 整组一键删除（2026-12-08 用户要求）：{站点}/{UP主} 文件夹整体移入回收站，可恢复
 async function trashGroupAsk(key, uploader, count) {
   const site = String(key || '').split('|')[0];
@@ -6319,7 +6349,7 @@ function dFileOps(f) {
   if (f.kind === 'article' || isAv || (f.kind === 'image' && f.hasText)) h += btn(ico('spark',16), 'aiPanel', 'AI 摘要', '', 'AI 摘要');
   if (isAv) h += btn(ico('text',16), 'transcribeFile', '本地转写出 SRT 字幕', '', '转写') + btn(ico('globe',16), 'translateFile', '生成中英双语字幕（无字幕会先自动转写；需在设置页配置 AI）', '', '双语字幕') + btn(ico('video',16), 'burnFile', '把字幕硬烧进视频（生成新视频文件）', '', '烧字幕');
   if (f.kind === 'image') h += btn(ico('doc',16), 'makeCbz', '把该图片所在目录的散图打包成 .cbz 漫画册（含 ComicInfo 元数据）', '', '成册 .cbz');
-  h += btn(ico('link',16), 'openLibSource', '打开来源链接（浏览器）', '', '来源') + btn(ico('trash',16), 'trashFile', '删除（移入回收站，可恢复）', ' style="color:var(--sem-err)"', '删除');
+  h += btn(ico('link',16), 'openLibSource', '打开来源链接（浏览器）', '', '来源') + btn(ico('shield',16), 'protectFile', '加入存储保护清单：今后任何存储清理都不会碰它（回收站删除不受影响）', '', '保护') + btn(ico('trash',16), 'trashFile', '删除（移入回收站，可恢复）', ' style="color:var(--sem-err)"', '删除');
   return h;
 }
 

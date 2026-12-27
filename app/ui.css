@@ -1505,6 +1505,9 @@
   /* 横幅提示条 */
   .banner-strip { background:var(--bg-surface); border:0.5px solid var(--border-subtle); border-radius:var(--r-lg); padding:9px 14px; margin-bottom:12px; display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; }
   .banner-strip.warn { border-color:rgba(255,159,10,.35); background:var(--sem-warn-bg); }
+  /* W3 收尾：存储配额超限横幅（系统/守护页顶部，role=alert；腾出后由 syncQuotaBanner 移除） */
+  .quota-banner { border:0.5px solid rgba(255,159,10,.35); background:var(--sem-warn-bg); border-radius:var(--r-lg); padding:9px 14px; margin-bottom:12px; display:flex; align-items:center; gap:10px; flex-wrap:wrap; }
+  .quota-banner .meta { flex:1; min-width:200px; }
   /* —— 骨架屏（pulse，两主题安全）+ 页面进场动画刻度 —— */
   :root { --dur-1:150ms; --dur-2:220ms; --dur-3:320ms; }
   .skel { border-radius:var(--r-md); background:var(--panel2); animation:skelPulse 1.3s ease-in-out infinite; }
