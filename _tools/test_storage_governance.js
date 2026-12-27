@@ -74,7 +74,20 @@ T('⑥ 保护匹配大小写不敏感（normKey）', () => {
   eq(plan.candidates.length, 0); eq(plan.skippedProtected.length, 1);
 });
 
+T('⑤b 坏规则 fail-safe：NaN/负数维度一律不产生候选（绝不因坏值误删）', () => {
+  const e = [{ path: 'a', size: 1, mtime: Date.now(), kind: 'video' }];
+  eq(storage.buildRetentionPlan(e, { maxAgeDays: NaN }, []).candidates.length, 0);
+  eq(storage.buildRetentionPlan(e, { maxAgeDays: -5 }, []).candidates.length, 0);
+  eq(storage.buildRetentionPlan(e, { minSizeMB: 'x' }, []).candidates.length, 0);
+  eq(storage.buildRetentionPlan(e, { maxSizeMB: -1 }, []).candidates.length, 0);
+  eq(storage.buildRetentionPlan(e, {}, []).candidates.length, 1);   // 无维度才命中
+});
+
 // ---------- isInsideRoot / applyCleanup ----------
+T('⑥b isInsideRoot 尾部点目录名（win 归一同目录）', () => {
+  eq(storage.isInsideRoot(path.join(OUT, 'up1.', 'x.mp4').replace('up1.', 'up1.'), path.join(OUT, 'up1')), true);
+});
+
 T('⑦ isInsideRoot：根外/root 本身/盘符根拒绝，子路径允许', () => {
   eq(storage.isInsideRoot(path.join(OUT, 'a.mp4'), OUT), true);
   eq(storage.isInsideRoot(OUT, OUT), false);

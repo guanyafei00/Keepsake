@@ -102,20 +102,26 @@ function buildRetentionPlan(entries, rule, protectedPaths) {
   const prot = protectedPaths instanceof Set ? protectedPaths : new Set(Array.isArray(protectedPaths) ? protectedPaths : []);
   const kinds = Array.isArray(r.kinds) && r.kinds.length ? new Set(r.kinds) : null;
   const groups = Array.isArray(r.groupKeys) && r.groupKeys.length ? new Set(r.groupKeys) : null;
+  // fail-safe 数值解析：规则提供了该维度但值非法（NaN/负数）→ 规则整体无效，不产生任何候选
+  //（清理场景宁可清不掉也绝不因坏值误删；UI 层另有输入钳制）
+  const numDim = (v) => (v != null && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);
+  const invalidNum = (v) => (v != null && !(Number.isFinite(Number(v)) && Number(v) > 0));
+  const maxAge = numDim(r.maxAgeDays);
+  const minSize = numDim(r.minSizeMB);
+  const maxSize = numDim(r.maxSizeMB);
   const now = Date.now();
   const candidates = [], skippedProtected = [];
   let totalBytes = 0, protectedBytes = 0;
   for (const f of (Array.isArray(entries) ? entries : [])) {
     if (!f || typeof f.path !== 'string' || !f.path) continue;
     if (prot.has(normKey(f.path))) { skippedProtected.push(f); protectedBytes += Number(f.size) || 0; continue; }
+    if (invalidNum(r.maxAgeDays) || invalidNum(r.minSizeMB) || invalidNum(r.maxSizeMB)) continue;   // 坏规则 fail-safe：一律不匹配
     if (kinds && !kinds.has(f.kind)) continue;
     if (groups && (!f.groupKey || !groups.has(f.groupKey))) continue;
-    if (r.maxAgeDays != null && Number.isFinite(Number(r.maxAgeDays)) && Number(r.maxAgeDays) > 0) {
-      if (!f.mtime || now - f.mtime < Number(r.maxAgeDays) * 86400000) continue;
-    }
+    if (maxAge != null && (!f.mtime || now - f.mtime < maxAge * 86400000)) continue;
     const mb = (Number(f.size) || 0) / 1048576;
-    if (r.minSizeMB != null && Number.isFinite(Number(r.minSizeMB)) && Number(r.minSizeMB) > 0 && mb < Number(r.minSizeMB)) continue;
-    if (r.maxSizeMB != null && Number.isFinite(Number(r.maxSizeMB)) && Number(r.maxSizeMB) > 0 && mb > Number(r.maxSizeMB)) continue;
+    if (minSize != null && mb < minSize) continue;
+    if (maxSize != null && mb > maxSize) continue;
     if (r.hasText === true && !f.hasText) continue;
     if (r.hasText === false && f.hasText) continue;
     candidates.push(f);
@@ -130,7 +136,14 @@ function isInsideRoot(child, root) {
   const c = path.resolve(String(child || ''));
   const r = path.resolve(String(root || ''));
   if (!r || r === path.parse(r).root) return false;   // 空根/盘符根一律拒绝（防手滑清盘）
-  const fold = (x) => (process.platform === 'win32' || process.platform === 'darwin' ? x.toLowerCase() : x);
+  const fold = (x) => {
+    // win/darwin 大小写不敏感；win 文件系统对目录名尾部点/空格不敏感（`out.` 指向 `out`）——
+    // 逐段剥尾部点/空格（与 W2 backup_center canonPath 同口径），防 `out.\x` 绕过重叠判定
+    let s = String(x);
+    if (process.platform === 'win32' || process.platform === 'darwin') s = s.toLowerCase();
+    if (process.platform === 'win32') s = s.split('\\').map(seg => seg.replace(/[. ]+$/, '')).join('\\');
+    return s;
+  };
   const cf = fold(c), rf = fold(r);
   if (cf === rf) return false;
   const rel = path.relative(rf, cf);
