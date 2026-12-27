@@ -69,6 +69,7 @@ const secure = require('./lib/secure');
 const asr = require('./lib/asr');
 const { runEngine } = require('./lib/engine_probe');
 const ai = require('./lib/ai');
+const kb = require('./lib/kb');
 const enginesBoot = require('./lib/engines_boot');
 // 首启/更新引擎下载走 net.request+专用 session（2026-12-15 P0/P1 修复）：
 // - session.fetch manual 遇 302 抛 "Redirect was cancelled"，GitHub 资产
@@ -1895,6 +1896,72 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
   ipcMain.handle('text:search', (e, { q, limit }) => {
     const lim = Math.min(100, Math.max(1, Number(limit) || 30));   // limit 钳制，防渲染层传大值放大 snippet 读盘
     return { ok: true, results: textindex.search(q, lim), stats: textindex.stats() };
+  });
+  // ===== 知识库（2026-12-27 P1-P3）：问答 = textindex 召回 + BYOK 生成；笔记 = AI 提取存 userData/知识库（默认关） =====
+  const kbDir = () => path.join(app.getPath('userData'), '知识库');
+  ipcMain.handle('kb:ask', async (e, { q, k } = {}) => {
+    try {
+      const r = await kb.ask(q, k, { fetchImpl: _engineFetchImpl || undefined });
+      return r;
+    } catch (err) { return { ok: false, reason: String(err.message || err).slice(0, 200) }; }
+  });
+  // 笔记清单：已索引文稿（转写完成自动出现在知识库）+ 已生成笔记（存在性标注）
+  ipcMain.handle('kb:notes', () => {
+    const root = kbDir();
+    const noteExists = (up, title) => {
+      const f = path.join(root, kb.safeName(up, '未知作者'), kb.safeName(title, '未命名') + '.md');
+      try { return fs.existsSync(f) ? f : null; } catch (err) { return null; }
+    };
+    const docs = textindex.listDocs(500).map(d => ({
+      path: d.path, title: d.title, up: d.up, mtime: d.mtime,
+      noteFile: noteExists(d.up, d.title),
+    }));
+    return { ok: true, docs, dir: root, aiReady: ai.ready() };
+  });
+  // 生成单条知识笔记：解析文字源（复用 aiTextSource）→ AI 提取 → userData/知识库/<博主>/<标题>.md
+  ipcMain.handle('kb:note:run', async (e, { p } = {}) => {
+    try {
+      const resolved = insideOutDir(p);
+      if (!resolved) return { ok: false, reason: '路径不在下载目录内' };
+      const doc = textindex.docFor(resolved) || {};
+      const src = aiTextSource(resolved);
+      if (!src) return { ok: false, reason: '该内容还没有文字稿——先转写（视频/音频）或确认归档正文已保存' };
+      const text = fs.readFileSync(src, 'utf-8').slice(0, kb.KB_NOTE_MAX_CHARS);
+      const outBody = await ai.run('kbnote', text, { fetchImpl: _engineFetchImpl || undefined });
+      const up = doc.up || '未知作者';
+      const title = doc.title || path.basename(resolved);
+      const dir = path.join(kbDir(), kb.safeName(up));
+      fs.mkdirSync(dir, { recursive: true });
+      let file = path.join(dir, kb.safeName(title) + '.md');
+      for (let i = 2; fs.existsSync(file); i++) file = path.join(dir, kb.safeName(title) + ' ' + i + '.md');
+      fs.writeFileSync(file, kb.noteMarkdown({ title, up, site: '', srcPath: resolved, archived: doc.mtime ? new Date(doc.mtime).toISOString().slice(0, 10) : '' }, text, outBody));
+      return { ok: true, file };
+    } catch (err) { return { ok: false, reason: String(err.message || err).slice(0, 200) }; }
+  });
+  // 一键整理全部：串行补齐缺失笔记（防打爆接口；默认关，用户手动触发）
+  ipcMain.handle('kb:notes:generateAll', async () => {
+    const root = kbDir();
+    const docs = textindex.listDocs(500);
+    let done = 0, failed = 0, skipped = 0;
+    for (const d of docs) {
+      const expect = path.join(root, kb.safeName(d.up, '未知作者'), kb.safeName(d.title, '未命名') + '.md');
+      if (fs.existsSync(expect)) { skipped++; continue; }
+      try {
+        const resolved = insideOutDir(d.path);
+        if (!resolved) { skipped++; continue; }
+        const src = aiTextSource(resolved);
+        if (!src) { skipped++; continue; }
+        const text = fs.readFileSync(src, 'utf-8').slice(0, kb.KB_NOTE_MAX_CHARS);
+        const outBody = await ai.run('kbnote', text, { fetchImpl: _engineFetchImpl || undefined });
+        const dir = path.join(root, kb.safeName(d.up || '未知作者'));
+        fs.mkdirSync(dir, { recursive: true });
+        let file = path.join(dir, kb.safeName(d.title || '未命名') + '.md');
+        for (let i = 2; fs.existsSync(file); i++) file = path.join(dir, kb.safeName(d.title || '未命名') + ' ' + i + '.md');
+        fs.writeFileSync(file, kb.noteMarkdown({ title: d.title, up: d.up, site: '', srcPath: resolved, archived: d.mtime ? new Date(d.mtime).toISOString().slice(0, 10) : '' }, text, outBody));
+        done++;
+      } catch (err) { failed++; log.warn('kb', '笔记生成失败 ' + d.path + ': ' + (err.message || err)); }
+    }
+    return { ok: true, done, failed, skipped, total: docs.length };
   });
   // AI 文本源统一查找（U1）：覆盖三种落盘形态——
   //   ① 视频/音频转写稿：同名 .txt / .srt（whisper 产物）

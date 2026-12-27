@@ -29,7 +29,7 @@ const embedPre = fs.readFileSync(path.join(__dirname, '../app/lib/embed_preload.
     assert.strictEqual(mcp.toolVisible(on, 'library_query'), false);
     assert.strictEqual(mcp.toolVisible(on, 'subs_list'), true);
     assert.strictEqual(mcp.toolVisible({ mcpOn: false, mcpTools: {} }, 'subs_list'), false);
-    assert.strictEqual(mcp.TOOLS.length, 5);
+    assert.strictEqual(mcp.TOOLS.length, 7);   // 2026-12-27 P3 加 kb_search/kb_ask 后 5→7
   });
 
   await test('10 胶囊全同步+白名单+调用记录人话+助理浮卡', () => {

@@ -103,7 +103,7 @@ has('MCP 关闭复制提示先启用', 'MCP 服务器还没启用——先打开
 has('描述五客户端', 'Claude Desktop / Cursor / WorkBuddy·DSH / Codex / Claude Code</b> 五个 AI 客户端');
 has('记录 30s 缓存', 'Date.now() - _mcpRecentAt < 30000');
 has('搜索 debounce', 'function _setSearchDebounced(v, pageId)');
-has('搜索接 debounce', "setSearch.oninput=()=>_setSearchDebounced(setSearch.value,'page-settings')");
+has('搜索接 debounce', "setSearch.oninput=()=>_setSearchDebounced(setSearch.value,conf.page)");
 
 // ---- 4 通知/文案 ----
 has('中断 toast 任务页指粘贴栏下横幅', '在粘贴栏下方的崩溃恢复横幅点「一键恢复」');

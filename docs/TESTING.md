@@ -115,6 +115,7 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/verify_module_deps.js` | unit | 否 | 否 | 无 | 全平台 | 秒级 | 是 |
 | `_tools/test_urlnorm.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `_tools/test_zhihu_bili.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
+| `_tools/test_kb_20261227.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `app/test/secure.test.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |
 | `app/test/index-inline-syntax.test.js` | unit | 否 | 否 | 无 | 全平台 | 秒级 | 是 |
 | `app/test/strategy.test.js` | unit | 否 | 否 | 临时目录 | 全平台 | 秒级 | 是 |

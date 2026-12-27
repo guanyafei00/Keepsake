@@ -64,8 +64,8 @@ has('P1 CmdK 回填保选中', 'renderCmdk(cmdkInput.value, true)');
 has('P1 CmdK 按键恢复选中', 'cmdkResults.findIndex(r => _cmdkKey(r) === prevKey)');
 ok('P1 _cmdkKey file', ctx._cmdkKey({ type: 'file', f: { path: '/a' } }) === 'f:/a');
 hasnt('P1 CmdK sel 硬编码0', "ck-item${i === 0 ? ' sel' : ''}");
-has('P1 变体隐藏卡直达', "else if(id==='set-mcplog')window._aiVariant='13';");
-has('P1 变体 asr 直达', "else if(id==='set-asr'||id==='set-automation')window._aiVariant='13';");
+has('P1 变体隐藏卡直达', "if(groupName==='AI 与 MCP'||groupName==='转写与 AI'){groupName='AI 与集成';}");
+has('P1 变体 asr 直达', "items:['set-conc','set-engines','set-asr','set-automation','set-strategy']");
 
 // P2 前端 14
 has('P2 清除搜索语法', "const b=$(\\'libKw\\')");
@@ -89,7 +89,7 @@ has('P2 引擎进度恢复', 'window._engProgState[d.engine] = { pct: d.pct || 0
 has('P2 热路径 IPC 合并 engine', '_engStateInflight || Date.now() - _engStateAt < 10000');
 has('P2 热路径 IPC 合并 risk', '_riskInflight || Date.now() - _riskAt < 5000');
 has('P2 设置搜索输入', "setSearch.id='rvSetSearch'");
-has('P2 设置搜索接线', "setSearch.oninput=()=>_setSearchDebounced(setSearch.value,'page-settings')");
+has('P2 设置搜索接线', "setSearch.oninput=()=>_setSearchDebounced(setSearch.value,conf.page)");
 has('P2 确认卡连点', 'if (_confirmBusy) return;');
 has('P2 模态 CtrlK inert 守卫', '模态打开时其余层 inert');
 has('P2 invalidIds UI', '失效占位 ${invalidN}');

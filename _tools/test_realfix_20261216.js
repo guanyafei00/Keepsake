@@ -49,10 +49,10 @@ const ok = (name, fn) => Promise.resolve().then(fn).then(() => { n++; console.lo
     const r = await eb._quickProbeDetailed(path.join(dir, 'nope'), ['--version'], 5000, { sleepImpl: async () => { throw new Error('不应重试'); } });
     assert.strictEqual(r.ok, false);
   });
-  // 博主组内页返回：lib-head 不再整块隐藏 + 作者头内显式返回钮
+  // 博主组内页返回：lib-head 不再整块隐藏；返回统一走页头 libBackBtn（2026-12-27 去重：卡内返回钮已撤）
   await ok('组内页返回钮可见', () => {
     assert.ok(!html.includes("lh.style.display = libGroup ? 'none'"), 'lib-head 不得组内隐藏');
-    assert.ok(html.includes('onclick="backLibGroup()" title="返回订阅列表"'), '作者头返回钮');
+    assert.ok(!html.includes('title="返回订阅列表"'), '作者头返回钮不得复现（与页头重复）');
     assert.ok(html.includes('id="libBackBtn"'), '页头返回钮保留');
   });
   // AI 接口去重：无独立「AI 与 MCP」导航入口，set-ai 只归一段

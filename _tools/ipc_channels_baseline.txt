@@ -1,3 +1,7 @@
+ kb:ask'
+ kb:note:run'
+ kb:notes'
+ kb:notes:generateAll'
  ai:fetchModels'
  ai:getConfig'
  ai:pack'

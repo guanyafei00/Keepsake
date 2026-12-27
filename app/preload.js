@@ -86,6 +86,11 @@ contextBridge.exposeInMainWorld('keepsake', {
   subsSetKw: (id, kw) => ipcRenderer.invoke('subs:setKw', { id, kw }),
   subsUpdate: (id, patch) => ipcRenderer.invoke('subs:update', { id, patch }),
   textSearch: (q, limit) => ipcRenderer.invoke('text:search', { q, limit }),
+  // 知识库（2026-12-27 P1-P2）：问答 / 笔记清单 / 生成单条笔记 / 一键整理
+  kbAsk: (q, k) => ipcRenderer.invoke('kb:ask', { q, k }),
+  kbNotes: () => ipcRenderer.invoke('kb:notes'),
+  kbNoteRun: (p) => ipcRenderer.invoke('kb:note:run', { p }),
+  kbNotesGenerateAll: () => ipcRenderer.invoke('kb:notes:generateAll'),
   libSummarize: (key, paths) => ipcRenderer.invoke('lib:summarize', { key, paths: Array.isArray(paths) ? paths : [] }),
   settingsExport: (opts) => ipcRenderer.invoke('settings:export', opts || {}),
   settingsImport: () => ipcRenderer.invoke('settings:import'),

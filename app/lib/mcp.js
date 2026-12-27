@@ -32,6 +32,12 @@ const TOOLS = [
   { name: 'trigger_check', readOnly: false,
     description: 'Ask Keepsake to run a subscription check now (subject to per-site rate-limit spacing). Requires the Keepsake app to be running; returns whether the request was accepted. This is the ONLY write tool.',
     inputSchema: { type: 'object', properties: { subId: { type: 'string', description: 'subscription id from subs_list; empty = check all' } } } },
+  { name: 'kb_search', readOnly: true,
+    description: 'Full-text search over the knowledge base (transcripts of archived videos/audio, article bodies). Returns matching docs with snippets, uploader and file paths. Read-only, local index.',
+    inputSchema: { type: 'object', properties: { q: { type: 'string', description: 'query text (Chinese or English)' }, limit: { type: 'number', description: 'max results (default 10)' } }, required: ['q'] } },
+  { name: 'kb_ask', readOnly: true,
+    description: 'Ask a question about the archived content: retrieves relevant transcript passages locally, then answers with the configured AI (BYOK). Returns the answer plus cited sources. Read-only for local data; consumes the user\'s own AI quota.',
+    inputSchema: { type: 'object', properties: { q: { type: 'string', description: 'the question' } }, required: ['q'] } },
 ];
 
 function toolVisible(settings, name) {
@@ -272,8 +278,47 @@ async function dispatch(userData, name, args) {
     case 'tasks_status': return toolTasksStatus(userData);
     case 'export_paths': return await toolExportPaths(userData, args || {});
     case 'trigger_check': return toolTriggerCheck(userData, args || {});
+    case 'kb_search': return toolKbSearch(userData, args || {});
+    case 'kb_ask': return await toolKbAsk(userData, args || {});
     default: return { error: 'unknown tool: ' + name };
   }
+}
+
+// ---- 知识库工具（2026-12-27 P3）：本地检索只读；kb_ask 走 BYOK，消耗用户自己的 AI 配额 ----
+// textindex 只读装载（与 toolLibraryQuery 同口径：有 .db 走 sqlite 只读，否则 JSON 只读）
+function loadTextIndex(userData) {
+  const ti = require('./textindex');
+  const idxDb = path.join(userData, 'text-index.db');
+  const idxJson = path.join(userData, 'text-index.json');
+  if (fs.existsSync(idxDb)) {
+    ti.configure({ file: idxJson, driver: 'sqlite', readOnly: true });
+    try { if (ti._driver() === 'sqlite') return ti; } catch (e) {}
+  }
+  if (fs.existsSync(idxJson)) {
+    ti.configure({ file: idxJson, readOnly: true });
+    return ti;
+  }
+  return null;
+}
+function toolKbSearch(userData, a) {
+  const ti = loadTextIndex(userData);
+  if (!ti) return { error: 'knowledge index not found (no transcripts indexed yet)' };
+  const q = String(a.q || '').trim();
+  if (!q) return { error: 'q is required' };
+  const limit = Math.max(1, Math.min(Number(a.limit) || 10, 50));
+  const results = ti.search(q, limit);
+  return { ok: true, q, results: results.map(r => ({ path: r.path, title: r.title, up: r.up, snippet: r.snippet || '', kind: r.kind })) };
+}
+async function toolKbAsk(userData, a) {
+  const settings = readJsonSafe(path.join(userData, 'settings.json')) || {};
+  const secure = require('./secure');
+  const ai = require('./ai');
+  ai.configure({ url: settings.aiUrl || '', key: secure.decryptSecret(settings.aiKey), model: settings.aiModel || '' });
+  if (!ai.ready()) return { error: 'AI not configured (set AI url/key/model in Keepsake settings first)' };
+  const kb = require('./kb');
+  const r = await kb.ask(String(a.q || ''), 6, {});
+  if (!r.ok) return { error: r.reason || 'kb_ask failed' };
+  return { ok: true, answer: r.answer, cites: r.cites };
 }
 
 // ---- stdio JSON-RPC 主循环 ----

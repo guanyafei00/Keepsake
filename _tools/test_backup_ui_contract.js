@@ -61,11 +61,11 @@ ok(/esc\(/.test(ui.slice(ui.indexOf('function loadBackupList'), ui.indexOf('asyn
 ok(/if \(_bkBusy\) return;/.test(ui) && /_bkBusy = true; if \(btn\) btn\.disabled = true;/.test(ui) && /finally \{[\s\S]{0,120}_bkBusy = false; if \(btn\) btn\.disabled = false;/.test(ui), 'U2 立即备份防连点（禁用按钮 + 标志位在 finally 复位）');
 // 分组/标题注册
 ok(ui.includes("['set-backup', 'db', '备份与恢复', '整库快照']"), 'U2 SET_GROUPS 维护组登记 set-backup');
-ok(/const RV_SET_GROUPS = \[[\s\S]*?set-appearance[^\]]*'set-backup'[^\]]*\]/.test(ui) && /columns:\[\['set-appearance','set-downloads','set-subs','set-backup'(,'set-storage')?,'set-about'\]/.test(ui), 'U2 RV_SET_GROUPS 存储与同步 items 与列均含 set-backup（W3 起兼容 set-storage 同列）');
+// 2026-12-27 v0.6.4 合入：设置三页制——set-backup/set-storage 归守护页 GUARD_SET_GROUPS「数据与保护」
+ok(/const GUARD_SET_GROUPS = \[[\s\S]*?'set-backup'[\s\S]*?'set-storage'[\s\S]*?\]/.test(ui) && /columns:\[\['set-downloads','set-storage','set-subs'\],\['set-data','set-backup'\]\]/.test(ui), '守护「数据与保护」items 与列含 set-backup/set-storage');
 // V07-02 W3：存储治理卡注册
 ok(ui.includes("['set-storage', 'db', '存储治理', '配额 / 清理']"), 'W3 SET_GROUPS 维护组登记 set-storage');
 ok(ui.includes("'set-storage':'存储治理'"), 'W3 TITLE_MAP 加 set-storage');
-ok(/columns:\[\['set-appearance','set-downloads','set-subs','set-backup','set-storage','set-about'\]/.test(ui), 'W3 RV_SET_GROUPS 列含 set-storage');
 ok(ui.includes("'set-backup':'备份与恢复'"), 'U2 TITLE_MAP 加 set-backup');
 // 设置回填与推送事件
 ok(/_setVal\('bkDirInput', s\.backupDir \|\| ''\)/.test(ui), 'U2 loadSettings 回填 backupDir');
@@ -94,7 +94,7 @@ ok(main.indexOf('backupMod.registerIpc(ipcMain);') > main.indexOf('settingsMod.r
 // ---------- U5：通道基线 6 条备份通道 ----------
 // 基线文件每行形如 ` backup:create'`（与 test_main_smoke.js 的采集格式一致），先归一化再比对
 const blRaw = baseline.split(/\r?\n/).map(s => s.replace(/\r$/, '')).filter(s => s.length > 0);
-ok(blRaw.length === 166, 'U5 基线总数 166（W3 +5：storage:* 四通道 + settings:setStorageQuota）');
+ok(blRaw.length === 170, 'U5 基线总数 170（v0.6.4 合入 +4：kb:ask/kb:note:run/kb:notes/kb:notes:generateAll）');
 for (const ch of ['backup:create', 'backup:list', 'backup:pickDir', 'backup:restore', 'backup:setConfig', 'backup:verify']) ok(blRaw.includes(" " + ch + "'"), 'U5 基线含 ' + ch);
 ok(blRaw.filter(x => x.includes('backup:')).length === 6, 'U5 基线备份通道恰 6 条');
 for (const ch of ['storage:usage', 'storage:cleanupPreview', 'storage:cleanup', 'storage:setProtected', 'settings:setStorageQuota']) ok(blRaw.includes(" " + ch + "'"), 'U5 基线含 ' + ch);   // V07-02 W3

@@ -756,6 +756,36 @@
   #libList { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; }
   #page-settings > .rv-vhead, #page-settings > .rv-chiprow, #page-settings > #rvSetNavHost { flex:none; }
   #rvSetNavHost { margin-bottom:12px; }   /* 2026-12-08 主人反馈：seg 横条与下方内容贴死 → 补 12px 间距 */
+
+  /* 知识库页（2026-12-27 晚）：问答 + 笔记双视图 */
+  #page-knowledge .kb-tabs { display:inline-flex; margin-bottom:12px; }
+  #page-knowledge .kb-askbar { display:flex; gap:10px; padding:12px 14px; margin-bottom:8px; }
+  #page-knowledge .kb-askbar input[type="search"] { flex:1; min-width:0; }
+  #page-knowledge .kb-hint { margin:0 2px 12px; }
+  #page-knowledge .kb-answer { white-space:pre-wrap; line-height:1.7; font-size:13px; margin-bottom:12px; }
+  #page-knowledge .kb-ref { display:inline-block; min-width:16px; text-align:center; font-size:11px; padding:0 4px; margin:0 2px; border-radius:var(--r-sm); background:var(--panel2, rgba(0,122,255,.12)); color:var(--acc2); }
+  #page-knowledge .kb-cites { display:flex; flex-direction:column; gap:8px; }
+  #page-knowledge .kb-cite { display:flex; gap:10px; align-items:flex-start; text-align:left; padding:10px 12px; border:1px solid var(--line, rgba(0,0,0,.08)); border-radius:var(--r-lg); background:var(--panel, #fff); cursor:pointer; }
+  #page-knowledge .kb-cite:hover { border-color:var(--acc2); }
+  #page-knowledge .kb-cite > b { color:var(--acc2); flex:none; }
+  #page-knowledge .kb-cite-main { display:flex; flex-direction:column; gap:2px; min-width:0; }
+  #page-knowledge .kb-cite-t { font-size:13px; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #page-knowledge .kb-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(260px, 1fr)); gap:12px; margin-bottom:12px; }
+  #page-knowledge .kb-entry { display:flex; align-items:center; gap:12px; text-align:left; cursor:pointer; padding:14px 16px; }
+  #page-knowledge .kb-entry .ico { color:var(--acc2); flex:none; }
+  #page-knowledge .kb-entry-main { display:flex; flex-direction:column; gap:3px; flex:1; min-width:0; }
+  #page-knowledge .kb-entry-main b { font-size:14px; }
+  #page-knowledge .kb-entry:hover { border-color:var(--acc2); }
+  #page-knowledge .kb-empty { padding:14px 16px; margin-bottom:12px; }
+  #page-knowledge .kb-notebar { display:flex; align-items:center; gap:10px; margin-bottom:12px; flex-wrap:wrap; }
+  #page-knowledge .kb-upgroup { margin-bottom:12px; padding:14px 16px; }
+  #page-knowledge .kb-up-head { display:flex; align-items:center; gap:8px; margin-bottom:8px; }
+  #page-knowledge .kb-note-list { display:flex; flex-direction:column; }
+  #page-knowledge .kb-note-row { display:flex; align-items:center; gap:10px; padding:8px 0; border-top:1px solid var(--line, rgba(0,0,0,.06)); }
+  #page-knowledge .kb-note-row:first-child { border-top:none; }
+  #page-knowledge .kb-note-main { flex:1; min-width:0; display:flex; flex-direction:column; gap:2px; }
+  #page-knowledge .kb-note-main b { font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  #page-knowledge .kb-dir { margin:6px 2px 0; word-break:break-all; }
   #rvSetScroll { flex:1; min-height:0; overflow-y:auto; overscroll-behavior:contain; padding-right:2px; }
   /* 档案库：按人名分文件夹（组头通栏 + 组内卡片）；左侧分面栏固定 */
   .rv-lib-layout { align-items:flex-start; }
@@ -1671,6 +1701,18 @@
   .sub-name { display:flex; align-items:center; gap:8px; font-weight:600; flex-wrap:wrap; }
   .sub-main .meta { margin-top:2px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .subrow .row-actions { display:flex; gap:8px; flex:none; }
+  /* ===== 订阅卡片排列（2026-12-27 主人拍板：参考图口径，工具栏「☰ 列表 / ▦ 卡片」切换）===== */
+  .sub-cards { display:grid; grid-template-columns:repeat(auto-fill,minmax(300px,1fr)); gap:12px; }
+  .sub-cards .subcard { background:var(--panel); border:1px solid var(--border-hairline); border-radius:var(--r-lg); padding:14px; display:flex; flex-direction:column; gap:8px; cursor:pointer; min-width:0; transition:border-color .15s ease, box-shadow .15s ease; }
+  .sub-cards .subcard:hover { border-color:var(--border-strong); box-shadow:0 4px 14px rgba(0,0,0,.08); }
+  .subcard-top { display:flex; align-items:center; gap:10px; min-width:0; }
+  .subcard-id { flex:1; min-width:0; }
+  .subcard-name { font-weight:600; font-size:14px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .subcard-src { font-size:12px; color:var(--text-secondary); }
+  .subcard-status { flex:none; }
+  .subcard-badges { display:flex; flex-wrap:wrap; gap:6px; }
+  .subcard-meta { font-size:12px; color:var(--text-secondary); line-height:1.65; }
+  .subcard-acts { display:flex; flex-wrap:wrap; gap:6px; margin-top:auto; padding-top:8px; border-top:1px solid var(--border-hairline); }
   .orow { display:flex; align-items:center; gap:10px; min-height:48px; border-top:1px solid var(--border-hairline); cursor:pointer; }
   .orow:first-of-type { border-top:none; }
   .orow:hover { background:var(--bg-hover); }
@@ -1857,6 +1899,8 @@
   .ks-switch:hover { filter:brightness(.97); }
   /* 设置：seg + 双栏卡片网格 */
   #rvSetNavHost { display:flex; align-items:center; gap:12px; margin-bottom:14px; flex-wrap:wrap; }
+  /* 知识/守护页导航条（2026-12-27 三页制）：复用系统页 rvSetNavHost 版式 */
+  #page-knowledge > .rv-set-navhost, #page-guardian > .rv-set-navhost { display:flex; align-items:center; gap:12px; margin-bottom:14px; flex-wrap:wrap; }
   #rvSetNav { display:inline-flex; }
   #rvSetNav .setNavItem { height:28px; padding:0 14px; border-radius:var(--r-sm); font-size:13px; color:var(--text-secondary); display:flex; align-items:center; }
   #rvSetNav .setNavItem:hover { color:var(--text-primary); }

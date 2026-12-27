@@ -29,7 +29,7 @@ ti.reindex([{ path: path.join(ud, 'dl', 'bilibili', 'UP甲', '视频 [BV1xx].mp4
   assert.strictEqual(mcp.TOOLS.filter(t => mcp.toolVisible({ mcpOn: false }, t.name)).length, 0, 'S1 总开关关=全部不可见');
   // S2 逐工具开关
   const st2 = { mcpOn: true, mcpTools: { trigger_check: false } };
-  assert.strictEqual(mcp.TOOLS.filter(t => mcp.toolVisible(st2, t.name)).length, 4, 'S2 逐工具关');
+  assert.strictEqual(mcp.TOOLS.filter(t => mcp.toolVisible(st2, t.name)).length, 6, 'S2 逐工具关');
   assert.strictEqual(mcp.toolVisible(st2, 'library_query'), true, 'S2 只读工具在');
   // S3 subs_list 脱敏：只含白名单字段，无 cookie 痕迹
   fs.writeFileSync(path.join(ud, 'settings.json'), JSON.stringify({ mcpOn: true, outDir: path.join(ud, 'dl') }));

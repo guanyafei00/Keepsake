@@ -383,11 +383,11 @@ const watchdog = setTimeout(async () => {
   await closeApp(ctx); ctx = null;
 
   await t('④ 系统工作区设置开关 → 重启后保留（隔离 userData）', async () => {
-    // 系统页分段子页：autoCbz 在「转写与 AI」段（默认段是站点通行证，须先切段）；
+    // 守护页分段（2026-12-27 晚三页重分：字幕自动化卡随 Whisper 移入守护「引擎与限流」段）；
     // checkbox 本体被 .chk-hidden 隐藏、状态源保留，可见开关是 .ks-switch 按钮。
     const openAutoCbz = async (w) => {
-      await goView(w, 'system', '系统');
-      await w.click('.setNavItem[data-set="rvgroup:转写与 AI"]', { timeout: 15 * 1000 });
+      await goView(w, 'guardian', '守护');
+      await w.click('.setNavItem[data-set="rvgroup:引擎与限流"]', { timeout: 15 * 1000 });
       await w.waitForSelector('.ks-switch[data-for-chk="autoCbzChk"]', { state: 'visible', timeout: 15 * 1000 });
     };
     let c = await launchApp();

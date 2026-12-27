@@ -623,4 +623,39 @@ function exportIndexJson() {
   return { version: 1, docs: Object.assign(Object.create(null), data.docs), index: Object.assign(Object.create(null), data.index) };
 }
 
-module.exports = { onSaveError, lastSaveError, savePending, flush, configure, reindex, reindexAsync, search, stats, _srcAllowed: srcAllowed, exportIndexJson, _driver: () => DRIVER };
+// 知识库问答/笔记（2026-12-27）：按 path 取单条 doc 元数据（含 src 原文指路）；
+// 越界 src 一律不回显（与 search 的 srcAllowed 闸同一口径），不存在返回 null
+function docFor(p) {
+  const key = String(p || '');
+  const d = DRIVER === 'sqlite' ? dbGetDoc(key) : data.docs[key];
+  if (!d) return null;
+  const out = { path: key, title: d.title || path.basename(key), up: d.up || '', mtime: d.mtime || 0, kind: d.kind || 'text' };
+  if (d.src && srcAllowed(d.src, key)) out.src = d.src;
+  return out;
+}
+
+// 知识库「笔记」tab 清单：全部已索引文稿（转写完成即自动出现在知识库——主人拍板）
+function listDocs(limit = 500) {
+  const lim = Math.max(1, Math.min(2000, Number(limit) || 500));
+  const out = [];
+  if (DRIVER === 'sqlite') {
+    for (const r of st('SELECT key, mtime, size, title, up, src, kind FROM docs ORDER BY mtime DESC').iterate()) {
+      const rec = { path: r.key, title: r.title || path.basename(r.key), up: r.up || '', mtime: r.mtime || 0, kind: r.kind || 'text' };
+      if (r.src && srcAllowed(r.src, r.key)) rec.src = r.src;
+      out.push(rec);
+      if (out.length >= lim) break;
+    }
+  } else {
+    for (const p of Object.keys(data.docs)) {
+      const d = data.docs[p];
+      const rec = { path: p, title: d.title || path.basename(p), up: d.up || '', mtime: d.mtime || 0, kind: d.kind || 'text' };
+      if (d.src && srcAllowed(d.src, p)) rec.src = d.src;
+      out.push(rec);
+      if (out.length >= lim) break;
+    }
+  }
+  out.sort((a, b) => (b.mtime || 0) - (a.mtime || 0));
+  return out.slice(0, lim);
+}
+
+module.exports = { onSaveError, lastSaveError, savePending, flush, configure, reindex, reindexAsync, search, stats, docFor, listDocs, _srcAllowed: srcAllowed, exportIndexJson, _driver: () => DRIVER };
