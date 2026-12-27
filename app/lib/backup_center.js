@@ -69,9 +69,14 @@ function safeRelPath(rp) {
 function normalizeRel(rp) { return rp.split(path.sep).join('/'); }
 
 // child 与 parent 相等或位于其内（均 path.resolve 后按段比较）
+// W2 审核 axis2 A-01/A-02：win32/darwin 默认文件系统大小写不敏感，仅大小写不同的
+// 两个路径指向同一目录——折叠大小写后再比较，防「C:\USERS\X」绕过重叠闸。
+// darwin（APFS 默认不敏感）同口径；误折叠只会在大小写敏感 FS 上过严拒绝（fail-safe 方向）。
+const PATH_CASE_FOLD = process.platform === 'win32' || process.platform === 'darwin';
 function isSameOrInside(child, parent) {
-  const c = path.resolve(child);
-  const p = path.resolve(parent);
+  const fold = (p) => (PATH_CASE_FOLD ? String(p).toLowerCase() : String(p));
+  const c = path.resolve(fold(child));
+  const p = path.resolve(fold(parent));
   if (c === p) return true;
   const rel = path.relative(p, c);
   return !!rel && !rel.startsWith('..') && !path.isAbsolute(rel);

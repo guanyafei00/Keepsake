@@ -60,11 +60,40 @@ function trimManifest(m) {
   };
 }
 
+// 失败通知正文脱敏（W2 审核 axis2 D-01）：toast/托盘/手机推送不泄露本机绝对路径——
+// 备份根/数据目录/归档目录整段替换为占位符，其余盘符绝对路径只留末段；
+// log.warn 保留全量原文（本地日志文件，排查需要完整路径）。
+function redactReason(reason) {
+  let s = String(reason || '');
+  const pairs = [];
+  try {
+    const root = resolveBackupRoot();
+    if (root && root.length > 3) pairs.push([root, '<备份目录>']);
+  } catch (e) { /* 取不到备份根就跳过该替换 */ }
+  const c = ctx();
+  if (c.userData) { const ud = path.resolve(c.userData); if (ud.length > 3) pairs.push([ud, '<数据目录>']); }
+  try {
+    const od = settings.get().outDir;
+    if (od) { const r = path.resolve(od); if (r.length > 3) pairs.push([r, '<归档目录>']); }
+  } catch (e) { /* 取不到 outDir 就跳过 */ }
+  for (const [p, label] of pairs) {
+    try {
+      const re = new RegExp(p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi');
+      s = s.replace(re, label);
+    } catch (e) { /* 单条替换失败不影响整体 */ }
+  }
+  // 残余的盘符绝对路径 / 常见 POSIX 绝对路径只留末段（通知里不需要完整路径）
+  s = s.replace(/[A-Za-z]:[\\/][^\s'"，。；)]*/g, (m) => '<…>/' + (m.split(/[\\/]/).filter(Boolean).pop() || m));
+  s = s.replace(/\/(?:Users|home|tmp|var|private)\/[^\s'"，。；)]*/g, (m) => '<…>/' + (m.split('/').filter(Boolean).pop() || m));
+  return s;
+}
+
 // 单通道失败通知（B-05 闭环）：各出口独立 try/catch，任一抛错不得影响主流程返回
 function reportFailure(kind, reason) {
   const c = ctx();
-  const why = String(reason || '未知原因').slice(0, 300);
-  try { if (c.log && typeof c.log.warn === 'function') c.log.warn('backup', '[' + kind + '失败] ' + why); } catch (e) { /* 日志失败不影响返回 */ }
+  const full = String(reason || '未知原因');
+  const why = redactReason(full).slice(0, 300);
+  try { if (c.log && typeof c.log.warn === 'function') c.log.warn('backup', '[' + kind + '失败] ' + full.slice(0, 300)); } catch (e) { /* 日志失败不影响返回 */ }
   try { if (typeof c.toastMsg === 'function') c.toastMsg(kind + '失败：' + why); } catch (e) { /* 前台提示失败不影响返回 */ }
   try { if (typeof c.notifyTray === 'function') c.notifyTray('Keepsake ' + kind + '失败', why); } catch (e) { /* 系统通知失败不影响返回 */ }
   try {

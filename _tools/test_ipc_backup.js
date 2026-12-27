@@ -698,6 +698,48 @@ const B = path.join(tmpRoot, 'bkdir-placeholder');
     assert.strictEqual(s.notifyRemote && s.notifyRemote.events && s.notifyRemote.events.backupFailed, false, 'backupFailed 事件开关应随包保留');
   });
 
+  // ================= X：W2 审核 axis2 探针回归（大小写绕闸 / 通知泄露路径） =================
+  // X1（axis2 A-01）：setConfig 目录与 userData 仅大小写不同 → 必须被重叠闸拒绝（Windows/macOS 大小写不敏感 FS）
+  await T('X1 setConfig 大小写变体：与 userData 仅大小写不同的目录必须拒绝且不落盘', async () => {
+    const { fx, call } = setup('x1');
+    const variant = (fx.userData === fx.userData.toUpperCase()) ? fx.userData.toLowerCase() : fx.userData.toUpperCase();
+    const r = await call('backup:setConfig', { dir: variant, keepN: 5 });
+    assert.strictEqual(r.ok, false, JSON.stringify(r));
+    assert.ok(/重叠/.test(r.reason), '应提示重叠: ' + r.reason);
+    assert.strictEqual(settings.get().backupDir, '', '坏目录不得落盘');
+  });
+
+  // X2（axis2 A-02）：isSameOrInside 在大小写不敏感平台须判变体为重叠——backup_center 层闸（create/restore 共用）
+  await T('X2 isSameOrInside：win32/darwin 大小写变体判重叠；Linux 行为不回归', async () => {
+    const bc = require(path.join(ROOT, 'app/lib/backup_center'));
+    const a = path.join(tmpRoot, 'x2', 'UserData');
+    const b = path.join(tmpRoot, 'x2', 'userdata');
+    const bSub = path.join(tmpRoot, 'x2', 'userdata', 'sub');
+    if (process.platform === 'win32' || process.platform === 'darwin') {
+      assert.strictEqual(bc.isSameOrInside(b, a), true, '仅大小写不同应判相等');
+      assert.strictEqual(bc.isSameOrInside(bSub, a), true, '变体目录内部应判在内');
+    }
+    assert.strictEqual(bc.isSameOrInside(path.join(tmpRoot, 'x2a'), path.join(tmpRoot, 'x2b')), false, '无关目录不误判');
+    assert.strictEqual(bc.isSameOrInside(path.join(tmpRoot, 'x2a'), path.join(tmpRoot, 'x2a', 'sub')), false, '父不应在子内');
+  });
+
+  // X3（axis2 D-01）：失败通知正文不得泄露备份根绝对路径（toast/tray/push 脱敏；log 保留全量供排查）
+  await T('X3 失败通知脱敏：toast/tray/push 不含备份根绝对路径，log 保留全量', async () => {
+    const { base, call, calls } = setup('x3');
+    const f = path.join(base, 'file-root');
+    fs.writeFileSync(f, 'x');
+    settings.set({ backupDir: f });
+    const r = await call('backup:create', {});
+    assert.strictEqual(r.ok, false);
+    assert.ok(!calls.toast.some(m => m.includes(base)), 'toast 泄露绝对路径: ' + JSON.stringify(calls.toast));
+    assert.ok(!calls.tray.some(m => (m.title + m.body).includes(base)), 'tray 泄露绝对路径: ' + JSON.stringify(calls.tray));
+    assert.ok(!calls.push.some(m => (m.title + m.body).includes(base)), 'push 泄露绝对路径: ' + JSON.stringify(calls.push));
+    assert.ok(calls.log.some(m => m.includes(base)), 'log 应保留全量路径供排查: ' + JSON.stringify(calls.log));
+    // 脱敏后仍可读：失败前缀与占位符保留（根路径整段替换为 <备份目录>）
+    assert.ok(calls.toast.some(m => /^备份失败：/.test(m) && m.length > '备份失败：'.length), '脱敏不得把原因清空: ' + JSON.stringify(calls.toast));
+    assert.ok(calls.toast.some(m => m.includes('<备份目录>')), '备份根应替换为占位符: ' + JSON.stringify(calls.toast));
+  });
+
   // 清理
   try { fs.rmSync(tmpRoot, { recursive: true, force: true }); } catch (e) { /* 清理失败可忽略 */ }
   console.log(`\n---- 通过 ${pass}/${pass + fail} ----`);

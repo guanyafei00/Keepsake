@@ -571,6 +571,14 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
     if (patch[k] !== undefined && !Number.isFinite(Number(patch[k]))) { delete patch[k]; out.errors.push(k + ': 类型非法，已跳过'); }
   }
   for (const k of ['notifyDone', 'autoCbz', 'autoSubtitle', 'clipboardWatch', 'wereadEnabled', 'autoStart', 'autoSummary', 'mcpOn', 'bridgeOn', 'engineAutoUpdate', 'appAutoUpdate']) if (patch[k] !== undefined) patch[k] = !!patch[k];
+  // W2 审核 axis2 E-02：备份中心 4 键随迁移包——类型钳制（与 settings.js 归一口径一致），
+  // 防篡改包把 {"evil":true}/数组/字符串写进 settings（settingsSetter 若非 settings.set 则无第二道闸）
+  for (const k of ['backupIncludeMedia', 'backupIncludeAsr', 'backupIncludeThumbs']) if (patch[k] !== undefined) patch[k] = !!patch[k];
+  if (patch.backupRetentionCount !== undefined) {
+    const n = Math.round(Number(patch.backupRetentionCount));
+    if (!Number.isFinite(n)) { delete patch.backupRetentionCount; out.errors.push('backupRetentionCount: 类型非法（应为 1–30 的数字），已跳过'); }
+    else patch.backupRetentionCount = Math.min(30, Math.max(1, n));
+  }
   if (patch.asrModel !== undefined) { if (typeof patch.asrModel === 'string' && patch.asrModel.length <= 100) patch.asrModel = patch.asrModel.trim(); else delete patch.asrModel; }
   for (const k of ['cookieBrowser', 'biliLine', 'notifyMode', 'aiModel', 'updateUrl', 'asrMirror', 'downloadSource', 'srtKeep', 'closeAction']) if (patch[k] !== undefined && typeof patch[k] !== 'string') { delete patch[k]; out.errors.push(k + ': 类型非法，已跳过'); }
   // P2 扩白名单配套钳制：枚举/对象型设置逐个校验，坏值剔除不落盘

@@ -1725,7 +1725,14 @@ function fetchBiliDynamic(uid, pages = 1) {
       clearTimeout(timer);
       try {
         const j = JSON.parse(out.trim().split('\n').pop() || '{}');
-        if (j.code !== 0) return reject(new Error('探针风控 code=' + j.code + '（稍后自动重试，或登录账号解除）'));
+        if (j.code !== 0) {
+          // 探针 code 语义（bili_probe.py）：-1=HTTP/网络层请求失败（连接/超时/HTTPError 如 412），
+          // -352=B 站接口风控，其余为 B 站 API code。旧行把所有非 0 都说成「探针风控…或登录账号解除」，
+          // 文案含「登录」→ main.js 失败分类计入 auth、ui.js 误弹「登录已过期」大横幅（mac 网络层失败被当登录过期）。
+          const msg = String(j.msg || j.message || '').replace(/\s+/g, ' ').trim().slice(0, 120);
+          if (Number(j.code) === -1) return reject(new Error('探针网络请求失败（非风控、与登录无关）: ' + (msg || 'HTTP/网络层错误')));
+          return reject(new Error('探针风控 code=' + j.code + (msg ? '：' + msg : '') + '（稍后自动重试）'));
+        }
         const items = normalizeBiliItems(j.items || []);
         // P2（第五批）：探针明示 partial（has_more 但游标丢失等）透传，不当完整清单
         if (j.partial) { items.partial = true; items.partialReason = j.partialReason || 'B站动态清单不完整（部分返回），未观察到的内容将在下轮补查'; }

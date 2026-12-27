@@ -115,6 +115,20 @@ const src = f => fs.readFileSync(path.join(APP, f), 'utf8');
         subsAdd: () => { abortSubs = true; return { ok: true }; }, subsUrls: [] });
     t('导入 settings 保存失败中止（订阅未动）', apFail.ok === false && abortSubs === false && /中止/.test(apFail.reason));
 
+    // W2 审核 axis2 E-02：迁移包导入的备份键必须钳制（retention 非法剔除并报错、开关 bool 归一、合法值钳 1–30）
+    let clampPatch = null;
+    const apClamp = await backup.apply(
+      { app: 'Keepsake', bundleVersion: 2, settings: { backupRetentionCount: { evil: true }, backupIncludeMedia: [1, 2], backupIncludeAsr: 'yes', backupIncludeThumbs: 0 } },
+      { settingsSetter: p => { clampPatch = p; return { _saveOk: true }; }, subsAdd: () => ({ ok: true }), subsUrls: [] });
+    t('迁移包备份键钳制（retention 非法剔除+报错/开关 bool 归一）', apClamp.ok && clampPatch.backupRetentionCount === undefined
+      && clampPatch.backupIncludeMedia === true && clampPatch.backupIncludeAsr === true && clampPatch.backupIncludeThumbs === false
+      && apClamp.errors.some(s => /backupRetentionCount/.test(String(s))));
+    let clampPatch2 = null;
+    await backup.apply(
+      { app: 'Keepsake', bundleVersion: 2, settings: { backupRetentionCount: 99, backupIncludeMedia: true } },
+      { settingsSetter: p => { clampPatch2 = p; return { _saveOk: true }; }, subsAdd: () => ({ ok: true }), subsUrls: [] });
+    t('迁移包合法 retention 钳 1–30', clampPatch2.backupRetentionCount === 30 && clampPatch2.backupIncludeMedia === true);
+
     // ---------- 持久化：observe / restoreIncrement / textindex ----------
     const subsFile = path.join(tmp, 'subs-live.json');
     fs.writeFileSync(subsFile, JSON.stringify([{ id: 's1', kind: 'bilibili', url: 'https://space.bilibili.com/1', name: 'u', known: [], observe: true }]));

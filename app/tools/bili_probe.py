@@ -113,7 +113,7 @@ def parse_items(data):
     return items
 
 
-PROBE_VERSION = '2026.12.12'   # mac 引擎自愈闸用：engines_boot 装后 spawn --version 验证能跑
+PROBE_VERSION = '2026.12.27'   # mac 引擎自愈闸用：engines_boot 装后 spawn --version 验证能跑（本次：登录态保留会话指纹）
 
 
 def main():
@@ -141,15 +141,19 @@ def main():
         budget = 115.0
     deadline = time.monotonic() + budget
     remaining = lambda: deadline - time.monotonic()
-    # 合并新派发的游客指纹（新值覆盖旧值）
+    # 合并新派发的游客指纹。只补缺失键、不覆盖已有值：登录态 cookies.txt 自带与
+    # SESSDATA 绑定的 buvid3/buvid4，覆盖成新游客指纹会话不一致，易触发 HTTP 412/风控
+    # （W2 审查：mac 端登录后仍探针失败的疑因之一）；游客态无存量键则照常派发新指纹。
+    def merge_fingerprint(cur, fresh):
+        parts = [p for p in (cur or '').split('; ') if p]
+        have = {p.split('=')[0]: p for p in parts}
+        for k, v in (fresh or {}).items():
+            if v and k not in have:
+                have[k] = f'{k}={v}'
+        return '; '.join(have.values())
     try:
         fresh = refresh_guest_cookie(timeout=min(15, remaining()))
-        parts = [p for p in cookie.split('; ') if p] if cookie else []
-        have = {p.split('=')[0]: p for p in parts}
-        for k, v in fresh.items():
-            if v:
-                have[k] = f'{k}={v}'
-        cookie = '; '.join(have.values())
+        cookie = merge_fingerprint(cookie, fresh)
     except Exception:
         pass  # 指纹刷新失败就用存量 cookie
 
@@ -192,12 +196,7 @@ def main():
                 time.sleep(nap)
                 try:
                     fresh = refresh_guest_cookie(timeout=min(15, remaining()))   # 每次重试换新指纹
-                    cur = headers.get('Cookie', '') or cookie
-                    have = {p.split('=')[0]: p for p in cur.split('; ') if p}
-                    for k, v in fresh.items():
-                        if v:
-                            have[k] = f'{k}={v}'
-                    headers['Cookie'] = '; '.join(have.values())
+                    headers['Cookie'] = merge_fingerprint(headers.get('Cookie', '') or cookie, fresh)
                 except Exception:
                     pass
                 continue
