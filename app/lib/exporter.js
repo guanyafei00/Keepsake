@@ -30,12 +30,21 @@ function fmtTime(ms) {
 }
 
 // 通用背压流写器：writeFn(w) 里逐条 await w(str)（w 返回写盘是否完成，仅做背压）。
+// 复审修复：原实现无 'error' 监听——写流打开失败（路径不可写/盘满/网络盘断开）
+// 是 unhandled 'error' event，直接崩溃整个主进程，ipc 层的 {ok:false} 分支永远走不到。
+// 现统一转成 rejected/返回值语义，绝不让流错误逃逸。
 async function _streamWrite(outPath, writeFn) {
   const ws = fs.createWriteStream(outPath, { encoding: 'utf8' });
-  const w = async s => { if (!ws.write(s)) await once(ws, 'drain'); };
+  let streamErr = null;
+  const errDone = new Promise(res => ws.once('error', e => { streamErr = streamErr || e; res(); }));
+  const w = async s => {
+    if (streamErr) throw streamErr;
+    if (!ws.write(s)) { await Promise.race([once(ws, 'drain'), errDone]); if (streamErr) throw streamErr; }
+  };
   try {
     await writeFn(w);
-    await new Promise(res => ws.end(res));
+    await Promise.race([new Promise(res => ws.end(res)), errDone]);
+    if (streamErr) throw streamErr;
     return { ok: true, path: outPath };
   } catch (e) {
     try { ws.destroy(); } catch (e2) {}

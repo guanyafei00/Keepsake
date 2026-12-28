@@ -140,6 +140,28 @@ function mkRow(i) {
     assert.ok(/https:\/\/example\.com\/p\/\d+$/.test(last) || /"/.test(last), '末行含 srcUrl');
   });
 
+  console.log('== 复审回归（2026-12-29）：normUrl query 大小写 / OPML 属性词边界 / 书签 HREF 位置 / 流写错误不崩进程 ==');
+  await t('normUrl 只小写 authority，query/hash 大小写保留', () => {
+    assert.strictEqual(I.normUrl('https://Example.com?Foo=Bar'), 'https://example.com?Foo=Bar');
+    assert.strictEqual(I.normUrl('https://Example.com#FragMent'), 'https://example.com#FragMent');
+    assert.strictEqual(I.normUrl('HTTPS://EXAMPLE.COM/Path?K=V#H'), 'https://example.com/Path?K=V#H');
+  });
+  await t('parseOpml 属性匹配有词边界（context 不误当 text）', () => {
+    const items = I.parseOpml('<outline context="ctx" xmlUrl="https://a.com/rss" text="真名"/>');
+    assert.strictEqual(items[0].name, '真名');
+  });
+  await t('parseBookmarksHtml HREF 非首属性/小写标签都能解析', () => {
+    const a = I.parseBookmarksHtml('<DT><A ADD_DATE="123" HREF="https://x.com/v/1">标题</A>');
+    assert.strictEqual(a.length, 1); assert.strictEqual(a[0].url, 'https://x.com/v/1');
+    const b = I.parseBookmarksHtml('<a href="https://x.com/">t</a>');
+    assert.strictEqual(b.length, 1);
+  });
+  await t('流写目标不可写 → {ok:false} 不崩进程', async () => {
+    const r = await X.exportCsv([{ a: 1 }], 'Z:\\no-such-dir\\ks-review.csv', ['a']);
+    assert.strictEqual(r.ok, false);
+    assert.ok(r.reason && r.reason.length > 0, '带原因');
+  });
+
   console.log('\n===== V07-06 导出/导入 ' + pass + '/' + (pass + fail) + ' =====');
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) {}
   process.exit(fail ? 1 : 0);

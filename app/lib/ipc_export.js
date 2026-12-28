@@ -51,6 +51,8 @@ async function runExport(kind) {
   };
   const spec = kinds[kind];
   if (!spec) return { ok: false, reason: '未知导出类型: ' + kind };
+  // 复审改进：OPML 空订阅先拒绝再弹对话框（原实现弹完对话框才告诉用户没有订阅可导）
+  if (kind === 'opml' && !(subs.list() || []).length) return { ok: false, reason: '暂无订阅可导出' };
   const r = await dialog.showSaveDialog(w, {
     title: '导出 ' + spec.label,
     defaultPath: spec.name,

@@ -8,15 +8,17 @@ function decodeXmlEntities(s) {
     .replace(/&apos;/g, "'").replace(/&#39;/g, "'").replace(/&amp;/g, '&');
 }
 
-// URL 规范化：trim、协议小写、主机小写、去尾斜杠（仅路径尾部，query 不动）
+// URL 规范化：trim、协议小写、主机小写、去尾斜杠（仅路径尾部，query 不动）。
+// 注意：query/hash 大小写敏感（token、片段锚点），只小写 authority——
+// 复审修复：原实现 slash===-1 时把 query/hash 一并小写，与有路径分支不一致，去重键错误合并。
 function normUrl(u) {
   const s = String(u || '').trim();
   const m = s.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):\/\/(.*)$/);
   if (!m) return s;
   const rest = m[2].replace(/\/+$/, '');
-  const slash = rest.indexOf('/');
-  if (slash === -1) return m[1].toLowerCase() + '://' + rest.toLowerCase();
-  return m[1].toLowerCase() + '://' + rest.slice(0, slash).toLowerCase() + rest.slice(slash);
+  const cut = rest.search(/[/?#]/);   // authority 终点：路径 / 或 query ? 或片段 #（取最早出现者）
+  if (cut === -1) return m[1].toLowerCase() + '://' + rest.toLowerCase();
+  return m[1].toLowerCase() + '://' + rest.slice(0, cut).toLowerCase() + rest.slice(cut);
 }
 
 // 浏览器书签 HTML（Netscape 格式）：按文档序扫描 H3（文件夹）/A HREF（条目），
@@ -24,7 +26,9 @@ function normUrl(u) {
 function parseBookmarksHtml(html) {
   const items = [];
   let folder = '';
-  const re = /<H3[^>]*>([\s\S]*?)<\/H3>|<A\s+HREF="([^"]*)"[^>]*>([\s\S]*?)<\/A>/gi;
+  const re = /<H3[^>]*>([\s\S]*?)<\/H3>|<A\b[^>]*?\bHREF="([^"]*)"[^>]*>([\s\S]*?)<\/A>/gi;
+  // 复审修复：原 <A\s+HREF= 要求 HREF 是首个属性，<A ADD_DATE="…" HREF="…">
+  // （Firefox/Safari 导出的常见顺序）整条静默漏掉；改为属性任意位置匹配。
   let m;
   while ((m = re.exec(String(html || ''))) !== null) {
     if (m[1] !== undefined) { folder = decodeXmlEntities(m[1].replace(/<[^>]+>/g, '')).trim(); continue; }
@@ -44,7 +48,8 @@ function parseOpml(xml) {
   while ((m = re.exec(String(xml || ''))) !== null) {
     const attrs = m[1];
     const attr = name => {
-      const mm = attrs.match(new RegExp(name + '="([^"]*)"', 'i'));
+      // \b 词边界：防止 context="x" 被误匹配成 text（复审修复：无边界时订阅真名被丢弃）
+      const mm = attrs.match(new RegExp('\\b' + name + '="([^"]*)"', 'i'));
       return mm ? decodeXmlEntities(mm[1]).trim() : '';
     };
     const url = attr('xmlUrl');
