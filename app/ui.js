@@ -5182,7 +5182,7 @@ function renderLibrary() {
   if($('l-fileAll'))$('l-fileAll').textContent=items.length;
   if($('l-fileOnly'))$('l-fileOnly').textContent=onlyCnt;
   if($('l-fileManual'))$('l-fileManual').textContent=manualCnt;
-  if(libView==='subs'&&!libGroup&&!libKw){libVisibleItems=[];renderSubsGallery();if(_scanWarn||_txtWarn)el.innerHTML=_errWarn+_scanWarn+_txtWarn+el.innerHTML;return;}   // P2 第四批④：有关键词=全库文件搜索，订阅视图也直达文件结果（旧实现恒渲染订阅画廊，Ctrl+K/顶栏搜索在订阅视图搜不到文件）
+  if(libView==='subs'&&!libGroup&&!libKw){libVisibleItems=[];renderSubsGallery();if(_errWarn||_scanWarn||_txtWarn)el.innerHTML=_errWarn+_scanWarn+_txtWarn+el.innerHTML;return;}   // P2 第四批④：有关键词=全库文件搜索，订阅视图也直达文件结果（旧实现恒渲染订阅画廊，Ctrl+K/顶栏搜索在订阅视图搜不到文件）；V07-03 补：_errWarn（掉盘 offline 横幅）单独存在时也要拼，否则订阅画廊视图掉盘完全静默
   const kw=libKw.toLowerCase();
   let list=items.filter(it=>!kw||it.f.name.toLowerCase().includes(kw)||String(it.g.uploader||'').toLowerCase().includes(kw)||String(it.g.site||'').toLowerCase().includes(kw)||txtHit(it.f));
   if(libView==='only')list=list.filter(it=>it.only);
