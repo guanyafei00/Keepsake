@@ -99,6 +99,9 @@ contextBridge.exposeInMainWorld('keepsake', {
   // V07-06 导出/导入
   exportRun: (kind) => ipcRenderer.invoke('export:run', { kind }),
   importRun: (kind) => ipcRenderer.invoke('import:run', { kind }),
+  tagsData: () => ipcRenderer.invoke('tags:data'),
+  tagsQuery: (filter) => ipcRenderer.invoke('tags:query', filter),
+  tagsMutate: (op, args) => ipcRenderer.invoke('tags:mutate', { op, args }),
   libSummarize: (key, paths) => ipcRenderer.invoke('lib:summarize', { key, paths: Array.isArray(paths) ? paths : [] }),
   settingsExport: (opts) => ipcRenderer.invoke('settings:export', opts || {}),
   settingsImport: () => ipcRenderer.invoke('settings:import'),

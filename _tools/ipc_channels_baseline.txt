@@ -174,3 +174,6 @@
  health:ignore'
  export:run'
  import:run'
+ tags:data'
+ tags:query'
+ tags:mutate'

@@ -200,7 +200,8 @@
       <span class="rv-spacer"></span><span class="rv-meta" id="rvLibResult">—</span>
       <button type="button" class="ks-btn sm" onclick="loadLibrary(true)">重新扫描</button>
     </div>
-    <div class="bulk-bar" id="libBulkBar" role="toolbar" aria-label="批量操作"><b>已选 <span id="libBulkN" class="rv-num">0</span> 件</b><span class="meta">仅当前筛选下可见项 · 筛选外与上限外的未选</span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibTranscribe()">转写</button><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibAi()">发给 AI</button><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" onclick="bulkLibDelete()">删除条目</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearLibSel()">取消选择</button></div>
+    <div id="libTagBar" style="display:none;margin:8px 0"></div><!-- V07-07 标签/星标/保存搜索筛选条（renderTagBar 填充） -->
+    <div class="bulk-bar" id="libBulkBar" role="toolbar" aria-label="批量操作"><b>已选 <span id="libBulkN" class="rv-num">0</span> 件</b><span class="meta">仅当前筛选下可见项 · 筛选外与上限外的未选</span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibTranscribe()">转写</button><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibAi()">发给 AI</button><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibStar(true)">★ 星标</button><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibStar(false)">☆ 取消星标</button><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibTagMenu(event)">打标签</button><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" onclick="bulkLibDelete()">删除条目</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearLibSel()">取消选择</button></div>
     <div id="libList"><div class="empty">还没有下载任何媒体——用工具栏「粘贴链接下载」单独收一条，或添加订阅自动追更</div></div>
     <div class="lib-footnote" hidden>只读展示，绝不自动删除文件 · 打开文件、转写、删除检测都在档案抽屉内</div>
   </div>

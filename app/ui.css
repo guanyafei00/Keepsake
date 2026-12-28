@@ -2091,3 +2091,8 @@
   .cap-bar i { display:block; height:100%; background:var(--acc2); border-radius:99px; }
   .cap-bar i.tight { background:var(--sem-warn,#c97a00); }
   .tool-cap:disabled { opacity:.45; cursor:not-allowed; }
+
+/* V07-07 知识组织：标签筛选条 + 行内星标 */
+#libTagBar{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.tag-filter-seg{flex-wrap:wrap}
+.row-star.starred{color:#f59e0b;font-weight:700}

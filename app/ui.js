@@ -1233,7 +1233,7 @@ function switchPage(p) {
   document.querySelectorAll('.page').forEach(n => n.classList.toggle('on', n.id === 'page-' + p));
   // 2026-12-08 主人反馈「点订阅/档案总卡一会」：不再每次切换都全库重扫磁盘（骨架屏→扫描→重渲染必然卡顿）。
   // 有缓存直接渲染；只有脏标记（任务完成推送/回收站删除）或首次进入才扫描。数据新鲜度由 onLibraryRefresh 推送保障。
-  if (p === 'lib') { if (libDirty) { libDirty = false; loadLibrary(true); } else loadLibrary(false); }
+  if (p === 'lib') { loadTagData(); if (libDirty) { libDirty = false; loadLibrary(true); } else loadLibrary(false); }   // V07-07：进档案页同步标签/星标数据
   if (p === 'tasks') { try { render(); } catch (e) {} }   // 非任务页 render 跳过列表 DOM，切回补渲染
   if (p === 'settings' || p === 'guardian') { refreshSettingsCards(); }
   if (p === 'knowledge') { try { renderKnowledge(); } catch (e) {} }   // 2026-12-27 晚：知识页改「知识库」筹备页，不再是设置卡页
@@ -5050,7 +5050,7 @@ function workCard(it, gone, sus) {
 }
 let libUnfold = new Set();     // 档案库按人分组：展开中的人名集合（默认全折叠，点组头展开——2026-12-06 主人拍板）
 function toggleLibFold(up) { if (libUnfold.has(up)) libUnfold.delete(up); else libUnfold.add(up); renderLibrary(); }
-let libFacets = { site:'', kind:'', tag:'', author:'', time:'all' };
+let libFacets = { site:'', kind:'', tag:'', author:'', time:'all', tagsFilter:[], starred:false };   // V07-07 +tagsFilter/starred
 function libraryItems() {
   const out = [];
   for (const g of (libData?.groups || [])) for (const f of (g.files || [])) {
@@ -5237,6 +5237,7 @@ function renderLibrary() {
     el.innerHTML='<div class="inset-group"><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:38%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:26%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:33%;margin:auto 14px"></span></div></div>';return;
   }
   syncLibHead();
+  try { renderTagBar(); } catch (e) {}   // V07-07：筛选态变化同步标签条 chip 激活态
   // 复审第三批 P3：扫描不完整 UI 不提示——complete=false 此前只影响索引
   // 对账，用户看到残缺清单以为文件丢了。顶部横幅明示不完整+原因。
   const _scanWarn = libData.complete === false
@@ -5275,6 +5276,8 @@ function renderLibrary() {
   if(libFacets.tag==='manual')list=list.filter(it=>it.manual);
   if(libFacets.tag==='only')list=list.filter(it=>it.only);
   if(libFacets.time!=='all')list=list.filter(it=>it.f.mtime>=Date.now()-(+libFacets.time*86400000));
+  if(libFacets.starred)list=list.filter(it=>_tagStarSet.has(it.f.path));   // V07-07 星标筛选
+  if(libFacets.tagsFilter&&libFacets.tagsFilter.length)list=list.filter(it=>{const ts=_tagKeyTags.get(it.f.path);if(!ts)return false;return libFacets.tagsFilter.some(id=>ts.has(id));});   // V07-07 标签筛选（多选 OR）
   if(libKind==='video')list=list.filter(it=>it.f.kind==='video');
   else if(libKind==='image')list=list.filter(it=>['image','article'].includes(it.f.kind));
   list.sort((a,b)=>libSortAsc?((a.f.mtime||0)-(b.f.mtime||0)):((b.f.mtime||0)-(a.f.mtime||0)));
@@ -5307,7 +5310,7 @@ function renderLibrary() {
       <span class="file-thumb a${h%6+1}">${cover?`<img loading="lazy" alt="" src="${localImgUrl(cover)}" onerror="this.remove()">`:''}${durTxt?`<span class="work-dur">${durTxt}</span>`:''}</span>
       <div class="file-main"><div class="task-title" title="${escHtmlAttr(stem)}">${esc(stem)}</div><div class="meta file-snip">${snip}</div></div>
       <span class="file-tags">${tags}</span><span class="meta file-size">${esc(f.sizeText||'—')}</span><span class="meta file-date" title="${date(f)}">${relDateTxt(f.mtime)}</span>
-      <span class="row-actions"><button type="button" class="btn-ghost" onclick="event.stopPropagation();openMediaFile('${escAttr(f.path)}','${escAttr(f.kind)}')">打开</button><button type="button" class="btn-ghost" onclick="event.stopPropagation();openFileDrawer('${escAttr(g.key)}','${escAttr(f.path)}')">详情</button><button type="button" class="btn-ghost" onclick="event.stopPropagation();openPath('${escAttr(f.path)}')">文件夹</button></span></div>`;
+      <span class="row-actions"><button type="button" class="btn-ghost row-star${_tagStarSet.has(f.path) ? ' starred' : ''}" title="${_tagStarSet.has(f.path) ? '取消星标' : '加星标'}" onclick="event.stopPropagation();starOne('${escAttr(f.path)}',this)">${_tagStarSet.has(f.path) ? '★' : '☆'}</button><button type="button" class="btn-ghost" onclick="event.stopPropagation();openMediaFile('${escAttr(f.path)}','${escAttr(f.kind)}')">打开</button><button type="button" class="btn-ghost" onclick="event.stopPropagation();openFileDrawer('${escAttr(g.key)}','${escAttr(f.path)}')">详情</button><button type="button" class="btn-ghost" onclick="event.stopPropagation();openPath('${escAttr(f.path)}')">文件夹</button></span></div>`;
   };
   // 网格卡（瀑布流）：封面 16:10 cover 裁切——图片用自身；视频用归档快照封面（snap.cover 抽帧，P1-7）；
   // 无快照的老数据降级为类型图标卡（§7 数据前提约定）；标题两行省略
@@ -5393,7 +5396,7 @@ function renderLibrary() {
 // subStatusFilter 订阅状态、作者 select），且控件与状态同步复位。
 function _clearLibFilterState() {
   libKw=''; _txtHits={}; _txtTrunc=false; libManualOnly=false;
-  libFacets={site:'',kind:'',tag:'',author:'',time:'all'};
+  libFacets={site:'',kind:'',tag:'',author:'',time:'all',tagsFilter:[],starred:false};
   libKind='all'; subStatusFilter='all';
   const kw=$('libKw'); if(kw)kw.value='';
   const mc=$('rvManualChip'); if(mc)mc.setAttribute('aria-pressed','false');
@@ -5403,6 +5406,117 @@ function _clearLibFilterState() {
   try { syncKindSeg(); } catch(e) {}
 }
 function resetLibFilters(){_clearLibFilterState();renderLibrary();}
+// ===== V07-07 知识组织（标签/星标/合集/备注/保存搜索；tags.db 只读派生集，prune 只在完整在线扫描后调用） =====
+let tagData = null;
+let _tagStarSet = new Set();
+let _tagKeyTags = new Map();   // path → Set(tagId)
+function tagDeriveSets() {
+  _tagStarSet = new Set(tagData ? tagData.stars || [] : []);
+  _tagKeyTags = new Map();
+  if (tagData) for (const [k, ids] of Object.entries(tagData.entryTags || {})) _tagKeyTags.set(k, new Set(ids));
+}
+async function loadTagData() {
+  try {
+    const r = await window.keepsake.tagsData();
+    if (r && r.ok) { tagData = r.data; tagDeriveSets(); renderTagBar(); }
+  } catch (e) {}
+}
+async function tagMutate(op, args, okMsg) {
+  try {
+    const r = await window.keepsake.tagsMutate(op, args);
+    if (r && r.ok) { tagData = r.data; tagDeriveSets(); renderTagBar(); renderLibrary(); if (okMsg) toast(okMsg); return true; }
+    toast((r && r.reason) ? r.reason : '操作失败'); return false;
+  } catch (e) { toast('操作异常: ' + e.message); return false; }
+}
+function renderTagBar() {
+  const bar = $('libTagBar'); if (!bar) return;
+  if (!tagData) { bar.style.display = 'none'; return; }
+  const tags = tagData.tags || [], searches = tagData.searches || [];
+  const sel = libFacets.tagsFilter || [];
+  const starOn = !!libFacets.starred;
+  const chip = (active, onclick, label) => '<button type="button" class="libseg-item' + (active ? ' active' : '') + '" aria-pressed="' + active + '" onclick="' + onclick + '">' + label + '</button>';
+  const chips = chip(starOn, 'tagToggleStar()', '★ 星标（' + (tagData.stars || []).length + '）')
+    + tags.map(t => chip(sel.includes(t.id), 'tagToggleFacet(' + Number(t.id) + ')', esc(t.name) + ' <b class="rv-num">' + t.count + '</b>')).join('');
+  const searchSel = searches.length ? '<select id="tagSearchSel" aria-label="保存的搜索" onchange="tagApplySearch(this.value)" style="max-width:160px"><option value="">保存的搜索…</option>' + searches.map(s => '<option value="' + s.id + '">' + esc(s.name) + '</option>').join('') + '</select>' : '';
+  const filtered = !!(libKw || sel.length || starOn || libFacets.tag || libFacets.time !== 'all' || libFacets.kind || libFacets.site || libFacets.author);
+  const saveInput = filtered ? '<input type="text" id="tagSearchName" placeholder="搜索名" maxlength="30" style="width:120px;padding:4px 8px;border:1px solid var(--line);border-radius:var(--r-sm);font:inherit;background:var(--panel2);color:var(--txt)"><button type="button" class="btn-ghost" onclick="tagSaveSearch()">保存搜索</button>' : '';
+  const hasAny = tags.length || searches.length || starOn || sel.length;
+  bar.style.display = hasAny ? '' : 'none';
+  bar.innerHTML = '<div class="libseg tag-filter-seg" role="group" aria-label="标签筛选">' + chips + '</div>'
+    + '<span class="rv-spacer"></span>' + searchSel + saveInput
+    + (sel.length || starOn ? '<button type="button" class="btn-ghost" onclick="resetLibFilters()">清除标签筛选</button>' : '');
+}
+function tagToggleFacet(id) {
+  const cur = (libFacets.tagsFilter || []).slice();
+  const i = cur.indexOf(Number(id));
+  if (i >= 0) cur.splice(i, 1); else cur.push(Number(id));
+  libFacets.tagsFilter = cur;
+  renderTagBar(); renderLibrary();
+}
+function tagToggleStar() { libFacets.starred = !libFacets.starred; renderTagBar(); renderLibrary(); }
+function tagApplySearch(v) {
+  const s = (tagData.searches || []).find(x => String(x.id) === String(v));
+  if (!s) return;
+  const f = s.filter || {};
+  const box = $('libKw'); if (box) box.value = f.kw || '';
+  setLibKw(f.kw || '');
+  libFacets.tagsFilter = Array.isArray(f.tagsFilter) ? f.tagsFilter : [];
+  libFacets.starred = !!f.starred;
+  libFacets.tag = f.tag || ''; libFacets.time = f.time || 'all'; libFacets.kind = f.kind || '';
+  libKind = f.kind || 'all';
+  try { syncKindSeg(); } catch (e) {}
+  renderTagBar(); renderLibrary();
+}
+async function tagSaveSearch() {
+  const el = $('tagSearchName'); const name = el ? el.value.trim() : '';
+  if (!name) { toast('先填搜索名'); return; }
+  const okF = await tagMutate('searchSave', { name, filter: { kw: libKw, tagsFilter: libFacets.tagsFilter || [], starred: !!libFacets.starred, tag: libFacets.tag, time: libFacets.time, kind: libKind } }, '搜索已保存 ✓');
+  if (okF && el) el.value = '';
+}
+async function starOne(path, el) {
+  const on = !_tagStarSet.has(path);
+  if (el) { el.textContent = on ? '★' : '☆'; el.classList.toggle('starred', on); }
+  await tagMutate('star', { keys: [path], on }, on ? '已加星标 ★' : '已取消星标');
+}
+async function bulkLibStar(on) {
+  if (!libSelSet.size) { toast('先勾选条目'); return; }
+  const n = libSelSet.size;
+  await tagMutate('star', { keys: [...libSelSet], on }, on ? '已为 ' + n + ' 条加星标 ★' : '已取消 ' + n + ' 条星标');
+  clearLibSel();
+}
+let _tagMenuEl = null;
+function _tagMenuClose() { if (_tagMenuEl) { _tagMenuEl.remove(); _tagMenuEl = null; document.removeEventListener('click', _tagMenuClose); } }
+function bulkLibTagMenu(ev) {
+  _tagMenuClose();
+  if (!libSelSet.size) { toast('先勾选条目'); return; }
+  const tags = (tagData && tagData.tags) || [];
+  const menu = document.createElement('div');
+  menu.style.cssText = 'position:fixed;z-index:999;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-md);padding:8px;box-shadow:0 8px 24px rgba(0,0,0,.25);min-width:180px;max-height:260px;overflow:auto';
+  menu.innerHTML = '<div class="meta" style="padding:2px 6px 6px">打标签 → 已选 ' + libSelSet.size + ' 条</div>'
+    + (tags.length ? tags.map(t => '<button type="button" class="rv-btn rv-btn--sm" style="display:block;width:100%;margin:2px 0" onclick="assignTagToSelection(' + Number(t.id) + ')">' + esc(t.name) + '（' + t.count + '）</button>').join('') : '<div class="meta" style="padding:4px 6px">还没有标签，先在下面新建</div>')
+    + '<div style="display:flex;gap:4px;margin-top:6px"><input type="text" id="tagNewName" placeholder="新标签名" maxlength="40" style="flex:1;min-width:0;padding:4px 8px;border:1px solid var(--line);border-radius:var(--r-sm);font:inherit;background:var(--panel2);color:var(--txt)"><button type="button" class="rv-btn rv-btn--sm" onclick="createTagAndAssign()">新建</button></div>';
+  document.body.appendChild(menu);
+  const r = (ev && ev.currentTarget && ev.currentTarget.getBoundingClientRect) ? ev.currentTarget.getBoundingClientRect() : { left: 100, bottom: 100 };
+  menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 220)) + 'px';
+  menu.style.top = Math.min(r.bottom + 4, window.innerHeight - 280) + 'px';
+  _tagMenuEl = menu;
+  setTimeout(() => document.addEventListener('click', _tagMenuClose), 0);
+}
+async function createTagAndAssign() {
+  const el = $('tagNewName'); const name = el ? el.value.trim() : '';
+  if (!name) { toast('先填标签名'); return; }
+  const r = await window.keepsake.tagsMutate('createTag', { name, color: '' });
+  if (!(r && r.ok)) { toast((r && r.reason) || '创建失败'); return; }
+  tagData = r.data; tagDeriveSets();
+  await assignTagToSelection(r.result.id);
+}
+async function assignTagToSelection(tagId) {
+  const keys = [...libSelSet];
+  const t = ((tagData && tagData.tags) || []).find(x => x.id === Number(tagId));
+  await tagMutate('assign', { tagId, keys, on: true }, '已打标签「' + (t ? t.name : tagId) + '」→ ' + keys.length + ' 条');
+  _tagMenuClose();
+  clearLibSel();
+}
 function renderLibraryLegacy() {
   const el = $('libList');
   if (!libData) return;

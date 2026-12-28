@@ -871,6 +871,9 @@ storageMod.configure(() => ({ getOutDir: () => settings.get().outDir, settings, 
 // V07-06 导出/导入 IPC（export:run / import:run 两条）
 const exportMod = require('./lib/ipc_export');
 exportMod.configure({ winOf: () => win, dialog, library, subs, log, getDataDir: () => userData });
+// V07-07 知识组织 IPC（tags:data / tags:query / tags:mutate 三条）——tags.db 独立文件，旧库迁移无损
+const tagsMod = require('./lib/ipc_tags');
+tagsMod.configure({ dbPathOf: () => require('path').join(app.getPath('userData'), 'tags.db'), log });
 
   queue = new DownloadQueue((snapshot, pushMeta) => {
     // 2026-12-19 性能（S5b）：delta 已发成功时不再重复发全量快照（pushMeta.deltaOnly）；落盘/托盘/完成检测照旧用 snapshot
@@ -2096,6 +2099,7 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
   backupMod.registerIpc(ipcMain);
   storageMod.registerIpc(ipcMain);   // V07-02 W3 存储治理
   exportMod.registerIpc(ipcMain);   // V07-06 导出/导入
+  tagsMod.registerIpc(ipcMain);   // V07-07 知识组织（标签/星标/合集/备注/保存搜索）
 
   cookieMod.registerIpc(ipcMain);
 
