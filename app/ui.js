@@ -1989,6 +1989,45 @@ function _setVal(id, v) {
 }
 function _setChk(id, v) { const el = $(id); if (el) el.checked = !!v; }   // 开关改完即时保存：不守卫聚焦，回滚必落
 // ===== V07-04 完整性巡检（守护页 set-health 卡）=====
+let _ioBusy = false;
+async function ioExport(kind) {
+  if (_ioBusy) return;
+  _ioBusy = true;
+  const el = $('ioResult'); if (el) el.textContent = '导出中…（1 万条约数秒）';
+  try {
+    const r = await window.keepsake.exportRun(kind);
+    if (r && r.ok) {
+      if (el) el.textContent = '✓ 已导出 ' + r.count + ' 条 → ' + r.path;
+      toast('导出完成 ✓（' + r.count + ' 条）');
+    } else {
+      if (el) el.textContent = (r && r.reason ? '✗ ' + r.reason : '✗ 导出失败');
+      toast(r && r.reason ? r.reason : '导出失败');
+    }
+  } catch (e) { if (el) el.textContent = '✗ 导出异常: ' + e.message; }
+  _ioBusy = false;
+}
+async function ioImport(kind) {
+  if (_ioBusy) return;
+  _ioBusy = true;
+  const el = $('ioResult'); if (el) el.textContent = '导入中…';
+  try {
+    const r = await window.keepsake.importRun(kind);
+    if (r && r.ok) {
+      const parts = ['新增订阅 ' + r.added];
+      if (r.skippedExisting) parts.push('已存在 ' + r.skippedExisting);
+      if (r.skippedUnsupported) parts.push('不支持 ' + r.skippedUnsupported);
+      if (r.ambiguous) parts.push('歧义链接 ' + r.ambiguous);
+      const line = '✓ 解析 ' + r.total + ' 条：' + parts.join('，');
+      if (el) el.textContent = line;
+      toast(line);
+      try { loadSubs(); } catch (e2) {}   // 订阅有新增 → 刷新订阅视图
+    } else {
+      if (el) el.textContent = (r && r.reason ? '✗ ' + r.reason : '✗ 导入失败');
+      toast(r && r.reason ? r.reason : '导入失败');
+    }
+  } catch (e) { if (el) el.textContent = '✗ 导入异常: ' + e.message; }
+  _ioBusy = false;
+}
 let _healthData = null, _healthBusy = false, _healthRefreshTimer = null;
 function healthRefreshSoon() { clearTimeout(_healthRefreshTimer); _healthRefreshTimer = setTimeout(healthRefresh, 300); }
 async function healthRefresh() {
@@ -5916,6 +5955,7 @@ const SET_GROUPS = [   // 设置页（六视图改版 2026-12-06：单页制，�
     ['set-backup', 'db', '备份与恢复', '整库快照'],
     ['set-storage', 'db', '存储治理', '配额 / 清理'],
     ['set-health', 'shield', '完整性巡检', '健康'],
+    ['set-io', 'folder', '导出与导入', 'CSV/MD/OPML'],
     ['set-about', 'doc', '关于 Keepsake', '版本 / 更新日志'],
   ]},
 ];
@@ -5993,7 +6033,7 @@ const RV_SET_GROUPS = [
 // 守护页：引擎健康、并发限速、限流策略（账号风险预算）+ 保存目录容量保护、删帖账本、备份迁移
 const GUARD_SET_GROUPS = [
   {name:'引擎与限流',hint:'下载引擎、并发限速、本地转写（Whisper/字幕自动化）与账号风险预算 · 设置即时保存，保存失败自动回滚并提示',items:['set-conc','set-engines','set-asr','set-automation','set-strategy'],columns:[['set-conc','set-asr'],['set-automation']],fullAfter:['set-engines','set-strategy']},
-  {name:'数据与保护',hint:'保存目录与容量保护、存储治理、删帖账本、备份恢复与迁移 · 设置即时保存，保存失败自动回滚并提示',items:['set-downloads','set-storage','set-subs','set-data','set-backup','set-health'],columns:[['set-downloads','set-storage','set-subs'],['set-data','set-backup']],fullAfter:['set-health']},
+  {name:'数据与保护',hint:'保存目录与容量保护、存储治理、删帖账本、备份恢复与迁移 · 设置即时保存，保存失败自动回滚并提示',items:['set-downloads','set-storage','set-subs','set-data','set-backup','set-health','set-io'],columns:[['set-downloads','set-storage','set-subs'],['set-data','set-backup']],fullAfter:['set-health','set-io']},
 ];
 // 三页配置（2026-12-27 晚起为两页）：卡 DOM 源在 page-settings，initSettingsPages 按 conf 迁移建板；switchSet/_gotoSettingsCard 按 SET_CARD_PAGE 路由
 // 知识页不再是设置页（改「知识库」筹备页，见 renderKnowledge），转写/AI 卡分流至守护与系统。
@@ -6079,7 +6119,7 @@ function syncSettingToggles() {
 function initSettingsPages() {
   const srcPage=$('page-settings'),pool=[...srcPage.querySelectorAll(':scope > .card')],consumed=new Set(),byId=new Map();
   for(const c of pool){const h3=(c.querySelector('h3')||{}).textContent||'';const meta=SET_ALL.find(x=>h3.includes(x[2]));if(meta&&!byId.has(meta[0]))byId.set(meta[0],c);}
-  const TITLE_MAP={'set-ai':'AI 接口（自带 Key）','set-mcp':'MCP 服务器','set-bridge':'浏览器插件桥','set-asr':'本地转写模型（Whisper）','set-automation':'字幕与文稿自动化','set-bili':'B站登录态','set-native':'受控浏览窗口','set-cookies':'Cookie 导入','set-direct':'浏览器登录态直读','set-pixiv':'Pixiv 授权','set-proxy':'网络代理','set-engines':'下载引擎','set-conc':'并发与限速','set-localeng':'本地文件安装引擎','set-mcplog':'AI 调用记录','set-appearance':'外观','set-notify':'通知与自启','set-downloads':'数据目录与容量','set-update':'软件更新','set-subs':'删帖账本与迁移','set-backup':'备份与恢复','set-storage':'存储治理','set-data':'迁移与磁盘保护','set-about':'关于 Keepsake','set-strategy':'限流策略 · 远程规则 · 运行自适应','set-weread':'公众号追更','set-health':'完整性巡检'};
+  const TITLE_MAP={'set-ai':'AI 接口（自带 Key）','set-mcp':'MCP 服务器','set-bridge':'浏览器插件桥','set-asr':'本地转写模型（Whisper）','set-automation':'字幕与文稿自动化','set-bili':'B站登录态','set-native':'受控浏览窗口','set-cookies':'Cookie 导入','set-direct':'浏览器登录态直读','set-pixiv':'Pixiv 授权','set-proxy':'网络代理','set-engines':'下载引擎','set-conc':'并发与限速','set-localeng':'本地文件安装引擎','set-mcplog':'AI 调用记录','set-appearance':'外观','set-notify':'通知与自启','set-downloads':'数据目录与容量','set-update':'软件更新','set-subs':'删帖账本与迁移','set-backup':'备份与恢复','set-storage':'存储治理','set-data':'迁移与磁盘保护','set-about':'关于 Keepsake','set-strategy':'限流策略 · 远程规则 · 运行自适应','set-weread':'公众号追更','set-health':'完整性巡检','set-io':'导出与导入'};
   // 三页循环（2026-12-27）：系统 / 知识 / 守护；卡 DOM 源都在 page-settings，appendChild 迁入各自页
   for(const conf of SET_PAGE_CONF){
     const page=document.getElementById(conf.page);if(!page)continue;

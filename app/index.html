@@ -907,6 +907,26 @@
       </div>
       <div id="healthIssues"><div class="empty">没有发现损坏或丢失的文件</div></div>
     </div>
+
+    <!-- 导出与导入卡（V07-06 W6：全库 CSV/JSON 流式导出、条目 MD、阅读列表 HTML、订阅 OPML；书签/OPML 导入去重） -->
+    <div class="card" id="set-io" style="display:none">
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-folder"></use></svg> 导出与导入 <span class="rec" id="ioLastResult">…</span></h3>
+      <div class="desc">把库和订阅带走：CSV/JSON 给表格和程序用、Markdown 给 Obsidian、阅读列表 HTML 浏览器直接看、OPML 交给 RSS 阅读器 · 导出走<b>流式写盘</b>，上万条也不吃内存 · 导入书签/OPML 自动识别可订阅链接并去重，重复与不支持的链接会显形告知</div>
+      <div class="sec-t">导出</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0">
+        <button type="button" class="ks-btn" onclick="ioExport('csv')">全库 CSV</button>
+        <button type="button" class="ks-btn" onclick="ioExport('json')">全库 JSON</button>
+        <button type="button" class="ks-btn" onclick="ioExport('md')">条目 Markdown</button>
+        <button type="button" class="ks-btn" onclick="ioExport('readlist')">阅读列表 HTML</button>
+        <button type="button" class="ks-btn" onclick="ioExport('opml')">订阅 OPML</button>
+      </div>
+      <div class="sec-t">导入</div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0">
+        <button type="button" class="ks-btn" onclick="ioImport('bookmarks')">浏览器书签 HTML</button>
+        <button type="button" class="ks-btn" onclick="ioImport('opml')">OPML 订阅</button>
+      </div>
+      <div id="ioResult" class="meta" style="margin:6px 0"></div>
+    </div>
   </div>
 
   <!-- 知识页（2026-12-27 晚主人拍板：改为「知识库」筹备页，原转写/AI 卡分流至守护与系统；内容由 renderKnowledge 填充） -->

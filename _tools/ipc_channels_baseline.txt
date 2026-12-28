@@ -172,3 +172,5 @@
  health:get'
  health:export'
  health:ignore'
+ export:run'
+ import:run'

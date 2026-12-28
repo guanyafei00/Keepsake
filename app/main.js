@@ -868,6 +868,9 @@ backupMod.configure(() => ({ win, dialog, userData, settings, toastMsg, notifyTr
 const storageGovernance = require('./lib/storage');
 const storageMod = require('./lib/ipc_storage');
 storageMod.configure(() => ({ getOutDir: () => settings.get().outDir, settings, log }));
+// V07-06 导出/导入 IPC（export:run / import:run 两条）
+const exportMod = require('./lib/ipc_export');
+exportMod.configure({ winOf: () => win, dialog, library, subs, log, getDataDir: () => userData });
 
   queue = new DownloadQueue((snapshot, pushMeta) => {
     // 2026-12-19 性能（S5b）：delta 已发成功时不再重复发全量快照（pushMeta.deltaOnly）；落盘/托盘/完成检测照旧用 snapshot
@@ -2092,6 +2095,7 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
   // V07-01 W2：备份中心（backup:* 六通道）
   backupMod.registerIpc(ipcMain);
   storageMod.registerIpc(ipcMain);   // V07-02 W3 存储治理
+  exportMod.registerIpc(ipcMain);   // V07-06 导出/导入
 
   cookieMod.registerIpc(ipcMain);
 

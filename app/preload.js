@@ -96,6 +96,9 @@ contextBridge.exposeInMainWorld('keepsake', {
   healthExport: () => ipcRenderer.invoke('health:export'),
   healthSetIgnore: (p, on) => ipcRenderer.invoke('health:ignore', { p, on }),
   onHealthProgress: (cb) => ipcRenderer.on('health:progress', (_e, p) => { try { cb(p); } catch (err) {} }),
+  // V07-06 导出/导入
+  exportRun: (kind) => ipcRenderer.invoke('export:run', { kind }),
+  importRun: (kind) => ipcRenderer.invoke('import:run', { kind }),
   libSummarize: (key, paths) => ipcRenderer.invoke('lib:summarize', { key, paths: Array.isArray(paths) ? paths : [] }),
   settingsExport: (opts) => ipcRenderer.invoke('settings:export', opts || {}),
   settingsImport: () => ipcRenderer.invoke('settings:import'),

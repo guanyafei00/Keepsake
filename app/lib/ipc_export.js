@@ -1,0 +1,127 @@
+// V07-06 导出/导入 IPC（+2 通道：export:run / import:run）。
+// 导出：全库 CSV/JSON（流式写，1 万条不 OOM）、条目 MD、阅读列表 HTML、订阅 OPML。
+// 导入：浏览器书签 HTML / OPML → 逐条走 subs.add（自带站点识别 + URL 去重），
+//   不认识的 URL / 已存在 / 歧义链接各计入对应 skipped 桶——绝不静默吞掉。
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const exporter = require('./exporter');
+const importer = require('./importer');
+
+let winOf, dialog, library, subs, log, getDataDir;
+
+function configure(inj) {
+  winOf = inj.winOf; dialog = inj.dialog; library = inj.library; subs = inj.subs; log = inj.log; getDataDir = inj.getDataDir;
+}
+const win = () => winOf();
+
+// scan groups → 展平条目行（导出列）
+function flattenRows(scanRes) {
+  const rows = [];
+  for (const g of (scanRes.groups || [])) {
+    for (const f of (g.files || [])) {
+      rows.push({
+        site: g.site, uploader: g.uploader,
+        name: f.name, path: f.path, size: f.size, mtime: f.mtime,
+        kind: f.kind, hasText: !!f.hasText,
+        srcUrl: f.src && f.src.url ? f.src.url : '',
+      });
+    }
+  }
+  return rows;
+}
+
+function stamp() {
+  const d = new Date(), p = x => String(x).padStart(2, '0');
+  return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes());
+}
+
+async function runExport(kind) {
+  const w = win();
+  if (!w || w.isDestroyed()) return { ok: false, reason: '窗口不可用' };
+  // 掉盘/离线保护：目录不可达时导出的是空库，拒绝并显形原因（V07-03 口径：绝不拿空结果当清库）
+  const scanRes = await library.scan();
+  if (scanRes.offline) return { ok: false, reason: '下载目录不可达（可能已拔出），本次导出取消' };
+  const kinds = {
+    csv: { ext: 'csv', label: 'CSV 表格', name: 'Keepsake-全库-' + stamp() + '.csv' },
+    json: { ext: 'json', label: 'JSON 数据', name: 'Keepsake-全库-' + stamp() + '.json' },
+    md: { ext: 'md', label: 'Markdown', name: 'Keepsake-条目-' + stamp() + '.md' },
+    readlist: { ext: 'html', label: 'HTML 页面', name: 'Keepsake-阅读列表-' + stamp() + '.html' },
+    opml: { ext: 'opml', label: 'OPML 订阅', name: 'Keepsake-订阅-' + stamp() + '.opml' },
+  };
+  const spec = kinds[kind];
+  if (!spec) return { ok: false, reason: '未知导出类型: ' + kind };
+  const r = await dialog.showSaveDialog(w, {
+    title: '导出 ' + spec.label,
+    defaultPath: spec.name,
+    filters: [{ name: spec.label, extensions: [spec.ext] }],
+  });
+  if (r.canceled || !r.filePath) return { ok: false, reason: '已取消' };
+
+  if (kind === 'csv' || kind === 'json') {
+    const rows = flattenRows(scanRes);
+    const res = kind === 'csv'
+      ? await exporter.exportCsv(rows, r.filePath, ['site', 'uploader', 'name', 'path', 'size', 'mtime', 'kind', 'hasText', 'srcUrl'])
+      : await exporter.exportJson(rows, r.filePath, ['site', 'uploader', 'name', 'path', 'size', 'mtime', 'kind', 'hasText', 'srcUrl']);
+    if (!res.ok) return { ok: false, reason: '写文件失败: ' + (res.reason || '') };
+    return { ok: true, path: res.path, count: res.count, kind };
+  }
+  if (kind === 'md') {
+    const res = await exporter.exportMd(scanRes.groups || [], r.filePath);
+    if (!res.ok) return { ok: false, reason: '写文件失败: ' + (res.reason || '') };
+    return { ok: true, path: res.path, count: res.count, kind };
+  }
+  if (kind === 'readlist') {
+    const items = flattenRows(scanRes).filter(f => f.kind === 'article' || (f.hasText && f.srcUrl));
+    const html = exporter.readlistHtml('Keepsake 阅读列表（' + items.length + ' 篇）', items.map(f => ({ name: f.name, url: f.srcUrl, mtime: f.mtime, site: f.site })));
+    try { fs.writeFileSync(r.filePath, html, 'utf8'); } catch (e) { return { ok: false, reason: '写文件失败: ' + e.message }; }
+    return { ok: true, path: r.filePath, count: items.length, kind };
+  }
+  if (kind === 'opml') {
+    const list = (subs.list() || []).map(s => ({ name: s.name, url: s.url, kind: s.kind }));
+    if (!list.length) return { ok: false, reason: '暂无订阅可导出' };
+    try { fs.writeFileSync(r.filePath, exporter.opmlBuild(list), 'utf8'); } catch (e) { return { ok: false, reason: '写文件失败: ' + e.message }; }
+    return { ok: true, path: r.filePath, count: list.length, kind };
+  }
+  return { ok: false, reason: '未知导出类型: ' + kind };
+}
+
+async function runImport(kind) {
+  const w = win();
+  if (!w || w.isDestroyed()) return { ok: false, reason: '窗口不可用' };
+  const isOpml = kind === 'opml';
+  if (!isOpml && kind !== 'bookmarks') return { ok: false, reason: '未知导入类型: ' + kind };
+  const r = await dialog.showOpenDialog(w, {
+    title: isOpml ? '导入 OPML 订阅' : '导入浏览器书签',
+    properties: ['openFile'],
+    filters: [{ name: isOpml ? 'OPML 文件' : 'HTML 书签文件', extensions: isOpml ? ['opml', 'xml'] : ['html', 'htm'] }],
+  });
+  if (!r.canceled && r.filePaths && r.filePaths[0]) {
+    let text = '';
+    try { text = fs.readFileSync(r.filePaths[0], 'utf8'); } catch (e) { return { ok: false, reason: '读文件失败: ' + e.message }; }
+    const items = isOpml ? importer.parseOpml(text) : importer.parseBookmarksHtml(text);
+    if (!items.length) return { ok: false, reason: '未解析到任何条目（请确认是浏览器导出的书签 HTML 或 OPML 文件）' };
+    // 逐条 subs.add：自带 classify（不认识的 URL → skippedUnsupported）+ findByUrl 去重（已存在 → skippedExisting）
+    let added = 0, skippedExisting = 0, skippedUnsupported = 0, ambiguous = 0;
+    const errors = [];
+    for (const it of items) {
+      let res;
+      try { res = subs.add(it.url, it.name || it.title || ''); } catch (e) { skippedUnsupported++; if (errors.length < 5) errors.push((it.url || '').slice(0, 80) + ': ' + e.message); continue; }
+      if (res && res.ok) { added++; continue; }
+      if (res && res.needChoice) { ambiguous++; continue; }
+      const reason = (res && res.reason) || '';
+      if (/已在订阅中/.test(reason)) skippedExisting++;
+      else { skippedUnsupported++; if (errors.length < 5) errors.push((it.url || '').slice(0, 80) + ': ' + reason); }
+    }
+    if (log) log.info('export', `导入 ${kind}：解析 ${items.length} 条，加订阅 ${added}，已存在 ${skippedExisting}，歧义 ${ambiguous}，不支持 ${skippedUnsupported}`);
+    return { ok: true, total: items.length, added, skippedExisting, skippedUnsupported, ambiguous, errors, kind };
+  }
+  return { ok: false, reason: '已取消' };
+}
+
+function registerIpc(ipcMain) {
+  ipcMain.handle('export:run', (e, opts = {}) => runExport(opts.kind));
+  ipcMain.handle('import:run', (e, opts = {}) => runImport(opts.kind));
+}
+
+module.exports = { configure, registerIpc };
