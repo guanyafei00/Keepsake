@@ -71,19 +71,39 @@ function registerIpc(ipcMain) {
   ipcMain.handle('settings:setNotify', (e, { on, mode }) => {
     return settingsSaveResult(settings.set({ notifyDone: on !== false, notifyMode: mode === 'batch' ? 'batch' : 'each' }));
   });
-  // 远程推送设置（2026-12-04 通知渠道增强）：token/webhookUrl 由 settings 落盘加密（enc:v1:），内存明文
+  // 远程推送设置（2026-12-04 通知渠道增强；V07-05 扩展 telegram/bark/dingtalk/smtp + 静音时段 + 事件）：
+  // token/webhookUrl/mail.pass 由 settings 落盘加密（enc:v1:），内存明文
   ipcMain.handle('settings:setNotifyRemote', (e, cfg = {}) => {
     const cur = settings.get().notifyRemote || {};
     const next = {
       enable: !!cfg.enable,
-      channel: ['serverchan', 'pushplus', 'webhook'].includes(cfg.channel) ? cfg.channel : cur.channel || 'serverchan',
+      channel: ['serverchan', 'pushplus', 'webhook', 'telegram', 'bark', 'dingtalk', 'smtp'].includes(cfg.channel) ? cfg.channel : cur.channel || 'serverchan',
       // 复审 P2：token 输入不回显——空串/未传=未改动保留现值（及 settings 保留密文），
       // 只有显式 clearToken 才传 null 真正清空；webhook 同理（掩码/空串保留，clearWebhook 清空）
       token: cfg.clearToken ? null : (typeof cfg.token === 'string' && cfg.token.trim() ? cfg.token.trim() : (cur.token || '')),
       webhookUrl: cfg.clearWebhook ? null : ((typeof cfg.webhookUrl === 'string' && cfg.webhookUrl.trim() && !cfg.webhookUrl.includes('…')) ? cfg.webhookUrl.trim() : (cur.webhookUrl || '')),
       events: { ...(cur.events || {}) },
+      // V07-05：静音时段（HH:MM 严格校验，坏值丢弃不静音）+ 脱敏开关（默认开）
+      quietFrom: /^\d{1,2}:\d{2}$/.test(String(cfg.quietFrom || '')) ? cfg.quietFrom : (cur.quietFrom || ''),
+      quietTo: /^\d{1,2}:\d{2}$/.test(String(cfg.quietTo || '')) ? cfg.quietTo : (cur.quietTo || ''),
+      sanitize: cfg.sanitize === undefined ? (cur.sanitize !== false) : !!cfg.sanitize,
+      // V07-05：SMTP 邮件渠道配置；pass 同 token 口径（不回显，clearMailPass 显式清空）
+      mail: (() => {
+        const cm = cur.mail || {};
+        const src = cfg.mail && typeof cfg.mail === 'object' ? cfg.mail : {};
+        const m = {
+          host: typeof src.host === 'string' ? src.host.trim().slice(0, 200) : (cm.host || ''),
+          port: Math.min(65535, Math.max(1, Math.floor(Number(src.port) || Number(cm.port) || 0))),
+          secure: src.secure === undefined ? !!cm.secure : !!src.secure,
+          user: typeof src.user === 'string' ? src.user.trim().slice(0, 200) : (cm.user || ''),
+          from: typeof src.from === 'string' ? src.from.trim().slice(0, 200) : (cm.from || ''),
+          to: typeof src.to === 'string' ? src.to.trim().slice(0, 400) : (cm.to || ''),
+          pass: src.clearPass ? null : (typeof src.pass === 'string' && src.pass ? src.pass : (cm.pass || '')),
+        };
+        return m;
+      })(),
     };
-    for (const k of ['gone', 'subNew', 'queueDone', 'subPaused', 'backupFailed']) if (cfg.events && cfg.events[k] !== undefined) next.events[k] = !!cfg.events[k];
+    for (const k of ['gone', 'subNew', 'queueDone', 'subPaused', 'backupFailed', 'diskDown', 'diskRestore', 'quotaFull', 'healthBad']) if (cfg.events && cfg.events[k] !== undefined) next.events[k] = !!cfg.events[k];
     return settingsSaveResult(settings.set({ notifyRemote: next }));
   });
   ipcMain.handle('notify:testPush', () => notify.testPush({ settings, secure, log: require('./log') }));

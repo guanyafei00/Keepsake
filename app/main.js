@@ -1144,6 +1144,14 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
     try { log.info('queue', '下载目录恢复接入，自动重扫媒体库与文稿索引'); } catch (e) {}
     try { library.scan({ force: true }).then(r => { try { scheduleTextReindex(r); } catch (e) {} }).catch(() => {}); } catch (e) {}
     if (win && !win.isDestroyed()) { try { win.webContents.send('library:changed'); } catch (e) {} }
+    pushEvent('diskRestore', '下载目录已恢复接入 ✓', '媒体库正在自动重扫，掉盘期间挂起的任务已自动回队。');   // V07-05 事件挂钩（notify 层统一脱敏/静音/重试）
+  };
+  // V07-05：掉盘 / 配额满 边沿 hook（queue.tick 内恰一次触发）→ 远程通知
+  queue.onOutDirDown = () => {
+    pushEvent('diskDown', '下载目录不可用 ⚠', '下载目录可能已拔出或盘符变更，队列任务已全部挂起（不丢失）。重新接入后自动继续。');
+  };
+  queue.onQuotaHold = () => {
+    pushEvent('quotaFull', '存储配额已满 ⚠', '下载队列已暂停（409 语义：任务保留不丢）。清理下载目录或调大配额后自动继续。');
   };
   queue.onTerminal = it => {
     // 夜审计①②：回溯终态证据当刻落 sub（不靠下轮检查从队列任务反推，
@@ -1929,7 +1937,16 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
   ipcMain.handle('health:run', async (e, opts = {}) => {
     if (_healthRunning) return { ok: false, reason: '巡检进行中，请等当前一轮结束' };
     _healthRunning = true;
-    try { return await health.runScan({ sampleN: Math.min(200, Math.max(5, Number(opts.sampleN) || 20)) }); }
+    try {
+      const r = await health.runScan({ sampleN: Math.min(200, Math.max(5, Number(opts.sampleN) || 20)) });
+      // V07-05 事件挂钩：巡检发现损坏/缺失 → 远程通知（标题带计数，路径细节 notify 层脱敏）
+      if (r && r.ok && r.state && r.state.files) {
+        let bad = 0, miss = 0;
+        for (const p of Object.keys(r.state.files)) { const s = r.state.files[p].status; if (s === 'corrupt') bad++; else if (s === 'missing') miss++; }
+        if (bad + miss > 0) pushEvent('healthBad', `完整性巡检发现问题 ⚠`, `发现 ${bad} 个损坏、${miss} 个缺失文件，共 ${bad + miss} 条。到守护页查看详情并重下/忽略。`);
+      }
+      return r;
+    }
     catch (err) { log.warn('health', '巡检异常: ' + err.message); return { ok: false, reason: err.message }; }
     finally { _healthRunning = false; }
   });

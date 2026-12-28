@@ -549,6 +549,10 @@
           <select id="nrChannelSel" onchange="nrChannelUi();saveNotifyRemote()" style="max-width:220px">
             <option value="serverchan">Server酱（微信服务号）</option>
             <option value="pushplus">PushPlus（微信推送）</option>
+            <option value="telegram">Telegram Bot</option>
+            <option value="bark">Bark（iOS）</option>
+            <option value="dingtalk">钉钉机器人</option>
+            <option value="smtp">邮件（SMTP）</option>
             <option value="webhook">通用 Webhook</option>
           </select>
         </div>
@@ -556,12 +560,36 @@
           <label>SendKey/Token</label>
           <input type="password" id="nrTokenInput" autocomplete="off" placeholder="Server酱填 SendKey，PushPlus 填 token" style="flex:1;max-width:340px;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
           <button type="button" class="btn-mini" id="nrTokenClearBtn" style="display:none" onclick="saveNotifyRemote({clearToken:true})">清除已存 Token</button>
-          <span class="note">本机加密存储（同 AI 密钥机制），不会明文落盘；留空保存不改动已存 Token</span>
+          <span class="note" id="nrTokenNote">本机加密存储（同 AI 密钥机制），不会明文落盘；留空保存不改动已存 Token</span>
         </div>
         <div class="row" id="nrWebhookRow" style="display:none">
           <label>Webhook URL</label>
           <input type="text" id="nrWebhookInput" placeholder="https://… 接收 POST JSON（title/content 字段）" style="flex:1;max-width:420px;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
           <button type="button" class="btn-mini" id="nrWebhookClearBtn" style="display:none" onclick="saveNotifyRemote({clearWebhook:true})">清除已存 Webhook</button>
+        </div>
+        <div class="row" id="nrMailRow" style="display:none">
+          <label>SMTP 邮箱</label>
+          <div style="display:flex;flex-direction:column;gap:6px;flex:1;max-width:420px">
+            <input type="text" id="nrMailHost" placeholder="SMTP 服务器（如 smtp.qq.com）" style="padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
+            <div style="display:flex;gap:6px">
+              <input type="text" id="nrMailPort" placeholder="端口（465/587）" style="width:130px;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
+              <label style="display:flex;align-items:center;gap:4px;font-size:13px;color:var(--txt2)"><input type="checkbox" id="nrMailSecure">SSL（465 勾选）</label>
+            </div>
+            <input type="text" id="nrMailUser" placeholder="登录账号（发件邮箱）" style="padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
+            <input type="password" id="nrMailPass" autocomplete="off" placeholder="授权码/密码（留空不改动已存值）" style="padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
+            <input type="text" id="nrMailTo" placeholder="收件邮箱（多个用英文逗号分隔）" style="padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
+            <span class="note">密码/授权码本机加密存储；发送人默认取登录账号。QQ/163 等需在邮箱设置里开启 SMTP 并生成授权码</span>
+          </div>
+          <button type="button" class="btn-mini" id="nrMailPassClearBtn" style="display:none" onclick="saveNotifyRemote({clearMailPass:true})">清除已存密码</button>
+        </div>
+        <div class="row">
+          <label>静音时段</label>
+          <div style="display:flex;align-items:center;gap:6px">
+            <input type="text" id="nrQuietFrom" placeholder="23:00" style="width:90px;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
+            <span style="color:var(--txt2)">至</span>
+            <input type="text" id="nrQuietTo" placeholder="07:00" style="width:90px;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
+          </div>
+          <span class="note">时段内远程推送静默（含起不含止；可跨零点如 23:00–07:00）；本地弹窗不受影响</span>
         </div>
         <div class="row">
           <label>推送事件</label>
@@ -571,12 +599,15 @@
             <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="nrEvQueueDone" onchange="saveNotifyRemote()">任务完成</label>
             <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="nrEvSubPaused" onchange="saveNotifyRemote()">订阅异常暂停</label>
             <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="nrEvBackupFailed" onchange="saveNotifyRemote()">备份/恢复失败</label>
+            <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="nrEvDiskDown" onchange="saveNotifyRemote()">掉盘/恢复</label>
+            <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="nrEvQuotaFull" onchange="saveNotifyRemote()">配额满</label>
+            <label style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="nrEvHealthBad" onchange="saveNotifyRemote()">文件损坏</label>
           </div>
         </div>
         <div class="row" style="margin-bottom:0">
           <label></label>
           <button type="button" class="btn-mini" id="nrTestBtn" onclick="testNotifyPush()">发送测试推送</button>
-          <span class="note">Server酱/PushPlus 需先在官网申请 key 并关注对应服务号；Webhook 需自备接收端</span>
+          <span class="note" id="nrTestNote">Server酱/PushPlus 需先在官网申请 key；Telegram 需 @BotFather 建 bot，Token 格式「botToken|chatId」；Bark 填 device key；钉钉填机器人 Webhook（可选加签密钥存 Token 栏）</span>
         </div>
       </div>
       <div class="row" style="margin:12px 0 0">

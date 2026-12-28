@@ -45,6 +45,10 @@ function diskCopy() {
   if (out.notifyRemote && typeof out.notifyRemote === 'object') {
     out.notifyRemote.token = encryptField('notifyRemote.token', out.notifyRemote.token);
     out.notifyRemote.webhookUrl = encryptField('notifyRemote.webhookUrl', out.notifyRemote.webhookUrl);
+    // V07-05：SMTP 邮件密码同 token 口径加密落盘
+    if (out.notifyRemote.mail && typeof out.notifyRemote.mail === 'object') {
+      out.notifyRemote.mail.pass = encryptField('notifyRemote.mail.pass', out.notifyRemote.mail.pass);
+    }
   }
   scrubSecretsInPlace(out, { stripIfUnavailable: false });   // P2 bridge 密钥只以密文/哈希落盘；加密不可用时与 proxy 同口径诚实明文降级，绝不剥空主文件密钥
   return out;
@@ -69,7 +73,10 @@ function scrubSecretsInPlace(obj, { stripIfUnavailable = true } = {}) {
   };
   if (!obj || typeof obj !== 'object') return false;
   scrub(obj, 'proxy'); scrub(obj, 'aiKey'); scrub(obj, 'bridgeDeviceKey');
-  if (obj.notifyRemote && typeof obj.notifyRemote === 'object') { scrub(obj.notifyRemote, 'token'); scrub(obj.notifyRemote, 'webhookUrl'); }
+  if (obj.notifyRemote && typeof obj.notifyRemote === 'object') {
+    scrub(obj.notifyRemote, 'token'); scrub(obj.notifyRemote, 'webhookUrl');
+    if (obj.notifyRemote.mail && typeof obj.notifyRemote.mail === 'object') scrub(obj.notifyRemote.mail, 'pass');   // V07-05 SMTP 密码同口径
+  }
   if (Array.isArray(obj.bridgeDevices)) for (const d of obj.bridgeDevices) if (d && typeof d === 'object') scrub(d, 'keyEnc');
   const tok = obj.bridgePairToken;
   if (tok && typeof tok === 'object' && tok.value) {
@@ -84,6 +91,7 @@ function hasPlainSecret(obj) {
   if (plain(obj.proxy) || plain(obj.aiKey) || plain(obj.bridgeDeviceKey)) return true;
   const nr = obj.notifyRemote || {};
   if (plain(nr.token) || plain(nr.webhookUrl)) return true;
+  if (nr.mail && typeof nr.mail === 'object' && plain(nr.mail.pass)) return true;   // V07-05
   if (Array.isArray(obj.bridgeDevices) && obj.bridgeDevices.some(d => d && plain(d.keyEnc))) return true;
   if (obj.bridgePairToken && obj.bridgePairToken.value) return true;
   return false;
@@ -153,6 +161,10 @@ function configure({ file, defaultOutDir }) {
   if (data.notifyRemote && typeof data.notifyRemote === 'object') {
     data.notifyRemote.token = decryptField('notifyRemote.token', data.notifyRemote.token);
     data.notifyRemote.webhookUrl = decryptField('notifyRemote.webhookUrl', data.notifyRemote.webhookUrl);
+    // V07-05：SMTP 邮件密码同步解密入内存
+    if (data.notifyRemote.mail && typeof data.notifyRemote.mail === 'object') {
+      data.notifyRemote.mail.pass = decryptField('notifyRemote.mail.pass', data.notifyRemote.mail.pass);
+    }
   }
   configure._hadPlainSecret = _hadPlainSecret;
   if (!data.outDir || typeof data.outDir !== 'string') data.outDir = defaultOutDir;
@@ -338,7 +350,11 @@ function publicGet() {
   out.hasAiKey = !!data.aiKey;
   if (_preservedCipher.proxy) out.hasProxyAuth = true;
   const nr = data.notifyRemote || {};
-  out.notifyRemote = { enable: !!nr.enable, channel: nr.channel, webhookUrl: nr.webhookUrl ? (() => { try { return new URL(nr.webhookUrl).origin + '/…'; } catch (e) { return '…'; } })() : '', hasWebhook: !!nr.webhookUrl || !!_preservedCipher['notifyRemote.webhookUrl'], events: nr.events || {}, hasToken: !!nr.token || !!_preservedCipher['notifyRemote.token'] };
+  const nrMail = nr.mail || {};
+  out.notifyRemote = { enable: !!nr.enable, channel: nr.channel, webhookUrl: nr.webhookUrl ? (() => { try { return new URL(nr.webhookUrl).origin + '/…'; } catch (e) { return '…'; } })() : '', hasWebhook: !!nr.webhookUrl || !!_preservedCipher['notifyRemote.webhookUrl'], events: nr.events || {}, hasToken: !!nr.token || !!_preservedCipher['notifyRemote.token'],
+    // V07-05：静音时段/脱敏回传 + SMTP 邮件（密码只回 hasPass 不回本体）
+    quietFrom: nr.quietFrom || '', quietTo: nr.quietTo || '', sanitize: nr.sanitize !== false,
+    mail: { host: nrMail.host || '', port: nrMail.port || 0, secure: !!nrMail.secure, user: nrMail.user || '', from: nrMail.from || '', to: nrMail.to || '', hasPass: !!nrMail.pass || !!_preservedCipher['notifyRemote.mail.pass'] } };
   if (_secretErrors.length) out.secretErrors = secretErrors();   // 解密失败显形（字段名+原因，无密钥本体）
   // P2 degraded 死锁显形：数据文件只读保护状态透传设置页横幅（文件名+原因+状态，
   // 全路径供人工处置定位；均为本机路径，无密钥内容）

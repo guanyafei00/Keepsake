@@ -1161,7 +1161,9 @@ class DownloadQueue {
       }
     }
     // V07-02 W3：配额已满 → queued 全量挂起（409 语义：任务保留不丢，腾出后 wakeHeld 自动继续）
+    // V07-05：满→空边沿触发 onQuotaHold hook 恰一次（main 注入 → 远程通知），恢复态复位
     if (quotaFull()) {
+      if (!this._quotaEdgeDown) { this._quotaEdgeDown = true; if (typeof this.onQuotaHold === 'function') { try { this.onQuotaHold(); } catch (e) {} } }
       for (const id of this.order) {
         const it = this.items.get(id);
         if (it.status === 'queued') {
@@ -1170,10 +1172,12 @@ class DownloadQueue {
           it.error = QUOTA_HELD_MSG;
         }
       }
-    }
+    } else this._quotaEdgeDown = false;
     // V07-03 掉盘保护：下载目录不可达 → queued 全量挂起（任务保留不丢；正在跑的
     // 让它自然失败，不杀进程——引擎报错后可重试，避免杀进程产生半截文件）
+    // V07-05：掉→恢复边沿触发 onOutDirDown hook 恰一次（恢复边沿已由 wakeHeld onOutDirRestore 覆盖）
     if (outDirDown()) {
+      if (!this._outDirDownEdge) { this._outDirDownEdge = true; if (typeof this.onOutDirDown === 'function') { try { this.onOutDirDown(); } catch (e) {} } }
       for (const id of this.order) {
         const it = this.items.get(id);
         if (it.status === 'queued') {
@@ -1182,7 +1186,7 @@ class DownloadQueue {
           it.error = OUTDIR_DOWN_MSG;
         }
       }
-    }
+    } else this._outDirDownEdge = false;
     while (this.active < MAX_CONCURRENT && !this.stopNew) {   // 并发数热更新：读模块级值，调小立即生效；优雅停止时不接新
       // S-queue O(n) 调度（审计原型移植）：一次预计算「忙碌身份/knownId 集合」再线性找首个可启动任务。
       // 旧实现 find 内嵌 order.some → O(n²)（1000 排队实测 157ms/tick，回溯批量入队卡主进程）。

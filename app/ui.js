@@ -2145,12 +2145,25 @@ async function loadSettings(opts) {
     $('nrTokenInput').placeholder = nr.hasToken ? '已存 Token（留空不改动，填新值替换）' : (nr.channel === 'pushplus' ? 'PushPlus token（pushplus.plus 申请）' : 'Server酱 SendKey（sct.ftqq.com 申请）');
     if ($('nrTokenClearBtn')) $('nrTokenClearBtn').style.display = nr.hasToken ? '' : 'none';
     if ($('nrWebhookClearBtn')) $('nrWebhookClearBtn').style.display = nr.hasWebhook ? '' : 'none';
+    // V07-05：静音时段 + SMTP 邮件回填（密码不回显，只显清除按钮）
+    _setVal('nrQuietFrom', nr.quietFrom || '');
+    _setVal('nrQuietTo', nr.quietTo || '');
+    const nm = nr.mail || {};
+    _setVal('nrMailHost', nm.host || '');
+    _setVal('nrMailPort', nm.port ? String(nm.port) : '');
+    _setChk('nrMailSecure', !!nm.secure);
+    _setVal('nrMailUser', nm.user || '');
+    _setVal('nrMailTo', nm.to || '');
+    if ($('nrMailPassClearBtn')) $('nrMailPassClearBtn').style.display = nm.hasPass ? '' : 'none';
     const ev = nr.events || {};
     _setChk('nrEvGone', ev.gone !== false);
     _setChk('nrEvSubNew', ev.subNew !== false);
     _setChk('nrEvQueueDone', ev.queueDone !== false);
     _setChk('nrEvSubPaused', ev.subPaused !== false);
     _setChk('nrEvBackupFailed', ev.backupFailed !== false);
+    _setChk('nrEvDiskDown', ev.diskDown !== false);
+    _setChk('nrEvQuotaFull', ev.quotaFull !== false);
+    _setChk('nrEvHealthBad', ev.healthBad !== false);
     nrChannelUi(); nrEnableUi();
   }
   _setChk('autoStartChk', !!s.autoStart);
@@ -2879,13 +2892,23 @@ async function saveAutoStart() {
 // 手机推送（2026-12-04 通知渠道增强）：渠道切换换输入行/占位符；token 留空=不更新已存密文
 function nrEnableUi() {   // 手机推送关闭时子控件全部禁用，避免改了不生效的死控件
   const on = $('nrEnableChk').checked;
-  for (const id of ['nrChannelSel','nrTokenInput','nrWebhookInput','nrEvGone','nrEvSubNew','nrEvQueueDone','nrEvSubPaused','nrEvBackupFailed','nrTestBtn','nrTokenClearBtn','nrWebhookClearBtn']) { const el = $(id); if (el) el.disabled = !on; }
+  for (const id of ['nrChannelSel','nrTokenInput','nrWebhookInput','nrEvGone','nrEvSubNew','nrEvQueueDone','nrEvSubPaused','nrEvBackupFailed','nrEvDiskDown','nrEvQuotaFull','nrEvHealthBad','nrTestBtn','nrTokenClearBtn','nrWebhookClearBtn','nrQuietFrom','nrQuietTo','nrMailHost','nrMailPort','nrMailSecure','nrMailUser','nrMailPass','nrMailTo','nrMailPassClearBtn']) { const el = $(id); if (el) el.disabled = !on; }
 }
+// V07-05：七渠道显隐 + Token 栏语义提示随渠道切换
 function nrChannelUi() {
   const ch = $('nrChannelSel').value;
-  $('nrTokenRow').style.display = ch === 'webhook' ? 'none' : '';
-  $('nrWebhookRow').style.display = ch === 'webhook' ? '' : 'none';
-  $('nrTokenInput').placeholder = ch === 'pushplus' ? 'PushPlus token（pushplus.plus 申请）' : 'Server酱 SendKey（sct.ftqq.com 申请）';
+  const tokenHide = ch === 'webhook' || ch === 'smtp';
+  $('nrTokenRow').style.display = tokenHide ? 'none' : '';
+  $('nrWebhookRow').style.display = (ch === 'webhook' || ch === 'dingtalk') ? '' : 'none';
+  $('nrMailRow').style.display = ch === 'smtp' ? '' : 'none';
+  const ph = {
+    serverchan: 'Server酱 SendKey（sct.ftqq.com 申请）',
+    pushplus: 'PushPlus token（pushplus.plus 申请）',
+    telegram: '格式：botToken|chatId（@BotFather 建 bot；chatId 问 @userinfobot）',
+    bark: 'Bark device key（App 内复制）',
+    dingtalk: '加签密钥 SEC…（可选；留空=机器人安全设置为自定义关键词）',
+  }[ch] || 'Token';
+  $('nrTokenInput').placeholder = ph;
 }
 async function saveNotifyRemote(clear) {
   // 复审 P2：未改动的密钥不传（token 不回显、webhook 掩码回显，空串曾被误当清空）；
@@ -2893,22 +2916,38 @@ async function saveNotifyRemote(clear) {
   const cfg = {
     enable: $('nrEnableChk').checked,
     channel: $('nrChannelSel').value,
-    events: { gone: $('nrEvGone').checked, subNew: $('nrEvSubNew').checked, queueDone: $('nrEvQueueDone').checked, subPaused: $('nrEvSubPaused').checked, backupFailed: $('nrEvBackupFailed').checked },
+    events: { gone: $('nrEvGone').checked, subNew: $('nrEvSubNew').checked, queueDone: $('nrEvQueueDone').checked, subPaused: $('nrEvSubPaused').checked, backupFailed: $('nrEvBackupFailed').checked, diskDown: $('nrEvDiskDown').checked, quotaFull: $('nrEvQuotaFull').checked, healthBad: $('nrEvHealthBad').checked },
+    // V07-05：静音时段（空串=不静音）+ SMTP 邮件字段
+    quietFrom: ($('nrQuietFrom').value || '').trim(),
+    quietTo: ($('nrQuietTo').value || '').trim(),
+    mail: {
+      host: ($('nrMailHost').value || '').trim(),
+      port: Number(($('nrMailPort').value || '').trim()) || 0,
+      secure: $('nrMailSecure').checked,
+      user: ($('nrMailUser').value || '').trim(),
+      to: ($('nrMailTo').value || '').trim(),
+    },
   };
   const _tok = $('nrTokenInput').value.trim();
   if (_tok) cfg.token = _tok;
   const _hook = $('nrWebhookInput').value.trim();
   if (_hook && !_hook.includes('…')) cfg.webhookUrl = _hook;
+  const _mp = $('nrMailPass').value;
+  if (_mp) cfg.mail.pass = _mp;
   if (clear && clear.clearToken) cfg.clearToken = true;
   if (clear && clear.clearWebhook) cfg.clearWebhook = true;
+  if (clear && clear.clearMailPass) cfg.mail.clearPass = true;
   nrEnableUi();
   const r = await saveCall(() => window.keepsake.settingsSetNotifyRemote(cfg));
   if (saveFailed(r)) return r;   // 夜审计⑪：回传结果，调用方（测试推送）据此停手
   toast(clear && clear.clearToken ? '已存 Token 已清除' : clear && clear.clearWebhook ? '已存 Webhook 已清除'
+    : clear && clear.clearMailPass ? '已存邮箱密码已清除'
     : $('nrEnableChk').checked ? '手机推送已开启 ✓（配置后点「发送测试推送」验证）' : '手机推送已关闭');
   $('nrTokenInput').value = '';   // 密文不回显，清输入防误认为明文未存
+  $('nrMailPass').value = '';
   if (clear && clear.clearToken && $('nrTokenClearBtn')) $('nrTokenClearBtn').style.display = 'none';
   if (clear && clear.clearWebhook) { $('nrWebhookInput').value = ''; if ($('nrWebhookClearBtn')) $('nrWebhookClearBtn').style.display = 'none'; }
+  if (clear && clear.clearMailPass && $('nrMailPassClearBtn')) $('nrMailPassClearBtn').style.display = 'none';
   return r;
 }
 async function testNotifyPush() {
