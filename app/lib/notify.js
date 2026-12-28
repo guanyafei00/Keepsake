@@ -208,8 +208,9 @@ async function pushEvent(event, title, body, deps) {
   if (!cfg.enable) return { ok: false, skipped: true, reason: '远程推送未开启' };
   const ev = cfg.events || {};
   if (ev[event] === false) return { ok: false, skipped: true, reason: '事件已关闭: ' + event };
-  // V07-05：静音时段（深夜不打扰）——跳过不排队（诚实边界：静音期事件不补发）
-  if (inQuietHours(cfg, new Date())) return { ok: false, skipped: true, reason: '静音时段' };
+  // V07-05：静音时段（深夜不打扰）——跳过不排队（诚实边界：静音期事件不补发）；
+  // deps._now 可注入（单测），deps 层不走此检查的显式动作（testPush）在 wrapper 里清空 quiet 实现 bypass
+  if (inQuietHours(cfg, deps._now || new Date())) return { ok: false, skipped: true, reason: '静音时段' };
   // V07-05：脱敏出口——正文/标题里的绝对路径与 token/cookie 形态一律打码（含 smtp）；cfg.sanitize 显式 false 关闭
   const _san = cfg.sanitize !== false;
   title = _san ? sanitizeText(title) : String(title || '');
@@ -228,7 +229,8 @@ async function pushEvent(event, title, body, deps) {
   // 删帖详情）60s 内第二条被误吞。键含正文哈希，同文重复才去重。
   const key = event + '|' + title + '|' + crypto.createHash('sha256').update(String(body || '')).digest('hex').slice(0, 16);
   const now = Date.now();
-  if (now - (_lastPush.get(key) || 0) < THROTTLE_MS) return { ok: false, skipped: true, reason: '节流中' };
+  // V07-05 复核修：deps._noThrottle（testPush 显式动作）绕过节流——60s 内连点测试按钮不该被吞
+  if (!deps._noThrottle && now - (_lastPush.get(key) || 0) < THROTTLE_MS) return { ok: false, skipped: true, reason: '节流中' };
   if (_inFlight.has(key)) return { ok: false, skipped: true, reason: '同通知推送中' };
   // P3 推送节流记账：旧实现发送前就记账，构造/网络/渠道失败也占满 60s
   // 节流窗，失败后同事件重试被节流吞掉。现成功才记账，失败立即放行重试；
@@ -243,7 +245,7 @@ async function pushEvent(event, title, body, deps) {
         user: mail.user || '', pass: mp, from: mail.from, to: mail.to, subject: title, body,
       });
       if (r.ok) {
-        _lastPush.set(key, Date.now()); pruneThrottle(Date.now());
+        if (!deps._noThrottle) { _lastPush.set(key, Date.now()); pruneThrottle(Date.now()); }
         if (log) log.info('notify', '邮件推送成功 → ' + mail.to);
         return { ok: true };
       }
@@ -313,9 +315,14 @@ function scheduleRetry(event, title, body, deps, attempt) {
   _retryTimers.add(tmr);
 }
 
-// 测试推送（设置页按钮）：发一条固定文案，配置问题当场暴露
+// 测试推送（设置页按钮）：发一条固定文案，配置问题当场暴露。
+// 显式用户动作：绕过静音时段（清空 quiet）与节流（_noThrottle）——否则配置了静音时段的
+// 用户点测试按钮得到「推送失败：静音时段」、60s 内连点得「节流中」，都会误判为配置坏了。
 async function testPush(deps) {
-  return pushEvent('test', 'Keepsake 测试推送 ✓', '收到这条说明推送链路配置成功。触发事件与渠道可在设置页调整。', { ...deps, settings: { get: () => ({ ...deps.settings.get(), notifyRemote: { ...(deps.settings.get().notifyRemote || {}), enable: true, events: {} } }) } });
+  return pushEvent('test', 'Keepsake 测试推送 ✓', '收到这条说明推送链路配置成功。触发事件与渠道可在设置页调整。', {
+    ...deps, _noThrottle: true,
+    settings: { get: () => { const s = { ...deps.settings.get() }; s.notifyRemote = { ...(s.notifyRemote || {}), enable: true, events: {}, quietFrom: '', quietTo: '' }; return s; } },
+  });
 }
 
 function resetThrottle() { _lastPush.clear(); _inFlight.clear(); for (const tmr of _retryTimers) { clearTimeout(tmr); } _retryTimers.clear(); }   // 单测/配置变更用：含清空重试队列

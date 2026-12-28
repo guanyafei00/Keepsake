@@ -100,6 +100,8 @@ function registerIpc(ipcMain) {
           to: typeof src.to === 'string' ? src.to.trim().slice(0, 400) : (cm.to || ''),
           pass: src.clearPass ? null : (typeof src.pass === 'string' && src.pass ? src.pass : (cm.pass || '')),
         };
+        // V07-05 复核修：from 空回落 user（SMTP 服务普遍要求 MAIL FROM=认证账号；UI 未填则用登录账号兜底，避免凭据检查恒失败）
+        if (!m.from && m.user) m.from = m.user;
         return m;
       })(),
     };

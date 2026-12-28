@@ -67,6 +67,7 @@ function cdpEval(wsUrl, expr, timeoutMs = 30000) {
       $('nrChannelSel').value = 'smtp';
       $('nrMailHost').value = '127.0.0.1'; $('nrMailPort').value = '2525'; $('nrMailSecure').checked = false;
       $('nrMailUser').value = 'ks@test.local'; $('nrMailPass').value = 'pw-secret'; $('nrMailTo').value = 'me@test.local';
+      $('nrMailFrom').value = '';   // 复核修回归：from 留空 → IPC 端应回落 user=ks@test.local
       $('nrQuietFrom').value = '23:00'; $('nrQuietTo').value = '07:00';
       $('nrEvQuotaFull').checked = false;
       await saveNotifyRemote();
@@ -78,6 +79,7 @@ function cdpEval(wsUrl, expr, timeoutMs = 30000) {
     checks.push(['④ 保存后渠道/静音/事件落库', nr.channel === 'smtp' && nr.quietFrom === '23:00' && nr.quietTo === '07:00' && nr.events && nr.events.quotaFull === false && nr.events.diskDown !== false]);
     const nm = nr.mail || {};
     checks.push(['⑤ SMTP 字段落库且密码不回显', nm.host === '127.0.0.1' && nm.port === 2525 && nm.to === 'me@test.local' && nm.hasPass === true && !nm.pass]);
+    checks.push(['⑤b from 留空回落 user（SMTP 凭据不再恒失败）', nm.from === 'ks@test.local' && nm.user === 'ks@test.local']);
     // ⑥ 重载回填（密码清空输入框、清除按钮显形）
     const back = JSON.parse(await cdpEval(W, `(async () => {
       await loadSettings();

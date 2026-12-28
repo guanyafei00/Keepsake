@@ -2153,6 +2153,7 @@ async function loadSettings(opts) {
     _setVal('nrMailPort', nm.port ? String(nm.port) : '');
     _setChk('nrMailSecure', !!nm.secure);
     _setVal('nrMailUser', nm.user || '');
+    _setVal('nrMailFrom', nm.from || '');
     _setVal('nrMailTo', nm.to || '');
     if ($('nrMailPassClearBtn')) $('nrMailPassClearBtn').style.display = nm.hasPass ? '' : 'none';
     const ev = nr.events || {};
@@ -2892,7 +2893,7 @@ async function saveAutoStart() {
 // 手机推送（2026-12-04 通知渠道增强）：渠道切换换输入行/占位符；token 留空=不更新已存密文
 function nrEnableUi() {   // 手机推送关闭时子控件全部禁用，避免改了不生效的死控件
   const on = $('nrEnableChk').checked;
-  for (const id of ['nrChannelSel','nrTokenInput','nrWebhookInput','nrEvGone','nrEvSubNew','nrEvQueueDone','nrEvSubPaused','nrEvBackupFailed','nrEvDiskDown','nrEvQuotaFull','nrEvHealthBad','nrTestBtn','nrTokenClearBtn','nrWebhookClearBtn','nrQuietFrom','nrQuietTo','nrMailHost','nrMailPort','nrMailSecure','nrMailUser','nrMailPass','nrMailTo','nrMailPassClearBtn']) { const el = $(id); if (el) el.disabled = !on; }
+  for (const id of ['nrChannelSel','nrTokenInput','nrWebhookInput','nrEvGone','nrEvSubNew','nrEvQueueDone','nrEvSubPaused','nrEvBackupFailed','nrEvDiskDown','nrEvQuotaFull','nrEvHealthBad','nrTestBtn','nrTokenClearBtn','nrWebhookClearBtn','nrQuietFrom','nrQuietTo','nrMailHost','nrMailPort','nrMailSecure','nrMailUser','nrMailFrom','nrMailPass','nrMailTo','nrMailPassClearBtn']) { const el = $(id); if (el) el.disabled = !on; }
 }
 // V07-05：七渠道显隐 + Token 栏语义提示随渠道切换
 function nrChannelUi() {
@@ -2925,6 +2926,7 @@ async function saveNotifyRemote(clear) {
       port: Number(($('nrMailPort').value || '').trim()) || 0,
       secure: $('nrMailSecure').checked,
       user: ($('nrMailUser').value || '').trim(),
+      from: ($('nrMailFrom').value || '').trim(),
       to: ($('nrMailTo').value || '').trim(),
     },
   };

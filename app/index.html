@@ -576,6 +576,7 @@
               <label style="display:flex;align-items:center;gap:4px;font-size:13px;color:var(--txt2)"><input type="checkbox" id="nrMailSecure">SSL（465 勾选）</label>
             </div>
             <input type="text" id="nrMailUser" placeholder="登录账号（发件邮箱）" style="padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
+            <input type="text" id="nrMailFrom" placeholder="发件邮箱（留空则用登录账号）" style="padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
             <input type="password" id="nrMailPass" autocomplete="off" placeholder="授权码/密码（留空不改动已存值）" style="padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
             <input type="text" id="nrMailTo" placeholder="收件邮箱（多个用英文逗号分隔）" style="padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)">
             <span class="note">密码/授权码本机加密存储；发送人默认取登录账号。QQ/163 等需在邮箱设置里开启 SMTP 并生成授权码</span>

@@ -201,6 +201,38 @@ function t(name, fn) {
     } finally { globalThis.fetch = oldFetch; notify.resetThrottle(); }
   });
 
+  console.log('== V07-05 复核修：testPush 绕静音/绕节流 ==');
+  await t('testPush 在静音时段内仍发出（显式动作绕过静音）', async () => {
+    notify.resetThrottle();
+    let called = 0;
+    const oldFetch = globalThis.fetch;
+    globalThis.fetch = async () => { called++; return { ok: true, status: 200, text: async () => 'ok' }; };
+    const deps = mkDeps(baseCfg({ quietFrom: '11:00', quietTo: '13:00' }));
+    deps._now = new Date(2026, 5, 1, 12, 0, 0);   // 正午=静音内
+    try {
+      const r = await notify.testPush(deps);
+      assert.ok(r.ok, 'testPush 应发出: ' + (r.reason || ''));
+      assert.strictEqual(called, 1);
+    } finally { globalThis.fetch = oldFetch; notify.resetThrottle(); }
+  });
+  await t('testPush 60s 内连点两次都发出（_noThrottle）；常规事件仍被节流', async () => {
+    notify.resetThrottle();
+    let calls = 0;
+    const oldFetch = globalThis.fetch;
+    globalThis.fetch = async () => { calls++; return { ok: true, status: 200, text: async () => 'ok' }; };
+    try {
+      const deps = mkDeps(baseCfg());
+      const r1 = await notify.testPush(deps);
+      const r2 = await notify.testPush(deps);
+      assert.ok(r1.ok && r2.ok, '两次测试推送都成功: ' + JSON.stringify([r1.reason, r2.reason]));
+      assert.strictEqual(calls, 2, '连点两发: ' + calls);
+      const q1 = await notify.pushEvent('queueDone', '标题', '正文', mkDeps(baseCfg()));
+      const q2 = await notify.pushEvent('queueDone', '标题', '正文', mkDeps(baseCfg()));
+      assert.ok(q1.ok && q2.skipped && q2.reason === '节流中', '常规事件第二次节流');
+      assert.strictEqual(calls, 3, '常规事件只发一次');
+    } finally { globalThis.fetch = oldFetch; notify.resetThrottle(); }
+  });
+
   console.log('\n===== V07-05 notify 扩展 ' + pass + '/' + (pass + fail) + ' =====');
   process.exit(fail ? 1 : 0);
 })();
