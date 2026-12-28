@@ -5853,7 +5853,7 @@ const RV_SET_GROUPS = [
 ];
 // 守护页：引擎健康、并发限速、限流策略（账号风险预算）+ 保存目录容量保护、删帖账本、备份迁移
 const GUARD_SET_GROUPS = [
-  {name:'引擎与限流',hint:'下载引擎、并发限速、本地转写（Whisper/字幕自动化）与账号风险预算 · 设置即时保存，保存失败自动回滚并提示',items:['set-conc','set-engines','set-asr','set-automation','set-strategy'],columns:[['set-conc','set-asr'],['set-engines','set-automation']],fullAfter:['set-strategy']},
+  {name:'引擎与限流',hint:'下载引擎、并发限速、本地转写（Whisper/字幕自动化）与账号风险预算 · 设置即时保存，保存失败自动回滚并提示',items:['set-conc','set-engines','set-asr','set-automation','set-strategy'],columns:[['set-conc','set-asr'],['set-automation']],fullAfter:['set-engines','set-strategy']},
   {name:'数据与保护',hint:'保存目录与容量保护、存储治理、删帖账本、备份恢复与迁移 · 设置即时保存，保存失败自动回滚并提示',items:['set-downloads','set-storage','set-subs','set-data','set-backup'],columns:[['set-downloads','set-storage','set-subs'],['set-data','set-backup']]},
 ];
 // 三页配置（2026-12-27 晚起为两页）：卡 DOM 源在 page-settings，initSettingsPages 按 conf 迁移建板；switchSet/_gotoSettingsCard 按 SET_CARD_PAGE 路由
