@@ -1247,6 +1247,8 @@ function _gotoSettingsCard(cardId, refreshRulesFirst) {
 // P1 问答：textindex 召回 + BYOK 生成 + 引用卡（点击跳档案抽屉核对原文——答案必须可溯源）；
 // P2 笔记：已转写内容自动列出；AI 知识笔记默认关（主人拍板），按条生成或一键整理，存「知识库/」目录（Obsidian vault 兼容）。
 let kbTab = 'qa', kbQ = '', kbAnswer = null, kbCites = [], kbBusy = false, kbNotesData = null, kbNotesBusy = false, kbGenAllMsg = '';
+let kbNotesOpenUps = new Set(), kbNotesExpandAll = false;   // 笔记 tab：展开的博主组（存 up 名）与一键全展开
+const KB_NOTES_PREVIEW = 5;   // 收起时每组最多预览条数（小博主组不足 5 条则全显）
 function renderKnowledge() {
   const el = $('page-knowledge'); if (!el) return;
   const tabBtn = (t, lb) => { const cls = 'libseg-item' + (kbTab === t ? ' active' : ''); return `<button type="button" class="${cls}" aria-pressed="${kbTab === t}" onclick="kbSetTab('${escAttr(t)}')">${lb}</button>`; };
@@ -1284,27 +1286,72 @@ function kbNotesBody() {
   const d = kbNotesData;
   const byUp = new Map();
   for (const it of d.docs) { const k2 = it.up || '未知作者'; if (!byUp.has(k2)) byUp.set(k2, []); byUp.get(k2).push(it); }
-  const groups = [...byUp.entries()].map(([up, items]) => {
-    const rows = items.map(it => {
-      const dateTxt = it.mtime ? new Date(it.mtime).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }) : '';
-      const noteBtn = it.noteFile
-        ? '<button type="button" class="ks-btn sm" onclick="openPath(' + escAttr(it.noteFile) + ')">打开笔记</button>'
-        : '<button type="button" class="ks-btn sm" onclick="kbGenNote(' + escAttr(it.path) + ')"' + (kbNotesBusy ? ' disabled' : '') + '>生成笔记</button>';
-      return '<div class="kb-note-row"><span class="kb-note-main"><b>' + esc(it.title) + '</b><span class="meta">' + (it.noteFile ? '已生成笔记' : '仅文稿') + (dateTxt ? ' · ' + dateTxt : '') + '</span></span>' + noteBtn + '</div>';
-    }).join('');
-    return '<div class="card kb-upgroup"><div class="kb-up-head">' + authorAvatar(up, 26) + '<b>' + esc(up) + '</b><span class="meta">' + items.length + ' 篇</span></div><div class="kb-note-list">' + rows + '</div></div>';
+  const ups = [...byUp.keys()];
+  const rowOf = it => {
+    const dateTxt = it.mtime ? new Date(it.mtime).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }) : '';
+    const noteBtn = it.noteFile
+      ? '<button type="button" class="ks-btn sm" onclick="openPath(' + escAttr(it.noteFile) + ')">打开笔记</button>'
+      : '<button type="button" class="ks-btn sm" onclick="kbGenNote(' + escAttr(it.path) + ')"' + (kbNotesBusy ? ' disabled' : '') + '>生成笔记</button>';
+    return '<div class="kb-note-row"><span class="kb-note-main"><b>' + esc(it.title) + '</b><span class="meta">' + (it.noteFile ? '已生成笔记' : '仅文稿') + (dateTxt ? ' · ' + dateTxt : '') + '</span></span>' + noteBtn + '</div>';
+  };
+  const groups = [...byUp.entries()].map(([up, items], gi) => {
+    const open = kbNotesExpandAll || kbNotesOpenUps.has(up);
+    const shown = open ? items : items.slice(0, KB_NOTES_PREVIEW);
+    const rows = shown.map(rowOf).join('');
+    const moreBtn = (!open && items.length > KB_NOTES_PREVIEW)
+      ? '<button type="button" class="ks-btn sm kb-more" onclick="kbToggleUp(' + gi + ')">展开全部 ' + items.length + ' 篇</button>'
+      : '';
+    const chevCls = 'kb-chev' + (open ? ' open' : '');
+    const head = '<button type="button" class="kb-up-head" id="kb-up-' + gi + '" aria-expanded="' + (open ? 'true' : 'false') + '" onclick="kbToggleUp(' + gi + ')" title="点这里展开或收起该博主的文稿">'
+      + authorAvatar(up, 26) + '<b>' + esc(up) + '</b><span class="meta">' + items.length + ' 篇</span><span class="' + chevCls + '" aria-hidden="true">▾</span></button>';
+    return '<div class="card kb-upgroup">' + head + '<div class="kb-note-list">' + rows + '</div>' + moreBtn + '</div>';
   }).join('');
+  const nav = ups.length > 1
+    ? '<div class="kb-nav" role="navigation" aria-label="博主导航">' + ups.map((up, gi) => {
+        const navCls2 = 'kb-nav-chip' + ((kbNotesExpandAll || kbNotesOpenUps.has(up)) ? ' on' : '');
+        return `<button type="button" class="${navCls2}" onclick="kbJumpUp(${gi})">${esc(up)} ${byUp.get(up).length}</button>`;
+      }).join('') + '</div>'
+    : '';
+  const expandBtn = '<button type="button" class="ks-btn sm" onclick="kbNotesExpandToggle()">' + (kbNotesExpandAll ? '全部收起' : '全部展开') + '</button>';
   return `
     <div class="kb-notebar">
       <span class="meta">转写完成的内容自动出现在这里 · 知识笔记<b>默认不生成</b>，按条点「生成笔记」或一键整理（需已配 AI 接口，走你的 Key）</span>
       <span class="rv-spacer"></span>
+      ${expandBtn}
       <button type="button" class="ks-btn sm" onclick="kbOpenDir()">打开知识库文件夹</button>
       <button type="button" class="ks-btn sm pri" onclick="kbGenAll()" ${kbNotesBusy ? 'disabled' : ''}>${kbNotesBusy ? '整理中…' : '整理全部'}</button>
     </div>
+    ${nav}
     ${kbGenAllMsg ? '<div class="card kb-empty"><span class="meta">' + esc(kbGenAllMsg) + '</span></div>' : ''}
     ${groups || '<div class="card kb-empty"><span class="meta">还没有可收录的内容——视频/音频在档案抽屉点「本地转写」，转写完成后自动出现在这里。</span></div>'}
     <div class="meta kb-dir">笔记目录：${esc(d.dir)}（Obsidian 可直接把该目录当 vault 打开）</div>`;
 }
+// 折叠/展开某个博主组（2026-12-28：默认每组只显示 5 条预览，解决大博主组把其他博主顶到多屏之外的问题）
+function kbToggleUp(gi) {
+  const d = kbNotesData; if (!d) return;
+  const byUp = new Map();
+  for (const it of d.docs) { const k2 = it.up || '未知作者'; if (!byUp.has(k2)) byUp.set(k2, []); }
+  const ups = [...byUp.keys()];
+  const up = ups[gi]; if (up === undefined) return;
+  if (kbNotesOpenUps.has(up)) kbNotesOpenUps.delete(up); else kbNotesOpenUps.add(up);
+  const y = window.scrollY;
+  renderKnowledge();
+  const head = document.getElementById('kb-up-' + gi);
+  if (head) head.scrollIntoView({ block: 'start' });
+  else window.scrollTo(0, y);
+}
+// 博主导航跳转：确保目标组展开并滚到组头（注意：innerHTML 重挂后同步 scrollIntoView 即有效，实测可行；勿用 behavior:'smooth'——重挂节点上平滑滚动不生效）
+function kbJumpUp(gi) {
+  const d = kbNotesData; if (!d) return;
+  const byUp = new Map();
+  for (const it of d.docs) { const k2 = it.up || '未知作者'; if (!byUp.has(k2)) byUp.set(k2, []); }
+  const up = [...byUp.keys()][gi]; if (up === undefined) return;
+  kbNotesOpenUps.add(up);
+  renderKnowledge();
+  const head = document.getElementById('kb-up-' + gi);
+  if (head) head.scrollIntoView({ block: 'start' });
+}
+function kbNotesExpandToggle() { kbNotesExpandAll = !kbNotesExpandAll; kbNotesOpenUps.clear(); renderKnowledge(); }
 function kbSetTab(t) { kbTab = t; if (t === 'notes' && !kbNotesData) kbLoadNotes(); renderKnowledge(); }
 async function kbSubmit() {
   if (kbBusy) return;
