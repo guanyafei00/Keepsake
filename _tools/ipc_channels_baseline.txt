@@ -168,3 +168,7 @@
  xhs:open'
  xhs:state'
  zhihu:open'
+ health:run'
+ health:get'
+ health:export'
+ health:ignore'

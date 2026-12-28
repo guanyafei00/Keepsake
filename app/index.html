@@ -861,6 +861,20 @@
       <div class="sec-t">运行时自适应 <span class="cnt" id="st-learned">0</span></div>
       <div id="learnedList"><div class="empty">还没积累到学习数据——限流退避/熔断发生后这里会出现各站状态</div></div>
     </div>
+
+    <!-- 完整性巡检卡（V07-04 W5：全库巡检 + 坏文件标记重下 + 报告导出；骨架在 index.html，内容由 renderHealthCard 填充） -->
+    <div class="card" id="set-health" style="display:none">
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-shield"></use></svg> 完整性巡检 <span class="rec" id="healthLastRun">…</span></h3>
+      <div class="desc">检查库内文件的完整性：全部文件做存在性检查，媒体文件抽样 ffprobe 解析、文稿抽查尾部可读性 · 巡检<b>只读不删</b>，发现损坏/丢失后可一键重新下载 · 库目录不可达时自动跳过，绝不误报「文件丢失」</div>
+      <div id="healthCounts" class="op-grid" style="margin:8px 0"><div class="empty">还没巡检过——点下方按钮开始第一轮</div></div>
+      <div id="healthProgress" class="meta" style="display:none;margin:6px 0"></div>
+      <div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0">
+        <button type="button" class="ks-btn pri" id="healthRunBtn" onclick="healthRun()">开始巡检</button>
+        <button type="button" class="ks-btn" onclick="healthExport()">导出报告</button>
+        <span class="meta" id="healthHint"></span>
+      </div>
+      <div id="healthIssues"><div class="empty">没有发现损坏或丢失的文件</div></div>
+    </div>
   </div>
 
   <!-- 知识页（2026-12-27 晚主人拍板：改为「知识库」筹备页，原转写/AI 卡分流至守护与系统；内容由 renderKnowledge 填充） -->

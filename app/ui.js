@@ -1018,6 +1018,13 @@ async function cancelAsrQueueItem(id) { const r = await window.keepsake.asrQueue
 window.keepsake.onAsrQueue(st => renderAsrQueue(st));
 window.keepsake.asrQueueState().then(renderAsrQueue).catch(() => {});
 
+// V07-04 健康巡检进度条（守护页 set-health 卡内行内提示）
+if (window.keepsake && typeof window.keepsake.onHealthProgress === 'function') window.keepsake.onHealthProgress(p => {
+  const el = $('healthProgress'); if (!el) return;
+  el.style.display = '';
+  el.textContent = (p && p.msg) || '';
+});
+
 // ===== 模型目录 =====
 async function loadAsr() {
   const r = await window.keepsake.asrModels();
@@ -1981,6 +1988,95 @@ function _setVal(id, v) {
   el.value = v; delete el.dataset.dirty;
 }
 function _setChk(id, v) { const el = $(id); if (el) el.checked = !!v; }   // 开关改完即时保存：不守卫聚焦，回滚必落
+// ===== V07-04 完整性巡检（守护页 set-health 卡）=====
+let _healthData = null, _healthBusy = false, _healthRefreshTimer = null;
+function healthRefreshSoon() { clearTimeout(_healthRefreshTimer); _healthRefreshTimer = setTimeout(healthRefresh, 300); }
+async function healthRefresh() {
+  try {
+    const r = await window.keepsake.healthGet();
+    if (r && r.ok) { _healthData = r; renderHealthCard(); }
+    else if (r && r.reason) { const el = $('healthCounts'); if (el) el.innerHTML = '<div class="empty">' + esc(r.reason) + '</div>'; }
+  } catch (e) { /* 卡未挂载/离线等静默 */ }
+}
+function _healthChip(status) {
+  const map = { ok: ['ok', '正常'], corrupt: ['warn', '损坏'], missing: ['warn', '丢失'], ignored: ['', '忽略'], unchecked: ['', '待检'] };
+  const m = map[status] || ['', status];
+  return '<span class="tag ' + m[0] + '">' + m[1] + '</span>';
+}
+function renderHealthCard() {
+  const d = _healthData; if (!d) return;
+  const lastEl = $('healthLastRun');
+  if (lastEl) lastEl.textContent = d.state && d.state.lastRunAt ? '上次 ' + new Date(d.state.lastRunAt).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' }) : '未巡检';
+  const c = d.counts || {};
+  const el = $('healthCounts');
+  if (el) el.innerHTML = [
+    '<span class="tag ok">正常 ' + (c.ok || 0) + '</span>',
+    '<span class="tag warn">损坏 ' + (c.corrupt || 0) + '</span>',
+    '<span class="tag warn">丢失 ' + (c.missing || 0) + '</span>',
+    '<span class="tag">忽略 ' + (c.ignored || 0) + '</span>',
+    '<span class="tag">待检 ' + (c.unchecked || 0) + '</span>',
+    '<span class="meta" style="align-self:center">共 ' + (c.total || 0) + ' 个文件</span>'
+  ].join('');
+  const hint = $('healthHint');
+  if (hint) hint.textContent = d.offline ? '库目录当前不可达——显示的是上次巡检结果' : '';
+  const issues = Array.isArray(d.issues) ? d.issues : [];
+  const box = $('healthIssues');
+  if (!box) return;
+  if (!issues.length) { box.innerHTML = '<div class="empty">没有发现损坏或丢失的文件</div>'; return; }
+  box.innerHTML = issues.map(it => {
+    const name = String(it.path || '').split(/[\\/]/).pop();
+    const src = it.url
+      ? '<button type="button" class="ks-btn sm pri" onclick="healthRedownload(\'' + escAttr(it.path) + '\')">重下</button>'
+      : '<span class="meta" title="这条记录没有来源链接，无法自动重下">无来源</span>';
+    const ig = '<button type="button" class="ks-btn sm" onclick="healthIgnore(\'' + escAttr(it.path) + '\',' + (it.status === 'ignored' ? 'false' : 'true') + ')">' + (it.status === 'ignored' ? '恢复检查' : '忽略') + '</button>';
+    return '<div class="health-issue-row">' + _healthChip(it.status) + '<span class="health-issue-main"><b>' + esc(name) + '</b><span class="meta">' + esc(it.detail || '') + '</span></span>' + src + ig + '</div>';
+  }).join('');
+}
+async function healthRun() {
+  if (_healthBusy) return;
+  _healthBusy = true;
+  const btn = $('healthRunBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '巡检中…'; }
+  const prog = $('healthProgress');
+  if (prog) { prog.style.display = ''; prog.textContent = '准备巡检…'; }
+  try {
+    const r = await window.keepsake.healthRun({ sampleN: 20 });
+    if (prog) prog.style.display = 'none';
+    if (r && r.ok && r.counts) toast('巡检完成：损坏 ' + r.counts.corrupt + ' · 丢失 ' + r.counts.missing);
+    else if (r && r.offline) toast(r.reason || '库目录不可达，巡检已跳过');
+    else if (r && !r.ok) toast('巡检失败：' + (r.reason || '未知错误'));
+    await healthRefresh();
+  } catch (e) {
+    toast('巡检失败：' + e.message);
+    if (prog) prog.style.display = 'none';
+  } finally {
+    _healthBusy = false;
+    if (btn) { btn.disabled = false; btn.textContent = '开始巡检'; }
+  }
+}
+async function healthExport() {
+  try {
+    const r = await window.keepsake.healthExport();
+    if (r && r.ok) toast('报告已保存：' + r.file);
+    else if (r && r.reason && !r.cancelled) toast('导出失败：' + r.reason);
+  } catch (e) { toast('导出失败：' + e.message); }
+}
+async function healthIgnore(p, on) {
+  try {
+    const r = await window.keepsake.healthSetIgnore(p, on);
+    if (r && r.ok) { toast(on ? '已忽略，今后巡检跳过该文件' : '已恢复检查'); await healthRefresh(); }
+    else toast('操作失败：' + ((r && r.reason) || '未知错误'));
+  } catch (e) { toast('操作失败：' + e.message); }
+}
+async function healthRedownload(p) {
+  const d = _healthData;
+  const it = d && (d.issues || []).find(x => x.path === p);
+  if (!it || !it.url) { toast('这条记录没有来源链接，无法自动重下'); return; }
+  try {
+    await window.keepsake.addTasks([it.url]);
+    toast('已加入下载队列：' + (it.title || it.url));
+  } catch (e) { toast('重下失败：' + e.message); }
+}
 // ===== 设置：下载目录 =====
 let _loadSettingsSeq = 0;
 async function loadSettings(opts) {
@@ -5778,6 +5874,7 @@ const SET_GROUPS = [   // 设置页（六视图改版 2026-12-06：单页制，�
     ['set-data', 'db', '数据安全', '备份迁移'],
     ['set-backup', 'db', '备份与恢复', '整库快照'],
     ['set-storage', 'db', '存储治理', '配额 / 清理'],
+    ['set-health', 'shield', '完整性巡检', '健康'],
     ['set-about', 'doc', '关于 Keepsake', '版本 / 更新日志'],
   ]},
 ];
@@ -5820,6 +5917,7 @@ function switchSet(id, pageId, scroll=true) {
   if(typeof syncSettingToggles==='function')syncSettingToggles();
   if(typeof syncSettingsColumns==='function')syncSettingsColumns(page);
   if(typeof _mcpRecordVisible==='function'&&_mcpRecordVisible())loadMcpRecent();   // MCP 记录懒加载：切到可见段才读日志
+  if((id==='set-health'||groupName==='数据与保护')&&typeof healthRefreshSoon==='function')healthRefreshSoon();   // V07-04 健康巡检懒加载：切到守护「数据与保护」才读状态
   try{const _conf=typeof SET_PAGE_CONF!=='undefined'?SET_PAGE_CONF.find(p=>p.page===pageId):null;localStorage.setItem(_conf?_conf.key:'keepsake.setSection',id);}catch(e){}
   if(scroll&&targets.length)setTimeout(()=>targets[0].scrollIntoView({block:'center',behavior:'smooth'}),50);
 }
@@ -5854,7 +5952,7 @@ const RV_SET_GROUPS = [
 // 守护页：引擎健康、并发限速、限流策略（账号风险预算）+ 保存目录容量保护、删帖账本、备份迁移
 const GUARD_SET_GROUPS = [
   {name:'引擎与限流',hint:'下载引擎、并发限速、本地转写（Whisper/字幕自动化）与账号风险预算 · 设置即时保存，保存失败自动回滚并提示',items:['set-conc','set-engines','set-asr','set-automation','set-strategy'],columns:[['set-conc','set-asr'],['set-automation']],fullAfter:['set-engines','set-strategy']},
-  {name:'数据与保护',hint:'保存目录与容量保护、存储治理、删帖账本、备份恢复与迁移 · 设置即时保存，保存失败自动回滚并提示',items:['set-downloads','set-storage','set-subs','set-data','set-backup'],columns:[['set-downloads','set-storage','set-subs'],['set-data','set-backup']]},
+  {name:'数据与保护',hint:'保存目录与容量保护、存储治理、删帖账本、备份恢复与迁移 · 设置即时保存，保存失败自动回滚并提示',items:['set-downloads','set-storage','set-subs','set-data','set-backup','set-health'],columns:[['set-downloads','set-storage','set-subs'],['set-data','set-backup']],fullAfter:['set-health']},
 ];
 // 三页配置（2026-12-27 晚起为两页）：卡 DOM 源在 page-settings，initSettingsPages 按 conf 迁移建板；switchSet/_gotoSettingsCard 按 SET_CARD_PAGE 路由
 // 知识页不再是设置页（改「知识库」筹备页，见 renderKnowledge），转写/AI 卡分流至守护与系统。
@@ -5940,7 +6038,7 @@ function syncSettingToggles() {
 function initSettingsPages() {
   const srcPage=$('page-settings'),pool=[...srcPage.querySelectorAll(':scope > .card')],consumed=new Set(),byId=new Map();
   for(const c of pool){const h3=(c.querySelector('h3')||{}).textContent||'';const meta=SET_ALL.find(x=>h3.includes(x[2]));if(meta&&!byId.has(meta[0]))byId.set(meta[0],c);}
-  const TITLE_MAP={'set-ai':'AI 接口（自带 Key）','set-mcp':'MCP 服务器','set-bridge':'浏览器插件桥','set-asr':'本地转写模型（Whisper）','set-automation':'字幕与文稿自动化','set-bili':'B站登录态','set-native':'受控浏览窗口','set-cookies':'Cookie 导入','set-direct':'浏览器登录态直读','set-pixiv':'Pixiv 授权','set-proxy':'网络代理','set-engines':'下载引擎','set-conc':'并发与限速','set-localeng':'本地文件安装引擎','set-mcplog':'AI 调用记录','set-appearance':'外观','set-notify':'通知与自启','set-downloads':'数据目录与容量','set-update':'软件更新','set-subs':'删帖账本与迁移','set-backup':'备份与恢复','set-storage':'存储治理','set-data':'迁移与磁盘保护','set-about':'关于 Keepsake','set-strategy':'限流策略 · 远程规则 · 运行自适应','set-weread':'公众号追更'};
+  const TITLE_MAP={'set-ai':'AI 接口（自带 Key）','set-mcp':'MCP 服务器','set-bridge':'浏览器插件桥','set-asr':'本地转写模型（Whisper）','set-automation':'字幕与文稿自动化','set-bili':'B站登录态','set-native':'受控浏览窗口','set-cookies':'Cookie 导入','set-direct':'浏览器登录态直读','set-pixiv':'Pixiv 授权','set-proxy':'网络代理','set-engines':'下载引擎','set-conc':'并发与限速','set-localeng':'本地文件安装引擎','set-mcplog':'AI 调用记录','set-appearance':'外观','set-notify':'通知与自启','set-downloads':'数据目录与容量','set-update':'软件更新','set-subs':'删帖账本与迁移','set-backup':'备份与恢复','set-storage':'存储治理','set-data':'迁移与磁盘保护','set-about':'关于 Keepsake','set-strategy':'限流策略 · 远程规则 · 运行自适应','set-weread':'公众号追更','set-health':'完整性巡检'};
   // 三页循环（2026-12-27）：系统 / 知识 / 守护；卡 DOM 源都在 page-settings，appendChild 迁入各自页
   for(const conf of SET_PAGE_CONF){
     const page=document.getElementById(conf.page);if(!page)continue;

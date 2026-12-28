@@ -70,6 +70,7 @@ const asr = require('./lib/asr');
 const { runEngine } = require('./lib/engine_probe');
 const ai = require('./lib/ai');
 const kb = require('./lib/kb');
+const health = require('./lib/health');   // V07-04 完整性/健康：巡检只读、坏文件标记、报告导出
 const enginesBoot = require('./lib/engines_boot');
 // 首启/更新引擎下载走 net.request+专用 session（2026-12-15 P0/P1 修复）：
 // - session.fetch manual 遇 302 抛 "Redirect was cancelled"，GitHub 资产
@@ -654,6 +655,15 @@ app.whenReady().then(() => {
   }
   applyClipboardWatch(!!settings.get().clipboardWatch);
   library.configure({ outDir, sourceGet: p => source.get(p), cacheFile: path.join(userData, 'library-cache.db'), driver: STORE_DRIVER });   // S2 增量扫描：目录签名缓存持久化
+  // V07-04 健康巡检：库文件完整性（stat 全量 + 媒体抽样 ffprobe + 文稿尾读）；库目录不可达绝不标 missing（V07-03 口径）
+  health.configure({
+    resolver: require('./lib/engine_paths').createResolver({ enginesDir, bundledDir: binDir() }),
+    libScan: () => library.scan(),
+    stateFile: path.join(userData, 'health-report.json'),
+    onProgress: p => { if (win && !win.isDestroyed()) win.webContents.send('health:progress', p); },
+    onSaveError: r => log.warn('health', r && r.reason || ''),
+    sourceGet: p => source.get(p)
+  });
   textindex.configure({ file: path.join(userData, 'text-index.json'), driver: STORE_DRIVER });   // #70③：文稿全文检索索引（S1 第一增量已双驱动，此处切默认）
   source.configure({ file: path.join(userData, 'source-index.json'), manifestFile: path.join(userData, 'archive-manifest.json'), outDir, driver: STORE_DRIVER });
   try { weread.onSaveError(e => log.warn('weread', '状态保存失败: ' + e.message)); mpadmin.onSaveError(e => log.warn('mpadmin', '状态保存失败: ' + e.message)); textindex.onSaveError(e => log.warn('textindex', '索引保存失败: ' + e.message)); } catch(e) {}
@@ -1914,6 +1924,44 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
     } catch (err) { return { ok: false, reason: String(err.message || err).slice(0, 200) }; }
   });
   // 笔记清单：已索引文稿（转写完成自动出现在知识库）+ 已生成笔记（存在性标注）
+  // V07-04 健康巡检 IPC：run（编排）/ get（状态+计数）/ export（save dialog → JSON 报告）
+  let _healthRunning = false;
+  ipcMain.handle('health:run', async (e, opts = {}) => {
+    if (_healthRunning) return { ok: false, reason: '巡检进行中，请等当前一轮结束' };
+    _healthRunning = true;
+    try { return await health.runScan({ sampleN: Math.min(200, Math.max(5, Number(opts.sampleN) || 20)) }); }
+    catch (err) { log.warn('health', '巡检异常: ' + err.message); return { ok: false, reason: err.message }; }
+    finally { _healthRunning = false; }
+  });
+  ipcMain.handle('health:get', async () => {
+    try {
+      const lib = await library.scan();
+      const allPaths = [];
+      const kindByPath = new Map();
+      for (const g of (lib.groups || [])) for (const f of (g.files || [])) { allPaths.push(f.path); kindByPath.set(f.path, f.kind); }
+      const st = await health.loadState();
+      const issues = [];
+      for (const p of allPaths) {
+        const rec = st.files[p];
+        const status = (st.ignored || []).some(x => x === p) ? 'ignored' : (rec ? rec.status : 'unchecked');
+        if (status !== 'corrupt' && status !== 'missing') continue;
+        const src = source.get(p);
+        issues.push({ path: p, kind: kindByPath.get(p) || '', status, detail: rec ? (rec.detail || '') : '', at: rec ? rec.at : 0, url: (src && src.url) || '', title: (src && src.title) || '' });
+      }
+      return { ok: true, counts: health.countsOf(st, allPaths), issues, state: { lastRunAt: st.lastRunAt, ignored: st.ignored }, offline: lib.complete === false };
+    } catch (err) { return { ok: false, reason: err.message }; }
+  });
+  ipcMain.handle('health:ignore', async (e, { p, on } = {}) => {
+    try { return await health.setIgnored(String(p || ''), !!on); } catch (err) { return { ok: false, reason: err.message }; }
+  });
+  ipcMain.handle('health:export', async () => {
+    try {
+      return await health.exportReport(async defName => {
+        const r = await dialog.showSaveDialog(win, { title: '导出健康巡检报告', defaultPath: defName, filters: [{ name: 'Keepsake 健康报告', extensions: ['json'] }] });
+        return (r.canceled || !r.filePath) ? null : r.filePath;
+      });
+    } catch (err) { return { ok: false, reason: err.message }; }
+  });
   ipcMain.handle('kb:notes', () => {
     const root = kbDir();
     const noteExists = (up, title) => {
