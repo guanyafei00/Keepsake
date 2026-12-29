@@ -180,3 +180,8 @@
  risk:state'
  risk:resume'
  settings:setRiskCfg'
+ recycle:list'
+ recycle:restore'
+ recycle:removeForever'
+ recycle:purgeExpired'
+ settings:setRecycleRetain'

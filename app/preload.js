@@ -110,6 +110,12 @@ contextBridge.exposeInMainWorld('keepsake', {
   settingsImport: () => ipcRenderer.invoke('settings:import'),
   settingsSetMinFree: (mb) => ipcRenderer.invoke('settings:setMinFree', { mb }),
   settingsSetRiskCfg: (cfg) => ipcRenderer.invoke('settings:setRiskCfg', cfg || {}),   // V07-08b 夜间窗口/小时上限
+  // V07-09 应用回收站
+  recycleList: () => ipcRenderer.invoke('recycle:list'),
+  recycleRestore: (id) => ipcRenderer.invoke('recycle:restore', { id }),
+  recycleRemoveForever: (id) => ipcRenderer.invoke('recycle:removeForever', { id }),
+  recyclePurgeExpired: () => ipcRenderer.invoke('recycle:purgeExpired'),
+  settingsSetRecycleRetain: (days) => ipcRenderer.invoke('settings:setRecycleRetain', { days }),
   settingsSetQueue: (max, rate) => ipcRenderer.invoke('settings:setQueue', { max, rate }),
   settingsSetBackfillParallel: (n) => ipcRenderer.invoke('settings:setBackfillParallel', { n }),
   libTrash: (filePath) => ipcRenderer.invoke('lib:trash', { filePath }),

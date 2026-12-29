@@ -105,7 +105,8 @@ function buildRetentionPlan(entries, rule, protectedPaths) {
   // fail-safe 数值解析：规则提供了该维度但值非法（NaN/负数）→ 规则整体无效，不产生任何候选
   //（清理场景宁可清不掉也绝不因坏值误删；UI 层另有输入钳制）
   const numDim = (v) => (v != null && Number.isFinite(Number(v)) && Number(v) > 0 ? Number(v) : null);
-  const invalidNum = (v) => (v != null && !(Number.isFinite(Number(v)) && Number(v) > 0));
+  // 0 = 不限（UI/全局口径），不是坏值；非法=非有限数值或负数 → 规则整体无效，不产生任何候选
+  const invalidNum = (v) => (v != null && !(Number.isFinite(Number(v)) && Number(v) >= 0));
   const maxAge = numDim(r.maxAgeDays);
   const minSize = numDim(r.minSizeMB);
   const maxSize = numDim(r.maxSizeMB);

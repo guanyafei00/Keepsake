@@ -38,6 +38,8 @@ function fakeSettings() {
 }
 const ipc = fakeIpc();
 const settings = fakeSettings();
+const recycleMod = require('../app/lib/recycle');
+recycleMod.configure({ dirOf: () => path.join(TMP, 'udd'), retainDaysOf: () => 30, trashImpl: async () => {}, nowFn: () => Date.now() });   // V07-09：cleanup 移入应用回收站
 storageMod.configure(() => ({ getOutDir: () => OUT, settings, log: { info() {} } }));
 storageMod.registerIpc(ipc);
 const call = (ch, arg) => ipc._h[ch]({}, arg);
@@ -69,16 +71,24 @@ T('③ cleanup 无 confirm → 拒绝；文件原样', () => {
   eq(r.ok, false); eq(/confirm/.test(r.reason), true);
   eq(fs.existsSync(A), true);
 });
-T('④ cleanup 显式 paths（TOCTOU 防）：只删确认的，未确认/保护不删', () => {
+T('④ cleanup 显式 paths（TOCTOU 防）：只移入回收站确认的，未确认/保护不动', () => {
   settings._data.storageProtected = [B];   // B 受保护
   const r = call('storage:cleanup', { rule: { kinds: ['video'] }, confirm: true, paths: [A, B] });
   eq(r.ok, true);
+  eq(r.recycle, true, 'V07-09：移入应用回收站标记');
   eq(r.deleted.length, 1);
   eq(r.deleted[0].path, A);
-  eq(fs.existsSync(A), false);
-  eq(fs.existsSync(B), true, '保护文件即使被点名也不删');
+  eq(fs.existsSync(A), false, '原位消失（进了应用回收站，可恢复）');
+  eq(fs.existsSync(B), true, '保护文件即使被点名也不动');
   eq(fs.existsSync(C), true);
   eq(fs.existsSync(path.join(OUT, 'bilibili', 'up1')), true, '还有未删文件时目录保留');
+  // 回收站账本里能找到 A 并可恢复回原位
+  const lst = recycleMod.list();
+  const it = lst.items.find(x => x.origPath.toLowerCase() === A.toLowerCase());
+  eq(!!it, true, 'A 在回收站账本');
+  const rs = recycleMod.restore(it.id);
+  eq(rs.ok, true);
+  eq(fs.existsSync(A), true, '恢复回原位');
 });
 T('⑤ setProtected 增删与去重', () => {
   settings._data.storageProtected = [];   // 清掉 ④ 留下的保护

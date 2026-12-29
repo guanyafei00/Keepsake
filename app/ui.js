@@ -2224,6 +2224,7 @@ async function loadSettings(opts) {
   try { loadRiskState(); } catch (e) {}
   if ($('stgProtCount')) $('stgProtCount').textContent = (Array.isArray(s.storageProtected) && s.storageProtected.length) ? ('已保护 ' + s.storageProtected.length + ' 个文件') : '';
   try { loadStorageUsage(); } catch (e) {}
+  try { loadRecycle(); } catch (e) {}   // V07-09 回收站摘要与保留期回填
   { const el = $('appUpdateLast'); if (el && s.appUpdateLastCheckAt) el.textContent = '上次检查：' + new Date(s.appUpdateLastCheckAt).toLocaleString('zh-CN', { hour12: false }) + (s.appUpdateLastResult ? ' · ' + s.appUpdateLastResult : ''); }
   _queueConcurrency = Number.isFinite(+s.maxConcurrent) ? +s.maxConcurrent : null;
   _backfillParallel = Math.min(6, Math.max(1, Number(s.backfillParallel) || 3));
@@ -3245,6 +3246,61 @@ async function loadStorageUsage() {
   if (!r || !r.ok) { el.textContent = '读取失败：' + ((r && r.reason) || '未知原因'); return; }
   const q = r.quotaMB > 0 ? ('，配额 ' + r.quotaMB + ' MB（已用 ' + Math.round(r.bytes / 1048576) + ' MB' + (r.over ? '，已超限——新任务将挂起' : '') + '）') : '，未设配额';
   el.textContent = (r.exists ? (_stgFmtBytes(r.bytes) + ' / ' + r.files + ' 个文件') : '目录不存在') + q + (r.freeMB != null ? ('，盘剩余 ' + r.freeMB + ' MB') : '');
+}
+// ---- V07-09 应用回收站 ----
+async function loadRecycle() {
+  if (!window.keepsake.recycleList) return;
+  const r = await window.keepsake.recycleList().catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  const el = $('rcSummaryTxt'); if (!el) return;
+  if (!r || !r.ok) { el.textContent = '回收站读取失败：' + ((r && r.reason) || '未知原因'); return; }
+  el.textContent = r.items.length
+    ? ('回收站 ' + r.items.length + ' 项 / ' + _stgFmtBytes(r.bytes) + '，保留 ' + r.retainDays + ' 天（0=不自动清）。到期自动清入系统回收站兜底。')
+    : ('回收站为空。清理的文件先进回收站（保留 ' + r.retainDays + ' 天，0=不自动清），到期清入系统回收站兜底。');
+  const inp = $('rcRetainDays'); if (inp && document.activeElement !== inp && r.retainDays != null) inp.value = r.retainDays;
+}
+async function saveRecycleRetain() {
+  const days = parseInt(($('rcRetainDays') && $('rcRetainDays').value) || '30', 10);
+  const r = await window.keepsake.settingsSetRecycleRetain(Number.isFinite(days) ? days : 30).catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  if (!r || !r.ok) { toast('保留期保存失败：' + ((r && r.reason) || '未知原因'), { kind: 'err' }); return; }
+  toast('回收站保留期已设为 ' + r.days + ' 天' + (r.days === 0 ? '（永不自动清理）' : '') + ' ✓', { kind: 'ok' });
+  loadRecycle();
+}
+async function openRecycleModal() {
+  if (!window.keepsake.recycleList) return;
+  const r = await window.keepsake.recycleList().catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  if (!r || !r.ok) { toast('回收站读取失败：' + ((r && r.reason) || '未知原因'), { kind: 'err' }); return; }
+  const rows = r.items.map(it => {
+    const exp = it.expireAt ? new Date(it.expireAt).toLocaleDateString('zh-CN') : '不自动清';
+    return `<div class="gone-row" style="cursor:default">` +
+      `<span class="g-tag" style="color:var(--sem-warn)">已回收</span>` +
+      `<span class="g-title" title="${escHtmlAttr(it.origPath || '')}">${esc(it.origPath || it.name || '')}</span>` +
+      `<span class="g-date">${_stgFmtBytes(it.size || 0)} · 删于 ${it.deletedAt ? new Date(it.deletedAt).toLocaleDateString('zh-CN') : ''} · 到期 ${exp}</span>` +
+      `<span class="g-ok"><button type="button" class="ks-btn sm" onclick="recycleRestoreOne('${escAttr(it.id)}')">恢复</button>` +
+      `<button type="button" class="ks-btn sm" onclick="recycleRemoveOne('${escAttr(it.id)}')">彻底删</button></span></div>`;
+  }).join('');
+  openModal('应用回收站 · ' + r.items.length + ' 项（' + _stgFmtBytes(r.bytes) + '）',
+    `<div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:8px">清理任务移出的文件在此缓冲（保留 ${r.retainDays} 天，0=不自动清）。恢复回到原路径；被占用/冲突时自动换名不覆盖。到期自动转入系统回收站兜底——彻底删除前任何一步都可找回。</div>` +
+    `<div class="gone-list">${rows || '回收站为空'}</div>` +
+    (r.items.length ? `<div style="margin-top:10px"><button type="button" class="ks-btn sm" onclick="recyclePurgeNow()">立即清理已到期</button></div>` : ''));
+  loadRecycle();
+}
+async function recycleRestoreOne(id) {
+  const r = await window.keepsake.recycleRestore(id).catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  if (!r || !r.ok) { toast('恢复失败：' + ((r && r.reason) || '未知原因'), { kind: 'err' }); return; }
+  toast('已恢复到原路径 ✓' + (r.restoredPath ? '' : ''), { kind: 'ok' });
+  openRecycleModal();
+}
+async function recycleRemoveOne(id) {
+  const r = await window.keepsake.recycleRemoveForever(id).catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  if (!r || !r.ok) { toast('彻底删除失败：' + ((r && r.reason) || '未知原因'), { kind: 'err' }); return; }
+  toast('已彻底删除（转入系统回收站兜底）✓', { kind: 'ok' });
+  openRecycleModal();
+}
+async function recyclePurgeNow() {
+  const r = await window.keepsake.recyclePurgeExpired().catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  if (!r || !r.ok) { toast('清理失败：' + ((r && r.reason) || '未知原因'), { kind: 'err' }); return; }
+  toast(r.purged && r.purged.length ? ('已清理 ' + r.purged.length + ' 项过期文件 ✓') : '没有已到期的项', { kind: 'ok' });
+  openRecycleModal();
 }
 async function saveStorageQuota() {
   const raw = parseInt(($('stgQuotaInput') && $('stgQuotaInput').value) || '0', 10);

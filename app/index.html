@@ -746,6 +746,17 @@
         <span class="note" id="stgProtCount"></span>
       </div>
       <div id="stgPreview" style="margin-top:8px"></div>
+      <div class="row" style="margin-top:8px">
+        <label>应用回收站</label>
+        <span class="note" id="rcSummaryTxt">清理的文件先进应用回收站（保留期内可恢复），到期自动清入系统回收站兜底。</span>
+        <button class="btn-mini" type="button" id="rcOpenBtn" onclick="openRecycleModal()">打开回收站</button>
+      </div>
+      <div class="row">
+        <label>保留期</label>
+        <input id="rcRetainDays" type="number" min="0" max="3650" step="1" value="30" style="width:90px">
+        <span class="note">天（0 = 永不自动清理）</span>
+        <button class="btn-mini" type="button" id="rcRetainSaveBtn" onclick="saveRecycleRetain()">保存保留期</button>
+      </div>
     </div>
 
     <div class="card">

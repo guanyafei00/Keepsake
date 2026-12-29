@@ -22,7 +22,8 @@ const SETTINGS_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'aiUrl', 'aiModel',
   'closeAction', 'notifyRemote', 'appAutoUpdate', 'asrModel', 'appUpdateLastCheckAt', 'appUpdateLastResult',
   'backupDir', 'backupRetentionCount', 'backupIncludeMedia', 'backupIncludeAsr', 'backupIncludeThumbs',   // V07-01 W2：备份中心 5 键（backupDir 见 NO_MIGRATE_KEYS，不随迁移包跨机）
   'storageQuotaMB', 'storageProtected',   // V07-02 W3：存储治理 2 键（storageProtected 为本机文件路径清单，跨机迁移按路径过滤——apply 侧会剔除不存在的）
-  'rkNightFrom', 'rkNightTo', 'rkHourCap'];   // V07-08b：风控配置 3 键（时间窗与上限，跨机随包）
+  'rkNightFrom', 'rkNightTo', 'rkHourCap',   // V07-08b：风控配置 3 键（时间窗与上限，跨机随包）
+  'recycleRetainDays'];   // V07-09：回收站保留期（0=永不自动清；0-3650 天）
 // A3：aiKey 永不随包（导出剔除 + 导入剔除双闸）。settings.json 里它是 safeStorage 密文，
 // 跨机器解不开——导出只会得到一串废密文，导入还会被当明文 key 配给 AI（换机 AI 必坏的根因）
 // W2：backupDir 是本机绝对路径，跨机随包会指向不存在的旧机目录 —— 同样不迁移，换机在设置里重选

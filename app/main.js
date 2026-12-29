@@ -576,6 +576,17 @@ app.whenReady().then(() => {
   };
   deferBoot(_probeMirrorsBg, 0);   // 首屏加载后探活（下载竞速不依赖探活结果，见上注）
   setInterval(_probeMirrorsBg, 6 * 3600 * 1000);
+  // V07-09 回收站到期清理：启动后 2 分钟首查 + 每 6 小时一次；有到期项被清时托盘提示（清不掉的留在账本下轮重试）
+  deferBoot(async () => {
+    try {
+      const pg = await recycleMod.purgeExpired();
+      if (pg && pg.purged && pg.purged.length) {
+        log.info('recycle', '回收站到期清理：' + pg.purged.length + ' 项（保留期已满，转入系统回收站兜底）');
+        notifyTray('回收站到期清理', '已自动清理 ' + pg.purged.length + ' 个过期文件（保留期满）。系统回收站中仍可找回。');
+      }
+    } catch (e) { log.warn('recycle', '到期清理失败: ' + String(e && e.message).slice(0, 100)); }
+  }, 2 * 60 * 1000);
+  setInterval(async () => { try { const pg = await recycleMod.purgeExpired(); if (pg && pg.purged && pg.purged.length) notifyTray('回收站到期清理', '已自动清理 ' + pg.purged.length + ' 个过期文件（保留期满）。系统回收站中仍可找回。'); } catch (e) {} }, 6 * 3600 * 1000);
   strategy.configure({ stateFile: path.join(userData, 'site-state.json') });
   deferBoot(() => refreshRemoteRules(), 1000);   // 远程规则延后 1s：首屏先用内置/上次策略
   setInterval(refreshRemoteRules, RULES_INTERVAL_MS);
@@ -879,6 +890,12 @@ riskMod.configure({   // V07-08：状态落 risk-state.json（派生数据）；
   stateFile: require('path').join(app.getPath('userData'), 'risk-state.json'),
   log,
   onSaveError: (r) => { if (win && !win.isDestroyed()) win.webContents.send('toast:event', { msg: r.reason || '风控状态保存失败' }); },
+});
+const recycleMod = require('./lib/recycle');   // V07-09 应用回收站：清理候选移入 userData/recycle/，可恢复，到期 purge 走系统回收站兜底
+recycleMod.configure({
+  dirOf: () => app.getPath('userData'),
+  log,
+  retainDaysOf: () => { const s = settings.get(); const v = Number(s.recycleRetainDays); return (Number.isFinite(v) && v >= 0) ? v : 30; },
 });
 
   queue = new DownloadQueue((snapshot, pushMeta) => {
@@ -2275,6 +2292,11 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
     try { riskMod.resume(); log.info('risk', '用户手动恢复：验证码停手已清除'); return { ok: true }; }
     catch (e) { return { ok: false, reason: e.message }; }
   });
+  // V07-09 应用回收站 IPC（+4 通道）：列表 / 恢复 / 彻底删 / 到期清理
+  ipcMain.handle('recycle:list', () => { try { return recycleMod.list(); } catch (e) { return { ok: false, reason: e.message }; } });
+  ipcMain.handle('recycle:restore', async (e, { id } = {}) => { try { return await recycleMod.restore(String(id || '')); } catch (err) { return { ok: false, reason: err.message }; } });
+  ipcMain.handle('recycle:removeForever', async (e, { id } = {}) => { try { return await recycleMod.removeForever(String(id || '')); } catch (err) { return { ok: false, reason: err.message }; } });
+  ipcMain.handle('recycle:purgeExpired', async () => { try { return await recycleMod.purgeExpired(); } catch (err) { return { ok: false, reason: err.message }; } });
   // 路径必须落在下载目录内（审查第二批 P3）：insideDir 对最深已存在祖先取 realpath
   // 再拼剩余段，符号链接/联接点逃逸与「目标不存在回落词法校验」双堵；目录本身放行
   function insideOutDir(p) {

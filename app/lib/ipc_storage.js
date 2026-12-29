@@ -1,10 +1,13 @@
 // 存储治理 IPC（V07-02 W3）：storage:usage / cleanupPreview / cleanup / setProtected
-// 铁律：preview 永不物理删；cleanup 必须显式 confirm:true 且只删 outDir 内；
+// 铁律：preview 永不物理删；cleanup 必须显式 confirm:true 且只动 outDir 内；
 // 保护集持久化在 settings.storageProtected（字符串数组，上限 5000）。
+// V07-09：cleanup 不再物理直删——候选移入应用回收站（recycle.moveInto，可恢复，
+// 到期 purge 走系统回收站兜底）；deleted 字段同构保留（path=原路径）。
 'use strict';
 const fs = require('fs');
 const path = require('path');
 const storage = require('./storage');
+const recycle = require('./recycle');
 
 let _ctxFn = null;   // () => ({ getOutDir, settings, log })（main 注册时注入）
 
@@ -62,10 +65,10 @@ function registerIpc(ipcMain) {
       const want = new Set(paths.map(storage.normKey));
       candidates = candidates.filter(f => want.has(storage.normKey(f.path)));
     }
-    const r = storage.applyCleanup(root, candidates, protectedSet());
+    const r = recycle.moveInto(root, candidates, protectedSet());   // V07-09：移入应用回收站（可恢复），不再物理直删
     if (r.ok) storage.refreshUsage();   // 用量缓存已过期，强制重算
-    if (r.ok && c.log && typeof c.log.info === 'function') c.log.info('storage', '清理完成：删 ' + r.deleted.length + ' 个文件，释放 ' + r.freedBytes + ' 字节，失败 ' + r.failed.length);
-    return r;
+    if (r.ok && c.log && typeof c.log.info === 'function') c.log.info('storage', '清理完成：移入回收站 ' + r.moved.length + ' 个文件，释放 ' + r.freedBytes + ' 字节，失败 ' + r.failed.length);
+    return { ok: r.ok, reason: r.reason, deleted: r.moved || [], failed: r.failed || [], skippedProtected: r.skippedProtected || [], freedBytes: r.freedBytes || 0, recycle: true, recycleCount: (r.moved || []).length };
   });
 
   ipcMain.handle('storage:setProtected', (e, { add, remove } = {}) => {

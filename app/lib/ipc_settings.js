@@ -271,6 +271,14 @@ function registerIpc(ipcMain) {
     rg.applySettingsCfg(settings.get());   // 保存后即时生效：risk:state 摘要/面板立即反映新值（不等下轮检查）
     return { ok: true, patch: r.patch, risk: rg.summary() };
   });
+  // V07-09 回收站保留期：0=永不自动清，1-3650 天；非法值拒绝（宁可不变更也不静默归一）
+  ipcMain.handle('settings:setRecycleRetain', (e, { days } = {}) => {
+    const n = Number(days);
+    if (!Number.isInteger(n) || n < 0 || n > 3650) return { ok: false, reason: '保留期须为 0-3650 的整数天（0=永不自动清）' };
+    const sr = settings.set({ recycleRetainDays: n });
+    if (sr && sr._saveOk === false) return { ok: false, reason: '设置保存失败（' + String(sr.reason || '未知') + '）' };
+    return { ok: true, days: n };
+  });
 }
 
 module.exports = { configure: configure2, registerIpc };

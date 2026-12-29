@@ -83,6 +83,13 @@ T('⑤b 坏规则 fail-safe：NaN/负数维度一律不产生候选（绝不因�
   eq(storage.buildRetentionPlan(e, {}, []).candidates.length, 1);   // 无维度才命中
 });
 
+T('⑤c 0 = 不限（不是坏值）：全 0 规则等价无维度（V07-09 真窗 e2e 抓出）', () => {
+  const e = [{ path: 'a', size: 1, mtime: Date.now(), kind: 'video' }];
+  eq(storage.buildRetentionPlan(e, { kinds: ['video'], maxAgeDays: 0 }, []).candidates.length, 1, 'maxAgeDays 0=不限');
+  eq(storage.buildRetentionPlan(e, { maxAgeDays: 0, minSizeMB: 0, maxSizeMB: 0 }, []).candidates.length, 1, '三维 0 全不限');
+  eq(storage.buildRetentionPlan(e, { maxAgeDays: 0, minSizeMB: 1 }, []).candidates.length, 0, '0 与有效值混用语义正常');
+});
+
 // ---------- isInsideRoot / applyCleanup ----------
 T('⑥b isInsideRoot 尾部点目录名（win 归一同目录）', () => {
   if (process.platform !== 'win32') return;   // 尾部点归一是 win 文件系统语义
