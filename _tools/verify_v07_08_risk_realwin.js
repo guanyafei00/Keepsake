@@ -140,7 +140,9 @@ async function boot() {
 
     // ⑤ 站点冷却 e2e：cap=0 → 第一轮被 httpbin.org 站点冷却拦（真实检查循环 gate 留痕）+ risk:state 回读
     // 注：真网 403 拉取（noteRiskEvent 触发端）在本沙箱不可测——沙箱 DNS 全走 fake-IP（198.18.0.0/15
-    // CGNAT），netguard 判内网拒绝（防御特性）；该触发端由单测覆盖，宿主机可复跑补真网断言。
+    // CGNAT），netguard 判内网拒绝（防御特性）。该触发端已由单元级真 403 端到端闭合：
+    // test_v07_08_riskguard ⑬（真本地 HTTP 服务器回真实 403 → guardedFetchBuffer → fetchFeed
+    // 文案 → classifyError → noteRiskEvent → gate 冷却拦），宿主机复跑本脚本仅为可选补充。
     const t5 = JSON.parse(await cdpEval(W, `(async () => {
       const s = await window.keepsake.settingsSetRiskCfg({ rkNightFrom: '23:00', rkNightTo: '07:00', rkHourCap: 0 });
       if (!(s && s.ok)) return JSON.stringify({ ok: false, reason: s && s.reason });

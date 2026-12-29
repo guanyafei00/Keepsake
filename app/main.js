@@ -2703,8 +2703,7 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
           // auth/other 在 reportCheckFailure 内只记账不喂熔断，rateLimit/forbidden 记账+熔断。
           try { strategy.reportCheckFailure(real.url, /rate|limit|429|频/i.test(String(e.message)) ? 'rateLimit' : /403|forbidden/i.test(String(e.message)) ? 'forbidden' : /cookie|登录|auth|expired/i.test(String(e.message)) ? 'auth' : 'other'); } catch(e2) {}
           // V07-08：撞风控信号 → 风控层记账（与 strategy 并行——策略层管瞬态熔断，风控层管账号风险阶梯）
-          const _rkMsg = String(e.message || '');
-          const _rkKind = /captcha|验证码|challenge|滑动|slider/i.test(_rkMsg) ? 'captcha' : (/403|forbidden/i.test(_rkMsg) ? 'forbidden' : '');
+          const _rkKind = riskMod.classifyError(e.message);   // 分类与单测同源（riskguard.classifyError）
           if (_rkKind) {
             try { riskMod.noteRiskEvent(real.url, _rkKind, new Date()); } catch (e3) {}
             if (_rkKind === 'captcha') {

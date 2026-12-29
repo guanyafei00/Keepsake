@@ -225,11 +225,16 @@ async function launchApp() {
   // 直接驱动打包产物（win-unpacked），验证 asar/资源/启动链真实可用；
   // 未设置时维持源码模式（electron + app 目录）。
   const packagedExe = process.env.KEEPSAKE_E2E_EXE || '';
+  // 环境逃生舱：无 GPU/受限沙箱（CI 容器、AI 沙箱会话）下 Chromium 初始化会因
+  // GPU 进程 Fatal 中断——DevTools listening 不输出 → launch 永久超时。
+  // 用 KEEPSAKE_E2E_EXTRA_ARGS 注入 electron 启动参数（空格分隔），如
+  // "--no-sandbox --disable-gpu"。CI/宿主正常环境无需设置，行为不变。
+  const extraArgs = (process.env.KEEPSAKE_E2E_EXTRA_ARGS || '').split(/\s+/).filter(Boolean);
   let app;
   try {
     app = await electron.launch(packagedExe
-      ? { executablePath: packagedExe, args: [], headless: false, env: launchEnv(), timeout: 90 * 1000 }
-      : { args: ['.'], cwd: APP_DIR, headless: false, env: launchEnv(), timeout: 90 * 1000 });
+      ? { executablePath: packagedExe, args: extraArgs, headless: false, env: launchEnv(), timeout: 90 * 1000 }
+      : { args: ['.', ...extraArgs], cwd: APP_DIR, headless: false, env: launchEnv(), timeout: 90 * 1000 });
   } catch (e) {
     // launch 失败时进程 stdout 钩子还没挂上，Playwright 错误（含 browser logs）
     // 是唯一证据，留全文供 DIAG/注解（H7；打包 inspect fuse 吞 --inspect 即此路径）

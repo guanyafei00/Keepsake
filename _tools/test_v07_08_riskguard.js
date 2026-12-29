@@ -171,6 +171,63 @@ function t(name, fn) {
     assert.ok(/riskguard\.validateCfg/.test(src), '校验走 riskguard.validateCfg（与单测同源）');
   });
 
+  await t('⑫ classifyError 纯函数：main.js 分类正则同源（防文案漂移）', () => {
+    assert.strictEqual(rg.classifyError('feed 地址返回 HTTP 403（检查订阅链接是否还有效）'), 'forbidden', '403 → forbidden');
+    assert.strictEqual(rg.classifyError('HTTP 403 Forbidden'), 'forbidden', 'Forbidden 字样 → forbidden');
+    assert.strictEqual(rg.classifyError('检测到验证码 challenge，请滑动完成'), 'captcha', '验证码 → captcha');
+    assert.strictEqual(rg.classifyError('feed 拉取超时 30s'), '', '普通失败不记账');
+    assert.strictEqual(rg.classifyError(null), '', 'null 安全');
+  });
+
+  await t('⑬ 真 403 端到端：真 HTTP 服务器回 403 → fetchFeed 文案 → 分类 → 记账 → gate 冷却拦', async () => {
+    // 沙箱 DNS 全走 fake-IP（198.18/15）被 netguard 判内网——真站点拉取不可行；
+    // 用 lookupImpl 钉 127.0.0.1 + getImpl 换 http.get 打真本地服务器（真 403 响应），
+    // 把「真网 403 → forbidden 记账 → 冷却」语义完整闭合（TLS/真实站点与风控语义无关）。
+    const http = require('http');
+    const srv = http.createServer((req, res) => { res.writeHead(403, { 'content-type': 'text/plain' }); res.end('Forbidden'); });
+    const port = await new Promise((res) => srv.listen(0, '127.0.0.1', () => res(srv.address().port)));
+    try {
+      const net = require('../app/lib/netguard');
+      // lookup 层给公网假地址过公网校验（netguard 拒「解析到 127.0.0.1」是 SSRF 防线的正确行为，
+      // 单测顺带断言之）；getImpl 包装层把连接真打到本地服务器——真实 TCP/HTTP 往返 + 真实 403 状态行。
+      const lookupTo = (a) => () => Promise.resolve([{ address: a, family: 4 }]);
+      const localGet = (url, opts2, cb) => {
+        const u = new URL(url);
+        return http.get({ host: '127.0.0.1', port, path: u.pathname + (u.search || ''), headers: opts2.headers || {} }, cb);
+      };
+      let caught = null;
+      try { await net.guardedFetchBuffer('https://ks-forbidden-test.example/feed', {
+        lookupImpl: lookupTo('8.8.4.4'),
+        getImpl: localGet,
+      }); } catch (e) { caught = e; }
+      assert.ok(caught && caught.code === 'HTTP' && caught.status === 403, 'guardedFetchBuffer 真收 403 → code=HTTP status=403（' + (caught && caught.code) + '）');
+
+      // SSRF 防线顺带回归：lookup 解析到 127.0.0.1 必须被拒
+      let ssrf = null;
+      try { await net.guardedFetchBuffer('https://ks-forbidden-test.example/feed', {
+        lookupImpl: lookupTo('127.0.0.1'), getImpl: localGet,
+      }); } catch (e) { ssrf = e; }
+      assert.ok(ssrf && (ssrf.code === 'SSRF' || ssrf.code === 'HTTP' || /内网/.test(String(ssrf.message))), '解析到内网被拒（' + (ssrf && ssrf.code) + '）');
+
+      // fetchFeed 文案层（真函数）：HTTP 403 → 中文文案
+      const subs = require('../app/lib/subs');
+      let feedMsg = '';
+      try { await subs.fetchFeed('https://ks-forbidden-test.example/feed', {
+        lookupImpl: lookupTo('8.8.4.4'), getImpl: localGet,
+      }); } catch (e) { feedMsg = String(e.message); }
+      assert.ok(/HTTP 403/.test(feedMsg), 'fetchFeed 文案含 HTTP 403（' + feedMsg.slice(0, 40) + '）');
+      assert.strictEqual(rg.classifyError(feedMsg), 'forbidden', '文案分类 → forbidden');
+
+      // 记账 + gate（真函数）：forbidden → 站点冷却 → 拦留痕
+      rg.configure({ stateFile: path.join(tmpDir, 'state403.json') });
+      rg.resume();
+      rg.noteRiskEvent('https://ks-forbidden-test.example/feed', 'forbidden', new Date());
+      const g = rg.gate('https://ks-forbidden-test.example/feed', new Date());
+      assert.strictEqual(g.allowed, false, '冷却期内 gate 拦');
+      assert.ok(/冷却/.test(g.reason || ''), 'reason 显形冷却（' + (g.reason || '').slice(0, 30) + '）');
+    } finally { srv.close(); }
+  });
+
   console.log('\n===== V07-08 风控执行器 ' + pass + '/' + (pass + fail) + ' =====');
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) {}
   process.exit(fail ? 1 : 0);

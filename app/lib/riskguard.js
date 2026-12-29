@@ -162,4 +162,13 @@ function validateCfg(body) {
   return { ok: true, patch };
 }
 
-module.exports = { configure, inNightQuiet, noteRiskEvent, hourTick, hourCount, gate, resume, summary, validateCfg, LADDER_MS };
+// 检查失败文案 → 风控信号分类（main.js 失败块与单测同源，防正则漂移）。
+// 返回 'captcha' | 'forbidden' | ''（空串=普通失败，不记账）。
+function classifyError(msg) {
+  const s = String(msg || '');
+  if (/captcha|验证码|challenge|滑动|slider/i.test(s)) return 'captcha';
+  if (/403|forbidden/i.test(s)) return 'forbidden';
+  return '';
+}
+
+module.exports = { configure, inNightQuiet, noteRiskEvent, hourTick, hourCount, gate, resume, summary, validateCfg, classifyError, LADDER_MS };
