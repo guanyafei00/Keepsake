@@ -239,6 +239,11 @@ async function exportReport(showSaveDialog) {
   const c = ctx();
   if (!c.libScan) return { ok: false, reason: '健康巡检未初始化' };
   const lib = await c.libScan();
+  // 与 runScan / ipc_export.exportBlockedReason 同口径：掉盘/截断扫描绝不导出
+  // 「全库健康报告」（残缺清单会被误当全库结论），弹保存对话框前先拒绝
+  if (!lib || lib.complete === false) {
+    return { ok: false, offline: true, reason: (lib && lib.reason) || '库目录不可达或扫描不完整——健康报告已取消，绝不拿残缺当全库' };
+  }
   const all = [];
   for (const g of (lib.groups || [])) for (const f of (g.files || [])) all.push({ path: f.path, kind: f.kind });
   const st = await loadState();

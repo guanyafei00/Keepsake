@@ -85,6 +85,8 @@ function buildRequest(channel, token, webhookUrl, title, body) {
   }
   if (channel === 'dingtalk') {
     // 钉钉自定义机器人：webhook + 可选加签（secret 存 token 字段）
+    // 与 webhook 渠道同口径：非 https 外域拒绝（防通知正文/签名明文外发）
+    if (!isHttpsOrLocalhost(webhookUrl)) throw new Error('dingtalk webhook 必须使用 https（http 仅允许 localhost）');
     let url = webhookUrl;
     if (token) {
       const ts = Date.now();
@@ -130,6 +132,7 @@ function inQuietHours(cfg, now) {
   if (!/^\d{1,2}:\d{2}$/.test(from) || !/^\d{1,2}:\d{2}$/.test(to)) return false;
   const hm = d => d.getHours() * 60 + d.getMinutes();
   const [fh, fm] = from.split(':').map(Number); const [th, tm] = to.split(':').map(Number);
+  if (fh > 23 || fm > 59 || th > 23 || tm > 59) return false;   // 与 riskguard.inNightQuiet 同口径：无效=禁用（防 25:00 误入跨零点分支变全天静默）
   const f = fh * 60 + fm, t = th * 60 + tm, n = hm(now);
   if (f === t) return false;
   return f < t ? (n >= f && n < t) : (n >= f || n < t);

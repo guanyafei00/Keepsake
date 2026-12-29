@@ -34,6 +34,16 @@ function applyAutoStart() {
   catch (e) { console.warn('[autostart]', e.message); }
 }
 
+// 静音时段严格校验：H:MM/HH:MM 且 h≤23、m≤59；坏值返回 null（不写入，
+// 防 25:00 之类手编/误输入落盘后与 riskguard/notify 口径打架或误全天静默）
+function validHHMM(v) {
+  const s = String(v === undefined || v === null ? '' : v).trim();
+  if (!/^\d{1,2}:\d{2}$/.test(s)) return null;
+  const [h, m] = s.split(':').map(Number);
+  if (h > 23 || m > 59) return null;
+  return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+}
+
 function registerIpc(ipcMain) {
   const { win, dialog, userData, settingsSaveResult, settingsDto, applyClipboardWatch, toastMsg, queue, _engineProxyReady, _engineFetchImpl, STORE_DRIVER } = ctx();
   // 更新源配置（只许写 updateUrl 字段，防 renderer 被攻破时改其它配置）
@@ -83,9 +93,9 @@ function registerIpc(ipcMain) {
       token: cfg.clearToken ? null : (typeof cfg.token === 'string' && cfg.token.trim() ? cfg.token.trim() : (cur.token || '')),
       webhookUrl: cfg.clearWebhook ? null : ((typeof cfg.webhookUrl === 'string' && cfg.webhookUrl.trim() && !cfg.webhookUrl.includes('…')) ? cfg.webhookUrl.trim() : (cur.webhookUrl || '')),
       events: { ...(cur.events || {}) },
-      // V07-05：静音时段（HH:MM 严格校验，坏值丢弃不静音）+ 脱敏开关（默认开）
-      quietFrom: /^\d{1,2}:\d{2}$/.test(String(cfg.quietFrom || '')) ? cfg.quietFrom : (cur.quietFrom || ''),
-      quietTo: /^\d{1,2}:\d{2}$/.test(String(cfg.quietTo || '')) ? cfg.quietTo : (cur.quietTo || ''),
+      // V07-05：静音时段（严格 HH:MM 校验，坏值丢弃不静音）+ 脱敏开关（默认开）
+      quietFrom: validHHMM(cfg.quietFrom) || (cur.quietFrom || ''),
+      quietTo: validHHMM(cfg.quietTo) || (cur.quietTo || ''),
       sanitize: cfg.sanitize === undefined ? (cur.sanitize !== false) : !!cfg.sanitize,
       // V07-05：SMTP 邮件渠道配置；pass 同 token 口径（不回显，clearMailPass 显式清空）
       mail: (() => {
@@ -281,4 +291,4 @@ function registerIpc(ipcMain) {
   });
 }
 
-module.exports = { configure: configure2, registerIpc };
+module.exports = { configure: configure2, registerIpc, validHHMM };

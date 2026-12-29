@@ -233,6 +233,27 @@ function t(name, fn) {
     } finally { globalThis.fetch = oldFetch; notify.resetThrottle(); }
   });
 
+  await t('⑩ 非法静音时间不得误成全天静默（25:99 / 24:00 等：与 riskguard.inNightQuiet 同口径，无效=禁用）', () => {
+    const noon = new Date(2026, 11, 28, 12, 0);
+    assert.strictEqual(notify.inQuietHours({ quietFrom: '25:00', quietTo: '00:00' }, noon), false, '25:00 无效=禁用，绝不跨零点全天静默');
+    assert.strictEqual(notify.inQuietHours({ quietFrom: '01:99', quietTo: '07:00' }, noon), false, '分钟 99 无效=禁用');
+    assert.strictEqual(notify.inQuietHours({ quietFrom: '23:00', quietTo: '24:00' }, noon), false, '24:00 无效=禁用');
+    assert.strictEqual(notify.inQuietHours({ quietFrom: '23:00', quietTo: '07:00' }, new Date(2026, 11, 28, 2, 0)), true, '合法跨零点仍静音');
+    const ipc = require('../app/lib/ipc_settings');
+    assert.strictEqual(ipc.validHHMM('23:00'), '23:00', '合法 H:MM 归一');
+    assert.strictEqual(ipc.validHHMM('25:00'), null, 'IPC 侧拒绝 25:00');
+    assert.strictEqual(ipc.validHHMM('9:5'), null, 'IPC 侧拒绝非 2 位分钟');
+  });
+
+  await t('⑪ dingtalk 渠道 webhook 与 webhook 渠道同口径：非 https 外域拒绝（防通知正文明文外发）', () => {
+    let threw = null;
+    try { notify.buildRequest('dingtalk', '', 'http://evil.example/collect', '标题', '正文'); }
+    catch (e) { threw = e; }
+    assert.ok(threw && /https/.test(threw.message), 'dingtalk 非 https 外域必须拒绝');
+    const okReq = notify.buildRequest('dingtalk', '', 'https://oapi.dingtalk.com/robot/send?access_token=x', '标题', '正文');
+    assert.ok(okReq.url.startsWith('https://'), '合法 https 放行');
+  });
+
   console.log('\n===== V07-05 notify 扩展 ' + pass + '/' + (pass + fail) + ' =====');
   process.exit(fail ? 1 : 0);
 })();

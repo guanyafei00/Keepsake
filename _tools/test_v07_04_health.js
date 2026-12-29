@@ -197,6 +197,17 @@ ok('runScan：伪媒体垃圾字节 + 真 ffmpeg 降级探测 → corrupt', asyn
   assert.ok(/ffmpeg|Invalid|解析/.test(st.files[bad].detail));
 });
 
+// ---- exportReport：掉盘/截断扫描拒绝（与 ipc_export.exportBlockedReason 同源口径，绝不拿残缺当全库）----
+ok('exportReport：offline / complete=false → 拒绝导出（不产残缺全库报告）', async () => {
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-health-off-'));
+  H.configure({ libScan: async () => ({ groups: [], complete: false, offline: true, reason: '拔盘' }), stateFile: path.join(tmp, 'h.json') });
+  let dialogCalled = false;
+  const r = await H.exportReport(async () => { dialogCalled = true; return path.join(tmp, 'x.json'); });
+  assert.strictEqual(r.ok, false);
+  assert.strictEqual(r.offline, true);
+  assert.strictEqual(dialogCalled, false, '拒绝前不得弹保存对话框');
+});
+
 (async () => {
   for (const [name, fn] of _queue) {
     try { await fn(); console.log('[PASS] ' + name); _n++; }
