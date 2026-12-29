@@ -1,0 +1,58 @@
+{
+  "at": "2026-12-29T10:22:46.226Z",
+  "rows": [
+    {
+      "source": "https://guanyafei00.github.io/fetchie-rules/",
+      "file": "update.json",
+      "fetchedVersion": "0.6.3",
+      "issuedAt": 1798355065290,
+      "expiresAt": 1813907065290,
+      "canonical": "v2",
+      "verifyOk": true,
+      "legacy": false,
+      "reason": ""
+    },
+    {
+      "source": "https://guanyafei00.github.io/fetchie-rules/",
+      "file": "update-mac.json",
+      "fetchedVersion": "0.6.3",
+      "issuedAt": 1798355065290,
+      "expiresAt": 1813907065290,
+      "canonical": "v3",
+      "verifyOk": true,
+      "legacy": false,
+      "reason": "",
+      "archSelect": {
+        "arm64": "PASS",
+        "x64": "PASS"
+      }
+    },
+    {
+      "source": "https://cdn.jsdelivr.net/gh/guanyafei00/fetchie-rules@main/",
+      "file": "update.json",
+      "fetchedVersion": "0.6.3",
+      "issuedAt": 1798355065290,
+      "expiresAt": 1813907065290,
+      "canonical": "v2",
+      "verifyOk": true,
+      "legacy": false,
+      "reason": ""
+    },
+    {
+      "source": "https://cdn.jsdelivr.net/gh/guanyafei00/fetchie-rules@main/",
+      "file": "update-mac.json",
+      "fetchedVersion": "0.6.3",
+      "issuedAt": 1798355065290,
+      "expiresAt": 1813907065290,
+      "canonical": "v3",
+      "verifyOk": true,
+      "legacy": false,
+      "reason": "",
+      "archSelect": {
+        "arm64": "PASS",
+        "x64": "PASS"
+      }
+    }
+  ],
+  "allOk": true
+}

@@ -24,6 +24,10 @@ function signManifest(version, url, sha256, keyPath, notes, page, opts = {}) {
   if (!Number.isFinite(days) || days <= 0 || days * 24 * 3600 * 1000 > updateSign.MAX_VALIDITY_MS)
     throw new Error('有效期天数不合法（须 >0 且不超过客户端一年上限）: ' + days);
   const j = { version, url, sha256: sha256 || '' };
+  // V07-11 清单 v3 迁移：win 清单补 arch 入签（canonical v3）——arch 进签名后
+  // 篡改 arch 字段会验签失败（防架构翻转）；不传则保持 v2 形态（存量兼容）
+  const arch = updateSign.normArch(opts.arch || process.env.KEEPSAKE_UPDATE_ARCH || '');
+  if (arch) j.arch = arch;
   if (notes) j.notes = notes;
   if (page) j.page = page;
   j.issuedAt = now;
@@ -32,9 +36,11 @@ function signManifest(version, url, sha256, keyPath, notes, page, opts = {}) {
   return j;
 }
 
-const [version, url, sha256, notesPath, page] = process.argv.slice(2);
+const [version, url, sha256, notesPath, page] = process.argv.slice(2).filter(a => !/^--arch=/.test(a));
+const CLI_ARCH = (/^--arch=(.+)$/.exec(process.argv.find(a => /^--arch=/.test(a)) || '') || [])[1];
 if (require.main === module && (!version || !url)) {
-  console.error('用法: node tools/sign_update.js <version> <url> [sha256] [notesFile|-] [pageUrl]');
+  console.error('用法: node tools/sign_update.js <version> <url> [sha256] [notesFile|-] [pageUrl] [--arch=x64]');
+  console.error('  --arch=x64：win 清单补 arch 入签（canonical v3，V07-11 迁移后默认建议带上）');
   console.error('示例: node tools/sign_update.js 0.1.1 "https://github.com/guanyafei00/Keepsake/releases/download/v0.1.1-beta/DGO-Setup-0.1.1.exe" <安装包sha256> notes.txt "https://github.com/guanyafei00/Keepsake/releases/tag/v0.1.1-beta"');
   process.exit(1);
 }
@@ -42,6 +48,6 @@ if (require.main === module) {
   let notes = '';
   if (notesPath === '-') notes = fs.readFileSync(0, 'utf-8').trim();
   else if (notesPath) notes = fs.readFileSync(notesPath, 'utf-8').trim();
-  console.log(JSON.stringify(signManifest(version, url, sha256, undefined, notes, page), null, 2));
+  console.log(JSON.stringify(signManifest(version, url, sha256, undefined, notes, page, { arch: CLI_ARCH }), null, 2));
 }
 module.exports = { signManifest, DEFAULT_VALID_DAYS };

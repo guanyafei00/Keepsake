@@ -4,6 +4,16 @@
 [GitHub Releases](https://github.com/guanyafei00/Keepsake/releases)，
 始终下最新版（Latest）即可，旧版本仅供查阅记录。
 
+## v0.7（未发布）
+
+### 更新清单 v3 迁移（V07-11）
+
+- 线上清单已于 v0.6.3 起切换带日期格式（canonical v2/v3，legacy 无日期格式兼容至 2027-03-31 后拒绝防重放）。
+- 新增 legacy v1→v3 清单迁移工具（补 issuedAt/expiresAt 成对日期、mac 自动从 dmg 文件名推架构建 builds、win 补 arch 入签），迁移自验签 PASS 才产出；输出 v3 主文件 + legacy 原样副本双格式过渡期并存。
+- win 清单升级 canonical v3：arch 字段入签，篡改 arch 验签失败（防架构字段翻转）；发版脚本（sign_update.js --arch= / auto_release / finish_release）同步。
+- 客户端兼容策略：verifyDetailed 自动识别 legacy/v2/v3 三种 canonical——v3/v2 直接受理；legacy 清单受理至 2027-03-31（LEGACY_SUNSET），此后拒绝并显形提示重签；日期字段残缺一律拒绝。
+- 线上双源（Pages + jsdelivr）双清单匿名 HTTPS 验签回归 PASS（2026-12-29 审计铁证）。
+
 ## v0.6.2
 
 稳定性与安装包优化版。升级方式：软件内「检查更新」，或从本页直接下载安装包。
