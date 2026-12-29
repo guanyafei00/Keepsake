@@ -162,6 +162,71 @@ const LEGACY_WIN = {
     eq(r.text, notes, '跨 chunk 拼接撕裂会导致 canonical 变化→验签假失败，必须 Buffer 级');
   });
 
+  await t('⑩ win v3 重迁移 arch 保真：已带 arch=arm64 的清单不带 --arch 重迁移不得被默认 x64 静默翻转', () => {
+    const v3winArm = {
+      version: '0.7.0', url: 'https://github.com/guanyafei00/Keepsake/releases/download/v0.7.0/Keepsake-Setup-0.7.0.exe',
+      sha256: 'f'.repeat(64), notes: 'n', page: 'p',
+      arch: 'arm64', issuedAt: NOW, expiresAt: NOW + 180 * 86400000, sig: 'OLD',
+    };
+    // 不带 --arch（opts.arch 未传）：必须保留 arm64
+    const r = mig.migrateManifest(v3winArm, { keyPem: PRIV_PEM, now: NOW, validDays: 180, pubPem: PUB_PEM });
+    ok(r.ok, '重迁移应成功：' + JSON.stringify(r.reason || ''));
+    eq(r.manifest.arch, 'arm64', '未显式给 arch 时必须保留输入清单既有 arch（防生成侧静默翻转）');
+    ok(updateSign.verifyDetailed(r.manifest, { publicKey: PUB_PEM, now: NOW }).ok, '重签后验签 PASS');
+    // 显式 --arch=x64：用户明确意图，允许覆盖
+    const r2 = mig.migrateManifest(v3winArm, { keyPem: PRIV_PEM, now: NOW, validDays: 180, arch: 'x64', pubPem: PUB_PEM });
+    eq(r2.manifest.arch, 'x64', '显式 --arch 允许覆盖');
+  });
+
+  await t('⑪ 平台口径歧义 fail-closed：zip 无架构后缀既非 exe 也非带架构 mac zip → 拒绝，不误判 win', () => {
+    const macZip = {
+      version: '0.6.3', url: 'https://github.com/guanyafei00/Keepsake/releases/download/v0.6.3/Keepsake-0.6.3-mac.zip',
+      sha256: 'e'.repeat(64), sig: 'STALE',
+    };
+    let threw = null;
+    try { mig.migrateManifest(macZip, { keyPem: PRIV_PEM, now: NOW, validDays: 180, pubPem: PUB_PEM }); }
+    catch (e) { threw = e; }
+    ok(threw, 'zip 无架构后缀必须拒绝（误判 win 会产出指向 mac 包的 win 清单）');
+    ok(String(threw && threw.message || '').includes('--platform'), '拒绝原因须提示用 --platform 明示');
+    eq(mig.platformOf({ url: 'https://x/Keepsake-0.6.3-mac.zip' }), 'ambiguous', 'platformOf 判歧义');
+    // zip 带架构后缀仍自动判 mac
+    eq(mig.platformOf({ url: 'https://x/Keepsake-0.6.3-x64.zip' }), 'mac', '带架构 zip 仍判 mac');
+  });
+
+  await t('⑫ mac 单架构清单带 arch 字段、dmg 文件名无架构后缀：用 arch 字段建 builds（不瞎猜也不误拒）', () => {
+    const declared = {
+      version: '0.6.3', url: 'https://github.com/guanyafei00/Keepsake/releases/download/v0.6.3/Keepsake-0.6.3.dmg',
+      sha256: 'd'.repeat(64), arch: 'arm64', sig: 'STALE',
+    };
+    const r = mig.migrateManifest(declared, { keyPem: PRIV_PEM, now: NOW, validDays: 180, pubPem: PUB_PEM });
+    ok(r.ok, '清单已声明 arch 时应据此建 builds：' + JSON.stringify(r.reason || ''));
+    ok(r.manifest.builds && r.manifest.builds.arm64, 'arm64 条目来自清单 arch 字段');
+    eq(r.manifest.builds.arm64.url, declared.url, 'url 保真');
+    ok(updateSign.verifyDetailed(r.manifest, { publicKey: PUB_PEM, now: NOW }).ok, '验签 PASS');
+  });
+
+  await t('⑬ 审计工具 --url 带查询串：URL 解析不得坏掉（剥查询串后再取源/文件名）', () => {
+    const parsed = mig.parseCustomUrl('https://guanyafei00.github.io/fetchie-rules/update.json?_t=1767000000000');
+    eq(parsed.source, 'https://guanyafei00.github.io/fetchie-rules/', 'source 不含文件名与查询串');
+    eq(parsed.file, 'update.json', '文件名剥查询串');
+    const parsedMac = mig.parseCustomUrl('https://cdn.jsdelivr.net/gh/x/y@main/update-mac.json#frag');
+    eq(parsedMac.file, 'update-mac.json', '剥 fragment');
+    eq(mig.parseCustomUrl('https://x/update-mac.json').file, 'update-mac.json', '无查询串原样');
+  });
+
+  await t('⑭ CLI 主路径回归：--key 私钥文件 + 无 pubPem 注入 → 迁移成功、自验公钥=私钥推导', () => {
+    // 回归背景：loadKey 曾对私钥用 spki 导出（ERR_INVALID_ARG_VALUE），CLI 一跑就炸；
+    // 单测全走 pubPem 注入故未暴露——keyPath 真文件路径必须有自己的用例
+    const r = mig.migrateManifest(LEGACY_WIN, { keyPath: KEY_FILE, now: NOW, validDays: 180, arch: 'x64' });
+    ok(r.ok, 'keyPath 路径迁移应成功：' + JSON.stringify(r.reason || ''));
+    const v = updateSign.verifyDetailed(r.manifest, { publicKey: r.pubPem, now: NOW });
+    ok(v.ok, '用返回的自验公钥验签须 PASS：' + JSON.stringify(v.reason || ''));
+    // 自验公钥确与本对私钥匹配（签个探针验一把）
+    const probe = crypto.randomBytes(32);
+    const pk = crypto.createPublicKey(r.pubPem);
+    ok(crypto.verify(null, probe, pk, crypto.sign(null, probe, privateKey)), '自验公钥=私钥推导');
+  });
+
   console.log('\n===== V07-11 清单 v3 迁移 ' + pass + '/' + (pass + fail) + ' =====');
   process.exit(fail ? 1 : 0);
 })();

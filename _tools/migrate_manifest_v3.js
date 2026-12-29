@@ -34,25 +34,31 @@ function loadKey(opts) {
     if (!p || !fs.existsSync(p)) errOut('找不到私钥: ' + p + '（--key 或 keyPem 注入）');
     priv = crypto.createPrivateKey(fs.readFileSync(p));
   }
-  const pub = opts.pubPem ? crypto.createPublicKey(opts.pubPem) : crypto.createPublicKey(priv.export({ type: 'spki', format: 'pem' }));
+  // 从私钥对象直接推导公钥（KeyObject 入参；此前误用 spki 导出私钥——
+  // spki 是公钥格式，CLI --key 真文件路径必炸 ERR_INVALID_ARG_VALUE）
+  const pub = opts.pubPem ? crypto.createPublicKey(opts.pubPem) : crypto.createPublicKey(priv);
   // 密钥对自证：随机摘要签验一致才继续（防 keyPath/keyPem 混用错对）
   const probe = crypto.randomBytes(32);
   if (!crypto.verify(null, probe, pub, crypto.sign(null, probe, priv))) errOut('私钥与公钥不匹配（keyPem/pubPem 混用？）');
   return { priv, pubPem: pub.export({ type: 'spki', format: 'pem' }) };
 }
 
-// 判定输入清单平台口径（win exe / mac dmg+builds），决定 v3 升级路径
+// 判定输入清单平台口径（win exe / mac dmg+builds），决定 v3 升级路径。
+// zip 无架构后缀返回 'ambiguous'（既非 win exe 也非带架构 mac zip——
+// 误判 win 会产出指向 mac 包的 win 清单，fail-closed 交 --platform 明示）
 function platformOf(j) {
   if (j.builds && typeof j.builds === 'object' && Object.keys(j.builds).length) return 'mac';
   const url = String(j.url || '');
-  if (/\.dmg($|[?#])/i.test(url) || /\.zip($|[?#])/i.test(url) && /-arm64|-x64/i.test(url)) return 'mac';
+  if (/\.dmg($|[?#])/i.test(url) || /\.pkg($|[?#])/i.test(url)) return 'mac';
+  if (/\.zip($|[?#])/i.test(url)) return /-arm64|-x64/i.test(url) ? 'mac' : 'ambiguous';
   return 'win';
 }
 
 function upgradeMacBuilds(j) {
-  // mac legacy 单 url：从文件名推架构建 builds；推不出 → fail-closed
-  const arch = updateSign.archFromUrl(j.url);
-  if (!arch) errOut('mac 清单从文件名推不出架构（' + j.url + '），拒绝猜测——请改用带 -arm64/-x64 后缀的清单或手填 builds');
+  // mac legacy 单 url：架构优先从文件名推；文件名推不出但清单已声明 arch
+  // 字段时用它（清单作者显式声明，不算猜）；两者皆无 → fail-closed
+  const arch = updateSign.archFromUrl(j.url) || updateSign.normArch(j.arch);
+  if (!arch) errOut('mac 清单从文件名推不出架构且清单未声明 arch 字段（' + j.url + '），拒绝猜测——请改用带 -arm64/-x64 后缀的清单、补 arch 字段或手填 builds');
   const b = { [arch]: { url: j.url, sha256: j.sha256 || '' } };
   const out = { ...j };
   delete out.url; delete out.sha256;
@@ -70,8 +76,11 @@ function migrateManifest(input, opts = {}) {
   if (!Number.isFinite(days) || days <= 0 || days * 86400000 > updateSign.MAX_VALIDITY_MS)
     errOut('有效期天数不合法（须 >0 且 ≤ ' + Math.floor(updateSign.MAX_VALIDITY_MS / 86400000) + ' 天）: ' + days);
 
-  // 平台口径：显式 opts.platform 优先，否则按 url/builds 判
-  const plat = opts.platform || platformOf(input);
+  // 平台口径：显式 opts.platform 优先，否则按 url/builds 判；歧义 fail-closed
+  const plat0 = opts.platform || platformOf(input);
+  if (plat0 === 'ambiguous')
+    errOut('清单是 zip 且文件名无架构后缀，推不出平台口径（win exe / mac 带架构 zip）——请用 --platform win|mac 明示，绝不猜');
+  const plat = plat0;
   let j = { ...input };
   delete j.sig;   // 旧签名一律作废重签
 
@@ -79,10 +88,12 @@ function migrateManifest(input, opts = {}) {
     j = upgradeMacBuilds(j);
   }
   if (plat === 'win') {
-    // win 清单升 v3：arch 入签（默认 x64；可 --arch 覆盖）。archFromUrl 对 exe 推不出，
-    // 不做文件名猜测——win 无架构闸，arch 字段主要是统一 v3 形态与未来 win-arm64 预留
-    const arch = updateSign.normArch(opts.arch || 'x64');
-    if (!arch) errOut('arch 不合法: ' + opts.arch);
+    // win 清单升 v3：arch 入签（canonical v3）。arch 取值顺序（防生成侧静默
+    // 架构翻转）：显式 opts.arch > 输入清单既有 arch（合法时） > 默认 x64——
+    // 已是 arm64 的 win v3 清单重迁移不带 --arch 时不得被默认值翻回 x64
+    const archIn = (opts.arch === undefined || opts.arch === '') ? (updateSign.normArch(j.arch) || 'x64') : opts.arch;
+    const arch = updateSign.normArch(archIn);
+    if (!arch) errOut('arch 不合法: ' + archIn);
     j.arch = arch;
   }
 
@@ -98,8 +109,10 @@ function migrateManifest(input, opts = {}) {
     : updateSign.canonical(j).startsWith('["keepsake-update-v2"') ? 'v2' : 'legacy';
 
   // 字段保真断言（迁移前后业务字段必须一字不动；mac 升级路径 url/sha256
-  // 是有意搬移进 builds 条目——搬移后值仍须原样出现在对应 builds 里）
-  const keep = ['version', 'url', 'sha256', 'notes', 'page', 'built'];
+  // 是有意搬移进 builds 条目——搬移后值仍须原样出现在对应 builds 里）。
+  // arch 入保真清单（防生成侧静默翻转）；显式 --arch 覆盖属用户明确意图，跳过
+  const explicitArch = opts.arch !== undefined && opts.arch !== '';
+  const keep = ['version', 'url', 'sha256', 'notes', 'page', 'built'].concat(explicitArch ? [] : ['arch']);
   const buildsUrls = Object.values((j.builds && typeof j.builds === 'object') ? j.builds : {}).map(b => String(b && b.url || ''));
   const buildsShas = Object.values((j.builds && typeof j.builds === 'object') ? j.builds : {}).map(b => String(b && b.sha256 || ''));
   const drift = keep.filter(k => input[k] !== undefined
@@ -124,7 +137,8 @@ function main(argv) {
   const j = JSON.parse(raw);
   const r = migrateManifest(j, {
     keyPath: arg('key'),
-    arch: arg('arch', 'x64'),
+    // --arch 未给时不传默认值：win 重迁移保留清单既有 arch，防静默翻转
+    arch: argv.includes('--arch') ? arg('arch') : undefined,
     validDays: Number(arg('days', DEFAULT_DAYS)),
     platform: arg('platform'),
   });
@@ -147,4 +161,10 @@ function main(argv) {
 }
 
 if (require.main === module) main(process.argv.slice(2));
-module.exports = { migrateManifest, platformOf, upgradeMacBuilds };
+// 审计/测试共用：--url 自定义源解析（剥查询串/fragment，避免带 _t= 的 URL
+// 把 source/file 解析坏）
+function parseCustomUrl(u) {
+  const clean = String(u || '').split('#')[0].split('?')[0];
+  return { source: clean.replace(/\/update(-mac)?\.json$/, '') + '/', file: clean.split('/').pop() };
+}
+module.exports = { migrateManifest, platformOf, upgradeMacBuilds, parseCustomUrl };

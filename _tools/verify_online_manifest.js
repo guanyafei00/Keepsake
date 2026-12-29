@@ -57,8 +57,11 @@ async function checkOne(base, file) {
   const argv = process.argv.slice(2);
   const arg = (k, d) => { const i = argv.indexOf('--' + k); return i >= 0 && argv[i + 1] ? argv[i + 1] : d; };
   const customUrl = arg('url');
-  const sources = customUrl ? [customUrl.replace(/\/update(-mac)?\.json$/, '') + '/'] : [BASE, MIRROR];
-  const files = customUrl ? [customUrl.split('/').pop()] : ['update.json', 'update-mac.json'];
+  // --url 可能带 cache-busting 查询串：先剥查询串/fragment 再取源与文件名
+  // （否则 source 会带着文件名、file 会带着 ?_t=…，请求打歪）
+  const parsed = customUrl ? require('./migrate_manifest_v3').parseCustomUrl(customUrl) : null;
+  const sources = parsed ? [parsed.source] : [BASE, MIRROR];
+  const files = parsed ? [parsed.file] : ['update.json', 'update-mac.json'];
   const rows = [];
   for (const s of sources) for (const f of files) {
     rows.push(await checkOne(s, f));
