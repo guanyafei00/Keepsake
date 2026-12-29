@@ -4919,7 +4919,7 @@ function renderSubsGallery() {
     const renEvs = s.renameEvents || [];   // V07-08a 改名审计显形（去重 id 数；账本截断时 ≥ 前缀防低估）
     const renN = new Set(renEvs.map(e => e.id)).size;
     const renTotal = s.renameTotal || renEvs.length;
-    const renTag = renN ? `<span class="tag" role="button" tabindex="0" onclick="event.stopPropagation();openRenamedModal('${escAttr(s.id)}')" style="cursor:pointer" title="源站清单 ${renTotal} 条标题已改名（ids 不变，点击查看明细）——改名≠移出，本地文件不受影响">${renTotal > renEvs.length ? '≥' : ''}${renN} 条已改名</span>` : '';
+    const renTag = renN ? `<span class="tag" role="button" tabindex="0" onclick="event.stopPropagation();openRenamedModal('${escAttr(s.id)}')" style="cursor:pointer" title="源站清单改名审计：累计 ${renTotal} 次改名记录（ids 不变，点击查看明细）——改名≠移出，本地文件不受影响">${renTotal > renEvs.length ? '≥' : ''}${renN} 条已改名</span>` : '';
     const susMaxN = susIds.reduce((m, id) => Math.max(m, (s.goneSuspected[id].n || 0)), 0);
     const sus = susIds.length ? `<span class="tag warn" role="button" tabindex="0" onclick="event.stopPropagation();openGoneSuspected('${escAttr(s.id)}')" style="cursor:pointer" title="连续 ${susMaxN} 轮检查未在列表中观察到（不足 ${3} 轮确认阈值）——可能删帖、可能窗口滑动/接口瞬断，等待复核">疑似消失 ${susIds.length}</span>` : '';
     const goneAckedN = (() => { try { return Number(localStorage.getItem('ks-gone-ack:' + s.id)) || 0; } catch (e) { return 0; } })();

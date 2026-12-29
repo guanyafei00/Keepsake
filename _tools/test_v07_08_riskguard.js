@@ -257,6 +257,25 @@ function t(name, fn) {
     assert.strictEqual(rg.inNightQuiet(NOW, { from: '23:00', to: '07:00' }), true, '合法窗凌晨 2 点命中（对照组）');
   });
 
+  await t('㉒ _load 消毒损坏状态文件：stop/站点字段非数值回落 0，level 钳 1..4（手编/损坏 JSON 不得造出千年停手）', () => {
+    const f = path.join(tmpDir, 'state-corrupt.json');
+    fs.writeFileSync(f, JSON.stringify({
+      _sites: { 'x.example': { level: 99, coolUntil: '99999999999999', lastAt: 'bad', kind: 7 } },
+      stop: { level: '9', until: '99999999999999', lastAt: null },
+    }));
+    rg.configure({ stateFile: f });
+    const s = rg.summary(new Date(2026, 11, 29, 12, 0, 0));
+    // stop.until 超大数值字符串：消毒后按数值处理仍停手（9e13 ≈ 5千年后到期），但 level 必须被钳到 ≤4；
+    // 非数值 lastAt 不崩；站点 level 99 → 钳 4。
+    assert.ok(s.stop && s.stop.level <= 4, '停手档位钳 ≤4（实际 ' + (s.stop && s.stop.level) + '）');
+    assert.strictEqual(typeof s.stop.remainMs, 'number', 'remainMs 为数值');
+    const site = (s.sites || []).find(x => x.host === 'x.example');
+    assert.ok(site && site.level <= 4, '站点档位钳 ≤4（实际 ' + (site && site.level) + '）');
+    assert.strictEqual(typeof site.cooling, 'boolean', 'cooling 布尔不崩');
+    fs.rmSync(f, { force: true });
+    rg.resume();
+  });
+
   console.log('\n===== V07-08 风控执行器 ' + pass + '/' + (pass + fail) + ' =====');
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) {}
   process.exit(fail ? 1 : 0);

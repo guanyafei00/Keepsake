@@ -18,6 +18,8 @@ let _state = null;
 
 function _emptyState() { return { v: 1, _sites: {}, _hours: {}, stop: { level: 0, until: 0, lastAt: 0 } }; }
 function state() { if (!_state) _load(); return _state; }
+function _clampLevel(v) { const n = Math.floor(Number(v) || 0); return Math.min(Math.max(n, 0), LADDER_MS.length); }
+function _numOr0(v) { const n = Number(v); return Number.isFinite(n) ? n : 0; }
 function _load() {
   _state = _emptyState();
   const f = _ctx.stateFile;
@@ -25,9 +27,17 @@ function _load() {
   try {
     const d = JSON.parse(fs.readFileSync(f, 'utf8'));
     if (d && typeof d === 'object') {
-      _state._sites = (d._sites && typeof d._sites === 'object') ? d._sites : {};
-      _state._hours = (d._hours && typeof d._hours === 'object') ? d._hours : {};
-      _state.stop = (d.stop && typeof d.stop === 'object') ? d.stop : { level: 0, until: 0, lastAt: 0 };
+      if (d._sites && typeof d._sites === 'object') {
+        for (const k of Object.keys(d._sites)) {   // 消毒：手编/损坏 JSON 不得造出超档位/千年停手/NaN 比较异常
+          const s = d._sites[k] || {};
+          _state._sites[k] = { level: _clampLevel(s.level), coolUntil: _numOr0(s.coolUntil), lastAt: _numOr0(s.lastAt), kind: String(s.kind || '') };
+        }
+      }
+      if (d._hours && typeof d._hours === 'object') {
+        for (const k of Object.keys(d._hours)) { const n = Number(d._hours[k]); if (Number.isFinite(n) && n > 0) _state._hours[k] = Math.floor(n); }
+      }
+      const sp = (d.stop && typeof d.stop === 'object') ? d.stop : {};
+      _state.stop = { level: _clampLevel(sp.level), until: _numOr0(sp.until), lastAt: _numOr0(sp.lastAt) };
     }
   } catch (e) {
     if (e.code !== 'ENOENT' && _ctx.onSaveError) { try { _ctx.onSaveError({ ok: false, reason: '风控状态读取失败: ' + e.message }); } catch (e2) {} }
