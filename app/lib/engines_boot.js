@@ -2004,6 +2004,12 @@ function installLocalEngine(args) {
   // P2 per-engine 互斥：与更新/首启下载共用同一把锁，防 .part 暂存互踩
   return withEngineLock(args && args.engine, () => installLocalEngineInner(args));
 }
+// V07-10a 版本回显：探测输出（stdout 优先，stderr 兜底——ffmpeg -version 走 stderr）首行，≤80 字符
+function verLineOf(res) {
+  const s = String((res && (res.out || res.err)) || '');
+  const line = s.split(/\r?\n/).map(x => x.trim()).find(Boolean);
+  return line ? line.slice(0, 80) : null;
+}
 async function installLocalEngineInner({ engine, src, destDir, platform = process.platform, probeImpl }) {
   const spec = localEngineSpec(engine, platform);
   if (!spec) return { ok: false, reason: '引擎不在枚举内（只许 ' + LOCAL_ENGINE_BASES.join(' / ') + '）' };
@@ -2015,12 +2021,16 @@ async function installLocalEngineInner({ engine, src, destDir, platform = proces
     if (!spec.zipOk) return { ok: false, reason: 'zip 包仅支持 Windows 的 ffmpeg 官方包；其他引擎请选择二进制文件本身' };
     await winExpand(src, destDir, { exeSha256: FFMPEG_WIN_PIN.exeSha256, keepSource: true });
     if (!fs.existsSync(dest)) return { ok: false, reason: 'zip 内未找到 ' + spec.file };
-    return { ok: true, dest, sha256: FFMPEG_WIN_PIN.exeSha256, pinMatch: true };
+    // V07-10a：zip 路径没跑过源探测，装后补探一次拿版本（拿不到如实 null）
+    let zipVer = null;
+    try { zipVer = verLineOf(await quickProbeDetailed(dest, ['-version'], 30000)); } catch (e) {}
+    return { ok: true, dest, sha256: FFMPEG_WIN_PIN.exeSha256, pinMatch: true, version: zipVer };
   }
   // 复审第二批 P2：导入先探测校验再覆盖——旧实现无探测直接 rename 覆盖，
   // 选错文件（错架构/文本/别的程序）即永久遮蔽好版。现复制到 .part 后
   // 先过大小闸（与 engineMissing 同口径 <512KB 判坏）+ quickProbe 真跑一遍
   // （--version/--help），全过才 rename 覆盖；失败删 .part、现有引擎原样保留。
+  let verLine = null;   // V07-10a 版本回显（探测输出首行；zip 路径装后补探）
   const part = dest + '.part';
   try {
     fs.copyFileSync(src, part);
@@ -2032,7 +2042,6 @@ async function installLocalEngineInner({ engine, src, destDir, platform = proces
       return { ok: false, reason: '所选文件过小（' + size + ' 字节），不像完整的 ' + spec.base + ' 引擎，未覆盖现有引擎' };
     }
     const probeArgs = PROBE_ARGS[spec.base === 'whisper-cli' ? 'whisper' : spec.base] || ['--version'];
-    const probe = probeImpl || (p => quickProbe(p, probeArgs, 30000));
     // P3 whisper 手动导入死路（win）：whisper-cli.exe 动态链接 12 个 DLL，
     // 旧实现只复制 exe 到引擎目录再探测——DLL 缺失时探测恒失败（选对文件也
     // 装不上），DLL 齐全时也只换 exe 留下混版整套。现：探测源文件本身
@@ -2044,7 +2053,14 @@ async function installLocalEngineInner({ engine, src, destDir, platform = proces
     const missingDlls = siblingDlls.filter(f => {
       try { return fs.statSync(path.join(srcDir, f)).size < 1024; } catch (e) { return true; }
     });
-    if (!(await probe(isWinWhisper ? src : part))) {
+    // V07-10a 版本回显：探测统一走 full 结果（{ok,out,err}）；probeImpl 注入
+    // （hermetic 契约返回 bool）时包一层取 ok，拿不到输出如实 version=null 不编造
+    const probeFull = probeImpl
+      ? (async (p) => { const r = await probeImpl(p); return (r && typeof r === 'object') ? r : { ok: !!r }; })
+      : (p => quickProbeDetailed(p, probeArgs, 30000));
+    const probeRes = await probeFull(isWinWhisper ? src : part);
+    verLine = verLineOf(probeRes);
+    if (!probeRes.ok) {
       try { fs.unlinkSync(part); } catch (e) {}
       const hint = isWinWhisper && missingDlls.length
         ? '所选 whisper-cli.exe 同目录缺少依赖 DLL（' + missingDlls.slice(0, 3).join('、') + (missingDlls.length > 3 ? ' 等 ' + missingDlls.length + ' 个' : '') + '）——请选择完整 whisper 文件夹里的 whisper-cli.exe（exe 与全部 DLL 须在同一目录），未覆盖现有引擎'
@@ -2080,7 +2096,7 @@ async function installLocalEngineInner({ engine, src, destDir, platform = proces
   const pinMatch = spec.base === 'ffmpeg' && platform === 'win32' ? sha256 === FFMPEG_WIN_PIN.exeSha256
     : spec.base === 'gallery-dl' ? Object.values(GDL_PIN).includes(sha256)
     : null;
-  return { ok: true, dest, sha256, pinMatch, ...(whisperSetComplete !== undefined ? { whisperSetComplete } : {}) };
+  return { ok: true, dest, sha256, pinMatch, version: verLine || null, ...(whisperSetComplete !== undefined ? { whisperSetComplete } : {}) };
 }
 
 function manifestExpect(m, arch, prefix) {

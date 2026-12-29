@@ -658,8 +658,14 @@ function taskExpandHtml(t) {
     const e = t.errCode && ERR_UI[t.errCode];
     const label = e ? e.title : (t.status === 'partial' ? '部分成功' : '任务失败');
     const hint = e ? e.hint : translateError(t.error || '');
+    // V07-10b 失败分类徽标（主进程 errorKind：net/auth/risk/disk/other）+ 分类建议
+    const FK = { net: ['网络', '检查网络与代理（设置→网络代理），稍后点 ⟳ 重试'], auth: ['登录态', '到 设置→站点通行证 扫码登录或导入 cookies 后重试'], risk: ['风控', '站点弹出验证或拒绝访问：到 设置→账号风控 查看停手/冷却状态，稍后自动恢复'], disk: ['磁盘', '检查下载目录所在磁盘的空间与连接状态（设置→存储治理）'], other: ['', ''] };
+    const fk = t.errorKind && FK[t.errorKind] ? FK[t.errorKind] : null;
+    const fkTag = fk && fk[0] ? `<span class="tag warn" style="margin-left:6px">${fk[0]}类</span>` : '';
+    const fkHint = fk && fk[0] && !e ? '<div class="tx-raw">建议：' + esc(fk[1]) + '</div>' : '';
     const act = e ? errActHtml(t, e, 'btn') : `<button type="button" class="btn-ghost" onclick="retryTask('${escAttr(t.id)}')">现在重试</button>`;
-    h += `<div class="tx-err"><b>错误说明：${esc(label)}</b>${hint ? '——' + esc(hint) : ''}</div>`
+    h += `<div class="tx-err"><b>错误说明：${esc(label)}</b>${fkTag}${hint ? '——' + esc(hint) : ''}</div>`
+      + fkHint
       + (t.error ? `<div class="tx-raw">原始报错：${esc(t.error)}</div>` : '')
       + `<div class="tx-acts">${act}</div>`;
   }
@@ -2488,7 +2494,7 @@ async function pickLocalEngine() {
   toast('选择 ' + n + ' 文件后自动安装…');
   const r = await window.keepsake.pickLocalEngine(n);
   if (!r.ok) return toast('安装失败：' + (r.reason || ''));
-  toast('引擎已安装 ✓ ' + (r.dest || ''));
+  toast('引擎已安装 ✓ ' + (r.version ? '(' + r.version + ') ' : '') + (r.dest || ''));   // V07-10a 版本回显
   loadEngines();
 }
 async function aiPackFile(p) {
@@ -3303,6 +3309,14 @@ async function recyclePurgeNow() {
   if (!r || !r.ok) { toast('清理失败：' + ((r && r.reason) || '未知原因'), { kind: 'err' }); return; }
   toast(r.purged && r.purged.length ? ('已清理 ' + r.purged.length + ' 项过期文件 ✓') : '没有已到期的项', { kind: 'ok' });
   openRecycleModal();
+}
+// V07-10c 一键脱敏诊断包：密钥剔除+路径脱敏由主进程 diagbundle 保证，这里只触发与透出落点
+async function exportDiagBundle() {
+  if (!window.keepsake.diagExport) return;
+  toast('正在生成诊断包…');
+  const r = await window.keepsake.diagExport().catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  if (!r || !r.ok) return toast('诊断包生成失败：' + ((r && r.reason) || '未知原因'), { kind: 'err' });
+  toast('诊断包已导出 ✓ ' + (r.path || '') + '（已剔除密钥并脱敏路径，可放心附在反馈里）', { kind: 'ok' });
 }
 async function saveStorageQuota() {
   const raw = parseInt(($('stgQuotaInput') && $('stgQuotaInput').value) || '0', 10);
@@ -6596,7 +6610,21 @@ initSettingsPages();
 
 // ===== 首启引导（#28）：只在首次启动弹 3 步引导浮层；标记 onboarded 后不再烦 =====
 // 兼容历史品牌名遗留标记（dgo-onboarded），老用户也算已引导过，不重复弹
-function obShow() { const m = $('onboardMask'); if (m) m.style.display = 'flex'; }
+function obShow() { const m = $('onboardMask'); if (m) m.style.display = 'flex'; obEngTick(); }
+// V07-10d 引导第 4 步引擎就绪回显：复用 refreshEngineState（10s 热路径合并缓存），
+// 缺引擎时给本地导入入口（断网首启的自救路径）；未就绪态如实显形绝不默认就绪
+function obEngTick() {
+  const el = $('obEngState'); if (!el) return;
+  const paint = () => {
+    const e = $('obEngState'); if (!e) return;
+    if (!_engState) { e.textContent = '引擎状态检测中…'; return; }
+    if (_engState.ready) { e.textContent = '✓ 引擎就绪：yt-dlp · gallery-dl · ffmpeg'; e.style.color = 'var(--sem-ok, #3a9)'; }
+    else { e.textContent = '⚠ 引擎缺失：' + ((_engState.missing || []).join(' / ') || '未知') + '——下方「本地安装引擎」可离线导入'; e.style.color = 'var(--sem-warn, #c73)'; }
+  };
+  paint();
+  refreshEngineState().then(() => setTimeout(paint, 50)).catch(() => {});
+  setTimeout(paint, 4000);   // 引擎引导探活是后台活，给一次迟到回填
+}
 function obClose(mark) {
   const m = $('onboardMask'); if (m) m.style.display = 'none';
   if (mark) { try { localStorage.setItem('keepsake-onboarded', '1'); } catch (e) {} }

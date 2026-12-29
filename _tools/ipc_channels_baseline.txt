@@ -185,3 +185,4 @@
  recycle:removeForever'
  recycle:purgeExpired'
  settings:setRecycleRetain'
+ diag:export'

@@ -125,7 +125,11 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/test_v07_08_riskguard.js` | unit | 否 | 否 | 临时目录（risk-state.json） | 全平台 | 秒级 | 是 |
 | `_tools/test_v07_08a_rename.js` | unit | 否 | 否 | 临时目录（独立 subs.json） | 全平台 | 秒级 | 是 |
 | `_tools/test_v07_09_recycle.js` | unit | 否 | 否 | 临时目录（独立 recycle 账本） | 全平台 | 秒级 | 是 |
+| `_tools/test_v07_10a_ver.js` | unit | 否 | 否 | 临时目录（注入 probeImpl） | 全平台 | 秒级 | 是 |
+| `_tools/test_v07_10_failkind.js` | unit | 否 | 否 | 无 IO（纯分类断言+源码契约） | 全平台 | 秒级 | 是 |
+| `_tools/test_v07_10_diag.js` | unit | 否 | 否 | 无 IO（纯脱敏断言+源码契约） | 全平台 | 秒级 | 是 |
 | `_tools/verify_v07_09_recycle_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9376，outDir/recycle 造真实文件） | Win | 分钟级 | 否 |
+| `_tools/verify_v07_10_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9378，种子含真实 aiKey 断言脱敏） | Win | 分钟级 | 否 |
 | `_tools/verify_w8_followup_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9371，outDir 造真实文件） | Win | 分钟级 | 否 |
 | `_tools/verify_v07_08_risk_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9372，预写 risk-state.json；真网断言已由 test_v07_08 ⑬ 单元级闭环，宿主复跑可选） | Win | 分钟级 | 否 |
 | `_tools/verify_v07_08a_rename_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9373，预写 subs.json 注入改名账本） | Win | 分钟级 | 否 |

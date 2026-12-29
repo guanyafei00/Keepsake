@@ -94,7 +94,8 @@ ok(main.indexOf('backupMod.registerIpc(ipcMain);') > main.indexOf('settingsMod.r
 // ---------- U5：通道基线 6 条备份通道 ----------
 // 基线文件每行形如 ` backup:create'`（与 test_main_smoke.js 的采集格式一致），先归一化再比对
 const blRaw = baseline.split(/\r?\n/).map(s => s.replace(/\r$/, '')).filter(s => s.length > 0);
-ok(blRaw.length === 187, 'U5 基线总数 187（v0.6.4 合入 +4 KB 通道；V07-04 +4 health:*；V07-06 +2 export:run/import:run；V07-07 +3 tags:data/query/mutate；V07-08 +2 risk:state/resume；V07-08b +1 settings:setRiskCfg；V07-09 +4 recycle:* +1 settings:setRecycleRetain）');
+ok(blRaw.length === 188, 'U5 基线总数 188（v0.6.4 合入 +4 KB 通道；V07-04 +4 health:*；V07-06 +2 export:run/import:run；V07-07 +3 tags:data/query/mutate；V07-08 +2 risk:state/resume；V07-08b +1 settings:setRiskCfg；V07-09 +4 recycle:* +1 settings:setRecycleRetain；V07-10 +1 diag:export）');
+ok(blRaw.includes(" diag:export'"), 'U5 基线含 diag:export');   // V07-10c
 for (const ch of ['health:run', 'health:get', 'health:export', 'health:ignore']) ok(blRaw.includes(" " + ch + "'"), 'U5 基线含 ' + ch);   // V07-04 W5
 for (const ch of ['backup:create', 'backup:list', 'backup:pickDir', 'backup:restore', 'backup:setConfig', 'backup:verify']) ok(blRaw.includes(" " + ch + "'"), 'U5 基线含 ' + ch);
 ok(blRaw.filter(x => x.includes('backup:')).length === 6, 'U5 基线备份通道恰 6 条');

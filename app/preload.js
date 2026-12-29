@@ -115,6 +115,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   recycleRestore: (id) => ipcRenderer.invoke('recycle:restore', { id }),
   recycleRemoveForever: (id) => ipcRenderer.invoke('recycle:removeForever', { id }),
   recyclePurgeExpired: () => ipcRenderer.invoke('recycle:purgeExpired'),
+  diagExport: () => ipcRenderer.invoke('diag:export'),   // V07-10c 一键脱敏诊断包
   settingsSetRecycleRetain: (days) => ipcRenderer.invoke('settings:setRecycleRetain', { days }),
   settingsSetQueue: (max, rate) => ipcRenderer.invoke('settings:setQueue', { max, rate }),
   settingsSetBackfillParallel: (n) => ipcRenderer.invoke('settings:setBackfillParallel', { n }),

@@ -18,6 +18,7 @@ const { createResolver } = require('./engine_paths');   // P1-10 统一 pick 优
 const netguard = require('./netguard');   // 复审 P1：直链下载每跳 SSRF 闸（协议/host/DNS/钉 IP）
 const guestFallback = require('./guest_fallback');   // 游客回落分类器+按站 hasAuth（与 subs 共用口径）
 const storage = require('./storage');   // V07-02 W3 存储治理：配额判定（409 语义 held）
+const failkind = require('./failkind');   // V07-10b 失败分类同源库（riskguard.classifyError 同源）
 const _resolver = createResolver();
 
 let BIN = path.join(__dirname, '..', 'resources', 'bin');
@@ -1269,6 +1270,7 @@ class DownloadQueue {
       it.status = 'error';
       it._done = true;   // 看门狗终态同样走幂等守卫
       it.error = '下载长时间无响应（看门狗已自动中止并重试 ' + WATCHDOG_MAX_RETRIES + ' 次仍失败）：' + wdReason + '。请检查网络或站点是否可用，稍后可点 ⟳ 手动重试';
+      it.errorKind = 'net';   // V07-10b：看门狗终态恒网络类（静默/超时才触发）
       // 复审第二批 P2：看门狗终态同样落账已产出条目（main 对账记 known），防整批陪跑
       if (this.onDone && (producedFiles(it._files).length || (Array.isArray(it._producedIds) && it._producedIds.length))) {
         try { this.onDone(it); } catch (e) { console.warn('[queue] onDone hook fail:', e.message); }
@@ -1329,6 +1331,9 @@ class DownloadQueue {
       if (isOk) it._doneAt = Date.now();   // 完成时间戳：bridge /status「今日完成」统计用
       if (isOk) it._watchdogRetries = 0;   // 成功即清零看门狗重试计数（避免历史失败拖累后续重试额度）
       Object.assign(it, extra);
+      // V07-10b：失败 reason → 分类（net/auth/risk/disk/other），UI 显分类徽标+建议；同源 failkind
+      if (it.error && !isOk) { try { it.errorKind = failkind.classifyFail(it.error).kind; } catch (e) {} }
+      else if (isOk && it.errorKind !== undefined) delete it.errorKind;   // 重试成功清旧分类
       if (status === 'done') {
         // 归档文本化 S2：X 推文 metadata json → note.md（在 onDone/来源索引前写，失败不阻塞）
         try { this._writeXNoteMd(it); } catch (e) { console.warn('[queue] X note hook fail:', e.message); }

@@ -898,6 +898,31 @@ recycleMod.configure({
   retainDaysOf: () => { const s = settings.get(); const v = Number(s.recycleRetainDays); return (Number.isFinite(v) && v >= 0) ? v : 30; },
 });
 
+// V07-10c 一键脱敏诊断包：settings.publicGet 白名单 + 引擎自检 + 日志尾部（写盘已自带 redact），
+// diagbundle 深洗密钥键 + 路径脱敏后落 userData/diagnostics/（只写本机，不自动外发）
+const diagMod = require('./lib/diagbundle');
+async function buildDiagSnapshot() {
+  let logTail = '(无日志)';
+  try {
+    const logsDir = path.join(userData, 'logs');
+    const files = fs.readdirSync(logsDir).filter(f => /^keepsake-.*\.log$/.test(f)).sort().slice(-2);   // 今天+昨天
+    const parts = [];
+    for (const f of files) { try { parts.push(fs.readFileSync(path.join(logsDir, f), 'utf8').split(/\r?\n/).slice(-200).join('\n')); } catch (e2) {} }
+    if (parts.length) logTail = parts.join('\n');
+  } catch (e) { logTail = '(日志读取失败: ' + String(e && e.message).slice(0, 80) + ')'; }
+  let engines = [];
+  try {
+    const probe = await runEngine(enginesDir, binDir());
+    engines = Object.entries(probe || {}).map(([k, v]) => ({ engine: k, ok: !!(v && v.ok), version: v && v.version, ms: v && v.ms, detail: v && !v.ok ? (v.version || '') : null }));
+  } catch (e) { engines = [{ engine: 'probe', ok: false, detail: String(e && e.message).slice(0, 160) }]; }
+  return diagMod.buildDiagBundle({
+    version: app.getVersion(), platform: process.platform, arch: process.arch,
+    settings: settings.publicGet(), engines, logTail,
+    redactPaths: [settings.get().outDir || '', userData, app.getPath('home')].filter(Boolean),
+  });
+}
+
+
   queue = new DownloadQueue((snapshot, pushMeta) => {
     // 2026-12-19 性能（S5b）：delta 已发成功时不再重复发全量快照（pushMeta.deltaOnly）；落盘/托盘/完成检测照旧用 snapshot
     if (win && !win.isDestroyed() && !(pushMeta && pushMeta.deltaOnly)) win.webContents.send('queue:snapshot', snapshot);
@@ -2297,6 +2322,19 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
   ipcMain.handle('recycle:restore', async (e, { id } = {}) => { try { return await recycleMod.restore(String(id || '')); } catch (err) { return { ok: false, reason: err.message }; } });
   ipcMain.handle('recycle:removeForever', async (e, { id } = {}) => { try { return await recycleMod.removeForever(String(id || '')); } catch (err) { return { ok: false, reason: err.message }; } });
   ipcMain.handle('recycle:purgeExpired', async () => { try { return await recycleMod.purgeExpired(); } catch (err) { return { ok: false, reason: err.message }; } });
+  // V07-10c 一键脱敏诊断包：落 userData/diagnostics/，返回路径（不自动外发）
+  ipcMain.handle('diag:export', async () => {
+    try {
+      const dir = path.join(userData, 'diagnostics');
+      fs.mkdirSync(dir, { recursive: true });
+      const p = (d) => String(d).replace(/[:T]/g, m => m === ':' ? '' : '-').slice(0, 19);
+      const file = path.join(dir, 'keepsake-diag-' + p(new Date().toISOString()) + '.json');
+      const snap = await buildDiagSnapshot();
+      require('./lib/jsonfile').atomicWrite(file, snap.json);
+      log.info('diag', '诊断包已导出（已脱敏）: ' + file);
+      return { ok: true, path: file, bytes: Buffer.byteLength(snap.json) };
+    } catch (e) { return { ok: false, reason: String(e && e.message || e) }; }
+  });
   // 路径必须落在下载目录内（审查第二批 P3）：insideDir 对最深已存在祖先取 realpath
   // 再拼剩余段，符号链接/联接点逃逸与「目标不存在回落词法校验」双堵；目录本身放行
   function insideOutDir(p) {

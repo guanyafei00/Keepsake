@@ -176,12 +176,11 @@ function validateCfg(body) {
 }
 
 // 检查失败文案 → 风控信号分类（main.js 失败块与单测同源，防正则漂移）。
+// V07-10b：正则真源已抽到 lib/failkind.classifyFail（下载失败分类同库共用），这里委托防漂移。
 // 返回 'captcha' | 'forbidden' | ''（空串=普通失败，不记账）。
 function classifyError(msg) {
-  const s = String(msg || '');
-  if (/captcha|验证码|challenge|滑动|slider/i.test(s)) return 'captcha';
-  if (/403|forbidden/i.test(s)) return 'forbidden';
-  return '';
+  const sig = require('./failkind').classifyFail(msg).riskSignal;
+  return sig || '';
 }
 
 // settings 键 → 活值刷入执行器（settings:setRiskCfg 保存后即时生效 + main.js 检查循环每轮
