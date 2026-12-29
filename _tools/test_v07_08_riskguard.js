@@ -228,6 +228,35 @@ function t(name, fn) {
     } finally { srv.close(); }
   });
 
+  await t('⑲ configure 不换 stateFile 不清内存状态（检查循环每 sub 调用不得反复磁盘重读）', () => {
+    const f = path.join(tmpDir, 'state-cfg.json');
+    rg.configure({ stateFile: f }); rg.resume();
+    rg.hourTick(new Date(2026, 11, 29, 10, 0, 0));   // 计数=1 并落盘
+    fs.rmSync(f, { force: true });                    // 删盘模拟「重读会丢」
+    rg.configure({ hourlyCap: 5 });                   // main.js 循环内只刷活值，不带 stateFile
+    assert.strictEqual(rg.hourCount(new Date(2026, 11, 29, 10, 30, 0)), 1, '内存计数保留（未从磁盘重读）');
+  });
+  await t('⑳ applySettingsCfg：settings 键同源刷活值（IPC 与检查循环共用，防漂移）', () => {
+    const f = path.join(tmpDir, 'state-apply.json');
+    rg.configure({ stateFile: f }); rg.resume();
+    rg.applySettingsCfg({ rkHourCap: '3', rkNightFrom: '1:30', rkNightTo: '5:00' });
+    const s = rg.summary(new Date(2026, 11, 29, 12, 0, 0));
+    assert.strictEqual(s.hourlyCap, 3, '字符串数字归一');
+    assert.strictEqual(s.night && s.night.from, '01:30', '时间归一补零');
+    assert.strictEqual(s.night && s.night.to, '05:00', '时间归一补零');
+    rg.applySettingsCfg({});                            // 缺省键
+    const s2 = rg.summary(new Date(2026, 11, 29, 12, 0, 0));
+    assert.strictEqual(s2.hourlyCap, 0, '缺省=不限');
+    assert.strictEqual(s2.night && s2.night.from, '23:00', '缺省夜间窗起点');
+    assert.strictEqual(s2.night && s2.night.to, '07:00', '缺省夜间窗终点');
+  });
+  await t('㉑ inNightQuiet 非法时间=禁用（手编 settings 绕过 validateCfg 的防线）', () => {
+    const NOW = new Date(2026, 11, 29, 2, 0, 0);   // 凌晨 2 点（常规夜间窗命中时段）
+    assert.strictEqual(rg.inNightQuiet(NOW, { from: '25:00', to: '07:00' }), false, '小时>23 无效→禁用（不得误入跨零点分支变全天静默）');
+    assert.strictEqual(rg.inNightQuiet(NOW, { from: '23:99', to: '07:00' }), false, '分钟>59 无效→禁用');
+    assert.strictEqual(rg.inNightQuiet(NOW, { from: '23:00', to: '07:00' }), true, '合法窗凌晨 2 点命中（对照组）');
+  });
+
   console.log('\n===== V07-08 风控执行器 ' + pass + '/' + (pass + fail) + ' =====');
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) {}
   process.exit(fail ? 1 : 0);

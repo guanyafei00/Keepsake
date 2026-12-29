@@ -3787,6 +3787,18 @@ function openGoneSuspected(subId) {
   }).join('');
   openModal('疑似消失 · ' + s.name, `<div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:8px">这些源帖连续多轮未在检查列表中观察到，但未达确认阈值（${3} 轮）——可能是删帖，也可能是窗口滑动或接口瞬断。系统继续复核，达到阈值后转入「源头已删」；本地文件不受影响。</div><div class="gone-list">${rows || '下轮检查后同步'}</div>`);
 }
+// V07-08a 改名审计明细：源站清单条目 ids 不变但标题变化 → 审计账本（renameEvents 最近 50 条随 subs:list 下发）
+function openRenamedModal(subId) {
+  const s = (typeof subsItems !== 'undefined' ? subsItems : []).find(x => x.id === subId);
+  if (!s) return;
+  const evs = (s.renameEvents || []).slice().reverse();   // 最新在前
+  const total = s.renameTotal || evs.length;
+  const rows = evs.map(e => `<div class="gone-row" style="cursor:default">` +
+    `<span class="g-tag" style="color:var(--sem-info)">已改名</span>` +
+    `<span class="g-title" title="${escHtmlAttr(String(e.from || ''))} → ${escHtmlAttr(String(e.to || ''))}">${esc(String(e.from || ''))} → ${esc(String(e.to || ''))}</span>` +
+    `<span class="g-date">${e.at ? new Date(e.at).toLocaleString('zh-CN', { hour12: false }) : ''}</span></div>`).join('');
+  openModal('改名明细 · ' + (s.name || ''), `<div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:8px">源站清单条目标题变化的审计账本（条目 id 不变）。改名≠移出：本地文件不受影响、不触发重下。${evs.length < total ? '当前显示最近 ' + evs.length + ' 条（账本共 ' + total + ' 条）。' : ''}</div><div class="gone-list">${rows || '暂无改名记录'}</div>`);
+}
 // 删帖三层 · 证据层（§5.3）：左「源头（已删除）」vs 右「本地存档」
 // 老数据降级（规格 §7 允许）：源封面/原文案快照旧版本未落库，左栏用帖子 ID + 源链接 + 检测说明交代，不留空
 // v4 §5.3 证据层：gone 文件对象视图（带 src 快照/大小/kind），供对比弹层左右栏渲染
@@ -4904,7 +4916,10 @@ function renderSubsGallery() {
     else pri = `<button type="button" class="ks-btn" onclick="subSmartAct('${escAttr(s.id)}',event)">${paused ? '恢复追更' : /需重新登录/.test(ui.label) ? '重新登录' : '同步'}</button>`;
     // A1 证据分级：疑似消失（橙，未达确认阈值）与确认删除（红）分列；徽章 title 展示证据依据（轮数/时间）
     const susIds = s.goneSuspected ? Object.keys(s.goneSuspected) : [];
-    const renN = s.renameEvents ? new Set(s.renameEvents.map(e => e.id)).size : 0;   // V07-08a 改名审计显形（去重 id 数）
+    const renEvs = s.renameEvents || [];   // V07-08a 改名审计显形（去重 id 数；账本截断时 ≥ 前缀防低估）
+    const renN = new Set(renEvs.map(e => e.id)).size;
+    const renTotal = s.renameTotal || renEvs.length;
+    const renTag = renN ? `<span class="tag" role="button" tabindex="0" onclick="event.stopPropagation();openRenamedModal('${escAttr(s.id)}')" style="cursor:pointer" title="源站清单 ${renTotal} 条标题已改名（ids 不变，点击查看明细）——改名≠移出，本地文件不受影响">${renTotal > renEvs.length ? '≥' : ''}${renN} 条已改名</span>` : '';
     const susMaxN = susIds.reduce((m, id) => Math.max(m, (s.goneSuspected[id].n || 0)), 0);
     const sus = susIds.length ? `<span class="tag warn" role="button" tabindex="0" onclick="event.stopPropagation();openGoneSuspected('${escAttr(s.id)}')" style="cursor:pointer" title="连续 ${susMaxN} 轮检查未在列表中观察到（不足 ${3} 轮确认阈值）——可能删帖、可能窗口滑动/接口瞬断，等待复核">疑似消失 ${susIds.length}</span>` : '';
     const goneAckedN = (() => { try { return Number(localStorage.getItem('ks-gone-ack:' + s.id)) || 0; } catch (e) { return 0; } })();
@@ -4931,12 +4946,12 @@ function renderSubsGallery() {
       : ui.recentFail ? (/登录|过期|扫码|cookie/i.test(String(s.lastError || '')) ? '登录已过期：重新登录后点「同步」' : '上次检查失败：' + esc(friendlySubFail(s.lastError)).slice(0, 60))
       : s.lastCheck ? '上次同步 ' + absSync + '（' + esc(timeAgo(s.lastCheck)) + '）'
       : '尚未检查：添加后首轮检查会自动进行';
-    const meta = `${esc(subKindLabel(s.kind))} · ${esc(SUB_CONTENT_LABEL[String(s.kind).toLowerCase()] || '内容')} · 已归档 ${s.knownCount == null ? '–' : s.knownCount} 件${sWeek ? ' · 近 7 天新增 ' + sWeek : ''}${bf ? ' · 回溯 ' + bf.pct + '%' : ''} · ${stateMeta}${delN ? ' · 检测到 ' + delN + ' 件源站已删，本地副本已保留' : ''}${s.removedCount && s.kind !== 'bili-watchlater' ? ' · ' + s.removedCount + ' 条已移出清单，本地保留' : ''}${renN ? ' · ' + renN + ' 条已改名' : ''}${s.accessMode === 'auth' && s.accessProbeAt ? ' · 游客复探 ' + new Date(s.accessProbeAt + 7 * 864e5).toLocaleDateString('zh-CN') : ''}${s.ownerMismatch ? ' · 登录账号不一致，同步已暂停' : ''}${s.swapSuspect ? ' · 疑似换号，同步已暂停（订阅设置里确认）' : ''}`;
+    const meta = `${esc(subKindLabel(s.kind))} · ${esc(SUB_CONTENT_LABEL[String(s.kind).toLowerCase()] || '内容')} · 已归档 ${s.knownCount == null ? '–' : s.knownCount} 件${sWeek ? ' · 近 7 天新增 ' + sWeek : ''}${bf ? ' · 回溯 ' + bf.pct + '%' : ''} · ${stateMeta}${delN ? ' · 检测到 ' + delN + ' 件源站已删，本地副本已保留' : ''}${s.removedCount && s.kind !== 'bili-watchlater' ? ' · ' + s.removedCount + ' 条已移出清单，本地保留' : ''}${s.accessMode === 'auth' && s.accessProbeAt ? ' · 游客复探 ' + new Date(s.accessProbeAt + 7 * 864e5).toLocaleDateString('zh-CN') : ''}${s.ownerMismatch ? ' · 登录账号不一致，同步已暂停' : ''}${s.swapSuspect ? ' · 疑似换号，同步已暂停（订阅设置里确认）' : ''}`;
     const bar = bf ? `<div class="row-progress"><i style="transform:scaleX(${Math.max(0.02, bf.pct / 100)});background:var(--sem-warn)"></i></div>` : '';
     const healthBadge = `<span class="tag ${toneCls(ui.tone)}">${esc(ui.label)}${delN && /源站已删/.test(ui.label) ? ' ' + delN : ''}</span>`;
     const invalidN = Array.isArray(s.invalidIds) ? s.invalidIds.length : 0;
     const invalidTag = invalidN ? `<span class="tag warn" title="源站列表中 ${invalidN} 条为失效占位（已下架/不可见），未入队、不判移出——源站恢复可见后下轮检查自动处理">失效占位 ${invalidN}</span>` : '';
-    const extraBadges = [gap, gapTag, bfTag, failTag, invalidTag, accessModeBadge(s)].join('');
+    const extraBadges = [gap, gapTag, bfTag, failTag, renTag, invalidTag, accessModeBadge(s)].join('');
     const pauseBtn = paused ? `<button type="button" class="ks-btn sm" disabled title="已暂停：点「恢复追更」继续">暂停</button>` : `<button type="button" class="ks-btn sm" onclick="event.stopPropagation();pauseSub('${escAttr(s.id)}')">暂停</button>`;
     const backBtn = `<button type="button" class="ks-btn sm" onclick="event.stopPropagation();backfillSub('${escAttr(s.id)}')">回溯</button>`;
     // 立即复探走现有单查入口；auth 未满 7 天后端仍走登录态（无强制复探 IPC），title 如实说明不谎报

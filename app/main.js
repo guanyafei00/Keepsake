@@ -2455,10 +2455,7 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
         // 夜间窗口/小时上限每轮从 settings 读活值（rkNightFrom/rkNightTo/rkHourCap，缺省 23:00–07:00 / 不限）。
         {
           const _rkS = settings.get();
-          riskMod.configure({
-            hourlyCap: Math.max(0, Number(_rkS.rkHourCap) || 0),
-            night: { from: String(_rkS.rkNightFrom || '23:00'), to: String(_rkS.rkNightTo || '07:00') },
-          });
+          riskMod.applySettingsCfg(_rkS);   // 夜间窗口/小时上限每轮刷活值（与 settings:setRiskCfg 同源，防口径漂移）
           const _rk = riskMod.gate(real.url, new Date(), { bypassNight: !!onlyId });
           if (!_rk.allowed) { results.push({ id: sub.id, name: sub.name, ok: false, reason: _rk.reason }); continue; }
           try { riskMod.hourTick(new Date()); } catch (e2) {}

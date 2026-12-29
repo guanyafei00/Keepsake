@@ -78,6 +78,26 @@ async function t(name, fn) {
     assert.ok(/条已改名/.test(src), 'renderSubs meta 行有条目改名显形（区别于订阅改名）');
   });
 
+  await t('⑧ mergeRenames 并集合并：partial/增量窗口轮不擦未在场条目的旧标题', () => {
+    const sub = mkSub(['v1', 'v2'], { v1: '旧A', v2: '旧B' });
+    const n = subs.mergeRenames(sub, subs.detectRenames(sub, [{ id: 'v1', text: '新A' }], NOW));
+    assert.strictEqual(n, 1, '返回事件数');
+    assert.strictEqual(sub.titleMap.v1, '新A', '在场条目更新');
+    assert.strictEqual(sub.titleMap.v2, '旧B', '不在场条目旧标题保留（partial/空冻结/增量窗口轮不得擦知识，否则后续真改名按首见漏报）');
+  });
+  await t('⑨ mergeRenames 幂等安全：无 titleMap 的 sub / 空 ren 不崩', () => {
+    const sub = mkSub(['v1'], undefined);
+    assert.strictEqual(subs.mergeRenames(sub, null), 0, 'null ren 返回 0');
+    const r = subs.mergeRenames(sub, { events: [], titleMap: {} });
+    assert.strictEqual(r, 0);
+    assert.deepStrictEqual(sub.titleMap, {}, '空 map 不崩');
+  });
+  await t('⑩ UI 改名明细弹层：openRenamedModal + 徽标可点', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'app', 'ui.js'), 'utf8');
+    assert.ok(/function openRenamedModal/.test(src), 'openRenamedModal 弹层函数存在');
+    assert.ok(/openRenamedModal\('\$\{escAttr/.test(src), '订阅卡改名徽标可点进明细');
+  });
+
   console.log('\n===== V07-08a 改名识别 ' + pass + '/' + (pass + fail) + ' =====');
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) {}
   process.exit(fail ? 1 : 0);

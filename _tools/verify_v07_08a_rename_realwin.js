@@ -78,6 +78,22 @@ async function boot() {
     console.log('DIAG r1:', JSON.stringify(r1));
     checks.push(['① 订阅卡 meta 显形「条已改名」+ renameEvents 到达渲染层（封顶下发）', r1.hasSub === true && r1.renEvents === 1 && r1.bodyHas === true]);
     checks.push(['② subs:list IPC 瘦身：titleMap 不下发渲染层', r1.hasSub === true && r1.titleMapLeaked === false]);
+
+    // ③ 改名明细弹层（V07-08b 后续）：徽标可点 → openRenamedModal → 明细行 from→to 显形
+    const r3 = JSON.parse(await cdpEval(W, `(async () => {
+      try {
+        const badge = [...document.querySelectorAll('.tag')].find(el => /条已改名/.test(el.textContent || ''));
+        if (!badge) return JSON.stringify({ badge: false });
+        badge.click();
+        await new Promise(r => setTimeout(r, 600));
+        const modal = document.getElementById('modal');
+        const txt = document.body.innerText || '';
+        return JSON.stringify({ badge: true, modalOpen: !!modal && modal.style.display !== 'none',
+          hasFrom: txt.includes('旧标题一'), hasTo: txt.includes('新标题一'), hasTitle: /改名明细/.test(txt) });
+      } catch (e) { return JSON.stringify({ err: String(e) }); }
+    })()`, 30000));
+    console.log('DIAG r3:', JSON.stringify(r3));
+    checks.push(['③ 改名明细弹层：徽标可点 → 弹层显形 from→to 明细行', r3.badge === true && r3.modalOpen === true && r3.hasFrom === true && r3.hasTo === true && r3.hasTitle === true]);
   } catch (e) {
     console.log('HARNESS ERROR:', e.message);
     checks.push(['异常中断', false]);

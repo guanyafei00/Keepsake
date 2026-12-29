@@ -263,11 +263,13 @@ function registerIpc(ipcMain) {
   ipcMain.handle('settings:setMcpTool', (e, { tool, on }) => { const name = String(tool || ''); if (!require('./mcp').TOOLS.some(t => t.name === name)) return { ok: false, reason: '未知 MCP 工具：' + name }; const tools = { ...(settings.get().mcpTools || {}), [name]: !!on }; return settingsSaveResult(settings.set({ mcpTools: tools }), { mcpTools: tools }); });
   // V07-08b 风控设置面板：夜间窗口/小时上限（校验走 riskguard.validateCfg 纯函数，与单测同源）
   ipcMain.handle('settings:setRiskCfg', (e, cfg = {}) => {
-    const r = require('./riskguard').validateCfg(cfg);
+    const rg = require('./riskguard');
+    const r = rg.validateCfg(cfg);
     if (!r.ok) return { ok: false, reason: r.reason };
     const sr = settings.set(r.patch);
     if (sr && sr._saveOk === false) return { ok: false, reason: '设置保存失败（' + String(sr.reason || '未知') + '）' };
-    return { ok: true, patch: r.patch, risk: require('./riskguard').summary() };
+    rg.applySettingsCfg(settings.get());   // 保存后即时生效：risk:state 摘要/面板立即反映新值（不等下轮检查）
+    return { ok: true, patch: r.patch, risk: rg.summary() };
   });
 }
 

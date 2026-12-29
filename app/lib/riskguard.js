@@ -41,12 +41,14 @@ function _save() {
   }
 }
 function configure(next = {}) {
-  if (next.stateFile !== undefined) _ctx.stateFile = next.stateFile;
+  if (next.stateFile !== undefined) {
+    if (_ctx.stateFile !== next.stateFile) _state = null;   // 仅 stateFile 实际变化才重读——检查循环每 sub 都 configure 刷活值，无条件重置会把内存态反复打回磁盘重读
+    _ctx.stateFile = next.stateFile;
+  }
   if (next.log !== undefined) _ctx.log = next.log;
   if (next.hourlyCap !== undefined) _ctx.hourlyCap = Math.max(0, Number(next.hourlyCap) || 0);   // 0=不限
   if (next.night !== undefined) _ctx.night = next.night || null;   // null=禁用夜间静默
   if (next.onSaveError !== undefined) _ctx.onSaveError = typeof next.onSaveError === 'function' ? next.onSaveError : null;
-  _state = null;   // 下次访问重读（configure 可能换 stateFile）
 }
 
 // ---- 纯函数：夜间静默窗口（左闭右开 [from, to)，跨零点支持）----
@@ -55,8 +57,9 @@ function _hm(d) { return d.getHours() * 60 + d.getMinutes(); }
 function inNightQuiet(now, cfg) {
   const c = cfg !== undefined ? cfg : _ctx.night;
   const from = String((c && c.from) || ''), to = String((c && c.to) || '');
-  if (!/^\d{1,2}:\d{2}$/.test(from) || !/^\d{1,2}:\d{2}$/.test(to)) return false;
+  if (!_HM_RE.test(from) || !_HM_RE.test(to)) return false;
   const [fh, fm] = from.split(':').map(Number); const [th, tm] = to.split(':').map(Number);
+  if (fh > 23 || fm > 59 || th > 23 || tm > 59) return false;   // 无效=禁用（validateCfg 只护面板路径，手编 settings 由此兜底，防误入跨零点分支变全天静默）
   const f = fh * 60 + fm, t = th * 60 + tm, n = _hm(now);
   if (f === t) return false;
   return f < t ? (n >= f && n < t) : (n >= f || n < t);
@@ -171,4 +174,15 @@ function classifyError(msg) {
   return '';
 }
 
-module.exports = { configure, inNightQuiet, noteRiskEvent, hourTick, hourCount, gate, resume, summary, validateCfg, classifyError, LADDER_MS };
+// settings 键 → 活值刷入执行器（settings:setRiskCfg 保存后即时生效 + main.js 检查循环每轮
+// 刷活值，两处共用本函数防口径漂移）。时间经 _normHM 归一（与 validateCfg 同源），非法回落默认。
+function applySettingsCfg(s) {
+  const o = (s && typeof s === 'object') ? s : {};
+  const f = _normHM(o.rkNightFrom), t = _normHM(o.rkNightTo);
+  configure({
+    hourlyCap: Math.max(0, Number(o.rkHourCap) || 0),
+    night: { from: f || '23:00', to: t || '07:00' },
+  });
+}
+
+module.exports = { configure, inNightQuiet, noteRiskEvent, hourTick, hourCount, gate, resume, summary, validateCfg, classifyError, applySettingsCfg, LADDER_MS };

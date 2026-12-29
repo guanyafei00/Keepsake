@@ -80,8 +80,8 @@ function registerIpc(ipcMain) {
   const { win, shell, dialog, checkAllSubs, insideOutDir, CHECK_INTERVAL_MS, CHECK_ROUND_HOST_QUOTA, stripFileExt, queue } = ctx();
   ipcMain.handle('subs:getStatus', () => observability.subscriptionStatuses(subs.list(), strategy));
   ipcMain.handle('storage:getDownloadCapacity', () => observability.downloadCapacity(fs, settings.get().outDir));
-  // V07-08a：titleMap（全量条目标题快照，可能上万条）不下发渲染层；renameEvents 下发最近 50 条供 UI 显形
-  ipcMain.handle('subs:list', () => subs.list().map(s => { const c = { ...s }; delete c.titleMap; if (c.renameEvents) c.renameEvents = c.renameEvents.slice(-50); return c; }));
+  // V07-08a：titleMap（全量条目标题快照，可能上万条）不下发渲染层；renameEvents 下发最近 50 条供 UI 显形（renameTotal 透出账本总数，防 UI 低估）
+  ipcMain.handle('subs:list', () => subs.list().map(s => { const c = { ...s }; delete c.titleMap; if (c.renameEvents) { c.renameTotal = c.renameEvents.length; c.renameEvents = c.renameEvents.slice(-50); } return c; }));
   // 一键直达订阅原链接：URL 由主进程按 id 从订阅表取，不信任渲染层传 URL（防注入钓鱼）；
   // 只放行 https（订阅都是 http(s)），不做站点白名单——订阅本来就是用户自己加的，打开自己的订阅页没有额外风险
   ipcMain.handle('subs:openUrl', (e, { id }) => {

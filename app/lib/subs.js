@@ -240,7 +240,11 @@ function mergeRenames(sub, ren) {
   if (!ren) return 0;
   const ev = (sub.renameEvents || []).concat(ren.events).slice(-RENAME_EVENTS_CAP);
   sub.renameEvents = ev;
-  sub.titleMap = ren.titleMap;
+  // titleMap 并集合并（旧键保留）：partial/空冻结/增量窗口轮本轮只见到子集，
+  // 不在场的条目不是消失了——全量替换会把它们的旧标题擦掉，后续真改名按「首见」静默漏报。
+  // 上界=历史见过条目数（与 known 同级），可接受。
+  const prev = (sub.titleMap && typeof sub.titleMap === 'object') ? sub.titleMap : {};
+  sub.titleMap = { ...prev, ...(ren.titleMap || {}) };
   return ren.events.length;
 }
 
