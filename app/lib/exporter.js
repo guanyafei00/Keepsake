@@ -91,7 +91,8 @@ function groupMd(g) {
   L.push('> 共 ' + (g.fileCount || (g.files || []).length) + ' 个文件，合计 ' + (g.sizeText || fmtSize(g.totalSize || 0)) + '\n');
   for (const f of (g.files || [])) {
     const src = f.src && f.src.url ? '（[来源](' + f.src.url + ')）' : (f.srcUrl ? '（[来源](' + f.srcUrl + ')）' : '');
-    L.push('- ' + f.name + ' — ' + (f.sizeText || fmtSize(f.size)) + ' · ' + fmtTime(f.mtime) + src);
+    const tags = f.tags ? ' · 标签: ' + f.tags : '';   // W8：条目标签列（有才带，老数据/未打标不带列）
+    L.push('- ' + f.name + ' — ' + (f.sizeText || fmtSize(f.size)) + ' · ' + fmtTime(f.mtime) + src + tags);
   }
   return L.join('\n') + '\n';
 }

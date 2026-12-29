@@ -870,7 +870,7 @@ const storageMod = require('./lib/ipc_storage');
 storageMod.configure(() => ({ getOutDir: () => settings.get().outDir, settings, log }));
 // V07-06 导出/导入 IPC（export:run / import:run 两条）
 const exportMod = require('./lib/ipc_export');
-exportMod.configure({ winOf: () => win, dialog, library, subs, log, getDataDir: () => userData });
+exportMod.configure({ winOf: () => win, dialog, library, subs, log, getDataDir: () => userData, tagNamesOf: (k) => tagsMod.entryTagNames(k) });   // W8④ 导出带标签列（tagsMod 在下方声明，惰性调用避 TDZ）
 // V07-07 知识组织 IPC（tags:data / tags:query / tags:mutate 三条）——tags.db 独立文件，旧库迁移无损
 const tagsMod = require('./lib/ipc_tags');
 tagsMod.configure({ dbPathOf: () => require('path').join(app.getPath('userData'), 'tags.db'), log });
@@ -2196,6 +2196,9 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
       while (_reindexPending) {
         const r = _reindexPending; _reindexPending = null;
         try { await runTextReindex(r); } catch (e) { log.warn('textindex', '索引更新失败: ' + e.message); }
+        // W8③：知识数据 prune 自动挂钩——与文稿索引同口径，只在完整在线扫描后清悬空键
+        // （offline/截断扫描跳过，绝不把拔盘时的标签/星标/备注/合集当悬空数据误删）
+        try { tagsMod.pruneAfterScan(r); } catch (e) { log.warn('tags', 'prune 挂钩异常: ' + e.message); }
       }
       _reindexRunning = false;
     })();

@@ -5278,10 +5278,12 @@ function renderLibrary() {
   if(libFacets.time!=='all')list=list.filter(it=>it.f.mtime>=Date.now()-(+libFacets.time*86400000));
   if(libFacets.starred)list=list.filter(it=>_tagStarSet.has(it.f.path));   // V07-07 星标筛选
   if(libFacets.tagsFilter&&libFacets.tagsFilter.length)list=list.filter(it=>{const ts=_tagKeyTags.get(it.f.path);if(!ts)return false;return libFacets.tagsFilter.some(id=>ts.has(id));});   // V07-07 标签筛选（多选 OR）
+  if (libCollId) { const _c = ((tagData && tagData.collections) || []).find(x => x.id === libCollId); const _ks = _c ? new Set(_c.keys) : new Set(); list = list.filter(it => _ks.has(it.f.path)); }   // W8① 合集浏览：按合集 keys 聚合过滤
   if(libKind==='video')list=list.filter(it=>it.f.kind==='video');
   else if(libKind==='image')list=list.filter(it=>['image','article'].includes(it.f.kind));
   list.sort((a,b)=>libSortAsc?((a.f.mtime||0)-(b.f.mtime||0)):((b.f.mtime||0)-(a.f.mtime||0)));
   const LIMIT=_libLimit, shown=list.slice(0,LIMIT);
+  const _collBanner = libCollBannerHtml(list.length);   // W8① 合集视图横幅（未浏览=空串）
   // 夜审计③：可见集 = 实际渲染出的文件，逐分支赋值——折叠组内文件
   // 没渲染就不算可见（旧实现一律 =shown，全选选入不可见文件、删除
   // 确认的隐藏项计数被自身口径绕过低报）
@@ -5296,7 +5298,7 @@ function renderLibrary() {
     const {g,f,manual}=it, stem=f.name.replace(/\.[^.]+$/, '');
     const hit = txtHit(f);
     const snip = hit && hit.snippet ? '文稿片段：…' + markKw(hit.snippet, libKw) + '…' : manual ? '手动保存 · ' + esc(siteLabel(g.site)) : (!['video','image','article'].includes(f.kind) ? '无可预览封面 · 仅文件名视图可定位' : esc(g.uploader || '') + ' · ' + esc(siteLabel(g.site)));
-    const tags = (fileGone(f)?'<span class="tag gone">源站已删</span>':'') + ((f.article && f.article.editedAt)?'<span class="tag warn">内容有编辑</span>':'') + (f.hasText?'<span class="tag ok">有文稿</span>':'') + (manual?'<span class="tag neutral">手动保存</span>':(!['video','image','article'].includes(f.kind)?'<span class="tag neutral">仅文件名</span>':''));
+    const tags = (fileGone(f)?'<span class="tag gone">源站已删</span>':'') + ((f.article && f.article.editedAt)?'<span class="tag warn">内容有编辑</span>':'') + (f.hasText?'<span class="tag ok">有文稿</span>':'') + (manual?'<span class="tag neutral">手动保存</span>':(!['video','image','article'].includes(f.kind)?'<span class="tag neutral">仅文件名</span>':'')) + (tagData && tagData.notes && tagData.notes[f.path]?'<span class="tag neutral" title="'+escHtmlAttr(tagData.notes[f.path])+'">有备注</span>':'');   // W8② 有备注徽标（悬停看全文）
     let h=0; for (const c of String(stem)) h=(h*31+c.codePointAt(0))%997;
     const dur = f.src && f.src.snap && f.src.snap.dur;
     const snap2 = (f.src && f.src.snap) || {};
@@ -5326,7 +5328,7 @@ function renderLibrary() {
   const listHtml=arr=>libGrid?'<div class="works-grid lib-works">'+arr.map(it=>workCard(it,false)).join('')+'</div>':'<div class="card sub-list-card">'+arr.map(it=>row(it)).join('')+'</div>';
   if(libView==='only'){
     libVisibleItems = shown;
-    el.innerHTML=_errWarn+_scanWarn+_txtWarn+_hitBanner+listHtml(shown)+_libMoreHtml(list.length,LIMIT);_libObserveMore(el,list.length>LIMIT);return;
+    el.innerHTML=_errWarn+_scanWarn+_txtWarn+_hitBanner+_collBanner+listHtml(shown)+_libMoreHtml(list.length,LIMIT);_libObserveMore(el,list.length>LIMIT);return;
   }
   // 组内下钻（libGroup）/ 关键词搜索：直接平铺命中文件，不折叠进作者组
   // （P2 第四批④：搜索结果曾藏在折叠组里，看起来像搜不到）
@@ -5357,7 +5359,7 @@ function renderLibrary() {
       const head = `<section class="card author-head">${authorAvatar(g ? g.uploader : '', 52)}<div class="author-main"><div class="author-name">${esc(g ? g.uploader : '')} ${ui ? `<span class="tag ${ui.tone === 'ok' ? 'ok' : ui.tone === 'err' ? 'err' : ui.tone === 'warn' ? 'warn' : 'neutral'}">${esc(ui.label)}${goneN && /源站已删/.test(ui.label) ? ' ' + goneN : ''}</span>` : ''}${goneN && !(ui && /源站已删/.test(ui.label)) ? `<span class="tag gone">源站已删 ${goneN}</span>` : ''}</div><div class="meta author-meta-1">${esc(siteLabel(g ? g.site : ''))} · 已归档 ${all.length} 件${g && g.sizeText ? ' · 占用 ' + esc(g.sizeText) : ''}${weekNewN ? ' · 近 7 天 +' + weekNewN : ''}</div><div class="meta author-meta-2">视频 ${vN} · 图文 ${iN} · 文章 ${aN}${sub && sub.lastCheck ? ' · 上次同步 ' + new Date(sub.lastCheck).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false }) + '（' + esc(timeAgo(sub.lastCheck)) + '）' : ''}</div></div><span class="sp"></span>${g && g.files && g.files[0] ? `<button type="button" class="ks-btn" onclick="openPath('${escAttr(g.files[0].path)}')">打开文件夹</button>` : ''}${sub ? `<button type="button" class="ks-btn" onclick="editSubOpts('${escAttr(sub.id)}')">订阅设置</button><button type="button" class="ks-btn pri" onclick="subSmartAct('${escAttr(sub.id)}',event)">同步</button>` : ''}</section>`;
       const kindBtn = (k, lb) => `<button type="button" class="libseg-item${authorKind===k?' active':''}" aria-pressed="${authorKind===k}" data-kind="${k}" onclick="authorKind=this.dataset.kind;renderLibrary()">${lb}</button>`;
       const kindSeg = `<span class="libseg author-kind-seg" role="group" aria-label="按类型筛选">${kindBtn('all','全部')}${kindBtn('video','视频')}${kindBtn('image','图片')}${kindBtn('text','文本')}</span>`;
-      const bulkBar = `<div class="bulk-bar" id="authorBulkBar" role="toolbar" aria-label="已选批量操作" style="margin-bottom:12px"><b>已选 <span id="authorBulkN" class="rv-num">${libSelSet.size}</span> 件</b><span class="meta">共 <span id="authorBulkSize">${esc(fmtBytes(all.filter(it => libSelSet.has(it.f.path)).reduce((a, it) => a + (Number(it.f.size) || 0), 0)))}</span></span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibTranscribe()">批量转写</button><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibAi()">发给 AI</button><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" onclick="bulkLibDelete()">移入回收站</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearLibSel()">取消选择</button></div>`;
+      const bulkBar = `<div class="bulk-bar" id="authorBulkBar" role="toolbar" aria-label="已选批量操作" style="margin-bottom:12px"><b>已选 <span id="authorBulkN" class="rv-num">${libSelSet.size}</span> 件</b><span class="meta">共 <span id="authorBulkSize">${esc(fmtBytes(all.filter(it => libSelSet.has(it.f.path)).reduce((a, it) => a + (Number(it.f.size) || 0), 0)))}</span></span><span class="rv-spacer"></span><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibTranscribe()">批量转写</button><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibAi()">发给 AI</button><button type="button" class="rv-btn rv-btn--sm" onclick="bulkLibCollMenu(event)">加入合集</button><button type="button" class="rv-btn rv-btn--sm rv-btn--danger" onclick="bulkLibDelete()">移入回收站</button><button type="button" class="rv-btn rv-btn--sm" onclick="clearLibSel()">取消选择</button></div>`;
       const tabs = `<div class="author-tabs"><button type="button" class="atab${authorTab==='all'?' on':''}" onclick="authorTab='all';renderLibrary()">全部 ${all.length}</button><button type="button" class="atab${authorTab==='gone'?' on':''}" onclick="authorTab='gone';renderLibrary()">源站已删 ${goneN}</button><button type="button" class="atab${authorTab==='sus'?' on':''}" onclick="authorTab='sus';renderLibrary()">疑似消失 ${susN}</button><span class="sp"></span><span class="libseg"><button type="button" class="libseg-item${!authorGrid?' active':''}" onclick="authorGrid=false;renderLibrary()">列表</button><button type="button" class="libseg-item${authorGrid?' active':''}" onclick="authorGrid=true;renderLibrary()">网格</button></span><button type="button" class="btn-ghost" onclick="toggleLibSort()">${libSortAsc ? '最早归档 ↑' : '最新归档 ↓'}</button></div>`;
       const susNote = authorTab === 'sus' ? `<div class="card dash-card" style="margin-bottom:12px"><div class="trow"><span class="tag warn">疑似消失 ${susN}</span><span class="tt">连续多轮未在源站列表观察到、尚未达确认阈值的作品等待复核，本地副本完整保留。${view.length ? '下方为已匹配到本地文件的条目。' : '暂未匹配到本地文件（明细见订阅行「疑似消失」徽章）。'}</span></div></div>` : '';
       const body = susNote + (authorGrid ? '<div class="works-grid">' + view.map(it => workCard(it, isGone(it), isSus(it))).join('') + '</div>'
@@ -5368,7 +5370,7 @@ function renderLibrary() {
       return;
     }
     libVisibleItems = shown;
-    el.innerHTML=_errWarn+_scanWarn+_txtWarn+_hitBanner+listHtml(shown)+moreIn;
+    el.innerHTML=_errWarn+_scanWarn+_txtWarn+_hitBanner+_collBanner+listHtml(shown)+moreIn;
     _libObserveMore(el,list.length>LIMIT);
     return;
   }
@@ -5387,7 +5389,7 @@ function renderLibrary() {
     return `<div class="lib-group${open?'':' collapsed'}"><div class="lib-group-head" role="button" tabindex="0" aria-expanded="${open}" title="${open?'点击收起':'点击展开'}「${escHtmlAttr(up)}」的归档" onclick="toggleLibFold('${escAttr(up)}')" onkeydown="if(event.key==='Enter'){this.click()}"><input type="checkbox" class="task-check" ${selN === its.length && its.length ? 'checked' : ''} data-indeterminate="${selN > 0 && selN < its.length ? '1' : ''}" onclick="event.stopPropagation();libGroupSelectAll('${escAttr(up)}',event)" title="全选本组可见项" aria-label="全选本组可见项">${authorAvatar(up,30)}<span class="row-title">${esc(up)} <span class="meta" style="display:inline">${esc(sites)}&nbsp;&nbsp;${its.length} 件${gSize} · 最近更新 ${esc(relDateTxt(newest))}</span></span><span class="sp"></span><span class="meta">${selTxt} ${open?'▾ 收起':'▸ 展开'}</span></div>${open?(libGrid?`<div class="works-grid lib-works" style="padding:12px">${its.map(it=>workCard(it,false)).join('')}</div>`:`<div class="lib-files">${its.map(it=>row(it)).join('')}</div>`):''}</div>`;
   }).join('');
   libVisibleItems = shown.filter(it => libUnfold.has(it.g.uploader || '—'));   // 夜审计③：只有展开组的文件真渲染
-  el.innerHTML=_errWarn+_scanWarn+_txtWarn+_hitBanner+sections+_libMoreHtml(list.length,LIMIT);
+  el.innerHTML=_errWarn+_scanWarn+_txtWarn+_hitBanner+_collBanner+sections+_libMoreHtml(list.length,LIMIT);
   _libObserveMore(el,list.length>LIMIT);
   el.querySelectorAll('input[data-indeterminate="1"]').forEach(c => { c.indeterminate = true; });
   syncLibBulk();
@@ -5397,6 +5399,7 @@ function renderLibrary() {
 function _clearLibFilterState() {
   libKw=''; _txtHits={}; _txtTrunc=false; libManualOnly=false;
   libFacets={site:'',kind:'',tag:'',author:'',time:'all',tagsFilter:[],starred:false};
+  libCollId = 0;   // W8①：清筛选同时退出合集浏览
   libKind='all'; subStatusFilter='all';
   const kw=$('libKw'); if(kw)kw.value='';
   const mc=$('rvManualChip'); if(mc)mc.setAttribute('aria-pressed','false');
@@ -5410,6 +5413,7 @@ function resetLibFilters(){_clearLibFilterState();renderLibrary();}
 let tagData = null;
 let _tagStarSet = new Set();
 let _tagKeyTags = new Map();   // path → Set(tagId)
+let libCollId = 0;   // W8① 合集浏览视图：0=未浏览合集，>0=当前合集 id
 function tagDeriveSets() {
   _tagStarSet = new Set(tagData ? tagData.stars || [] : []);
   _tagKeyTags = new Map();
@@ -5431,20 +5435,34 @@ async function tagMutate(op, args, okMsg) {
 function renderTagBar() {
   const bar = $('libTagBar'); if (!bar) return;
   if (!tagData) { bar.style.display = 'none'; return; }
-  const tags = tagData.tags || [], searches = tagData.searches || [];
+  const tags = tagData.tags || [], searches = tagData.searches || [], colls = tagData.collections || [];
   const sel = libFacets.tagsFilter || [];
   const starOn = !!libFacets.starred;
   const chip = (active, onclick, label) => '<button type="button" class="libseg-item' + (active ? ' active' : '') + '" aria-pressed="' + active + '" onclick="' + onclick + '">' + label + '</button>';
   const chips = chip(starOn, 'tagToggleStar()', '★ 星标（' + (tagData.stars || []).length + '）')
     + tags.map(t => chip(sel.includes(t.id), 'tagToggleFacet(' + Number(t.id) + ')', esc(t.name) + ' <b class="rv-num">' + t.count + '</b>')).join('');
   const searchSel = searches.length ? '<select id="tagSearchSel" aria-label="保存的搜索" onchange="tagApplySearch(this.value)" style="max-width:160px"><option value="">保存的搜索…</option>' + searches.map(s => '<option value="' + s.id + '">' + esc(s.name) + '</option>').join('') + '</select>' : '';
-  const filtered = !!(libKw || sel.length || starOn || libFacets.tag || libFacets.time !== 'all' || libFacets.kind || libFacets.site || libFacets.author);
+  // W8① 合集浏览：下拉选中即进入合集视图（renderLibrary 按合集 keys 聚合过滤）
+  const collSel = colls.length ? '<select id="tagCollSel" aria-label="合集浏览" onchange="libCollGo(this.value)" style="max-width:170px"><option value="">合集…</option>' + colls.map(c => '<option value="' + c.id + '"' + (libCollId === c.id ? ' selected' : '') + '>' + esc(c.name) + '（' + c.keys.length + '）</option>').join('') + '</select>' : '';
+  const filtered = !!(libKw || sel.length || starOn || libFacets.tag || libFacets.time !== 'all' || libFacets.kind || libFacets.site || libFacets.author || libCollId);
   const saveInput = filtered ? '<input type="text" id="tagSearchName" placeholder="搜索名" maxlength="30" style="width:120px;padding:4px 8px;border:1px solid var(--line);border-radius:var(--r-sm);font:inherit;background:var(--panel2);color:var(--txt)"><button type="button" class="btn-ghost" onclick="tagSaveSearch()">保存搜索</button>' : '';
-  const hasAny = tags.length || searches.length || starOn || sel.length;
+  const hasAny = tags.length || searches.length || colls.length || starOn || sel.length || libCollId;
   bar.style.display = hasAny ? '' : 'none';
   bar.innerHTML = '<div class="libseg tag-filter-seg" role="group" aria-label="标签筛选">' + chips + '</div>'
-    + '<span class="rv-spacer"></span>' + searchSel + saveInput
-    + (sel.length || starOn ? '<button type="button" class="btn-ghost" onclick="resetLibFilters()">清除标签筛选</button>' : '');
+    + '<span class="rv-spacer"></span>' + collSel + searchSel + saveInput
+    + (sel.length || starOn || libCollId ? '<button type="button" class="btn-ghost" onclick="resetLibFilters()">清除标签筛选</button>' : '');
+}
+function libCollGo(v) {
+  libCollId = Number(v) || 0;
+  renderTagBar(); renderLibrary();
+  if (libCollId) { const c = ((tagData && tagData.collections) || []).find(x => x.id === libCollId); if (c) toast('合集浏览：「' + c.name + '」（' + c.keys.length + ' 件）'); }
+}
+// W8① 合集视图横幅：拼在结果列表上方（未浏览合集=空串，各渲染分支直接拼接）
+function libCollBannerHtml(listLen) {
+  if (!libCollId) return '';
+  const c = ((tagData && tagData.collections) || []).find(x => x.id === libCollId);
+  if (!c) { libCollId = 0; return ''; }   // 合集刚被删：状态自愈回落
+  return '<div class="card dash-card" style="margin-bottom:12px"><div class="trow"><span class="tag ok">合集</span><span class="tt">正在浏览合集「<b>' + esc(c.name) + '</b>」——库内命中 ' + listLen + ' 件（合集共 ' + c.keys.length + ' 项，已移出库的条目不再显示）</span><span class="sp"></span><button type="button" class="btn-ghost" onclick="libCollGo(\'\')">退出合集</button></div></div>';
 }
 function tagToggleFacet(id) {
   const cur = (libFacets.tagsFilter || []).slice();
@@ -5462,15 +5480,23 @@ function tagApplySearch(v) {
   setLibKw(f.kw || '');
   libFacets.tagsFilter = Array.isArray(f.tagsFilter) ? f.tagsFilter : [];
   libFacets.starred = !!f.starred;
-  libFacets.tag = f.tag || ''; libFacets.time = f.time || 'all'; libFacets.kind = f.kind || '';
+  // 复核修复 B1：保存搜索时 libKind='all' 曾被原样写进 libFacets.kind（筛选口径是
+  // kindZh(kind)===libFacets.kind），'all' 非空恒过滤 → 应用搜索后列表恒空。
+  // 'all' 语义归 libKind，facet 一律空串；保存记录若带 site/author 一并恢复（旧记录=清残留）。
+  libFacets.kind = (f.kind && f.kind !== 'all') ? f.kind : '';
+  libFacets.site = f.site || ''; libFacets.author = f.author || '';
+  libFacets.tag = f.tag || ''; libFacets.time = f.time || 'all';
   libKind = f.kind || 'all';
+  // 控件与状态同步复位（与 _clearLibFilterState 同口径）：类型分段/时间/内置标签下拉
   try { syncKindSeg(); } catch (e) {}
+  const tm = $('rvLibTime'); if (tm) tm.value = libFacets.time;
+  const tg = $('rvLibTag'); if (tg) tg.value = libFacets.tag;
   renderTagBar(); renderLibrary();
 }
 async function tagSaveSearch() {
   const el = $('tagSearchName'); const name = el ? el.value.trim() : '';
   if (!name) { toast('先填搜索名'); return; }
-  const okF = await tagMutate('searchSave', { name, filter: { kw: libKw, tagsFilter: libFacets.tagsFilter || [], starred: !!libFacets.starred, tag: libFacets.tag, time: libFacets.time, kind: libKind } }, '搜索已保存 ✓');
+  const okF = await tagMutate('searchSave', { name, filter: { kw: libKw, tagsFilter: libFacets.tagsFilter || [], starred: !!libFacets.starred, tag: libFacets.tag, time: libFacets.time, kind: libKind, site: libFacets.site || '', author: libFacets.author || '' } }, '搜索已保存 ✓');
   if (okF && el) el.value = '';
 }
 async function starOne(path, el) {
@@ -5516,6 +5542,53 @@ async function assignTagToSelection(tagId) {
   await tagMutate('assign', { tagId, keys, on: true }, '已打标签「' + (t ? t.name : tagId) + '」→ ' + keys.length + ' 条');
   _tagMenuClose();
   clearLibSel();
+}
+// ===== W8① 批量加入/移出合集（浮层与打标签菜单同构，共用 _tagMenuClose 关闭机制） =====
+function bulkLibCollMenu(ev) {
+  _tagMenuClose();
+  if (!libSelSet.size) { toast('先勾选条目'); return; }
+  const colls = (tagData && tagData.collections) || [];
+  const menu = document.createElement('div');
+  menu.style.cssText = 'position:fixed;z-index:999;background:var(--panel);border:1px solid var(--line);border-radius:var(--r-md);padding:8px;box-shadow:0 8px 24px rgba(0,0,0,.25);min-width:180px;max-height:260px;overflow:auto';
+  menu.innerHTML = '<div class="meta" style="padding:2px 6px 6px">加入合集 → 已选 ' + libSelSet.size + ' 条</div>'
+    + (colls.length ? colls.map(c => '<button type="button" class="rv-btn rv-btn--sm" style="display:block;width:100%;margin:2px 0" onclick="collAddToSelection(' + Number(c.id) + ')">' + esc(c.name) + '（' + c.keys.length + '）</button>').join('') : '<div class="meta" style="padding:4px 6px">还没有合集，先在下面新建</div>')
+    + '<div style="display:flex;gap:4px;margin-top:6px"><input type="text" id="collNewName" placeholder="新合集名" maxlength="40" style="flex:1;min-width:0;padding:4px 8px;border:1px solid var(--line);border-radius:var(--r-sm);font:inherit;background:var(--panel2);color:var(--txt)"><button type="button" class="rv-btn rv-btn--sm" onclick="collCreateAndAdd()">新建</button></div>';
+  document.body.appendChild(menu);
+  const r = (ev && ev.currentTarget && ev.currentTarget.getBoundingClientRect) ? ev.currentTarget.getBoundingClientRect() : { left: 100, bottom: 100 };
+  menu.style.left = Math.max(8, Math.min(r.left, window.innerWidth - 220)) + 'px';
+  menu.style.top = Math.min(r.bottom + 4, window.innerHeight - 280) + 'px';
+  _tagMenuEl = menu;
+  setTimeout(() => document.addEventListener('click', _tagMenuClose), 0);
+}
+async function collCreateAndAdd() {
+  const el = $('collNewName'); const name = el ? el.value.trim() : '';
+  if (!name) { toast('先填合集名'); return; }
+  const r = await window.keepsake.tagsMutate('collCreate', { name });
+  if (!(r && r.ok)) { toast((r && r.reason) || '创建失败'); return; }
+  tagData = r.data; tagDeriveSets(); renderTagBar();
+  await collAddToSelection(r.result.id);
+}
+async function collAddToSelection(collId) {
+  const keys = [...libSelSet];
+  const c = ((tagData && tagData.collections) || []).find(x => x.id === Number(collId));
+  await tagMutate('collAdd', { id: collId, keys }, '已加入合集「' + (c ? c.name : collId) + '」→ ' + keys.length + ' 条');
+  _tagMenuClose();
+  clearLibSel();
+}
+async function bulkLibCollRemove() {
+  if (!libSelSet.size) { toast('先勾选条目'); return; }
+  if (!libCollId) { toast('先在合集浏览中选中一个合集（标签条「合集…」下拉）'); return; }
+  const c = ((tagData && tagData.collections) || []).find(x => x.id === libCollId);
+  const n = libSelSet.size;
+  await tagMutate('collRemove', { id: libCollId, keys: [...libSelSet] }, '已从合集「' + (c ? c.name : libCollId) + '」移出 ' + n + ' 条');
+  clearLibSel();
+}
+// ===== W8② 备注编辑框（详情抽屉内）：保存走 tagsMutate('note')，空串=清空 =====
+async function drawerNoteSave(gKey, p) {
+  const ta = $('dNoteBox'); if (!ta) return;
+  const v = ta.value;
+  const ok = await tagMutate('note', { key: p, text: v }, v.trim() ? '备注已保存 ✓' : '备注已清空');
+  if (ok) { const m = $('dNoteMeta'); if (m) m.textContent = v.trim() ? '已保存备注' : '尚无备注'; }
 }
 function renderLibraryLegacy() {
   const el = $('libList');
@@ -6727,6 +6800,7 @@ function openFileDrawer(gKey, p) {
   const dur = f.src && f.src.snap && f.src.snap.dur;
   const durTxt = dur ? Math.floor(dur / 60) + ':' + String(Math.round(dur % 60)).padStart(2, '0') : '';
   const grpFiles = (g.files || []).slice(0, 60);
+  const noteVal = (typeof tagData !== 'undefined' && tagData && tagData.notes && tagData.notes[f.path]) ? tagData.notes[f.path] : '';   // W8② 备注回填
   $('libDrawerBody').innerHTML = `
     <div class="drawer-top">
       <span class="drawer-cover a${_h % 6 + 1}">${cover ? `<img alt="" src="${localImgUrl(cover)}" onerror="this.remove()">` : ''}${durTxt ? `<span class="work-dur">${durTxt}</span>` : ''}</span>
@@ -6750,6 +6824,9 @@ function openFileDrawer(gKey, p) {
         <div class="d-row"><span class="k">归档</span><span class="v rv-num">${date}${f.mtime ? '（' + esc(timeAgo(f.mtime)) + '）' : ''}</span></div>
         <div class="d-row"><span class="k">文件夹</span><span class="v" title="${escHtmlAttr(dir)}">${esc(dir.split(/[\\/]/).pop() || dir)}/</span></div>
       </div>
+      <div class="drawer-sec" style="margin-top:14px">备注</div>
+      <textarea id="dNoteBox" rows="3" placeholder="给这条档案写点备注（剪辑思路、来源说明、待办…）" style="width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;font-size:13px;background:var(--panel2);color:var(--txt);resize:vertical">${esc(noteVal)}</textarea>
+      <div style="display:flex;align-items:center;gap:8px;margin-top:8px"><button type="button" class="ks-btn sm" onclick="drawerNoteSave('${escAttr(g.key)}','${escAttr(f.path)}')">保存备注</button><span class="meta" id="dNoteMeta">${noteVal ? '已保存备注' : '尚无备注（保存空内容=清空）'}</span></div>
       <div class="archive-card" id="dRowArchive"><span class="meta">归档清单 …</span></div>
       <div class="d-actions">
         <button type="button" class="ks-btn drawer-primary" onclick="openMediaFile('${escAttr(f.path)}','${escAttr(f.kind)}')">打开文件</button>

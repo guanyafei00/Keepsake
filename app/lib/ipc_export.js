@@ -8,14 +8,15 @@ const path = require('path');
 const exporter = require('./exporter');
 const importer = require('./importer');
 
-let winOf, dialog, library, subs, log, getDataDir;
+let winOf, dialog, library, subs, log, getDataDir, tagNamesOf;
 
 function configure(inj) {
   winOf = inj.winOf; dialog = inj.dialog; library = inj.library; subs = inj.subs; log = inj.log; getDataDir = inj.getDataDir;
+  tagNamesOf = inj.tagNamesOf || null;   // W8④：entry_key → 标签名串（main 注入 ipc_tags.entryTagNames）
 }
 const win = () => winOf();
 
-// scan groups → 展平条目行（导出列）
+// scan groups → 展平条目行（导出列）。W8④：行带 tags 标签列（未注入/无标签=空串）
 function flattenRows(scanRes) {
   const rows = [];
   for (const g of (scanRes.groups || [])) {
@@ -25,6 +26,7 @@ function flattenRows(scanRes) {
         name: f.name, path: f.path, size: f.size, mtime: f.mtime,
         kind: f.kind, hasText: !!f.hasText,
         srcUrl: f.src && f.src.url ? f.src.url : '',
+        tags: tagNamesOf ? String(tagNamesOf(f.path) || '') : '',
       });
     }
   }
@@ -62,14 +64,17 @@ async function runExport(kind) {
 
   if (kind === 'csv' || kind === 'json') {
     const rows = flattenRows(scanRes);
+    const cols = ['site', 'uploader', 'name', 'path', 'size', 'mtime', 'kind', 'hasText', 'srcUrl', 'tags'];   // W8④ 列尾+tags
     const res = kind === 'csv'
-      ? await exporter.exportCsv(rows, r.filePath, ['site', 'uploader', 'name', 'path', 'size', 'mtime', 'kind', 'hasText', 'srcUrl'])
-      : await exporter.exportJson(rows, r.filePath, ['site', 'uploader', 'name', 'path', 'size', 'mtime', 'kind', 'hasText', 'srcUrl']);
+      ? await exporter.exportCsv(rows, r.filePath, cols)
+      : await exporter.exportJson(rows, r.filePath, cols);
     if (!res.ok) return { ok: false, reason: '写文件失败: ' + (res.reason || '') };
     return { ok: true, path: res.path, count: res.count, kind };
   }
   if (kind === 'md') {
-    const res = await exporter.exportMd(scanRes.groups || [], r.filePath);
+    // W8④：MD 条目行尾带「 · 标签: …」（groupMd 按文件级 f.tags 输出）
+    const groups = (scanRes.groups || []).map(g => ({ ...g, files: (g.files || []).map(f => ({ ...f, tags: tagNamesOf ? String(tagNamesOf(f.path) || '') : '' })) }));
+    const res = await exporter.exportMd(groups, r.filePath);
     if (!res.ok) return { ok: false, reason: '写文件失败: ' + (res.reason || '') };
     return { ok: true, path: res.path, count: res.count, kind };
   }
@@ -126,4 +131,4 @@ function registerIpc(ipcMain) {
   ipcMain.handle('import:run', (e, opts = {}) => runImport(opts.kind));
 }
 
-module.exports = { configure, registerIpc };
+module.exports = { configure, registerIpc, flattenRows };

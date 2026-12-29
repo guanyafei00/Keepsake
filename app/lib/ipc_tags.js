@@ -14,6 +14,29 @@ function ensure() {
 
 function configure(inj) { dbPathOf = inj.dbPathOf; log = inj.log; }
 
+// W8③ prune 自动挂钩：只在「完整且在线」的扫描结果后清理悬空键。
+// 口径与 textindex 全量摘除一致（complete !== false 且 !offline）——offline/截断扫描
+// 绝不剪，防拔盘时把用户标签/星标/备注/合集当悬空数据误删。
+function pruneAfterScan(scanRes) {
+  try {
+    if (!scanRes || scanRes.offline || scanRes.complete === false) return { ok: true, skipped: true, removed: 0 };
+    const keys = [];
+    for (const g of (scanRes.groups || [])) for (const f of (g.files || [])) if (f && f.path) keys.push(f.path);
+    ensure();
+    const r = tags.prune(keys);
+    if (r.ok && r.removed > 0 && log) log.info('tags', '完整扫描后清理悬空知识数据 ' + r.removed + ' 行');
+    return { ok: true, skipped: false, removed: r.removed || 0 };
+  } catch (e) {
+    if (log) log.warn('tags', 'pruneAfterScan 失败（不影响扫描）: ' + e.message);
+    return { ok: false, reason: e.message, removed: 0 };
+  }
+}
+
+// W8④ 导出标签列：entry_key → 标签名串（惰性 ensure，db 打不开返回空串不阻塞导出）
+function entryTagNames(entryKey) {
+  try { ensure(); return tags.entryTagNames(entryKey); } catch (e) { return ''; }
+}
+
 function registerIpc(ipcMain) {
   ipcMain.handle('tags:data', () => {
     try { ensure(); return { ok: true, data: tags.data() }; }
@@ -31,4 +54,4 @@ function registerIpc(ipcMain) {
   });
 }
 
-module.exports = { configure, registerIpc };
+module.exports = { configure, registerIpc, pruneAfterScan, entryTagNames };

@@ -84,8 +84,12 @@ function createTag(name, color) {
 function renameTag(id, name, color) {
   const n = String(name || '').trim();
   if (!n) return { ok: false, reason: '标签名不能为空' };
+  if (n.length > 40) return { ok: false, reason: '标签名过长（≤40 字）' };   // 复核修复：与 createTag 同口径，原实现漏校验
+  const db = open();
+  // 复核修复：不存在 id 原来静默 ok——显式拒绝，UI 能提示而非假装成功
+  if (!db.prepare('SELECT id FROM tags WHERE id = ?').get(Number(id))) return { ok: false, reason: '标签不存在（可能已被删除）' };
   try {
-    open().prepare('UPDATE tags SET name = ?, color = COALESCE(?, color) WHERE id = ?')
+    db.prepare('UPDATE tags SET name = ?, color = COALESCE(?, color) WHERE id = ?')
       .run(n, color === undefined ? null : String(color || ''), Number(id));
     return { ok: true };
   } catch (e) {
@@ -104,8 +108,12 @@ function deleteTag(id) {
   } catch (e) { try { db.exec('ROLLBACK'); } catch (e2) {} throw e; }
 }
 // 批量指派/取消：keys 单条字符串也接受。on=false 只删存在的行（幂等）。
+// 复核修复：entry_tags 无外键——幽灵 tagId 原来会插孤儿行（data().entryTags 出现
+// 没有名字的幽灵标签 id），指派前显式校验标签存在。
 function assign(tagId, keys, on) {
   const db = open();
+  const tid = Number(tagId);
+  if (!db.prepare('SELECT id FROM tags WHERE id = ?').get(tid)) return { ok: false, reason: '标签不存在（可能已被删除）' };
   const arr = Array.isArray(keys) ? keys : [keys];
   db.exec('BEGIN');
   try {
@@ -129,6 +137,14 @@ function listTags() {
 }
 function tagsOf(entryKey) {
   return open().prepare('SELECT tag_id FROM entry_tags WHERE entry_key = ? ORDER BY tag_id').all(String(entryKey || '')).map(r => r.tag_id);
+}
+// W8 导出标签列：entry_key → 「名A;名B」（按 tag_id 稳定序；无指派=空串）
+function entryTagNames(entryKey) {
+  const names = open().prepare(`
+    SELECT t.name FROM entry_tags et JOIN tags t ON t.id = et.tag_id
+    WHERE et.entry_key = ? ORDER BY et.tag_id
+  `).all(String(entryKey || '')).map(r => r.name);
+  return names.join(';');
 }
 
 // ---- 星标 ----
@@ -183,7 +199,9 @@ function collCreate(name) {
 function collRename(id, name) {
   const n = String(name || '').trim();
   if (!n) return { ok: false, reason: '合集名不能为空' };
-  try { open().prepare('UPDATE collections SET name = ? WHERE id = ?').run(n, Number(id)); return { ok: true }; }
+  const db = open();
+  if (!db.prepare('SELECT id FROM collections WHERE id = ?').get(Number(id))) return { ok: false, reason: '合集不存在（可能已被删除）' };   // 复核修复：不再静默 ok
+  try { db.prepare('UPDATE collections SET name = ? WHERE id = ?').run(n, Number(id)); return { ok: true }; }
   catch (e) { if (/UNIQUE/.test(String(e.message))) return { ok: false, reason: '合集「' + n + '」已存在' }; throw e; }
 }
 function collDelete(id) {
@@ -196,25 +214,30 @@ function collDelete(id) {
     return { ok: true };
   } catch (e) { try { db.exec('ROLLBACK'); } catch (e2) {} throw e; }
 }
+// 复核修复：幽灵 collId 原来会插孤儿条目（collList 出现键但合集名丢失），显式校验合集存在
 function collAdd(collId, keys) {
   const db = open();
+  const cid = Number(collId);
+  if (!db.prepare('SELECT id FROM collections WHERE id = ?').get(cid)) return { ok: false, reason: '合集不存在（可能已被删除）' };
   const arr = Array.isArray(keys) ? keys : [keys];
   db.exec('BEGIN');
   try {
-    const next = () => Number(db.prepare('SELECT COALESCE(MAX(pos), -1) + 1 AS p FROM collection_items WHERE coll_id = ?').get(Number(collId)).p);
+    const next = () => Number(db.prepare('SELECT COALESCE(MAX(pos), -1) + 1 AS p FROM collection_items WHERE coll_id = ?').get(cid).p);
     const ins = db.prepare('INSERT OR IGNORE INTO collection_items (coll_id, entry_key, pos) VALUES (?, ?, ?)');
-    for (const k of arr) if (k) ins.run(Number(collId), String(k), next());
+    for (const k of arr) if (k) ins.run(cid, String(k), next());
     db.exec('COMMIT');
     return { ok: true };
   } catch (e) { try { db.exec('ROLLBACK'); } catch (e2) {} throw e; }
 }
 function collRemove(collId, keys) {
   const db = open();
+  const cid = Number(collId);
+  if (!db.prepare('SELECT id FROM collections WHERE id = ?').get(cid)) return { ok: false, reason: '合集不存在（可能已被删除）' };   // 复核修复：与 collAdd 同口径
   const arr = Array.isArray(keys) ? keys : [keys];
   db.exec('BEGIN');
   try {
     const del = db.prepare('DELETE FROM collection_items WHERE coll_id = ? AND entry_key = ?');
-    for (const k of arr) if (k) del.run(Number(collId), String(k));
+    for (const k of arr) if (k) del.run(cid, String(k));
     db.exec('COMMIT');
     return { ok: true };
   } catch (e) { try { db.exec('ROLLBACK'); } catch (e2) {} throw e; }
@@ -337,7 +360,7 @@ function applyMutation(mod, op, args) {
 }
 
 module.exports = {
-  configure, close, createTag, renameTag, deleteTag, assign, listTags, tagsOf,
+  configure, close, createTag, renameTag, deleteTag, assign, listTags, tagsOf, entryTagNames,
   star, starKeys, noteSet, noteGet, allNotes,
   collCreate, collRename, collDelete, collAdd, collRemove, collList,
   searchSave, searchList, searchDelete, query, prune, data, applyMutation,
