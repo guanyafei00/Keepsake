@@ -112,6 +112,14 @@ function t(name, fn) {
     });
   });
 
+  console.log('== 四心法复核修复 E1：导出拦截口径与 prune/health 对齐 ==');
+  await t('exportBlockedReason：offline / complete=false / 正常 三态', () => {
+    assert.ok(/不可达/.test(ipcExport.exportBlockedReason({ offline: true, complete: false }) || ''), 'offline → 拒绝原因');
+    assert.ok(/不完整/.test(ipcExport.exportBlockedReason({ offline: false, complete: false }) || ''), 'complete=false 截断 → 拒绝原因（残缺清单不得当全库备份）');
+    assert.strictEqual(ipcExport.exportBlockedReason({ offline: false, complete: true, groups: [] }), '', '完整在线 → 空串放行');
+    assert.strictEqual(ipcExport.exportBlockedReason(null), '', '空结果当不拦（runExport 已有窗口前置）');
+  });
+
   console.log('\n===== W8 收尾+复核修复 ' + pass + '/' + (pass + fail) + ' =====');
   try { tagsMod.close(); fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) {}
   process.exit(fail ? 1 : 0);

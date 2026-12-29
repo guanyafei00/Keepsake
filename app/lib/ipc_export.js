@@ -38,12 +38,23 @@ function stamp() {
   return d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes());
 }
 
+// 四心法复核修复 E1：导出拦截口径与 pruneAfterScan/health 对齐——offline **与截断扫描**
+// 都拒绝。截断扫描导出的残缺清单会被用户当全库备份，违背 V07-03「绝不拿残缺当全量」。
+// 返回拒绝原因字符串；空串=放行。
+function exportBlockedReason(scanRes) {
+  if (!scanRes) return '';
+  if (scanRes.offline) return '下载目录不可达（可能已拔出），本次导出取消';
+  if (scanRes.complete === false) return '本次扫描不完整（目录读失败或超上限截断），导出的是残缺清单——为避免误当全库备份，已取消。可重试扫描后再导出';
+  return '';
+}
+
 async function runExport(kind) {
   const w = win();
   if (!w || w.isDestroyed()) return { ok: false, reason: '窗口不可用' };
-  // 掉盘/离线保护：目录不可达时导出的是空库，拒绝并显形原因（V07-03 口径：绝不拿空结果当清库）
+  // 掉盘/离线/截断保护：目录不可达导出空库、截断导出残缺清单，一律拒绝并显形原因
   const scanRes = await library.scan();
-  if (scanRes.offline) return { ok: false, reason: '下载目录不可达（可能已拔出），本次导出取消' };
+  const blocked = exportBlockedReason(scanRes);
+  if (blocked) return { ok: false, reason: blocked };
   const kinds = {
     csv: { ext: 'csv', label: 'CSV 表格', name: 'Keepsake-全库-' + stamp() + '.csv' },
     json: { ext: 'json', label: 'JSON 数据', name: 'Keepsake-全库-' + stamp() + '.json' },
@@ -131,4 +142,4 @@ function registerIpc(ipcMain) {
   ipcMain.handle('import:run', (e, opts = {}) => runImport(opts.kind));
 }
 
-module.exports = { configure, registerIpc, flattenRows };
+module.exports = { configure, registerIpc, flattenRows, exportBlockedReason };
