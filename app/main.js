@@ -873,7 +873,13 @@ const exportMod = require('./lib/ipc_export');
 exportMod.configure({ winOf: () => win, dialog, library, subs, log, getDataDir: () => userData, tagNamesOf: (k) => tagsMod.entryTagNames(k) });   // W8④ 导出带标签列（tagsMod 在下方声明，惰性调用避 TDZ）
 // V07-07 知识组织 IPC（tags:data / tags:query / tags:mutate 三条）——tags.db 独立文件，旧库迁移无损
 const tagsMod = require('./lib/ipc_tags');
+const riskMod = require('./lib/riskguard');   // V07-08 风控执行器（夜间静默/小时上限/验证码停手/阶梯冷却）
 tagsMod.configure({ dbPathOf: () => require('path').join(app.getPath('userData'), 'tags.db'), log });
+riskMod.configure({   // V07-08：状态落 risk-state.json（派生数据）；夜间窗口/小时上限每次检查轮从 settings 读活值
+  stateFile: require('path').join(app.getPath('userData'), 'risk-state.json'),
+  log,
+  onSaveError: (r) => { if (win && !win.isDestroyed()) win.webContents.send('toast:event', { msg: r.reason || '风控状态保存失败' }); },
+});
 
   queue = new DownloadQueue((snapshot, pushMeta) => {
     // 2026-12-19 性能（S5b）：delta 已发成功时不再重复发全量快照（pushMeta.deltaOnly）；落盘/托盘/完成检测照旧用 snapshot
@@ -2261,6 +2267,14 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
     scheduleTextReindex(r);   // 索引后台增量，不阻塞 scan 返回（见上注）
     return r;
   });
+  // V07-08 风控 IPC（+2 通道）：risk:state 摘要 / risk:resume 手动恢复停手
+  ipcMain.handle('risk:state', () => {
+    try { return { ok: true, state: riskMod.summary() }; } catch (e) { return { ok: false, reason: e.message }; }
+  });
+  ipcMain.handle('risk:resume', () => {
+    try { riskMod.resume(); log.info('risk', '用户手动恢复：验证码停手已清除'); return { ok: true }; }
+    catch (e) { return { ok: false, reason: e.message }; }
+  });
   // 路径必须落在下载目录内（审查第二批 P3）：insideDir 对最深已存在祖先取 realpath
   // 再拼剩余段，符号链接/联接点逃逸与「目标不存在回落词法校验」双堵；目录本身放行
   function insideOutDir(p) {
@@ -2435,6 +2449,19 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
         if (!onlyId && !subs.intervalDue(real, Date.now(), CHECK_INTERVAL_MS / 60000)) {
           results.push({ id: sub.id, name: sub.name, ok: false, reason: '间隔未到（订阅 ⚙ 可调频率）' });   // 跳过留痕，UI 不再静默
           continue;
+        }
+        // V07-08 风控闸：验证码停手 > 夜间静默 > 小时上限 > 站点冷却（只拦检查，不拦下载）。
+        // 手动单查（点 ⟳）绕夜间静默，但停手/上限/站点冷却照拦——账号风险面前手动也不能硬撞。
+        // 夜间窗口/小时上限每轮从 settings 读活值（rkNightFrom/rkNightTo/rkHourCap，缺省 23:00–07:00 / 不限）。
+        {
+          const _rkS = settings.get();
+          riskMod.configure({
+            hourlyCap: Math.max(0, Number(_rkS.rkHourCap) || 0),
+            night: { from: String(_rkS.rkNightFrom || '23:00'), to: String(_rkS.rkNightTo || '07:00') },
+          });
+          const _rk = riskMod.gate(real.url, new Date(), { bypassNight: !!onlyId });
+          if (!_rk.allowed) { results.push({ id: sub.id, name: sub.name, ok: false, reason: _rk.reason }); continue; }
+          try { riskMod.hourTick(new Date()); } catch (e2) {}
         }
         // M-A5 公众号追更预检：weread 会话未登录/已过期 → 短路跳过，不计 failStreak。
         // 失效是会话问题而非站点故障：计入 failStreak 只会连坐 3 轮后自动暂停，
@@ -2675,6 +2702,16 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
           // 再 recordFailType 一次，非 auth 失败每轮记 2 次、分布虚高。只调一处：
           // auth/other 在 reportCheckFailure 内只记账不喂熔断，rateLimit/forbidden 记账+熔断。
           try { strategy.reportCheckFailure(real.url, /rate|limit|429|频/i.test(String(e.message)) ? 'rateLimit' : /403|forbidden/i.test(String(e.message)) ? 'forbidden' : /cookie|登录|auth|expired/i.test(String(e.message)) ? 'auth' : 'other'); } catch(e2) {}
+          // V07-08：撞风控信号 → 风控层记账（与 strategy 并行——策略层管瞬态熔断，风控层管账号风险阶梯）
+          const _rkMsg = String(e.message || '');
+          const _rkKind = /captcha|验证码|challenge|滑动|slider/i.test(_rkMsg) ? 'captcha' : (/403|forbidden/i.test(_rkMsg) ? 'forbidden' : '');
+          if (_rkKind) {
+            try { riskMod.noteRiskEvent(real.url, _rkKind, new Date()); } catch (e3) {}
+            if (_rkKind === 'captcha') {
+              notifyTray('验证码停手 · ' + sub.name, '检测到人机验证，全站订阅检查已暂停（阶梯冷却）。人工通过验证后可在设置恢复。');
+              pushEvent('riskStop', '验证码停手 ⚠', '订阅检查「' + sub.name + '」检测到人机验证（captcha），已全站暂停检查（30min→2h→8h→24h 阶梯）。请人工通过验证后恢复。');
+            }
+          }
           // 失败态显式化：lastCheck 保持旧值不动，另记 lastFailAt/lastError——
           // 旧行为失败时UI永远显示「尚未检查」，用户根本不知道该站点是缺 cookie 还是网络断了
           real.lastFailAt = Date.now();
