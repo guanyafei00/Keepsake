@@ -156,8 +156,10 @@ function mkRow(i) {
     const b = I.parseBookmarksHtml('<a href="https://x.com/">t</a>');
     assert.strictEqual(b.length, 1);
   });
-  await t('流写目标不可写 → {ok:false} 不崩进程', async () => {
-    const r = await X.exportCsv([{ a: 1 }], 'Z:\\no-such-dir\\ks-review.csv', ['a']);
+  await t('流写目标不可写 → {ok:false} 不崩进程（全平台：把已存在目录当文件写，EISDIR/EPERM）', async () => {
+    // 原用 'Z:\\no-such-dir\\...' 在 ubuntu runner 上只是普通相对文件名 → 可写，CI 假红（v0.7.0 首跑实锤）；
+    // 用已存在目录作写目标，win/linux/macOS 均必失败且无盘符/路径语义假设
+    const r = await X.exportCsv([{ a: 1 }], tmpDir, ['a']);
     assert.strictEqual(r.ok, false);
     assert.ok(r.reason && r.reason.length > 0, '带原因');
   });
