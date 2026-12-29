@@ -179,3 +179,4 @@
  tags:mutate'
  risk:state'
  risk:resume'
+ settings:setRiskCfg'

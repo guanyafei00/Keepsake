@@ -148,6 +148,29 @@ function t(name, fn) {
     rg.resume();
   });
 
+  // ---- V07-08b 设置面板（先红）：validateCfg 纯函数 + PUBLIC_KEYS 暴露 ----
+  await t('validateCfg：合法 patch 全收（时间 + 上限）', () => {
+    const r = rg.validateCfg({ rkNightFrom: '22:30', rkNightTo: '6:05', rkHourCap: '12' });
+    assert.strictEqual(r.ok, true, '合法配置 ok');
+    assert.deepStrictEqual(r.patch, { rkNightFrom: '22:30', rkNightTo: '06:05', rkHourCap: 12 }, '时间归一化为 HH:MM、上限转整数');
+  });
+  await t('validateCfg：非法时间丢弃（保留旧值语义），非法上限归 0=不限', () => {
+    const r = rg.validateCfg({ rkNightFrom: '25:00', rkNightTo: 'bad', rkHourCap: -3 });
+    assert.strictEqual(r.ok, true, '有合法键即 ok');
+    assert.deepStrictEqual(r.patch, { rkHourCap: 0 }, '非法时间不入 patch；-3 归 0（不限）');
+    const r2 = rg.validateCfg({ foo: 1 });
+    assert.strictEqual(r2.ok, false, '无任何风控键 → ok:false（拒绝空写）');
+  });
+  await t('PUBLIC_KEYS：rk 三键暴露给 UI/publicGet（不泄密钥字段）', () => {
+    const s = require('../app/lib/settings');
+    for (const k of ['rkNightFrom', 'rkNightTo', 'rkHourCap']) assert.ok(s.PUBLIC_KEYS.includes(k), 'PUBLIC_KEYS 含 ' + k);
+  });
+  await t('settings:setRiskCfg 通道已在 ipc_settings 注册（静态核对）', () => {
+    const src = fs.readFileSync(path.join(__dirname, '..', 'app', 'lib', 'ipc_settings.js'), 'utf8');
+    assert.ok(/settings:setRiskCfg/.test(src), '通道存在');
+    assert.ok(/riskguard\.validateCfg/.test(src), '校验走 riskguard.validateCfg（与单测同源）');
+  });
+
   console.log('\n===== V07-08 风控执行器 ' + pass + '/' + (pass + fail) + ' =====');
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch (e) {}
   process.exit(fail ? 1 : 0);

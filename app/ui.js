@@ -2217,6 +2217,11 @@ async function loadSettings(opts) {
   try { loadBackupList(); } catch (e) {}
   // V07-02 W3：存储治理回填（配额/用量/保护计数）
   _setVal('stgQuotaInput', s.storageQuotaMB !== undefined ? s.storageQuotaMB : 0);
+  // V07-08b：风控设置回填 + 停手状态刷新
+  _setVal('rkNightFrom', s.rkNightFrom || '');
+  _setVal('rkNightTo', s.rkNightTo || '');
+  _setVal('rkHourCap', s.rkHourCap !== undefined ? s.rkHourCap : 0);
+  try { loadRiskState(); } catch (e) {}
   if ($('stgProtCount')) $('stgProtCount').textContent = (Array.isArray(s.storageProtected) && s.storageProtected.length) ? ('已保护 ' + s.storageProtected.length + ' 个文件') : '';
   try { loadStorageUsage(); } catch (e) {}
   { const el = $('appUpdateLast'); if (el && s.appUpdateLastCheckAt) el.textContent = '上次检查：' + new Date(s.appUpdateLastCheckAt).toLocaleString('zh-CN', { hour12: false }) + (s.appUpdateLastResult ? ' · ' + s.appUpdateLastResult : ''); }
@@ -3248,6 +3253,47 @@ async function saveStorageQuota() {
   if (!r || !r.ok) { toast('配额保存失败：' + ((r && r.reason) || '未知原因'), { kind: 'err' }); return; }
   toast(mb > 0 ? ('存储配额已设为 ' + mb + ' MB ✓') : '存储配额已关闭（不限）✓', { kind: 'ok' });
   loadStorageUsage();
+}
+// ---- V07-08b 账号风控设置面板 ----
+async function saveRiskCfg() {
+  const cfg = {
+    rkNightFrom: ($('rkNightFrom') && $('rkNightFrom').value) || '',
+    rkNightTo: ($('rkNightTo') && $('rkNightTo').value) || '',
+    rkHourCap: Number(($('rkHourCap') && $('rkHourCap').value) || 0),
+  };
+  const r = await window.keepsake.settingsSetRiskCfg(cfg).catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  if (!r || !r.ok) { toast('风控设置保存失败：' + ((r && r.reason) || '未知原因'), { kind: 'err' }); return; }
+  const p = r.patch || {};
+  const parts = [];
+  if (p.rkNightFrom !== undefined) parts.push('夜间 ' + p.rkNightFrom + '–' + (p.rkNightTo !== undefined ? p.rkNightTo : (($('rkNightTo') && $('rkNightTo').value) || '?')));
+  if (p.rkHourCap !== undefined) parts.push('小时上限 ' + p.rkHourCap + (p.rkHourCap === 0 ? '（不限）' : '/h'));
+  toast('风控设置已保存 ✓（' + (parts.join('，') || '无变更') + '）', { kind: 'ok' });
+  loadRiskState();
+}
+async function loadRiskState() {
+  const stEl = $('rkStopTxt'), sitesEl = $('rkSitesTxt'), btn = $('rkResumeBtn');
+  if (!stEl || !window.keepsake.riskState) return;
+  const r = await window.keepsake.riskState().catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  if (!r || !r.ok) { stEl.textContent = '读取失败：' + ((r && r.reason) || '未知原因'); if (btn) btn.style.display = 'none'; return; }
+  const st = r.state || {};
+  const cooling = (st.sites || []).filter(s => s.cooling);
+  if (st.stop) {
+    const mins = Math.max(1, Math.ceil((st.stop.remainMs || 0) / 60000));
+    stEl.textContent = '⛔ 验证码停手中（第 ' + st.stop.level + ' 档，约 ' + (mins >= 60 ? Math.ceil(mins / 60) + ' 小时' : mins + ' 分钟') + '后自动恢复）';
+    if (btn) btn.style.display = '';
+  } else {
+    stEl.textContent = '✓ 无全站停手';
+    if (btn) btn.style.display = 'none';
+  }
+  if (sitesEl) sitesEl.textContent = cooling.length
+    ? ('站点冷却中：' + cooling.map(s => s.host + '（第 ' + s.level + ' 档）').join('、'))
+    : (st.hourlyCap > 0 ? ('当前小时已检查 ' + (st.hourCount || 0) + '/' + st.hourlyCap + ' 次') : '');
+}
+async function riskResumeNow() {
+  const r = await window.keepsake.riskResume().catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  if (!r || !r.ok) { toast('恢复失败：' + ((r && r.reason) || '未知原因'), { kind: 'err' }); return; }
+  toast('已手动恢复：全站停手已清除 ✓（站点自身冷却不受影响）', { kind: 'ok' });
+  loadRiskState();
 }
 async function previewStorageCleanup() {
   if (!window.keepsake.storageCleanupPreview) return;
@@ -6143,6 +6189,7 @@ const SET_GROUPS = [   // 设置页（六视图改版 2026-12-06：单页制，�
     ['set-storage', 'db', '存储治理', '配额 / 清理'],
     ['set-health', 'shield', '完整性巡检', '健康'],
     ['set-io', 'folder', '导出与导入', 'CSV/MD/OPML'],
+    ['set-risk', 'shield', '账号风控', '夜间静默 / 停手恢复'],
     ['set-about', 'doc', '关于 Keepsake', '版本 / 更新日志'],
   ]},
 ];
@@ -6219,7 +6266,7 @@ const RV_SET_GROUPS = [
 ];
 // 守护页：引擎健康、并发限速、限流策略（账号风险预算）+ 保存目录容量保护、删帖账本、备份迁移
 const GUARD_SET_GROUPS = [
-  {name:'引擎与限流',hint:'下载引擎、并发限速、本地转写（Whisper/字幕自动化）与账号风险预算 · 设置即时保存，保存失败自动回滚并提示',items:['set-conc','set-engines','set-asr','set-automation','set-strategy'],columns:[['set-conc','set-asr'],['set-automation']],fullAfter:['set-engines','set-strategy']},
+  {name:'引擎与限流',hint:'下载引擎、并发限速、本地转写（Whisper/字幕自动化）与账号风险预算 · 设置即时保存，保存失败自动回滚并提示',items:['set-conc','set-engines','set-asr','set-automation','set-strategy','set-risk'],columns:[['set-conc','set-asr'],['set-automation','set-risk']],fullAfter:['set-engines','set-strategy']},
   {name:'数据与保护',hint:'保存目录与容量保护、存储治理、删帖账本、备份恢复与迁移 · 设置即时保存，保存失败自动回滚并提示',items:['set-downloads','set-storage','set-subs','set-data','set-backup','set-health','set-io'],columns:[['set-downloads','set-storage','set-subs'],['set-data','set-backup']],fullAfter:['set-health','set-io']},
 ];
 // 三页配置（2026-12-27 晚起为两页）：卡 DOM 源在 page-settings，initSettingsPages 按 conf 迁移建板；switchSet/_gotoSettingsCard 按 SET_CARD_PAGE 路由
@@ -6306,7 +6353,7 @@ function syncSettingToggles() {
 function initSettingsPages() {
   const srcPage=$('page-settings'),pool=[...srcPage.querySelectorAll(':scope > .card')],consumed=new Set(),byId=new Map();
   for(const c of pool){const h3=(c.querySelector('h3')||{}).textContent||'';const meta=SET_ALL.find(x=>h3.includes(x[2]));if(meta&&!byId.has(meta[0]))byId.set(meta[0],c);}
-  const TITLE_MAP={'set-ai':'AI 接口（自带 Key）','set-mcp':'MCP 服务器','set-bridge':'浏览器插件桥','set-asr':'本地转写模型（Whisper）','set-automation':'字幕与文稿自动化','set-bili':'B站登录态','set-native':'受控浏览窗口','set-cookies':'Cookie 导入','set-direct':'浏览器登录态直读','set-pixiv':'Pixiv 授权','set-proxy':'网络代理','set-engines':'下载引擎','set-conc':'并发与限速','set-localeng':'本地文件安装引擎','set-mcplog':'AI 调用记录','set-appearance':'外观','set-notify':'通知与自启','set-downloads':'数据目录与容量','set-update':'软件更新','set-subs':'删帖账本与迁移','set-backup':'备份与恢复','set-storage':'存储治理','set-data':'迁移与磁盘保护','set-about':'关于 Keepsake','set-strategy':'限流策略 · 远程规则 · 运行自适应','set-weread':'公众号追更','set-health':'完整性巡检','set-io':'导出与导入'};
+  const TITLE_MAP={'set-ai':'AI 接口（自带 Key）','set-mcp':'MCP 服务器','set-bridge':'浏览器插件桥','set-asr':'本地转写模型（Whisper）','set-automation':'字幕与文稿自动化','set-bili':'B站登录态','set-native':'受控浏览窗口','set-cookies':'Cookie 导入','set-direct':'浏览器登录态直读','set-pixiv':'Pixiv 授权','set-proxy':'网络代理','set-engines':'下载引擎','set-conc':'并发与限速','set-localeng':'本地文件安装引擎','set-mcplog':'AI 调用记录','set-appearance':'外观','set-notify':'通知与自启','set-downloads':'数据目录与容量','set-update':'软件更新','set-subs':'删帖账本与迁移','set-backup':'备份与恢复','set-storage':'存储治理','set-data':'迁移与磁盘保护','set-about':'关于 Keepsake','set-strategy':'限流策略 · 远程规则 · 运行自适应','set-weread':'公众号追更','set-health':'完整性巡检','set-io':'导出与导入','set-risk':'账号风控'};
   // 三页循环（2026-12-27）：系统 / 知识 / 守护；卡 DOM 源都在 page-settings，appendChild 迁入各自页
   for(const conf of SET_PAGE_CONF){
     const page=document.getElementById(conf.page);if(!page)continue;

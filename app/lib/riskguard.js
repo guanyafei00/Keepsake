@@ -142,4 +142,24 @@ function summary(now) {
   };
 }
 
-module.exports = { configure, inNightQuiet, noteRiskEvent, hourTick, hourCount, gate, resume, summary, LADDER_MS };
+// ---- 设置面板配置校验（V07-08b 纯函数，单测与 IPC 同源）----
+// 时间合法（H:MM/HH:MM）才入 patch（非法=保留旧值）；上限任意值归一为非负整数（0=不限）。
+const _HM_RE = /^\d{1,2}:\d{2}$/;
+function _normHM(v) {
+  const s = String(v === undefined || v === null ? '' : v).trim();
+  if (!_HM_RE.test(s)) return null;
+  const [h, m] = s.split(':').map(Number);
+  if (h > 23 || m > 59) return null;
+  return String(h).padStart(2, '0') + ':' + String(m).padStart(2, '0');
+}
+function validateCfg(body) {
+  const b = (body && typeof body === 'object') ? body : {};
+  const patch = {};
+  const f = _normHM(b.rkNightFrom); if (f !== null) patch.rkNightFrom = f;
+  const t = _normHM(b.rkNightTo); if (t !== null) patch.rkNightTo = t;
+  if (b.rkHourCap !== undefined) patch.rkHourCap = Math.max(0, Math.floor(Number(b.rkHourCap) || 0));
+  if (!Object.keys(patch).length) return { ok: false, reason: '没有可写入的风控配置键（rkNightFrom/rkNightTo/rkHourCap）' };
+  return { ok: true, patch };
+}
+
+module.exports = { configure, inNightQuiet, noteRiskEvent, hourTick, hourCount, gate, resume, summary, validateCfg, LADDER_MS };

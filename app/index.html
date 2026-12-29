@@ -686,6 +686,34 @@
     </div>
 
     <div class="card">
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-db"></use></svg> 账号风控 <span class="rec">夜间静默 / 小时上限 / 停手恢复</span></h3>
+      <div class="desc">风控层只拦<b>订阅检查</b>（绝不拦下载）：夜间时段自动静默；每小时检查次数设上限防连坐撞风控；检测到人机验证（验证码）时全站停手并阶梯冷却（30min→2h→8h→24h），人工通过验证后可在此手动恢复。</div>
+      <div class="row">
+        <label>夜间静默</label>
+        <input type="text" id="rkNightFrom" placeholder="23:00" style="width:90px;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)" aria-label="夜间静默开始">
+        <span class="note">至</span>
+        <input type="text" id="rkNightTo" placeholder="07:00" style="width:90px;padding:8px 11px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;background:var(--panel2);color:var(--txt)" aria-label="夜间静默结束">
+        <span class="note">格式 HH:MM，跨零点支持；两端相同=禁用静默</span>
+      </div>
+      <div class="row">
+        <label>小时上限</label>
+        <input type="number" id="rkHourCap" min="0" step="1" value="0" style="width:90px">
+        <span class="note">每自然小时最多检查的订阅次数，0 = 不限</span>
+      </div>
+      <div class="row">
+        <label></label>
+        <button class="btn-mini" type="button" id="rkSaveBtn" onclick="saveRiskCfg()">保存风控设置</button>
+        <span class="note" id="rkCfgNote">手动单查（条目 ⟳）不受夜间静默限制</span>
+      </div>
+      <div class="row">
+        <label>停手状态</label>
+        <span class="note" id="rkStopTxt">加载中…</span>
+        <button class="btn-mini" type="button" id="rkResumeBtn" onclick="riskResumeNow()" style="display:none">手动恢复检查</button>
+      </div>
+      <div class="note" id="rkSitesTxt" style="margin:6px 0 0"></div>
+    </div>
+
+    <div class="card">
       <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-db"></use></svg> 存储治理 <span class="rec">配额 / 清理</span></h3>
       <div class="desc">给下载目录设<b>存储配额</b>：占满后下载任务自动挂起（任务保留不丢，清理或调大配额后自动续跑，409 语义）。清理永远是<b>先预览后执行</b>：预览只列候选不动文件，勾选确认后才物理删除；被<b>保护</b>的文件任何清理都不会碰。</div>
       <div class="row">

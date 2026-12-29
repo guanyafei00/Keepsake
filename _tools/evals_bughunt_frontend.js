@@ -65,7 +65,7 @@ has('P1 CmdK 按键恢复选中', 'cmdkResults.findIndex(r => _cmdkKey(r) === pr
 ok('P1 _cmdkKey file', ctx._cmdkKey({ type: 'file', f: { path: '/a' } }) === 'f:/a');
 hasnt('P1 CmdK sel 硬编码0', "ck-item${i === 0 ? ' sel' : ''}");
 has('P1 变体隐藏卡直达', "if(groupName==='AI 与 MCP'||groupName==='转写与 AI'){groupName='AI 与集成';}");
-has('P1 变体 asr 直达', "items:['set-conc','set-engines','set-asr','set-automation','set-strategy']");
+has('P1 变体 asr 直达', "items:['set-conc','set-engines','set-asr','set-automation','set-strategy','set-risk']");
 
 // P2 前端 14
 has('P2 清除搜索语法', "const b=$(\\'libKw\\')");
