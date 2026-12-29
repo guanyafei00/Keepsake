@@ -4904,6 +4904,7 @@ function renderSubsGallery() {
     else pri = `<button type="button" class="ks-btn" onclick="subSmartAct('${escAttr(s.id)}',event)">${paused ? '恢复追更' : /需重新登录/.test(ui.label) ? '重新登录' : '同步'}</button>`;
     // A1 证据分级：疑似消失（橙，未达确认阈值）与确认删除（红）分列；徽章 title 展示证据依据（轮数/时间）
     const susIds = s.goneSuspected ? Object.keys(s.goneSuspected) : [];
+    const renN = s.renameEvents ? new Set(s.renameEvents.map(e => e.id)).size : 0;   // V07-08a 改名审计显形（去重 id 数）
     const susMaxN = susIds.reduce((m, id) => Math.max(m, (s.goneSuspected[id].n || 0)), 0);
     const sus = susIds.length ? `<span class="tag warn" role="button" tabindex="0" onclick="event.stopPropagation();openGoneSuspected('${escAttr(s.id)}')" style="cursor:pointer" title="连续 ${susMaxN} 轮检查未在列表中观察到（不足 ${3} 轮确认阈值）——可能删帖、可能窗口滑动/接口瞬断，等待复核">疑似消失 ${susIds.length}</span>` : '';
     const goneAckedN = (() => { try { return Number(localStorage.getItem('ks-gone-ack:' + s.id)) || 0; } catch (e) { return 0; } })();
@@ -4930,7 +4931,7 @@ function renderSubsGallery() {
       : ui.recentFail ? (/登录|过期|扫码|cookie/i.test(String(s.lastError || '')) ? '登录已过期：重新登录后点「同步」' : '上次检查失败：' + esc(friendlySubFail(s.lastError)).slice(0, 60))
       : s.lastCheck ? '上次同步 ' + absSync + '（' + esc(timeAgo(s.lastCheck)) + '）'
       : '尚未检查：添加后首轮检查会自动进行';
-    const meta = `${esc(subKindLabel(s.kind))} · ${esc(SUB_CONTENT_LABEL[String(s.kind).toLowerCase()] || '内容')} · 已归档 ${s.knownCount == null ? '–' : s.knownCount} 件${sWeek ? ' · 近 7 天新增 ' + sWeek : ''}${bf ? ' · 回溯 ' + bf.pct + '%' : ''} · ${stateMeta}${delN ? ' · 检测到 ' + delN + ' 件源站已删，本地副本已保留' : ''}${s.removedCount && s.kind !== 'bili-watchlater' ? ' · ' + s.removedCount + ' 条已移出清单，本地保留' : ''}${s.accessMode === 'auth' && s.accessProbeAt ? ' · 游客复探 ' + new Date(s.accessProbeAt + 7 * 864e5).toLocaleDateString('zh-CN') : ''}${s.ownerMismatch ? ' · 登录账号不一致，同步已暂停' : ''}${s.swapSuspect ? ' · 疑似换号，同步已暂停（订阅设置里确认）' : ''}`;
+    const meta = `${esc(subKindLabel(s.kind))} · ${esc(SUB_CONTENT_LABEL[String(s.kind).toLowerCase()] || '内容')} · 已归档 ${s.knownCount == null ? '–' : s.knownCount} 件${sWeek ? ' · 近 7 天新增 ' + sWeek : ''}${bf ? ' · 回溯 ' + bf.pct + '%' : ''} · ${stateMeta}${delN ? ' · 检测到 ' + delN + ' 件源站已删，本地副本已保留' : ''}${s.removedCount && s.kind !== 'bili-watchlater' ? ' · ' + s.removedCount + ' 条已移出清单，本地保留' : ''}${renN ? ' · ' + renN + ' 条已改名' : ''}${s.accessMode === 'auth' && s.accessProbeAt ? ' · 游客复探 ' + new Date(s.accessProbeAt + 7 * 864e5).toLocaleDateString('zh-CN') : ''}${s.ownerMismatch ? ' · 登录账号不一致，同步已暂停' : ''}${s.swapSuspect ? ' · 疑似换号，同步已暂停（订阅设置里确认）' : ''}`;
     const bar = bf ? `<div class="row-progress"><i style="transform:scaleX(${Math.max(0.02, bf.pct / 100)});background:var(--sem-warn)"></i></div>` : '';
     const healthBadge = `<span class="tag ${toneCls(ui.tone)}">${esc(ui.label)}${delN && /源站已删/.test(ui.label) ? ' ' + delN : ''}</span>`;
     const invalidN = Array.isArray(s.invalidIds) ? s.invalidIds.length : 0;

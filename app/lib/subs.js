@@ -210,6 +210,40 @@ function compactLedger(events, cap = 5000) {
 // fresh = 未见过的新条目 + 移出后加回且从未下载成功（不在 doneIds）的条目；
 // 已下载过的加回只撤销移除标记、不重下。blocked=本轮冻结移除判定
 // （partial/总数对不上/空清单），fresh 仍可入队（与 partial 既有语义一致）。
+// ---- V07-08a 清单改名识别（纯函数，接线侧显式合并）：ids 不变但标题变化 → 审计事件 ----
+// 语义：改名不是移出——绝不影响 removedEvents/removedCount，不误删口径完全无关。
+// 空标题与 feed 兜底名「未命名文章」不记录不比对（占位名来回跳不算改名）；
+// 首见条目只落 titleMap 静默记名。事件账本 renameEvents append-only 封顶 300。
+const RENAME_EVENTS_CAP = 300;
+function _isBlankTitle(t) { const s = String(t == null ? '' : t).trim(); return !s || s === '未命名文章'; }
+function detectRenames(sub, items, nowMs) {
+  const at = nowMs || Date.now();
+  const prev = (sub && sub.titleMap && typeof sub.titleMap === 'object') ? sub.titleMap : {};
+  const next = {};
+  const events = [];
+  for (const it of (Array.isArray(items) ? items : [])) {
+    if (!it || !it.id) continue;
+    const title = String(it.text != null && it.text !== '' ? it.text : (it.title || '')).trim();
+    if (_isBlankTitle(title)) {   // 瞬时空标题（feed 故障/占位）：保留旧值不擦知识，否则恢复后真改名漏报
+      const pv = prev[it.id];
+      if (pv !== undefined && !_isBlankTitle(pv)) next[it.id] = pv;
+      continue;
+    }
+    next[it.id] = title;
+    const old = prev[it.id];
+    if (old === undefined || _isBlankTitle(old) || old === title) continue;   // 首见/旧占位/未变
+    events.push({ id: it.id, at, type: 'renamed', from: old, to: title });
+  }
+  return { events, titleMap: next };
+}
+function mergeRenames(sub, ren) {
+  if (!ren) return 0;
+  const ev = (sub.renameEvents || []).concat(ren.events).slice(-RENAME_EVENTS_CAP);
+  sub.renameEvents = ev;
+  sub.titleMap = ren.titleMap;
+  return ren.events.length;
+}
+
 function judgeCollection(sub, items, nowMs, opts = {}) {
   const known = new Set(sub.known || []);
   const done = new Set(sub.doneIds || []);
@@ -2386,6 +2420,8 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
     deriveRemovedState(sub);
   }
   if (sub.observe && observePendingIds.length) recordObserveFresh(sub.id, observePendingIds);   // 按 id 去重，逐轮不虚增
+  // V07-08a 清单改名识别：比对 titleMap → renameEvents 审计账本（改名不误删口径无关，只显形）
+  const renamedCount = mergeRenames(sub, detectRenames(sub, items, Date.now()));
   sub.lastCheck = Date.now();
   // 复审第二批 P2：残缺清单轮不置 baselined（基线分支已处理完整清单；增量路径
   // 本就 baselined=true）。旧无条件置位会让 partial 首检冒充基线建成。
@@ -2409,17 +2445,18 @@ async function checkSub(sub, onNew, opts = {}) {   // opts.forceRetry：手动�
       : '本轮清单为空但此前非空，疑似登录态失效，已冻结移出判定（不误报整夹移除）') : null;
   const invalidWarn = collection && (judgment.invalid || []).length
     ? `清单中有 ${judgment.invalid.length} 条源头已失效/转私有（占位条目不下载、不判移出）` : null;   // P2 invalidIds 显形
+  const renamedWarn = renamedCount ? `${renamedCount} 条内容标题已改名（本地文件不受影响，已记入审计账本）` : null;   // V07-08a 改名显形
   const windowWarn = sub.gdlForm && items.length >= 100
     ? '收藏清单已拉满最近 100 条窗口，更早条目不在追更观察范围内' : null;   // P1 gdl 窗口边界显形
   const saveWarn = saveRes && !saveRes.ok
     ? '订阅状态保存失败（' + (saveRes.reason || '未知') + '），本轮结果重启后可能丢失，请检查磁盘' : null;
-  const warning = [cbWarn, partialWarn, failWarn, gapWarn, removedWarn, emptyWarn, invalidWarn, windowWarn, saveWarn].filter(Boolean).join('；') || undefined;
+  const warning = [cbWarn, partialWarn, failWarn, gapWarn, removedWarn, emptyWarn, invalidWarn, renamedWarn, windowWarn, saveWarn].filter(Boolean).join('；') || undefined;
   return { ok: true, fresh: fresh.length, enqueued: sub.lastNew || 0, newCount: sub.lastNew || 0, total: items.length,
     totalCount: Math.max(items.length, Number(items.totalCount) || 0),   // P2 源站总数透出（首选确认不被去重后条数低估）
     invalidCount: collection ? (judgment.invalid || []).length : 0,
     invalidIds: collection ? (judgment.invalid || []).slice(0, 500) : undefined,
     saveOk: !!(saveRes && saveRes.ok), gone: gone.length,
-    removed: collection ? (judgment.removed || []).length : 0, removedCount: collection ? (sub.removedCount || 0) : 0, skippedLatest: sub.lastSkippedLatest || 0, failSkipped, warning, partial: partialList || undefined, baselined: !!sub.baselined, baselineGapPending: !!sub.baselineGapPending || undefined, gapPending: !!sub.gapPending || undefined, gapAnchorId: sub.gapAnchorId || undefined, items: items.map(i => ({ id: i.id, type: i.type })) };
+    removed: collection ? (judgment.removed || []).length : 0, removedCount: collection ? (sub.removedCount || 0) : 0, renamedCount, skippedLatest: sub.lastSkippedLatest || 0, failSkipped, warning, partial: partialList || undefined, baselined: !!sub.baselined, baselineGapPending: !!sub.baselineGapPending || undefined, gapPending: !!sub.gapPending || undefined, gapAnchorId: sub.gapAnchorId || undefined, items: items.map(i => ({ id: i.id, type: i.type })) };
 }
 
 // 回溯下载（用户需求「订阅后立即下载」）：拉全部动态并逐条回调。
@@ -2622,4 +2659,4 @@ function itemUrl(sub, it) {
   return null;
 }
 
-module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordBackfillOutcome, BACKFILL_FAIL_MAX, intervalDue, detectWindowGap, GAP_BACKFILL_KINDS, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, setCollectionFetcher, setGdlFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, judgeCollection, deriveRemovedState, listSemanticsOf, isCollectionSub, COLLECTION_KINDS, COLLECTION_DEFAULT_INTERVAL_MIN, REMOVED_CONFIRM_ROUNDS, collectionFirstPlan, parseYtDlpPlaylist, ownerGate, parseBiliCookieUid, detectListSwap, ownerIdUsable, compactLedger, recentCut, newestAtTailOf, validatedFetchUrl, REMOVED_CONFIRM_SPAN_MS, EMPTY_CONVERGE_ROUNDS, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl, fetchViaYtDlp, parseGdlSimulate, normalizeYtDlpItems, beginBatch, endBatch, inBatch, collectionAccessPlan, fetchCollectionGuestFirst, shouldGuestDownload, classifyGuestFailure: guestFallback.classifyGuestFailure, _markAccessMode: markAccessMode, ACCESS_EMPTY_VERIFY_MS, flushJsonSnapshot, notePartialStale, PARTIAL_STALE_MAX };
+module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordBackfillOutcome, BACKFILL_FAIL_MAX, intervalDue, detectWindowGap, GAP_BACKFILL_KINDS, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, setCollectionFetcher, setGdlFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, judgeCollection, detectRenames, mergeRenames, RENAME_EVENTS_CAP, deriveRemovedState, listSemanticsOf, isCollectionSub, COLLECTION_KINDS, COLLECTION_DEFAULT_INTERVAL_MIN, REMOVED_CONFIRM_ROUNDS, collectionFirstPlan, parseYtDlpPlaylist, ownerGate, parseBiliCookieUid, detectListSwap, ownerIdUsable, compactLedger, recentCut, newestAtTailOf, validatedFetchUrl, REMOVED_CONFIRM_SPAN_MS, EMPTY_CONVERGE_ROUNDS, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl, fetchViaYtDlp, parseGdlSimulate, normalizeYtDlpItems, beginBatch, endBatch, inBatch, collectionAccessPlan, fetchCollectionGuestFirst, shouldGuestDownload, classifyGuestFailure: guestFallback.classifyGuestFailure, _markAccessMode: markAccessMode, ACCESS_EMPTY_VERIFY_MS, flushJsonSnapshot, notePartialStale, PARTIAL_STALE_MAX };
