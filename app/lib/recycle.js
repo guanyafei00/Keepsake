@@ -11,7 +11,7 @@ const { isInsideRoot, normKey } = require('./storage');
 
 const LEDGER_CAP = 5000;   // 账本条目上限（与 storageProtected 同级；到期清理自然收敛，超限拒绝新移入防无限膨胀）
 
-let _ctx = { dirOf: null, log: null, trashImpl: null, retainDaysOf: null, nowFn: null, renameImpl: null, copyImpl: null, unlinkImpl: null };
+let _ctx = { dirOf: null, log: null, trashImpl: null, retainDaysOf: null, nowFn: null, renameImpl: null, copyImpl: null, unlinkImpl: null, ledgerCap: LEDGER_CAP };
 let _ledger = null;   // { v:1, items: [...] }
 
 function _now() { return typeof _ctx.nowFn === 'function' ? _ctx.nowFn() : Date.now(); }
@@ -55,6 +55,7 @@ function configure(next = {}) {
   if (next.renameImpl !== undefined) _ctx.renameImpl = typeof next.renameImpl === 'function' ? next.renameImpl : null;   // 单测注入模拟 EXDEV
   if (next.copyImpl !== undefined) _ctx.copyImpl = typeof next.copyImpl === 'function' ? next.copyImpl : null;
   if (next.unlinkImpl !== undefined) _ctx.unlinkImpl = typeof next.unlinkImpl === 'function' ? next.unlinkImpl : null;
+  if (next.ledgerCap !== undefined) _ctx.ledgerCap = Math.max(1, Number(next.ledgerCap) || LEDGER_CAP);   // 单测注入小上限
   if (next.dirOf !== undefined) _ledger = null;   // 换目录重读账本
 }
 
@@ -83,11 +84,12 @@ function moveInto(root, candidates, protectedPaths) {
   if (!destDir) return { ok: false, reason: '回收站目录不可用（userData 未就绪）' };
   const prot = protectedPaths instanceof Set ? protectedPaths : new Set(Array.isArray(protectedPaths) ? protectedPaths : []);
   const lg = ledger();
-  if (lg.items.length >= LEDGER_CAP) return { ok: false, reason: '回收站账本已达上限 ' + LEDGER_CAP + ' 条，请先清理过期项或彻底删除' };
+  const cap = Math.max(1, Number(_ctx.ledgerCap) || LEDGER_CAP);
   const moved = [], failed = [], skippedProtected = [];
   let freedBytes = 0;
   for (const f of (Array.isArray(candidates) ? candidates : [])) {
     const p = String(f && f.path || '');
+    if (lg.items.length >= cap) { failed.push({ path: p, reason: '回收站账本已达上限 ' + cap + ' 条，请先清理过期项或彻底删除' }); continue; }   // 批量中途超限也如实报，不静默丢
     if (!isInsideRoot(p, r)) { failed.push({ path: p, reason: '不在下载目录内，拒绝删除' }); continue; }
     if (prot.has(normKey(p))) { skippedProtected.push(f); continue; }
     let st = null;
@@ -140,10 +142,13 @@ function restore(id) {
     if (fs.existsSync(target)) {
       const ext = path.extname(target);
       const stem = target.slice(0, target.length - ext.length);
+      let found = false;
       for (let i = 1; i < 1000; i++) {
         const alt = stem + '-恢复' + i + ext;
-        if (!fs.existsSync(alt)) { target = alt; break; }
+        if (!fs.existsSync(alt)) { target = alt; found = true; break; }
       }
+      // 冲突位耗尽：如实失败，绝不回落到被占用的原目标——POSIX rename 会静默覆盖它（毁掉用户新文件）
+      if (!found) return { ok: false, reason: '原路径被占用，且换名位（-恢复N）已耗尽，恢复中止（回收站条目保留）' };
     }
     if (_ctx.renameImpl) _ctx.renameImpl(it.file, target); else fs.renameSync(it.file, target);
     const lg = ledger();

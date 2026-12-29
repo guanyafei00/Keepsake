@@ -183,6 +183,36 @@ async function t(name, fn) {
     assert.ok(/function openRecycleModal/.test(uiSrc), 'UI 回收站弹层存在');
   });
 
+  await t('⑨ restore 冲突名耗尽：如实失败，绝不覆盖被占用的原目标（POSIX rename 语义防线）', async () => {
+    const r0 = recycle.moveInto(OUT, [{ path: mk('conf/a.mp4', 6), size: 6, kind: 'video' }], new Set());
+    assert.strictEqual(r0.moved.length, 1);
+    const orig = r0.moved[0].path;
+    // 占住原目标 + 999 个换名位；注入 POSIX 语义 rename（目标存在则先 unlink——
+    // macOS rename 覆盖开文件，Windows renameSync 报错；未修时 POSIX 上会静默毁掉用户新文件）
+    fs.mkdirSync(path.dirname(orig), { recursive: true });   // moveInto 已把空父目录清掉
+    fs.writeFileSync(orig, Buffer.alloc(3, 1));   // 用户重下的同名新文件
+    const stem = orig.slice(0, orig.length - '.mp4'.length);
+    for (let i = 1; i < 1000; i++) fs.writeFileSync(stem + '-恢复' + i + '.mp4', Buffer.alloc(1, 2));
+    const guard = fs.readFileSync(orig);
+    recycle.configure({ dirOf: () => UDD, trashImpl: async (p) => { trashed.push(p); }, retainDaysOf: () => 30, nowFn: () => NOW,
+      renameImpl: (a, b) => { if (fs.existsSync(b)) fs.unlinkSync(b); fs.renameSync(a, b); } });
+    const rr = await recycle.restore(r0.moved[0].id);
+    recycle.configure({ renameImpl: null });
+    assert.strictEqual(rr.ok, false, '冲突耗尽必须如实失败（' + JSON.stringify(rr) + '）');
+    assert.ok(Buffer.compare(fs.readFileSync(orig), guard) === 0, '被占用的原目标内容一字节都不能动');
+  });
+
+  await t('⑩ moveInto 账本上限中途超限：超出部分如实 failed，不静默丢弃', async () => {
+    const UDD2 = path.join(TMP, 'udd-cap');   // 独立目录：不受前面用例账本残留影响
+    fs.mkdirSync(UDD2, { recursive: true });
+    recycle.configure({ dirOf: () => UDD2, trashImpl: async (p) => { trashed.push(p); }, retainDaysOf: () => 30, nowFn: () => NOW, ledgerCap: 2 });
+    const a = recycle.moveInto(OUT, [{ path: mk('cap/a.mp4', 2), size: 2, kind: 'video' }, { path: mk('cap/b.mp4', 2), size: 2, kind: 'video' }, { path: mk('cap/c.mp4', 2), size: 2, kind: 'video' }], new Set());
+    assert.strictEqual(a.moved.length, 2, 'cap=2 只收 2 条');
+    assert.strictEqual(a.failed.length, 1, '第 3 条如实报失败');
+    assert.ok(/上限|已满/.test(a.failed[0].reason), '失败原因说明账本已满');
+    assert.strictEqual(fs.existsSync(a.failed[0].path), true, '失败文件仍在原位');
+  });
+
   console.log('\n===== V07-09 应用回收站 ' + pass + '/' + (pass + fail) + ' =====');
   try { fs.rmSync(TMP, { recursive: true, force: true }); } catch (e) {}
   process.exit(fail ? 1 : 0);

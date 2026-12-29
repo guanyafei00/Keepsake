@@ -4,6 +4,7 @@ update-signing/private.pem
 
 # 构建产物
 app/dist/
+app/dist-fresh/
 app/node_modules/
 
 # GPL 合规：安装包不捆绑的二进制（gallery-dl 走 Codeberg 官方源，ffmpeg 走 gyan.dev）

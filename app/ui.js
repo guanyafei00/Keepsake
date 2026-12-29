@@ -3259,8 +3259,10 @@ async function loadRecycle() {
   const inp = $('rcRetainDays'); if (inp && document.activeElement !== inp && r.retainDays != null) inp.value = r.retainDays;
 }
 async function saveRecycleRetain() {
-  const days = parseInt(($('rcRetainDays') && $('rcRetainDays').value) || '30', 10);
-  const r = await window.keepsake.settingsSetRecycleRetain(Number.isFinite(days) ? days : 30).catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  const raw = ($('rcRetainDays') && $('rcRetainDays').value) || '';
+  const days = Number(String(raw).trim());
+  if (!Number.isInteger(days) || days < 0 || days > 3650) { toast('保留期须为 0-3650 的整数天（0=永不自动清理）', { kind: 'err' }); return; }   // 非法输入如实拒绝，不静默归一
+  const r = await window.keepsake.settingsSetRecycleRetain(days).catch(e => ({ ok: false, reason: String(e && e.message || e) }));
   if (!r || !r.ok) { toast('保留期保存失败：' + ((r && r.reason) || '未知原因'), { kind: 'err' }); return; }
   toast('回收站保留期已设为 ' + r.days + ' 天' + (r.days === 0 ? '（永不自动清理）' : '') + ' ✓', { kind: 'ok' });
   loadRecycle();
@@ -3287,7 +3289,7 @@ async function openRecycleModal() {
 async function recycleRestoreOne(id) {
   const r = await window.keepsake.recycleRestore(id).catch(e => ({ ok: false, reason: String(e && e.message || e) }));
   if (!r || !r.ok) { toast('恢复失败：' + ((r && r.reason) || '未知原因'), { kind: 'err' }); return; }
-  toast('已恢复到原路径 ✓' + (r.restoredPath ? '' : ''), { kind: 'ok' });
+  toast('已恢复 ✓' + (r.restoredPath ? ' → ' + r.restoredPath.split(/[\\/]/).pop() : ''), { kind: 'ok' });
   openRecycleModal();
 }
 async function recycleRemoveOne(id) {
