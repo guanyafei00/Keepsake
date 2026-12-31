@@ -436,6 +436,77 @@ function makeCues(n, stepMs = 6000, durMs = 5000) {
     assert.strictEqual(handlers['reader:list']({}, {}).ok, false);
   });
 
+  // ⑨ V08-05 续：存档文章并入独立阅读页（article.md → list/open/hl/ask/export，无时间轴禁用大纲与截图）
+  await t('⑨ 存档文章并入阅读页：parseArticleMd/buildArticleAskPrompt + 文章列表/打开/高亮/导出/问答 + 禁用大纲截图', async () => {
+    const RA = require('../app/lib/reader_article');
+    const R = require('../app/lib/ipc_reader');
+    const outDir = path.join(tmp, 'art'); const ud = path.join(tmp, 'artud');
+    const artDir = path.join(outDir, '公众号文章');
+    fs.mkdirSync(path.join(artDir, 'assets'), { recursive: true }); fs.mkdirSync(ud, { recursive: true });
+    const md = '# 文章标题\n\n> 作者甲 · 2026-01-01\n> 原文：https://example.com/a\n\n第一段正文内容。\n\n![配图](assets/pic.png)\n\n## 小标题\n\n第二段正文内容，包含重点。\n';
+    fs.writeFileSync(path.join(artDir, 'article.md'), md, 'utf8');
+    fs.writeFileSync(path.join(artDir, 'meta.json'), JSON.stringify({ title: '存档文章标题', author: '作者甲', publishTime: '2026-01-01', url: 'https://example.com/a' }), 'utf8');
+    fs.writeFileSync(path.join(artDir, 'index.html'), '<html></html>', 'utf8');
+    fs.writeFileSync(path.join(artDir, 'assets', 'pic.png'), Buffer.from('PNG'), 'utf8');
+    const parsed = RA.parseArticleMd(md, artDir);
+    assert.strictEqual(parsed.title, '文章标题');
+    assert.ok(parsed.blocks.length >= 4, '拆出标题/段落/图片/小标题');
+    const img = parsed.blocks.find(b => b.kind === 'img');
+    assert.ok(img && img.src === path.join(artDir, 'assets', 'pic.png'), '本地图片解析到 assets 内');
+    const bad = RA.parseArticleMd('# T\n\n![逃逸](../secret.png)\n\n![伪协议](javascript:alert(1))\n\n正文。\n', artDir);
+    assert.ok(!bad.blocks.some(b => b.kind === 'img' && /secret|javascript/.test(b.src || '')), '拒绝目录外图片与伪协议');
+    const ap = RA.buildArticleAskPrompt({ question: '重点是什么？', md, maxChars: 60 });
+    assert.ok(ap.startsWith('问题：重点是什么？\n\n'), '文章问答问题在前');
+    assert.ok(ap.length < 260, '文章超长截断');
+
+    const insideOutDir = p => { try { const r = path.resolve(String(p || '')); return (r === path.resolve(outDir) || r.startsWith(path.resolve(outDir) + path.sep)) ? r : null; } catch (e) { return null; } };
+    const handlers = {}; const aiCalls = []; const idxCalls = [];
+    R.configure(() => ({
+      userData: ud, insideOutDir, outDir: () => outDir,
+      settings: { get: () => ({ readerAiOutline: false }) },
+      textindex: { reindex: (e, o) => idxCalls.push({ e, o }), removeDoc: p => idxCalls.push({ rm: p }) },
+      aiRun: async (task, prompt) => { aiCalls.push({ task, prompt }); return '这篇讲的是第一段正文内容。'; },
+    }));
+    R.registerIpc(ipcMainLocal(handlers));
+    function ipcMainLocal(h) { return { handle: (ch, fn) => { h[ch] = fn; } }; }
+
+    const ls = handlers['reader:list']({}, {});
+    assert.strictEqual(ls.ok, true, JSON.stringify(ls));
+    const artIt = ls.items.find(x => x.title === '存档文章标题');
+    assert.ok(artIt && artIt.kind === 'article' && artIt.srtPath === path.join(artDir, 'article.md'), '文章进列表');
+    const openDir = handlers['reader:open']({}, { filePath: artDir });
+    assert.strictEqual(openDir.ok, true, JSON.stringify(openDir));
+    assert.strictEqual(openDir.kind, 'article');
+    assert.strictEqual(openDir.title, '存档文章标题');
+    assert.strictEqual(openDir.notesFile, path.join(artDir, 'article.notes.json'));
+    assert.ok(openDir.article && openDir.article.blocks.length >= 4 && Array.isArray(openDir.cues) && openDir.cues.length === 0);
+    const openMd = handlers['reader:open']({}, { filePath: path.join(artDir, 'article.md') });
+    assert.strictEqual(openMd.ok, true);
+    assert.strictEqual(openMd.kind, 'article');
+    assert.strictEqual(handlers['reader:open']({}, { filePath: path.join(tmp, 'outside', 'article.md') }).ok, false, '越界文章拒绝');
+
+    const hl = handlers['reader:hlSave']({}, { filePath: artDir, highlight: { para: 3, startMs: 0, endMs: 0, text: '第一段正文内容。', note: '写出来', color: 'blue' } });
+    assert.strictEqual(hl.ok, true, JSON.stringify(hl));
+    assert.strictEqual(hl.notes.highlights[0].para, 3, '段落号保留');
+    const artMdPath = path.join(artDir, 'article.highlights.md');
+    assert.ok(fs.existsSync(artMdPath) && /第 4 段/.test(fs.readFileSync(artMdPath, 'utf8')) && !/00:00/.test(fs.readFileSync(artMdPath, 'utf8')), '文章高亮导出用段落号而非时间码');
+    assert.ok(idxCalls.some(c => c.o && c.o.prune === false && c.e[0].key === artMdPath), '文章高亮同步全文索引');
+    const ex = handlers['reader:exportHl']({}, { filePath: artDir });
+    assert.strictEqual(ex.ok, true);
+    assert.strictEqual(ex.count, 1);
+    const ask = await handlers['reader:ask']({}, { filePath: artDir, question: '重点是什么？' });
+    assert.strictEqual(ask.ok, true, JSON.stringify(ask));
+    assert.strictEqual(aiCalls.length, 1);
+    assert.strictEqual(aiCalls[0].task, 'readerAsk');
+    assert.ok(aiCalls[0].prompt.startsWith('问题：重点是什么？\n\n') && /第一段正文内容/.test(aiCalls[0].prompt), '文章问答走正文 prompt');
+    assert.strictEqual(ask.notes.qa.length, 1);
+    assert.strictEqual((await handlers['reader:genOutline']({}, { filePath: artDir })).ok, false, '文章无时间轴，禁用大纲');
+    assert.strictEqual(handlers['reader:shot']({}, { filePath: artDir, ms: 0 }).ok, false, '文章禁用截图');
+    const ui = src('app/ui.js');
+    assert.ok(/function rdrRenderArticleBody\b/.test(ui), '阅读页渲染文章正文');
+    assert.ok(/async function openArticle\(p\)\s*\{[\s\S]{0,200}return rdrOpenDoc\(p\);/.test(ui), '档案文章阅读入口统一走阅读页');
+  });
+
   // ⑦ 接线契约
   await t('⑦ 接线契约：IPC 基线 230（+8 reader:*）；ipc_reader 无 electron 顶层依赖；main require/configure/register；preload 8 接口；ai.readerAsk；UI 函数/onclick/容器；CSS 类；outline 零 electron', async () => {
     const base = src('_tools/ipc_channels_baseline.txt').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
@@ -465,7 +536,7 @@ function makeCues(n, stepMs = 6000, durMs = 5000) {
     assert.ok(/JSON/.test(ai.slice(ai.indexOf('readerOutline:'), ai.indexOf('readerOutline:') + 500)), 'readerOutline 要求只回 JSON');
     assert.ok(/sys:[^\n]*时间戳/.test(ai.slice(ai.indexOf('readerAsk:'), ai.indexOf('readerAsk:') + 600)), 'readerAsk 提示要求引用时间戳');
     const ui = src('app/ui.js');
-    for (const fn of ['rdrOpenDoc', 'rdrBackToList', 'renderReaderPage', 'renderReaderList', 'rdrListLoad', 'rdrListSearch', 'rdrRenderBody', 'rdrRenderTab', 'rdrSetTab', 'rdrToggle', 'rdrGenOutline', 'rdrSeekMs', 'rdrHlCue', 'rdrHlPara', 'rdrHlSync', 'rdrHlSave', 'rdrHlDel', 'rdrExportHl', 'rdrAsk', 'rdrShot', 'swbOpenReader', 'openReaderFor', 'saveReaderAiOutline', 'rdrBuildParas'])
+    for (const fn of ['rdrOpenDoc', 'rdrBackToList', 'renderReaderPage', 'renderReaderList', 'rdrListLoad', 'rdrListSearch', 'rdrRenderBody', 'rdrRenderArticleBody', 'rdrHighlightPara', 'rdrRenderTab', 'rdrSetTab', 'rdrToggle', 'rdrGenOutline', 'rdrSeekMs', 'rdrHlCue', 'rdrHlPara', 'rdrHlSync', 'rdrHlSave', 'rdrHlDel', 'rdrExportHl', 'rdrAsk', 'rdrShot', 'swbOpenReader', 'openReaderFor', 'saveReaderAiOutline', 'rdrBuildParas'])
       assert.ok(new RegExp('(?:async )?function ' + fn + '\\b').test(ui), 'UI 定义 ' + fn);
     for (const api of ['readerOpen', 'readerGenOutline', 'readerHlSave', 'readerHlDel', 'readerAsk', 'readerExportHl', 'readerShot', 'readerList', 'settingsSetReaderAiOutline'])
       assert.ok(ui.includes('window.keepsake.' + api), 'UI 调 ' + api);
@@ -482,8 +553,10 @@ function makeCues(n, stepMs = 6000, durMs = 5000) {
     const ti = src('app/lib/textindex.js');
     assert.ok(/module\.exports = \{[^\n]*\bremoveDoc\b/.test(ti), 'textindex 导出 removeDoc');
     const css = src('app/ui.css');
-    for (const cls of ['.rdr-page{', '.rdr-tabs', '.rdr-p{', '.rdr-p.on', '.rdr-doc-item', '.rdr-seg', '.rdr-hl', '.rdr-qa', '.rdr-cite', '.rdr-shot'])
+    for (const cls of ['.rdr-page{', '.rdr-tabs', '.rdr-p{', '.rdr-p.on', '.rdr-doc-item', '.rdr-seg', '.rdr-hl', '.rdr-qa', '.rdr-cite', '.rdr-shot', '.rdr-art-head', '.rdr-art-img', '.rdr-art-b-h2', '.rdr-hl-flash'])
       assert.ok(css.includes(cls), 'CSS 含 ' + cls);
+    const raSrc = src('app/lib/reader_article.js');
+    assert.ok(!/require\(['"]electron['"]\)/.test(raSrc) && !/require\(['"](http|https|net)['"]\)/.test(raSrc), 'reader_article 零 electron/网络');
   });
 
   console.log(`\n${pass}/${pass + fail} 通过`);

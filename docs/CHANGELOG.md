@@ -104,6 +104,12 @@
 - 自查修 bug：① 清空全部高亮后 `.highlights.md` 已删但全文索引条目残留（`textindex.removeDoc` 未导出，`typeof` 检查恒假）→ 导出 `removeDoc`；② 媒体库完整扫描（prune）把 `.highlights.md` 当僵尸文稿摘掉导致高亮搜索在下次扫描后失效 → `runTextReindex` 把各媒体同名 `.highlights.md` 纳入索引条目；③ 带点文件名（如 `my.lecture.2024.srt`）笔记路径被剥两次扩展名串号成 `my.lecture.notes.json` → `notesPathOf` 改为直接 `baseStem + '.notes.json'`；④ 高亮页点「编辑」/取消编辑时旧输入框内容被渲染前同步写回、覆盖或复活草稿 → 改 `oninput` 实时写草稿，渲染不再自动同步；⑤ 文档列表搜索连打时加载中请求被丢弃 → 补 `pending` 重跑；另备份导入布尔钳制补 `readerAiOutline/ocrOn/diarizeOn`、侧栏点「阅读」回列表首页、标签 `onclick` 插值走 `escAttr`。
 - 新增 IPC 2 条（`reader:list`、`settings:setReaderAiOutline`），基线 220→230 并同步 8 个测试断言；单测 8/8（`test_v08_reader.js`：新增 AI 提示词/解析/开关回退、`reader:list` 列举与过滤、带点文件名 notes 路径、接线契约）；真窗端到端 9/9（`verify_v08_reader_realwin.js`：工作台→独立阅读页、AI 大纲 12 段且标题为 mock 返回、点大纲跳播+正文段落高亮、段落带入高亮批注、导出 Markdown、Side 问答引用跳播、真 ffmpeg 截图、返回列表重开、AI 开关 IPC、0 JS 错）；hermetic 130/130、smoke 230/230、contract 7/7、backup_ui 145、design 36、lint 107、registry 180、deps 11/11、asar PASS。
 
+### 存档文章并入独立阅读页（V08-05 续②）
+
+- 存档文章（`kind=article`，`<文章目录>/article.md + meta.json + assets/`）不再用系统浏览器打开，统一并入独立阅读页：`reader:list` 同时列出字幕/转写文稿与存档文章（标题取 `meta.json.title`，显示「存档文章」标记）；`reader:open` 支持文章目录与 `article.md`，返回 `kind:'article'` 与结构化正文块（标题/元信息/段落/小标题/列表/本地图片），图片路径经 `reader_article.safeImgPath` 白名单限定在文章目录内位图（拒绝目录外、协议与伪协议）。
+- 文章阅读视图：无播放器、仅「正文 / 高亮批注 / Side 问答」三标签；正文按段落带「高亮」按钮，高亮锚定段落号（`para`）而非时间戳，落盘 `<目录>/article.notes.json`，自动同步 `<目录>/article.highlights.md` 到全文索引（导出用「第 N 段」而非 `00:00`）；Side 问答走 `reader_article.buildArticleAskPrompt`（问题在前 + 文章正文按词命中裁剪），回答中时间戳不转跳播按钮；时间戳大纲与截图对文章禁用并给出明确提示。档案抽屉「阅读」与 `openArticle` 统一走阅读页（保留 `article:open` 通道兼容）。
+- 新增纯逻辑模块 `app/lib/reader_article.js`（零 electron/网络）；不新增 IPC 通道（基线维持 230）。单测 `test_v08_reader.js` 9/9（新增 ⑨ 文章解析/图片白名单/问答 prompt/列表/打开/高亮/导出/禁用大纲截图/UI 契约）；真窗 `verify_v08_reader_realwin.js` 10/10（列表点开文章、本地图片渲染、段落号高亮与批注落盘、导出段落号、文章问答、档案抽屉入口、0 JS 错）；全量 hermetic 130/130、smoke 230/230、contract 7/7、backup_ui 145、design 36、lint 108、registry 180、deps 11/11、asar PASS。
+
 ## v0.7.1
 
 知识库修复与对接版：修复知识库「生成笔记」按钮点击无反应，补齐知识库对接（Obsidian 目录直连 / IMA / Notion / 导出 zip），并并入删除记忆（不再下载）与订阅级媒体类型过滤。

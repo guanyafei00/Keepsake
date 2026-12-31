@@ -71,13 +71,16 @@ function normalizeNotes(data) {
       if (!id || seen.has(id)) { id = 'h' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
       if (seen.has(id) || out.highlights.length >= MAX_HIGHLIGHTS) continue;
       seen.add(id);
-      out.highlights.push({
+      const para = Number.isFinite(Number(h.para)) && Number(h.para) >= 0 ? Math.round(Number(h.para)) : null;
+      const item = {
         id, startMs: Math.round(st), endMs: Math.round(ed), text, note,
         color: COLORS.includes(h.color) ? h.color : 'yellow',
         at: Number(h.at) || 0,
-      });
+      };
+      if (para != null) item.para = para;   // 存档文章高亮锚到正文段落号
+      out.highlights.push(item);
     }
-    out.highlights.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+    out.highlights.sort((a, b) => (a.para != null || b.para != null ? (a.para == null ? 0 : a.para) - (b.para == null ? 0 : b.para) : 0) || a.startMs - b.startMs || a.endMs - b.endMs);
   }
   if (Array.isArray(d.qa)) {
     for (const q of d.qa) {
@@ -267,20 +270,24 @@ function upsertHighlight(notes, hl) {
   const text = cleanStr(p.text, MAX_TEXT), note = cleanStr(p.note, MAX_TEXT);
   if (!text && !note) return { ok: false, reason: '高亮文本与批注不能都为空' };
   const color = COLORS.includes(p.color) ? p.color : 'yellow';
+  const para = Number.isFinite(Number(p.para)) && Number(p.para) >= 0 ? Math.round(Number(p.para)) : null;
   const id = cleanStr(p.id, 40).replace(/[^\w-]/g, '');
   if (id) {
     const i = base.highlights.findIndex(h => h.id === id);
     if (i < 0) return { ok: false, reason: '高亮不存在（可能已被删除）' };
-    base.highlights[i] = { ...base.highlights[i], startMs: Math.round(st), endMs: Math.round(ed), text, note, color, at: Date.now() };
-    base.highlights.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
-    return { ok: true, notes: base, highlight: base.highlights.find(h => h.id === id) };
+    const item = { ...base.highlights[i], startMs: Math.round(st), endMs: Math.round(ed), text, note, color, at: Date.now() };
+    if (para != null) item.para = para; else delete item.para;
+    base.highlights[i] = item;
+    base.highlights.sort((a, b) => (a.para != null || b.para != null ? (a.para == null ? 0 : a.para) - (b.para == null ? 0 : b.para) : 0) || a.startMs - b.startMs || a.endMs - b.endMs);
+    return { ok: true, notes: base, highlight: item };
   }
   if (base.highlights.length >= MAX_HIGHLIGHTS) return { ok: false, reason: '高亮数量已达上限（' + MAX_HIGHLIGHTS + '）' };
   let nid = 'h' + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   while (base.highlights.some(h => h.id === nid)) nid += Math.random().toString(36).slice(2, 4);
   const item = { id: nid, startMs: Math.round(st), endMs: Math.round(ed), text, note, color, at: Date.now() };
+  if (para != null) item.para = para;
   base.highlights.push(item);
-  base.highlights.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+  base.highlights.sort((a, b) => (a.para != null || b.para != null ? (a.para == null ? 0 : a.para) - (b.para == null ? 0 : b.para) : 0) || a.startMs - b.startMs || a.endMs - b.endMs);
   return { ok: true, notes: base, highlight: item };
 }
 function removeHighlight(notes, id) {
@@ -303,7 +310,10 @@ function exportHighlightsMd(notes, opts = {}) {
   if (!base.highlights.length) return '';
   const out = ['# 高亮与批注 · ' + title, ''];
   for (const h of base.highlights) {
-    out.push('- **[' + formatTime(h.startMs) + ' – ' + formatTime(h.endMs) + ']** ' + (h.text || '').replace(/\n+/g, ' '));
+    const loc = opts.kind === 'article'
+      ? (h.para != null ? '第 ' + (h.para + 1) + ' 段' : '▸')
+      : '[' + formatTime(h.startMs) + ' – ' + formatTime(h.endMs) + ']';
+    out.push('- **' + loc + '** ' + (h.text || '').replace(/\n+/g, ' '));
     if (h.note) out.push('  - 批注：' + h.note.replace(/\n+/g, ' '));
   }
   out.push('');

@@ -2182,6 +2182,17 @@
 .rdr-qa-a{font-size:13px;line-height:1.6;color:var(--txt,#1f2328);word-break:break-word}
 .rdr-cite{display:inline-block;margin:0 2px;padding:0 5px;border:1px solid var(--line,rgba(0,0,0,.14));border-radius:var(--r-xs);background:var(--accbg,rgba(37,99,235,.1));color:var(--acc2,#2563eb);font:12px/1.5 Consolas,monospace;cursor:pointer}
 .rdr-cite:hover{border-color:var(--acc2,#2563eb)}
+/* V08-05 续：存档文章正文 */
+.rdr-art-head{padding:6px 0 14px;border-bottom:1px solid var(--line,rgba(0,0,0,.08));margin-bottom:12px}
+.rdr-art-head h1{font-size:22px;line-height:1.4;margin:0 0 6px;color:var(--txt,#1f2328)}
+.rdr-art-body .rdr-p{padding:4px 10px;line-height:1.85}
+.rdr-art-b-h1{font-size:18px;font-weight:700;color:var(--txt,#1f2328);margin-top:10px}
+.rdr-art-b-h2{font-size:16px;font-weight:700;color:var(--txt,#1f2328);margin-top:6px}
+.rdr-art-b-h3{font-size:14px;font-weight:700;color:var(--txt,#1f2328)}
+.rdr-art-b-quote{border-left:3px solid var(--line,rgba(0,0,0,.18));color:var(--txt2,#5b6470);font-size:14px}
+.rdr-art-b-list{padding-left:28px}
+.rdr-art-img{display:block;max-width:100%;height:auto;border-radius:var(--r-sm);margin:4px 0}
+.rdr-hl-flash{background:var(--accbg,rgba(37,99,235,.1));border-color:var(--acc2,#2563eb)}
 
 /* ===== V08-04 感知去重（重复内容视图） ===== */
 .dup-head{padding:14px 16px;margin-bottom:12px;display:flex;flex-direction:column;gap:10px}

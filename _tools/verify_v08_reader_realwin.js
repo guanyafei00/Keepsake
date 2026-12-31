@@ -7,8 +7,9 @@
 //   ⑤ 导出高亮 Markdown（rdrExportHl）
 //   ⑥ Side 问答（mock AI）：prompt 以「问题：」开头且含带时间戳字幕；引用 [12:34] 点击跳播到 754s；qa 落盘
 //   ⑦ 截图：真 ffmpeg 抽帧到 <base>.shots/shot-*.png，路径回写 notes.outline.segments[2].shot，DOM 显示 .rdr-shot
-//   ⑧ 返回文档列表：rdrBackToList → 列表出现「测试视频」（大纲 12 段 / 高亮 2 条），点条目重新打开
-//   ⑨ 全程 0 JS 异常；AI 开关 IPC 可切回关闭
+//   ⑧ 返回文档列表：rdrBackToList → 列表出现「测试视频」（大纲 12 段 / 高亮 2 条）与「存档文章标题」，点视频条目重新打开
+//   ⑨ 存档文章并入独立阅读页：列表进文章 → 正文/本地图片/段落高亮/文章问答/导出段落号；档案抽屉 openArticle 入口同走阅读页
+//   ⑩ 全程 0 JS 异常；AI 开关 IPC 可切回关闭
 'use strict';
 const { spawn, spawnSync } = require('child_process');
 const fs = require('fs');
@@ -26,6 +27,10 @@ const SRT = path.join(DL, '测试视频.srt');
 const NOTES = path.join(DL, '测试视频.notes.json');
 const MD = path.join(DL, '测试视频.highlights.md');
 const SHOTS = path.join(DL, '测试视频.shots');
+const ART_DIR = path.join(DL, '存档文章');
+const ART_MD = path.join(ART_DIR, 'article.md');
+const ART_NOTES = path.join(ART_DIR, 'article.notes.json');
+const ART_HL = path.join(ART_DIR, 'article.highlights.md');
 const MOCK_ANSWER = '结论：前半段讲了第一件事 [00:05]，中段提到重点 [12:34]，结尾做了总结 [24:00]。';
 const AI_OUTLINE = JSON.stringify({ items: [{ i: 1, title: 'AI标题一', summary: 'AI摘要一' }, { i: 2, title: 'AI标题二', summary: 'AI摘要二' }] });
 const checks = [];
@@ -94,6 +99,12 @@ async function launch() {
       '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'stillimage', '-pix_fmt', 'yuv420p', '-g', '300', '-c:a', 'aac', '-b:a', '16k', '-shortest', MEDIA], { timeout: 180000, windowsHide: true, encoding: 'utf8' });
     if (ff.error || ff.status !== 0 || !fs.existsSync(MEDIA)) throw new Error('ffmpeg 生成 30 分钟素材失败：' + String((ff.error && ff.error.message) || ff.stderr || '').slice(-300));
     fs.writeFileSync(SRT, makeSrt(300, 6000, 5000), 'utf8');
+    // 存档文章素材（真实 article.md + meta.json + assets/pic.png）
+    fs.mkdirSync(path.join(ART_DIR, 'assets'), { recursive: true });
+    fs.writeFileSync(ART_MD, '# 深度文章标题\n\n> 作者甲 · 2026-01-01\n> 原文：https://example.com/a\n\n第一段正文内容，讲重点是本地阅读。\n\n![配图](assets/pic.png)\n\n## 小标题\n\n第二段正文内容，包含更多细节。\n', 'utf8');
+    fs.writeFileSync(path.join(ART_DIR, 'meta.json'), JSON.stringify({ title: '存档文章标题', author: '作者甲', publishTime: '2026-01-01', url: 'https://example.com/a' }), 'utf8');
+    fs.writeFileSync(path.join(ART_DIR, 'index.html'), '<html></html>', 'utf8');
+    fs.writeFileSync(path.join(ART_DIR, 'assets', 'pic.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', 'base64'));
     console.log('素材大小:', (fs.statSync(MEDIA).size / 1024).toFixed(0) + ' KB');
 
     const aiReqs = [];
@@ -303,23 +314,80 @@ async function launch() {
       const items = [...document.querySelectorAll('#rdrList .rdr-doc-item')].map(n => n.textContent);
       const off = await window.keepsake.settingsSetReaderAiOutline(false);
       const on = await window.keepsake.settingsSetReaderAiOutline(true);
-      const it = document.querySelector('#rdrList .rdr-doc-item');
+      const it = [...document.querySelectorAll('#rdrList .rdr-doc-item')].find(n => /测试视频/.test(n.textContent || ''));
       if (it) it.click();
-      for (let i = 0; i < 40 && !(_rd && _rd.notes); i++) await new Promise(r => setTimeout(r, 250));
+      for (let i = 0; i < 40 && !(_rd && _rd.cues && _rd.cues.length === 300); i++) await new Promise(r => setTimeout(r, 250));
       return JSON.stringify({ n: items.length, items, docBack: !!(_rd && _rd.cues.length === 300), hlBack: _rd && _rd.notes ? _rd.notes.highlights.length : -1,
         offOk: off && off.ok && off.readerAiOutline === false, onOk: on && on.ok && on.readerAiOutline === true, errs: window.__errs || [] });
     })()`, 40000);
     console.log('列表:', listRaw.slice(0, 600));
     const ls = JSON.parse(listRaw);
-    checks.push(['⑧ 返回文档列表：列出「测试视频」（含大纲 12 段/高亮 2 条元信息）；点条目重新打开同一文档 300 句且笔记保留；settingsSetReaderAiOutline(false/true) 可切换落盘',
-      ls.n === 1 && /测试视频/.test(ls.items[0]) && /大纲 12 段/.test(ls.items[0]) && /高亮 2 条/.test(ls.items[0])
+    checks.push(['⑧ 返回文档列表：列出「测试视频」（含大纲 12 段/高亮 2 条元信息）与「存档文章标题」；点视频条目重新打开同一文档 300 句且笔记保留；settingsSetReaderAiOutline(false/true) 可切换落盘',
+      ls.n === 2 && ls.items.some(x => /测试视频/.test(x) && /大纲 12 段/.test(x) && /高亮 2 条/.test(x))
+      && ls.items.some(x => /存档文章标题/.test(x) && /存档文章/.test(x))
       && ls.docBack === true && ls.hlBack === 2 && ls.offOk === true && ls.onOk === true
       && Array.isArray(ls.errs) && ls.errs.length === 0]);
 
-    // ⑨ 全程 0 JS 错
+    // ⑨ 存档文章并入独立阅读页（列表点开 → 正文/图片/段落高亮/问答/导出；档案抽屉入口 openArticle）
+    const artRaw = await cdpEval(Ws, `(async () => {
+      rdrBackToList();
+      for (let i = 0; i < 40 && !(_rdList.loaded && document.querySelectorAll('#rdrList .rdr-doc-item').length >= 2); i++) await new Promise(r => setTimeout(r, 250));
+      const it = [...document.querySelectorAll('#rdrList .rdr-doc-item')].find(n => /存档文章标题/.test(n.textContent || ''));
+      if (it) it.click();
+      for (let i = 0; i < 40 && !(_rd && _rd.kind === 'article'); i++) await new Promise(r => setTimeout(r, 250));
+      const tabNames = [...document.querySelectorAll('.rdr-tabs .ks-btn')].map(b => b.textContent.trim());
+      let img = document.querySelector('#rdrBody .rdr-art-img');
+      for (let i = 0; i < 25 && !(img && img.complete && img.naturalWidth > 0); i++) { await new Promise(r => setTimeout(r, 100)); img = document.querySelector('#rdrBody .rdr-art-img'); }
+      const imgOk = !!(img && img.complete && img.naturalWidth > 0);
+      const imgSrc = img ? img.getAttribute('src') : '';
+      const imgW = img ? img.naturalWidth : -1;
+      // 正文段落高亮
+      const hb = document.querySelector('#rdrBody .rdr-p[data-i="3"] .rdr-phl');
+      if (hb) hb.click();
+      await new Promise(r => setTimeout(r, 200));
+      const range = (document.querySelector('.rdr-hl-range') || {}).textContent || '';
+      const taN = document.getElementById('rdrHlNote');
+      if (taN) { taN.value = '文章重点批注'; taN.dispatchEvent(new Event('input')); }
+      rdrHlSetColor('blue');
+      const sb = document.getElementById('rdrHlSaveBtn'); if (sb) sb.click();
+      for (let i = 0; i < 30 && !(_rd.notes.highlights && _rd.notes.highlights.length >= 1); i++) await new Promise(r => setTimeout(r, 200));
+      await new Promise(r => setTimeout(r, 250));
+      const ex = await window.keepsake.readerExportHl(_rd.srtPath);
+      // 文章问答
+      rdrSetTab('qa');
+      await new Promise(r => setTimeout(r, 150));
+      const inp = document.getElementById('rdrAskQ'); if (inp) inp.value = '这篇文章讲了什么？';
+      const btn = document.getElementById('rdrAskBtn'); if (btn) btn.click();
+      for (let i = 0; i < 60 && !(_rd.notes.qa && _rd.notes.qa.length >= 1 && !_rd.busy); i++) await new Promise(r => setTimeout(r, 250));
+      await new Promise(r => setTimeout(r, 250));
+      const cites = document.querySelectorAll('#rdrBody .rdr-cite').length;
+      // 档案抽屉入口（传文章目录）
+      await openArticle(${JSON.stringify(ART_DIR)});
+      for (let i = 0; i < 40 && !(_rd && _rd.kind === 'article'); i++) await new Promise(r => setTimeout(r, 250));
+      return JSON.stringify({ kind: _rd.kind, title: _rd.title, tabNames, blocks: document.querySelectorAll('#rdrBody .rdr-art-body .rdr-p').length,
+        imgOk, imgSrc, imgW, h2: document.querySelectorAll('#rdrBody .rdr-art-b-h2').length, noPlayer: !document.getElementById('rdrPlayer'),
+        range, hlN: _rd.notes.highlights.length, para: _rd.notes.highlights[0] ? _rd.notes.highlights[0].para : -1,
+        exOk: ex && ex.ok === true, qaN: _rd.notes.qa.length, cites, errs: window.__errs || [] });
+    })()`, 60000);
+    console.log('文章:', artRaw.slice(0, 700));
+    const art = JSON.parse(artRaw);
+    const artDisk = fs.existsSync(ART_NOTES) ? JSON.parse(fs.readFileSync(ART_NOTES, 'utf8')) : null;
+    const artHlTxt = fs.existsSync(ART_HL) ? fs.readFileSync(ART_HL, 'utf8') : '';
+    const artAsk = aiReqs.filter(r => r.kind === 'ask').slice(-1)[0] || {};
+    checks.push(['⑨ 存档文章并入独立阅读页：列表点开文章→无播放器/仅 3 标签（无大纲）、正文段落与本地图片渲染、小标题渲染；点第 4 段「高亮」带入段落号并写批注落盘 article.notes.json；' +
+       '导出 article.highlights.md 用「第 N 段」无时间码；文章 Side 问答 prompt 以「问题：」开头且含「文章正文：」不含「带时间戳字幕」，回答时间戳不转跳播按钮；openArticle(文章目录) 同走阅读页',
+      art.kind === 'article' && art.title === '存档文章标题' && art.noPlayer && art.tabNames.length === 3 && !art.tabNames.includes('时间戳大纲')
+      && art.blocks >= 5 && art.imgOk === true && art.h2 === 1 && /第 4 段/.test(art.range)
+      && art.hlN === 1 && art.para === 3 && art.exOk === true && art.qaN === 1 && art.cites === 0
+      && !!artDisk && artDisk.highlights.length === 1 && artDisk.highlights[0].para === 3 && artDisk.highlights[0].note === '文章重点批注' && artDisk.qa.length === 1
+      && /第 4 段/.test(artHlTxt) && /文章重点批注/.test(artHlTxt) && !/00:00/.test(artHlTxt)
+      && String(artAsk.user).startsWith('问题：这篇文章讲了什么？') && /文章正文：/.test(artAsk.user) && !/带时间戳字幕/.test(artAsk.user) && /第一段正文内容/.test(artAsk.user)
+      && Array.isArray(art.errs) && art.errs.length === 0]);
+
+    // ⑩ 全程 0 JS 错
     const finalRaw = await cdpEval(Ws, `(async () => { await new Promise(r => setTimeout(r, 300)); return JSON.stringify({ errs: window.__errs || [] }); })()`, 10000);
     const fin = JSON.parse(finalRaw);
-    checks.push(['⑨ 全程 0 JS 异常', Array.isArray(fin.errs) && fin.errs.length === 0]);
+    checks.push(['⑩ 全程 0 JS 异常', Array.isArray(fin.errs) && fin.errs.length === 0]);
   } catch (e) {
     console.log('异常: ' + (e && e.stack || e));
     checks.push(['异常中断: ' + String(e && e.message || e), false]);

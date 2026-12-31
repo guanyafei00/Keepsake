@@ -3,7 +3,8 @@
 //   reader:genOutline（规则式时间戳大纲：30 分钟素材 8–15 段；设置 readerAiOutline 开且 AI 就绪时用 AI 写标题/摘要，失败回退）、
 //   reader:hlSave / reader:hlDel（高亮批注增删改）、reader:ask（Side 问答：问题在前 + 时间戳字幕节选走 ai.run('readerAsk')，回答引用 [mm:ss] 解析，问答落 notes.qa）、
 //   reader:shot（ffmpeg 按时间点抽帧到 <base>.shots/）、reader:exportHl（导出 <base>.highlights.md）、
-//   reader:list（独立阅读页文档列表：下载目录内的字幕/笔记条目）
+//   reader:list（独立阅读页文档列表：下载目录内的字幕/转写文稿与存档文章 article.md）
+// 存档文章（<目录>/article.md + meta.json + assets/）与字幕统一走阅读页：文章以正文段落号锚高亮，禁用大纲/截图，问答走文章正文。
 // 全部限定下载目录内文件（insideOutDir）。高亮/批注保存时自动同步 <base>.highlights.md 到全文索引（prune:false，可被媒体库搜索到）。
 // 纯 Node（不顶层 require electron），单测可直接 configure(ctx) + registerIpc(fake) 调 handler。
 'use strict';
@@ -12,6 +13,7 @@ const path = require('path');
 const { spawnSync } = require('child_process');
 const outline = require('./outline');
 const subwork = require('./subwork');
+const readerArticle = require('./reader_article');
 const ai = require('./ai');
 
 let _getCtx = null;
@@ -25,13 +27,18 @@ function ctx() {
 // 后者会再剥一次「最后一个扩展名」——带点文件名（如 my.lecture.2024.srt）会被剥成 my.lecture.notes.json 串号。
 function notesPathOf(ro) { return subwork.baseStem(ro.srtPath) + '.notes.json'; }
 function highlightsMdPathOf(ro) { return subwork.baseStem(ro.srtPath) + '.highlights.md'; }
-function titleOf(ro) { return path.basename(ro.mediaPath || ro.srtPath).replace(/\.[^.]+$/, ''); }
+function titleOf(ro) { return ro.kind === 'article' ? (ro.title || path.basename(path.dirname(ro.srtPath))) : path.basename(ro.mediaPath || ro.srtPath).replace(/\.[^.]+$/, ''); }
 
-// 独立阅读页文档列表：扫下载目录（深度≤5、最多 500 个目录/300 条）里的 *.srt，按 baseStem 去重（同一视频的 zh/en 多语言字幕只留一条）
+// 独立阅读页文档列表：扫下载目录（深度≤5、最多 500 个目录/300 条）里的 *.srt 与存档文章 article.md；
+// 字幕按 baseStem 去重（同一视频 zh/en 只留一条），文章按目录去重。
 const MEDIA_EXTS = ['.mp4', '.mkv', '.webm', '.mov', '.avi', '.flv', '.m4a', '.mp3', '.wav', '.flac', '.aac', '.ogg', '.opus'];
+function readMeta(dir) {
+  try { const m = JSON.parse(fs.readFileSync(path.join(dir, 'meta.json'), 'utf8')); return m && typeof m === 'object' ? m : {}; } catch (e) { return {}; }
+}
 function listDocs(root, kw) {
   const items = [];
   const seenBase = new Set();
+  const seenPath = new Set();
   const stack = [{ dir: root, depth: 0 }];
   let visited = 0;
   const MAX_DIRS = 500, MAX_ITEMS = 300, MAX_DEPTH = 5;
@@ -41,7 +48,7 @@ function listDocs(root, kw) {
     let ents = [];
     try { ents = fs.readdirSync(cur.dir, { withFileTypes: true }); } catch (e) { continue; }
     const byLower = new Map();
-    const srts = [];
+    const srts = [], articles = [];
     for (const d of ents) {
       const name = String(d.name || '');
       const full = path.join(cur.dir, name);
@@ -52,6 +59,7 @@ function listDocs(root, kw) {
       if (!d.isFile()) continue;
       byLower.set(name.toLowerCase(), full);
       if (/\.srt$/i.test(name)) srts.push(full);
+      else if (/^article\.md$/i.test(name)) articles.push(full);
     }
     for (const srt of srts) {
       if (items.length >= MAX_ITEMS) break;
@@ -68,7 +76,19 @@ function listDocs(root, kw) {
       let at = 0, hlCount = 0, segCount = 0, hasNotes = false;
       try { if (fs.statSync(notesFile).isFile()) { hasNotes = true; const n = outline.loadNotes(notesFile); if (n) { at = n.at || 0; hlCount = n.highlights.length; segCount = n.outline ? n.outline.segments.length : 0; } } } catch (e) {}
       const title = path.basename(base);
-      items.push({ srtPath: srt, mediaPath, title, hasNotes, at, hlCount, segCount });
+      items.push({ kind: 'subtitle', srtPath: srt, mediaPath, title, hasNotes, at, hlCount, segCount });
+    }
+    for (const artMd of articles) {
+      if (items.length >= MAX_ITEMS) break;
+      const pk = artMd.toLowerCase();
+      if (seenPath.has(pk)) continue;
+      seenPath.add(pk);
+      const artDir = path.dirname(artMd);
+      const notesFile = subwork.baseStem(artMd) + '.notes.json';
+      let at = 0, hlCount = 0, hasNotes = false;
+      try { if (fs.statSync(notesFile).isFile()) { hasNotes = true; const n = outline.loadNotes(notesFile); if (n) { at = n.at || 0; hlCount = n.highlights.length; } } } catch (e) {}
+      const title = readerArticle.titleOf(readMeta(artDir), null, artDir);
+      items.push({ kind: 'article', srtPath: artMd, mediaPath: '', title, hasNotes, at, hlCount, segCount: 0 });
     }
   }
   const k = String(kw == null ? '' : kw).trim().toLowerCase();
@@ -78,14 +98,31 @@ function listDocs(root, kw) {
 }
 
 function registerIpc(ipcMain) {
-  // 解析下载目录内文件 → resolveOpen 结果（统一错误文案）
+  // 解析下载目录内文件 → 字幕/音视频 resolveOpen 或存档文章结果（统一错误文案）
   function resolveTarget(filePath) {
-    const resolved = ctx().insideOutDir(filePath);
+    let resolved = ctx().insideOutDir(filePath);
     if (!resolved) return { err: '只允许操作下载目录内的文件' };
+    if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
+      const artMd = path.join(resolved, 'article.md');
+      if (!fs.existsSync(artMd)) return { err: '目录里没有可阅读的 article.md' };
+      resolved = artMd;
+    }
     if (!fs.existsSync(resolved)) return { err: '文件不存在（可能已被删除）' };
+    if (/^article\.md$/i.test(path.basename(resolved))) {
+      const artDir = path.dirname(resolved);
+      let md = '';
+      try { md = fs.readFileSync(resolved, 'utf8'); } catch (e) { return { err: '读取文章失败：' + String((e && e.message) || e) }; }
+      const meta = readMeta(artDir);
+      const parsed = readerArticle.parseArticleMd(md, artDir);
+      const title = readerArticle.titleOf(meta, parsed, artDir);
+      return { ro: {
+        kind: 'article', srtPath: resolved, mediaPath: '', cues: [], title,
+        article: { title, info: readerArticle.metaOf(meta, md), md: md.slice(0, readerArticle.MAX_MD), blocks: parsed.blocks },
+      } };
+    }
     const ro = subwork.resolveOpen({ filePath: resolved, userData: ctx().userData });
     if (!ro.ok) return { err: ro.reason || '无法打开' };
-    return { ro };
+    return { ro: { ...ro, kind: 'subtitle' } };
   }
   // 高亮/批注 → 自动写 <base>.highlights.md 并同步全文索引（空高亮则清理）；任何索引异常不影响笔记保存
   function syncHighlightsIndex(ro, notes) {
@@ -93,7 +130,7 @@ function registerIpc(ipcMain) {
     const title = titleOf(ro);
     const c = ctx();
     try {
-      const md = outline.exportHighlightsMd(notes, { title });
+      const md = outline.exportHighlightsMd(notes, { title, kind: ro.kind });
       if (md) {
         outline.writeAtomic(mdPath, md);
         if (c.textindex && typeof c.textindex.reindex === 'function') {
@@ -120,8 +157,8 @@ function registerIpc(ipcMain) {
     const notesFile = notesPathOf(ro);
     const notes = outline.loadNotes(notesFile) || outline.emptyNotes();
     return {
-      ok: true, srtPath: ro.srtPath, mediaPath: ro.mediaPath || '', cues: ro.cues,
-      notesFile, notes, title: titleOf(ro),
+      ok: true, kind: ro.kind, srtPath: ro.srtPath, mediaPath: ro.mediaPath || '', cues: ro.cues,
+      notesFile, notes, title: titleOf(ro), article: ro.article || null,
     };
   });
 
@@ -147,6 +184,7 @@ function registerIpc(ipcMain) {
     const t = resolveTarget(filePath);
     if (t.err) return { ok: false, reason: t.err };
     const ro = t.ro;
+    if (ro.kind === 'article') return { ok: false, reason: '存档文章没有时间轴，不支持时间戳大纲' };
     const src = (Array.isArray(cues) && cues.length) ? cues : ro.cues;
     const gen = outline.generateOutline(src, { maxSegments });
     if (!gen.segments.length) return { ok: false, reason: '没有可用字幕句，无法生成大纲' };
@@ -212,7 +250,9 @@ function registerIpc(ipcMain) {
     if (!runAi) return { ok: false, reason: '请先在设置页配置 AI 接口（Side 问答用）' };
     const notes = outline.loadNotes(notesPathOf(ro)) || outline.emptyNotes();
     const srcCues = (Array.isArray(cues) && cues.length) ? cues : ro.cues;
-    const prompt = outline.buildAskPrompt({ question: q, cues: srcCues, outline: outl || notes.outline, maxChars: 14000 });
+    const prompt = ro.kind === 'article'
+      ? readerArticle.buildArticleAskPrompt({ question: q, md: ro.article.md, maxChars: 14000 })
+      : outline.buildAskPrompt({ question: q, cues: srcCues, outline: outl || notes.outline, maxChars: 14000 });
     let answer;
     try { answer = await runAi('readerAsk', prompt); }
     catch (err) { return { ok: false, reason: 'Side 问答失败：' + String((err && err.message) || err).slice(0, 300) }; }
@@ -228,6 +268,7 @@ function registerIpc(ipcMain) {
     const t = resolveTarget(filePath);
     if (t.err) return { ok: false, reason: t.err };
     const ro = t.ro;
+    if (ro.kind === 'article') return { ok: false, reason: '存档文章没有时间轴，无法截图' };
     const media = ro.mediaPath;
     if (!media || !fs.existsSync(media)) return { ok: false, reason: '这个条目没有对应的音视频文件，无法截图' };
     const at = Math.max(0, Math.min(24 * 3600 * 1000, Math.round(Number(ms) || 0)));
@@ -260,7 +301,7 @@ function registerIpc(ipcMain) {
     if (t.err) return { ok: false, reason: t.err };
     const ro = t.ro;
     const notes = outline.loadNotes(notesPathOf(ro)) || outline.emptyNotes();
-    const md = outline.exportHighlightsMd(notes, { title: title || titleOf(ro) });
+    const md = outline.exportHighlightsMd(notes, { title: title || titleOf(ro), kind: ro.kind });
     if (!md) return { ok: false, reason: '还没有高亮或批注可导出' };
     const mdPath = highlightsMdPathOf(ro);
     try { outline.writeAtomic(mdPath, md); } catch (err) { return { ok: false, reason: '导出失败：' + String((err && err.message) || err) }; }
