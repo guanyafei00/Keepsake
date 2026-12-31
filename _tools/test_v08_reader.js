@@ -5,9 +5,10 @@
 //   ③ notes.json 原子保存/读取/坏文件/版本不符
 //   ④ 高亮：upsert/更新/不存在/空文本拒绝/非法时间/颜色白名单/排序/删除/搜索/导出 Markdown/上限
 //   ⑤ Side 问答上下文：问题在前、超预算截断按词命中+邻句、无命中取前 40 句、大纲片段、parseCitations、appendQa FIFO
-//   ⑥ ipc_reader：8 条通道 handler（open/genOutline/hlSave/hlDel/ask/exportHl/saveNotes/shot）
+//   ⑥ ipc_reader：9 条通道 handler（open/list/genOutline/hlSave/hlDel/ask/exportHl/saveNotes/shot）
 //      + 越界拒绝 + AI 未配提示 + 注入 ffmpegRun + 注入 textindex（高亮自动同步全文索引）
-//   ⑦ 接线契约：IPC 基线 228、preload、main 注册、ai.TASKS.readerAsk、UI 函数与容器、CSS 类、outline 零 electron
+//   ⑦ 接线契约：IPC 基线 230、preload、main 注册、ai.TASKS.readerAsk/readerOutline、独立阅读页 UI 函数/容器、CSS 类、textindex.removeDoc 导出、outline 零 electron
+//   ⑧ V08-05 续：AI 写大纲标题摘要（开关/回退/解析）+ reader:list 文档列表 + 带点文件名 notes 路径不串号 + 草稿同步
 // 离线确定性：临时目录，不碰真实用户目录与网络。
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path'), assert = require('assert');
@@ -252,9 +253,9 @@ function makeCues(n, stepMs = 6000, durMs = 5000) {
       enginePick: () => 'C:/fake/ffmpeg.exe',
     }));
     R.registerIpc(ipcMain);
-    const chans = ['reader:open', 'reader:saveNotes', 'reader:genOutline', 'reader:hlSave', 'reader:hlDel', 'reader:ask', 'reader:shot', 'reader:exportHl'];
+    const chans = ['reader:open', 'reader:saveNotes', 'reader:genOutline', 'reader:hlSave', 'reader:hlDel', 'reader:ask', 'reader:shot', 'reader:exportHl', 'reader:list'];
     for (const c of chans) assert.strictEqual(typeof handlers[c], 'function', '注册 ' + c);
-    assert.strictEqual(Object.keys(handlers).length, 8);
+    assert.strictEqual(Object.keys(handlers).length, 9);
 
     const open = handlers['reader:open']({}, { filePath: srt });
     assert.strictEqual(open.ok, true, JSON.stringify(open));
@@ -264,7 +265,7 @@ function makeCues(n, stepMs = 6000, durMs = 5000) {
     assert.strictEqual(open.notes.highlights.length, 0);
     assert.ok(!handlers['reader:open']({}, { filePath: path.join(tmp, 'x.srt') }).ok, '越界拒绝');
 
-    const gen = handlers['reader:genOutline']({}, { filePath: srt, cues });
+    const gen = await handlers['reader:genOutline']({}, { filePath: srt, cues });
     assert.strictEqual(gen.ok, true, JSON.stringify(gen));
     assert.ok(gen.outline.segments.length >= 8 && gen.outline.segments.length <= 15, '段数 8–15：' + gen.outline.segments.length);
     assert.ok(fs.existsSync(open.notesFile), '落盘 .notes.json');
@@ -342,14 +343,107 @@ function makeCues(n, stepMs = 6000, durMs = 5000) {
     assert.strictEqual(hl2.ok, true);
   });
 
+  // ⑧ V08-05 续：AI 写大纲 + reader:list + 带点文件名 notes + textindex.removeDoc
+  await t('⑧ AI 写大纲标题摘要 + reader:list + 带点文件名 notes 路径不串号 + 草稿同步', async () => {
+    // AI 提示词/解析（纯函数）
+    const segs = [{ startMs: 0, endMs: 6000, title: '旧1', summary: '旧摘要1' }, { startMs: 6000, endMs: 12000, title: '旧2', summary: '旧摘要2' }];
+    const p2 = O.buildOutlineAiPrompt(segs, makeCues(2));
+    assert.ok(/分段文本/.test(p2) && /1\. \[00:00–00:06\] 第1句字幕内容/.test(p2) && /2\. \[00:06–00:12\] 第2句/.test(p2), 'prompt 含分段带时间码文本');
+    assert.ok(/只输出严格 JSON/.test(p2));
+    const pa = O.parseOutlineAi('```json\n{"items":[{"i":1,"title":"开场","summary":"引出主题"},{"i":2,"title":"展开","summary":"解释细节"}]}\n```', segs);
+    assert.strictEqual(pa.applied, 2);
+    assert.strictEqual(pa.segments[0].title, '开场'); assert.strictEqual(pa.segments[1].summary, '解释细节');
+    assert.strictEqual(segs[0].title, '旧1', '不原地改入参');
+    const paBad = O.parseOutlineAi('抱歉我不能', segs);
+    assert.strictEqual(paBad.applied, 0);
+    const paArr = O.parseOutlineAi('[{"index":0,"title":"零基"}]', segs);
+    assert.strictEqual(paArr.segments[0].title, '零基', '0 基 index 兼容');
+    const paShort = O.parseOutlineAi('{"items":[{"i":9,"title":"越界"},{"i":1,"title":"  "}]}', segs);
+    assert.strictEqual(paShort.applied, 0, '越界/空标题不计');
+
+    // IPC：AI 开关 + reader:list + 带点文件名
+    const R = require('../app/lib/ipc_reader');
+    const outDir = path.join(tmp, 'out2'); const ud = path.join(tmp, 'ud2');
+    fs.mkdirSync(path.join(outDir, 'sub'), { recursive: true }); fs.mkdirSync(ud, { recursive: true });
+    const pad = (n, w) => String(n).padStart(w, '0');
+    const fmt = ms => pad(Math.floor(ms / 3600000), 2) + ':' + pad(Math.floor(ms % 3600000 / 60000), 2) + ':' + pad(Math.floor(ms % 60000 / 1000), 2) + ',' + pad(ms % 1000, 3);
+    const writeSrt = fp => fs.writeFileSync(fp, makeCues(4).map((c, i) => (i + 1) + '\n' + fmt(c.start) + ' --> ' + fmt(c.end) + '\n' + c.src + '\n').join('\n'), 'utf8');
+    const dotted = path.join(outDir, 'my.lecture.2024.srt');
+    writeSrt(dotted);
+    fs.writeFileSync(path.join(outDir, 'my.lecture.2024.mp4'), Buffer.from('fake'));
+    writeSrt(path.join(outDir, 'plain.srt'));
+    fs.writeFileSync(path.join(outDir, 'plain.wav'), Buffer.from('fake'));
+    writeSrt(path.join(outDir, 'sub', 'nested.srt'));
+    fs.mkdirSync(path.join(outDir, 'sub', 'nested.shots'), { recursive: true });
+    const insideOutDir = p => { try { const r = path.resolve(String(p || '')); return (r === path.resolve(outDir) || r.startsWith(path.resolve(outDir) + path.sep)) ? r : null; } catch (e) { return null; } };
+    const handlers = {}; const ipcMain = { handle: (ch, fn) => { handlers[ch] = fn; } };
+    const aiCalls = [];
+    let st = { readerAiOutline: false };
+    const reset = (extra) => R.configure(() => Object.assign({ userData: ud, insideOutDir, outDir: () => outDir, settings: { get: () => st }, textindex: { reindex: () => {}, removeDoc: () => {} } }, extra || {}));
+    reset({ aiRun: async (task, prompt) => { aiCalls.push({ task, prompt }); return '{"items":[{"i":1,"title":"AI标题一","summary":"AI摘要一"}]}'; } });
+    R.registerIpc(ipcMain);
+    // 带点文件名 notes 路径不再被剥两次
+    const od = handlers['reader:open']({}, { filePath: dotted });
+    assert.strictEqual(od.ok, true, JSON.stringify(od));
+    assert.strictEqual(od.notesFile, path.join(outDir, 'my.lecture.2024.notes.json'), '带点文件名不串号：' + od.notesFile);
+    // 开关关：不调 AI，规则式
+    const g0 = await handlers['reader:genOutline']({}, { filePath: dotted });
+    assert.strictEqual(g0.ok, true); assert.strictEqual(g0.ai, false); assert.strictEqual(aiCalls.length, 0);
+    assert.ok(!g0.outline.ai);
+    // 开关开 + AI 就绪：用 AI 标题摘要并落盘标记
+    st = { readerAiOutline: true };
+    const g1 = await handlers['reader:genOutline']({}, { filePath: dotted });
+    assert.strictEqual(g1.ok, true, JSON.stringify(g1)); assert.strictEqual(g1.ai, true); assert.strictEqual(aiCalls.length, 1);
+    assert.strictEqual(aiCalls[0].task, 'readerOutline');
+    assert.strictEqual(g1.outline.segments[0].title, 'AI标题一');
+    assert.strictEqual(g1.outline.ai, true);
+    const onDisk = JSON.parse(fs.readFileSync(od.notesFile, 'utf8'));
+    assert.strictEqual(onDisk.outline.ai, true, 'notes.json 保留 ai 标记');
+    assert.strictEqual(onDisk.outline.segments[0].title, 'AI标题一');
+    // 开关开但未配 AI → 回退规则式 + 提示
+    reset({ aiRun: undefined });
+    const g2 = await handlers['reader:genOutline']({}, { filePath: dotted });
+    assert.strictEqual(g2.ok, true); assert.strictEqual(g2.ai, false);
+    assert.ok(/配置 AI/.test(g2.aiNote), '未配 AI 提示：' + g2.aiNote);
+    // 开关开但 AI 抛错 → 回退规则式 + 提示
+    reset({ aiRun: async () => { throw new Error('net down'); } });
+    const g3 = await handlers['reader:genOutline']({}, { filePath: dotted });
+    assert.strictEqual(g3.ok, true); assert.strictEqual(g3.ai, false);
+    assert.ok(/回退规则式/.test(g3.aiNote) && /net down/.test(g3.aiNote));
+    // AI 返回垃圾 → 回退规则式 + 提示
+    reset({ aiRun: async () => '不是 JSON' });
+    const g4 = await handlers['reader:genOutline']({}, { filePath: dotted });
+    assert.strictEqual(g4.ok, true); assert.strictEqual(g4.ai, false);
+    assert.ok(/无法解析/.test(g4.aiNote));
+    // reader:list：列出 3 个文档（嵌套/带点/纯文本），带媒体标记与笔记计数；kw 过滤；shots 目录不进
+    reset({});
+    const ls = handlers['reader:list']({}, {});
+    assert.strictEqual(ls.ok, true, JSON.stringify(ls));
+    const titles = ls.items.map(x => x.title).sort();
+    assert.deepStrictEqual(titles, ['my.lecture.2024', 'nested', 'plain']);
+    const itD = ls.items.find(x => x.title === 'my.lecture.2024');
+    assert.ok(itD.mediaPath.endsWith('my.lecture.2024.mp4') && itD.hasNotes === true && itD.segCount >= 1, '列表带笔记与大纲段数');
+    assert.ok(ls.items.find(x => x.title === 'plain').mediaPath.endsWith('plain.wav'));
+    assert.ok(!ls.items.some(x => /shots/.test(x.srtPath)));
+    const lsKw = handlers['reader:list']({}, { kw: 'lec' });
+    assert.strictEqual(lsKw.items.length, 1);
+    assert.ok(/my\.lecture\.2024/.test(lsKw.items[0].title));
+    const lsKw2 = handlers['reader:list']({}, { kw: 'NEST' });
+    assert.strictEqual(lsKw2.items.length, 1);
+    assert.ok(/nested/.test(lsKw2.items[0].title));
+    // 无 outDir → 明确拒绝
+    R.configure(() => ({ userData: ud, insideOutDir, settings: { get: () => st } }));
+    assert.strictEqual(handlers['reader:list']({}, {}).ok, false);
+  });
+
   // ⑦ 接线契约
-  await t('⑦ 接线契约：IPC 基线 228（+8 reader:*）；ipc_reader 无 electron 顶层依赖；main require/configure/register；preload 8 接口；ai.readerAsk；UI 函数/onclick/容器；CSS 类；outline 零 electron', async () => {
+  await t('⑦ 接线契约：IPC 基线 230（+8 reader:*）；ipc_reader 无 electron 顶层依赖；main require/configure/register；preload 8 接口；ai.readerAsk；UI 函数/onclick/容器；CSS 类；outline 零 electron', async () => {
     const base = src('_tools/ipc_channels_baseline.txt').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-    assert.strictEqual(base.length, 228, '基线 220 + V08-05 阅读器 8 通道');
-    for (const c of ['reader:open', 'reader:saveNotes', 'reader:genOutline', 'reader:hlSave', 'reader:hlDel', 'reader:ask', 'reader:shot', 'reader:exportHl'])
+    assert.strictEqual(base.length, 230, '基线 220 + V08-05 阅读器 8 通道');
+    for (const c of ['reader:open', 'reader:saveNotes', 'reader:genOutline', 'reader:hlSave', 'reader:hlDel', 'reader:ask', 'reader:shot', 'reader:exportHl', 'reader:list', 'settings:setReaderAiOutline'])
       assert.ok(base.includes(c + "'"), '基线含 ' + c);
     const ipc = src('app/lib/ipc_reader.js');
-    for (const c of ['reader:open', 'reader:saveNotes', 'reader:genOutline', 'reader:hlSave', 'reader:hlDel', 'reader:ask', 'reader:shot', 'reader:exportHl'])
+    for (const c of ['reader:open', 'reader:saveNotes', 'reader:genOutline', 'reader:hlSave', 'reader:hlDel', 'reader:ask', 'reader:shot', 'reader:exportHl', 'reader:list'])
       assert.ok(new RegExp("ipcMain\\.handle\\('" + c.replace(':', '\\:') + "'").test(ipc), 'ipc_reader 注册 ' + c);
     assert.ok(!/require\(['"]electron['"]\)/.test(ipc), 'ipc_reader 不依赖 electron（单测可直调）');
     const outline = src('app/lib/outline.js');
@@ -361,22 +455,34 @@ function makeCues(n, stepMs = 6000, durMs = 5000) {
     assert.ok(/readerMod\.registerIpc\(ipcMain\)/.test(main), 'main 注册 readerMod IPC');
     assert.ok(/ipc_reader[\s\S]{0,400}textindex/.test(main) || /readerMod\.configure[\s\S]{0,400}textindex[\s\S]{0,400}\)\)/.test(main), 'main 给 readerMod 传 textindex');
     const pre = src('app/preload.js');
-    for (const [fn, ch] of [['readerOpen', 'reader:open'], ['readerSaveNotes', 'reader:saveNotes'], ['readerGenOutline', 'reader:genOutline'], ['readerHlSave', 'reader:hlSave'], ['readerHlDel', 'reader:hlDel'], ['readerAsk', 'reader:ask'], ['readerShot', 'reader:shot'], ['readerExportHl', 'reader:exportHl']]) {
+    for (const [fn, ch] of [['readerOpen', 'reader:open'], ['readerSaveNotes', 'reader:saveNotes'], ['readerGenOutline', 'reader:genOutline'], ['readerHlSave', 'reader:hlSave'], ['readerHlDel', 'reader:hlDel'], ['readerAsk', 'reader:ask'], ['readerShot', 'reader:shot'], ['readerExportHl', 'reader:exportHl'], ['readerList', 'reader:list'], ['settingsSetReaderAiOutline', 'settings:setReaderAiOutline']]) {
       assert.ok(new RegExp('\\b' + fn + ':').test(pre), 'preload 暴露 ' + fn);
       assert.ok(pre.includes("'" + ch + "'"), 'preload 调 ' + ch);
     }
     const ai = src('app/lib/ai.js');
     assert.ok(/readerAsk:\s*\{/.test(ai), 'ai.TASKS.readerAsk');
+    assert.ok(/readerOutline:\s*\{/.test(ai), 'ai.TASKS.readerOutline');
+    assert.ok(/JSON/.test(ai.slice(ai.indexOf('readerOutline:'), ai.indexOf('readerOutline:') + 500)), 'readerOutline 要求只回 JSON');
     assert.ok(/sys:[^\n]*时间戳/.test(ai.slice(ai.indexOf('readerAsk:'), ai.indexOf('readerAsk:') + 600)), 'readerAsk 提示要求引用时间戳');
     const ui = src('app/ui.js');
-    for (const fn of ['rdrInit', 'rdrToggle', 'rdrRender', 'rdrGenOutline', 'rdrSeekMs', 'rdrHlCue', 'rdrHlSave', 'rdrHlDel', 'rdrExportHl', 'rdrAsk'])
+    for (const fn of ['rdrOpenDoc', 'rdrBackToList', 'renderReaderPage', 'renderReaderList', 'rdrListLoad', 'rdrListSearch', 'rdrRenderBody', 'rdrRenderTab', 'rdrSetTab', 'rdrToggle', 'rdrGenOutline', 'rdrSeekMs', 'rdrHlCue', 'rdrHlPara', 'rdrHlSync', 'rdrHlSave', 'rdrHlDel', 'rdrExportHl', 'rdrAsk', 'rdrShot', 'swbOpenReader', 'openReaderFor', 'saveReaderAiOutline', 'rdrBuildParas'])
       assert.ok(new RegExp('(?:async )?function ' + fn + '\\b').test(ui), 'UI 定义 ' + fn);
-    for (const api of ['readerOpen', 'readerGenOutline', 'readerHlSave', 'readerHlDel', 'readerAsk', 'readerExportHl', 'readerShot'])
+    for (const api of ['readerOpen', 'readerGenOutline', 'readerHlSave', 'readerHlDel', 'readerAsk', 'readerExportHl', 'readerShot', 'readerList', 'settingsSetReaderAiOutline'])
       assert.ok(ui.includes('window.keepsake.' + api), 'UI 调 ' + api);
-    assert.ok(/id="subwb"/.test(src('app/index.html')), '工作台容器仍在');
-    assert.ok(/id="swbRdr"/.test(ui), 'UI 渲染阅读器面板容器 #swbRdr');
+    const idx = src('app/index.html');
+    assert.ok(/id="subwb"/.test(idx), '工作台容器仍在');
+    assert.ok(/id="page-reader"/.test(idx), '独立阅读页容器 #page-reader');
+    assert.ok(/data-testid="nav-reader"/.test(idx), '侧栏「阅读」入口');
+    assert.ok(/id="readerAiOutlineChk"/.test(idx), '设置页 AI 写大纲开关');
+    assert.ok(/id="rdrBody"/.test(ui) && /id="rdrPlayer"/.test(ui), '阅读页正文容器与播放器');
+    assert.ok(!/id="swbRdr"/.test(ui), '工作台内嵌阅读器已移除');
+    assert.ok(/swbOpenReader\(\)/.test(ui) && /openReaderFor/.test(ui), '工作台/抽屉可达阅读页');
+    const mainSrc = src('app/main.js');
+    assert.ok(/\.highlights\.md/.test(mainSrc) && /_hlSeen/.test(mainSrc), 'main 全量索引含高亮 md，防 prune 误摘');
+    const ti = src('app/lib/textindex.js');
+    assert.ok(/module\.exports = \{[^\n]*\bremoveDoc\b/.test(ti), 'textindex 导出 removeDoc');
     const css = src('app/ui.css');
-    for (const cls of ['.swb-rdr{', '.rdr-seg', '.rdr-hl', '.rdr-qa', '.rdr-cite', '.rdr-shot'])
+    for (const cls of ['.rdr-page{', '.rdr-tabs', '.rdr-p{', '.rdr-p.on', '.rdr-doc-item', '.rdr-seg', '.rdr-hl', '.rdr-qa', '.rdr-cite', '.rdr-shot'])
       assert.ok(css.includes(cls), 'CSS 含 ' + cls);
   });
 

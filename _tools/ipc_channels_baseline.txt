@@ -226,3 +226,5 @@
  reader:ask'
  reader:shot'
  reader:exportHl'
+ reader:list'
+ settings:setReaderAiOutline'

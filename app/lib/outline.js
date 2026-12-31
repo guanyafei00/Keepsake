@@ -49,7 +49,9 @@ function normalizeOutline(o) {
   if (!segs.length) return null;
   segs.sort((a, b) => a.startMs - b.startMs);
   segs.forEach((s, i) => { if (!s.title) s.title = '第 ' + (i + 1) + ' 段'; });
-  return { at: Number(o.at) || 0, durationMs: Math.max(0, Math.round(Number(o.durationMs) || segs[segs.length - 1].endMs)), segments: segs };
+  const out = { at: Number(o.at) || 0, durationMs: Math.max(0, Math.round(Number(o.durationMs) || segs[segs.length - 1].endMs)), segments: segs };
+  if (o.ai) out.ai = true;   // AI 写标题/摘要标记（未开或失败回退时无此字段）
+  return out;
 }
 function normalizeNotes(data) {
   const d = (data && typeof data === 'object') ? data : {};
@@ -186,6 +188,76 @@ function generateOutline(cues, opts = {}) {
   return { at, durationMs: Math.round(durMs), segments };
 }
 
+// ===== AI 写大纲标题/摘要（设置开关 readerAiOutline；默认关→规则式。prompt 只给每段带时间戳的文本节选，要求只回 JSON）=====
+function sortedCues(cues) {
+  return (Array.isArray(cues) ? cues : [])
+    .map(c => ({ start: Math.max(0, Number(c && c.start) || 0), end: Math.max(0, Number(c && c.end) || 0), src: String(c && c.src != null ? c.src : '').replace(/\s+/g, ' ').trim() }))
+    .filter(c => c.src)
+    .sort((a, b) => a.start - b.start);
+}
+function segmentTextForAi(seg, cues, maxLen = 420) {
+  const list = sortedCues(cues);
+  const parts = [];
+  let used = 0;
+  const last = list.length ? list[list.length - 1].start : 0;
+  for (const c of list) {
+    if (c.start < seg.startMs) continue;
+    const inSeg = c.start < seg.endMs || (seg.endMs >= last && c.start <= seg.endMs);
+    if (!inSeg) break;
+    if (used + c.src.length > maxLen) break;
+    parts.push(c.src); used += c.src.length + 1;
+  }
+  return parts.join(' ');
+}
+function buildOutlineAiPrompt(segments, cues) {
+  const segs = Array.isArray(segments) ? segments : [];
+  const lines = [
+    '请为下面视频大纲的每个分段改写「标题」与「摘要」。要求：标题不超过 18 个字、点出本段主题；摘要不超过 60 个字、1–2 句说明本段讲了什么；只依据给定文本，不要编造；全部用简体中文。',
+    '',
+    '分段文本：',
+  ];
+  segs.forEach((s, i) => {
+    const txt = segmentTextForAi(s, cues) || String(s.title || '');
+    lines.push((i + 1) + '. [' + formatTime(s.startMs) + '–' + formatTime(s.endMs) + '] ' + txt);
+  });
+  lines.push('', '只输出严格 JSON（不要 markdown 代码块、不要解释）：{"items":[{"i":1,"title":"…","summary":"…"}]}');
+  return lines.join('\n');
+}
+function parseOutlineAi(reply, segments) {
+  const segs = Array.isArray(segments) ? segments.map(s => ({ ...s })) : [];
+  const none = { segments: segs, applied: 0 };
+  if (!segs.length) return none;
+  let raw = String(reply == null ? '' : reply).trim();
+  if (!raw) return none;
+  raw = raw.replace(/^```[a-zA-Z]*\s*/, '').replace(/```\s*$/, '').trim();
+  const cands = [raw];
+  const iObj = raw.indexOf('{'), iArr = raw.indexOf('[');
+  if (iObj >= 0 && raw.lastIndexOf('}') > iObj) cands.push(raw.slice(iObj, raw.lastIndexOf('}') + 1));
+  if (iArr >= 0 && raw.lastIndexOf(']') > iArr) cands.push(raw.slice(iArr, raw.lastIndexOf(']') + 1));
+  let data = null;
+  for (const c of cands) { try { data = JSON.parse(c); break; } catch (e) {} }
+  if (!data) return none;
+  const items = Array.isArray(data) ? data : (Array.isArray(data.items) ? data.items : (Array.isArray(data.segments) ? data.segments : null));
+  if (!items) return none;
+  const used = new Set();
+  let applied = 0;
+  items.forEach((it, k) => {
+    if (!it || typeof it !== 'object') return;
+    let idx = Number(it.i != null ? it.i : (it.index != null ? it.index : NaN));
+    if (!Number.isFinite(idx)) { if (items.length === segs.length) idx = k + 1; else return; }
+    if (idx >= 1 && idx <= segs.length) idx -= 1;
+    else if (idx === 0) idx = 0;   // 0 基 index 兼容
+    else return;
+    if (used.has(idx)) return;
+    used.add(idx);
+    const title = cleanStr(it.title, 80);
+    const summary = cleanStr(it.summary, 400);
+    if (title) { segs[idx].title = title; applied++; }
+    if (summary) segs[idx].summary = summary;
+  });
+  return { segments: segs, applied };
+}
+
 // ===== 高亮 / 批注 =====
 function upsertHighlight(notes, hl) {
   const base = normalizeNotes(notes);
@@ -317,4 +389,5 @@ module.exports = {
   notesPathFor, formatTime, emptyNotes, normalizeNotes, loadNotes, saveNotes, writeAtomic,
   generateOutline, upsertHighlight, removeHighlight, searchHighlights, exportHighlightsMd,
   questionTerms, buildAskPrompt, parseCitations, appendQa,
+  buildOutlineAiPrompt, parseOutlineAi,
 };

@@ -1,8 +1,9 @@
-// V08-05 阅读器 IPC（8 条通道）：
+// V08-05 阅读器 IPC（9 条通道）：
 //   reader:open（媒体/字幕 → 当前句列表 + <base>.notes.json 笔记）、reader:saveNotes（全量保存，如大纲分段截图回写）、
-//   reader:genOutline（规则式时间戳大纲：30 分钟素材 8–15 段）、reader:hlSave / reader:hlDel（高亮批注增删改）、
-//   reader:ask（Side 问答：问题在前 + 时间戳字幕节选走 ai.run('readerAsk')，回答引用 [mm:ss] 解析，问答落 notes.qa）、
-//   reader:shot（ffmpeg 按时间点抽帧到 <base>.shots/）、reader:exportHl（导出 <base>.highlights.md）
+//   reader:genOutline（规则式时间戳大纲：30 分钟素材 8–15 段；设置 readerAiOutline 开且 AI 就绪时用 AI 写标题/摘要，失败回退）、
+//   reader:hlSave / reader:hlDel（高亮批注增删改）、reader:ask（Side 问答：问题在前 + 时间戳字幕节选走 ai.run('readerAsk')，回答引用 [mm:ss] 解析，问答落 notes.qa）、
+//   reader:shot（ffmpeg 按时间点抽帧到 <base>.shots/）、reader:exportHl（导出 <base>.highlights.md）、
+//   reader:list（独立阅读页文档列表：下载目录内的字幕/笔记条目）
 // 全部限定下载目录内文件（insideOutDir）。高亮/批注保存时自动同步 <base>.highlights.md 到全文索引（prune:false，可被媒体库搜索到）。
 // 纯 Node（不顶层 require electron），单测可直接 configure(ctx) + registerIpc(fake) 调 handler。
 'use strict';
@@ -20,9 +21,61 @@ function ctx() {
   return _getCtx();
 }
 
-function notesPathOf(ro) { return outline.notesPathFor(subwork.baseStem(ro.srtPath)); }
+// V08-05 修：notes 名直接由 subwork.baseStem 拼出。旧写法先把 base 再丢给 notesPathFor，
+// 后者会再剥一次「最后一个扩展名」——带点文件名（如 my.lecture.2024.srt）会被剥成 my.lecture.notes.json 串号。
+function notesPathOf(ro) { return subwork.baseStem(ro.srtPath) + '.notes.json'; }
 function highlightsMdPathOf(ro) { return subwork.baseStem(ro.srtPath) + '.highlights.md'; }
 function titleOf(ro) { return path.basename(ro.mediaPath || ro.srtPath).replace(/\.[^.]+$/, ''); }
+
+// 独立阅读页文档列表：扫下载目录（深度≤5、最多 500 个目录/300 条）里的 *.srt，按 baseStem 去重（同一视频的 zh/en 多语言字幕只留一条）
+const MEDIA_EXTS = ['.mp4', '.mkv', '.webm', '.mov', '.avi', '.flv', '.m4a', '.mp3', '.wav', '.flac', '.aac', '.ogg', '.opus'];
+function listDocs(root, kw) {
+  const items = [];
+  const seenBase = new Set();
+  const stack = [{ dir: root, depth: 0 }];
+  let visited = 0;
+  const MAX_DIRS = 500, MAX_ITEMS = 300, MAX_DEPTH = 5;
+  while (stack.length && visited < MAX_DIRS && items.length < MAX_ITEMS) {
+    const cur = stack.pop();
+    visited++;
+    let ents = [];
+    try { ents = fs.readdirSync(cur.dir, { withFileTypes: true }); } catch (e) { continue; }
+    const byLower = new Map();
+    const srts = [];
+    for (const d of ents) {
+      const name = String(d.name || '');
+      const full = path.join(cur.dir, name);
+      if (d.isDirectory()) {
+        if (cur.depth < MAX_DEPTH && !name.startsWith('.') && name !== 'node_modules' && !/\.shots$/i.test(name)) stack.push({ dir: full, depth: cur.depth + 1 });
+        continue;
+      }
+      if (!d.isFile()) continue;
+      byLower.set(name.toLowerCase(), full);
+      if (/\.srt$/i.test(name)) srts.push(full);
+    }
+    for (const srt of srts) {
+      if (items.length >= MAX_ITEMS) break;
+      const base = subwork.baseStem(srt);
+      const key = base.toLowerCase();
+      if (seenBase.has(key)) continue;
+      seenBase.add(key);
+      let mediaPath = '';
+      for (const ext of MEDIA_EXTS) {
+        const hit = byLower.get((path.basename(base) + ext).toLowerCase());
+        if (hit) { mediaPath = hit; break; }
+      }
+      const notesFile = base + '.notes.json';
+      let at = 0, hlCount = 0, segCount = 0, hasNotes = false;
+      try { if (fs.statSync(notesFile).isFile()) { hasNotes = true; const n = outline.loadNotes(notesFile); if (n) { at = n.at || 0; hlCount = n.highlights.length; segCount = n.outline ? n.outline.segments.length : 0; } } } catch (e) {}
+      const title = path.basename(base);
+      items.push({ srtPath: srt, mediaPath, title, hasNotes, at, hlCount, segCount });
+    }
+  }
+  const k = String(kw == null ? '' : kw).trim().toLowerCase();
+  const filtered = k ? items.filter(x => x.title.toLowerCase().includes(k)) : items;
+  filtered.sort((a, b) => (b.at || 0) - (a.at || 0) || a.title.localeCompare(b.title));
+  return { items: filtered, capped: visited >= MAX_DIRS || items.length >= MAX_ITEMS };
+}
 
 function registerIpc(ipcMain) {
   // 解析下载目录内文件 → resolveOpen 结果（统一错误文案）
@@ -72,24 +125,54 @@ function registerIpc(ipcMain) {
     };
   });
 
+  ipcMain.handle('reader:list', (e, { kw } = {}) => {
+    const c = ctx();
+    let root = '';
+    try { root = String((typeof c.outDir === 'function' ? c.outDir() : c.outDir) || ''); } catch (err) { root = ''; }
+    if (!root) return { ok: false, reason: '未配置下载目录' };
+    let resolved = '';
+    try { resolved = ctx().insideOutDir(root) || ''; } catch (err) { resolved = ''; }
+    if (!resolved || !fs.existsSync(resolved)) return { ok: false, reason: '下载目录不存在' };
+    const r = listDocs(resolved, kw);
+    return { ok: true, dir: resolved, items: r.items, count: r.items.length, capped: r.capped };
+  });
+
   ipcMain.handle('reader:saveNotes', (e, { filePath, notes } = {}) => {
     const t = resolveTarget(filePath);
     if (t.err) return { ok: false, reason: t.err };
     return persist(t.ro, notes);
   });
 
-  ipcMain.handle('reader:genOutline', (e, { filePath, cues, maxSegments } = {}) => {
+  ipcMain.handle('reader:genOutline', async (e, { filePath, cues, maxSegments } = {}) => {
     const t = resolveTarget(filePath);
     if (t.err) return { ok: false, reason: t.err };
     const ro = t.ro;
     const src = (Array.isArray(cues) && cues.length) ? cues : ro.cues;
     const gen = outline.generateOutline(src, { maxSegments });
     if (!gen.segments.length) return { ok: false, reason: '没有可用字幕句，无法生成大纲' };
+    const c = ctx();
+    let wantAi = false;
+    try { wantAi = !!(c.settings && typeof c.settings.get === 'function' && c.settings.get().readerAiOutline); } catch (err) { wantAi = false; }
+    let aiUsed = false, aiNote = '';
+    if (wantAi) {
+      const runAi = typeof c.aiRun === 'function' ? c.aiRun : null;
+      if (!runAi) aiNote = '已开启 AI 写标题摘要，但还没配置 AI 接口——本次用规则式标题与摘要';
+      else {
+        try {
+          const reply = await runAi('readerOutline', outline.buildOutlineAiPrompt(gen.segments, src));
+          const parsed = outline.parseOutlineAi(reply, gen.segments);
+          if (parsed.applied > 0) { gen.segments = parsed.segments; gen.ai = true; aiUsed = true; }
+          else aiNote = 'AI 返回格式无法解析——已保留规则式标题与摘要';
+        } catch (err) {
+          aiNote = 'AI 写标题摘要失败，已回退规则式：' + String((err && err.message) || err).slice(0, 120);
+        }
+      }
+    }
     const notes = outline.loadNotes(notesPathOf(ro)) || outline.emptyNotes();
     notes.outline = gen;
     const sv = persist(ro, notes);
     if (!sv.ok) return sv;
-    return { ok: true, outline: sv.notes.outline, notes: sv.notes, count: sv.notes.outline.segments.length, file: sv.file };
+    return { ok: true, outline: sv.notes.outline, notes: sv.notes, count: sv.notes.outline.segments.length, file: sv.file, ai: aiUsed, aiNote };
   });
 
   ipcMain.handle('reader:hlSave', (e, { filePath, highlight } = {}) => {

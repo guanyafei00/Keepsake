@@ -226,7 +226,7 @@ function walk(root) {
     const base = src('_tools/ipc_channels_baseline.txt').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
     assert.ok(base.includes("bridge:downloadExt'"), '基线含 bridge:downloadExt');
     assert.ok(base.includes("asr:exportPlugins'"), '基线含 asr:exportPlugins');
-    assert.strictEqual(base.length, 228, '基线总数 220（V08-01a 197 + 应用内下载 2 + 一键安装依赖 2 + 字幕工作台 8 + OCR 开关 1 + 说话人分离 4 + 分离运行 1 + 模型目录 1 + 阅读器 8）');
+    assert.strictEqual(base.length, 230, '基线总数 220（V08-01a 197 + 应用内下载 2 + 一键安装依赖 2 + 字幕工作台 8 + OCR 开关 1 + 说话人分离 4 + 分离运行 1 + 模型目录 1 + 阅读器 8）');
 
     const main = src('app/main.js');
     assert.ok(main.includes("require('./lib/inapp_assets')"), 'main require inapp_assets');

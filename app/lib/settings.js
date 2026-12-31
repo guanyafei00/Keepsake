@@ -280,6 +280,8 @@ function configure({ file, defaultOutDir }) {
   if (data.ocrOn === undefined) data.ocrOn = true; else data.ocrOn = !!data.ocrOn;
   // V08-03b：说话人分离开关（默认关；需本机 FunASR，转写完成后自动跑分离插件）
   if (data.diarizeOn === undefined) data.diarizeOn = false; else data.diarizeOn = !!data.diarizeOn;
+  // V08-05：AI 写大纲标题与摘要开关（默认关——关时大纲标题/摘要走规则式，开启后需已配 AI 接口）
+  if (data.readerAiOutline === undefined) data.readerAiOutline = false; else data.readerAiOutline = !!data.readerAiOutline;
   // U6 外观设置（主题 light/dark/auto；强调色 brand/purple/green）
   // 2026-11-21 主人拍板：界面风格只保留默认 grid，方案 X(stream)/Y(dash) 已移除；
   // 老用户 settings.json 里若存了 stream/dash，这里统一洗回 grid，避免卡在无法切回的风格。
@@ -331,6 +333,7 @@ function set(patch) {
   if (p.wereadEnabled !== undefined) p.wereadEnabled = !!p.wereadEnabled;
   if (p.ocrOn !== undefined) p.ocrOn = !!p.ocrOn;
   if (p.diarizeOn !== undefined) p.diarizeOn = !!p.diarizeOn;
+  if (p.readerAiOutline !== undefined) p.readerAiOutline = !!p.readerAiOutline;
   // 备份设置写入归一化（与 configure 同规则，双保险）
   if (p.backupDir !== undefined) p.backupDir = normBackupDir(p.backupDir);
   if (p.backupRetentionCount !== undefined) p.backupRetentionCount = normBackupKeep(p.backupRetentionCount);
@@ -425,7 +428,7 @@ function validateDir(dir) {
 }
 
 // 3.1 渲染层 DTO：字段白名单，永不返回 bridgeDeviceKey/bridgeDevices/bridgePairToken/aiKey/notifyRemote.token
-const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ocrOn', 'diarizeOn', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'downloadSource', 'aiUrl', 'aiModel', 'updateUrl', 'proxy', 'autoStart', 'autoSummary', 'appUpdateLastCheckAt', 'appUpdateLastResult', 'backupDir', 'backupRetentionCount', 'backupIncludeMedia', 'backupIncludeAsr', 'backupIncludeThumbs', 'storageQuotaMB', 'storageProtected', 'rkNightFrom', 'rkNightTo', 'rkHourCap', 'recycleRetainDays', 'kbOutDir', 'asrModelsDir'];
+const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ocrOn', 'diarizeOn', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'downloadSource', 'aiUrl', 'aiModel', 'updateUrl', 'proxy', 'autoStart', 'autoSummary', 'appUpdateLastCheckAt', 'appUpdateLastResult', 'backupDir', 'backupRetentionCount', 'backupIncludeMedia', 'backupIncludeAsr', 'backupIncludeThumbs', 'storageQuotaMB', 'storageProtected', 'rkNightFrom', 'rkNightTo', 'rkHourCap', 'recycleRetainDays', 'kbOutDir', 'asrModelsDir', 'readerAiOutline'];
 function publicGet() {
   const out = {};
   for (const k of PUBLIC_KEYS) if (data[k] !== undefined) out[k] = data[k];

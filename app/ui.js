@@ -1307,6 +1307,7 @@ function markSide(page, lv) {
       (v === 'tasks' && page === 'tasks') ||
       (v === 'library' && page === 'lib' && lv !== 'subs' && lv !== 'all') ||
       (v === 'knowledge' && page === 'knowledge') ||
+      (v === 'reader' && page === 'reader') ||
       (v === 'guardian' && page === 'guardian') ||
       (v === 'system' && page === 'settings') ||
       (v === 'guard' && page === 'trans');
@@ -1314,6 +1315,7 @@ function markSide(page, lv) {
   });
   const h = $('viewHeading'); if (h) {
     h.textContent = page === 'trans' ? '转写文稿'
+      : page === 'reader' ? '阅读'
       : page === 'knowledge' ? '知识库'
       : page === 'guardian' ? '守护'
       : page === 'settings' ? '系统'
@@ -1328,9 +1330,11 @@ function go(view) {
   else if (view === 'tasks') switchPage('tasks');
   else if (view === 'library') libViewGo(libView === 'subs' ? 'manual' : (libView || 'manual'));
   else if (view === 'knowledge') switchPage('knowledge');
+  else if (view === 'reader') { _rd = null; _rdList.loaded = false; switchPage('reader'); }
   else if (view === 'guardian') switchPage('guardian');
   else if (view === 'system') switchPage('settings');
-  markSide(view === 'guard' ? 'dash'
+  markSide(view === 'reader' ? 'reader'
+    : view === 'guard' ? 'dash'
     : view === 'knowledge' ? 'knowledge'
     : view === 'guardian' ? 'guardian'
     : view === 'system' ? 'settings'
@@ -1351,7 +1355,8 @@ function switchPage(p) {
   if (p === 'lib') { loadTagData(); if (libDirty) { libDirty = false; loadLibrary(true); } else loadLibrary(false); }   // V07-07：进档案页同步标签/星标数据
   if (p === 'tasks') { try { render(); } catch (e) {} }   // 非任务页 render 跳过列表 DOM，切回补渲染
   if (p === 'settings' || p === 'guardian') { refreshSettingsCards(); }
-  if (p === 'knowledge') { try { renderKnowledge(); } catch (e) {} }   // 2026-12-27 晚：知识页改「知识库」筹备页，不再是设置卡页
+  if (p === 'knowledge') { try { renderKnowledge(); } catch (e) {} }
+  if (p === 'reader') { try { renderReaderPage(); } catch (e) {} }   // 2026-12-27 晚：知识页改「知识库」筹备页，不再是设置卡页
   if (p === 'dash') { try { renderDash(); } catch (e) {} }
   if (p === 'trans') { try { renderTrans(); loadAsr().then(()=>renderTrans()).catch(()=>{}); } catch (e) {} }
   markSide(p, typeof libView === 'undefined' ? 'manual' : libView);
@@ -2497,6 +2502,7 @@ async function loadSettings(opts) {
   _setChk('autoSubtitleChk', !!s.autoSubtitle);
   if ($('srtKeepSel')) _setVal('srtKeepSel', ['all','bilingual','zh','original'].includes(s.srtKeep) ? s.srtKeep : 'all');
   _setChk('autoSummaryChk', !!s.autoSummary);
+  _setChk('readerAiOutlineChk', !!s.readerAiOutline);
   _setChk('ocrChk', s.ocrOn !== false);
   _setChk('diarizeChk', !!s.diarizeOn);
   _setChk('clipChk', !!s.clipboardWatch);
@@ -3179,6 +3185,12 @@ async function saveAutoSummary(on) {
   const r = await saveCall(() => window.keepsake.settingsSetAutoSummary(on));
   if (saveFailed(r)) return;
   toast(on ? '已开启：新归档自动生成 .ai.md 摘要（需已配 AI 接口）' : '已关闭自动 AI 总结');
+}
+// AI 写阅读器大纲标题与摘要（V08-05，默认关）：开启后生成时间戳大纲时用 AI 改写每段标题/摘要，失败自动回退规则式
+async function saveReaderAiOutline(on) {
+  const r = await saveCall(() => window.keepsake.settingsSetReaderAiOutline(on));
+  if (saveFailed(r)) return;
+  toast(on ? '已开启：生成时间戳大纲时由 AI 写标题与摘要（需已配 AI 接口，失败回退规则式）' : '已关闭：大纲标题与摘要用规则式');
 }
 // 截图/封面 OCR（V08-03a，默认开）：本地识别图片文字加入全文搜索；关闭后图片文字不参与搜索
 async function saveOcr(on) {
@@ -7228,6 +7240,7 @@ function dFileOps(f) {
   h += btn(ico('spark',16), 'aiPackFile', '发给 AI：文字稿/原文案/关键帧组装进剪贴板，贴进 AI 对话即可', '', '发给 AI');
   if (f.kind === 'article') h += btn(ico('doc',16), 'openArticle', '阅读（浏览器打开本地存档，离线可看）', '', '阅读');
   if (f.kind === 'article' || isAv || (f.kind === 'image' && f.hasText)) h += btn(ico('spark',16), 'aiPanel', 'AI 摘要', '', 'AI 摘要');
+  if (isAv) h += btn(ico('doc',16), 'openReaderFor', '文章阅读页：整篇阅读 + 时间戳大纲 + 高亮批注 + Side 问答', '', '阅读');
   if (isAv) h += btn(ico('text',16), 'transcribeFile', '本地转写出 SRT 字幕', '', '转写') + btn(ico('globe',16), 'translateFile', '生成中英双语字幕（无字幕会先自动转写；需在设置页配置 AI）', '', '双语字幕') + btn(ico('text',16), 'subWorkbench', '字幕工作台：逐句播放校对、拆分合并、搜索替换、术语表、AI 润色 diff、导出双语', '', '字幕工作台') + btn(ico('video',16), 'burnFile', '把字幕硬烧进视频（生成新视频文件）', '', '烧字幕');
   if (f.kind === 'image') h += btn(ico('doc',16), 'makeCbz', '把该图片所在目录的散图打包成 .cbz 漫画册（含 ComicInfo 元数据）', '', '成册 .cbz');
   h += btn(ico('link',16), 'openLibSource', '打开来源链接（浏览器）', '', '来源') + btn(ico('shield',16), 'protectFile', '加入存储保护清单：今后任何存储清理都不会碰它（回收站删除不受影响）', '', '保护') + btn(ico('trash',16), 'trashFile', '删除（移入回收站，可恢复）', ' style="color:var(--sem-err)"', '删除');
@@ -7631,12 +7644,11 @@ async function subWorkbench(filePath) {
   let r;
   try { r = await window.keepsake.subOpen(filePath); } catch (e) { r = { ok: false, reason: String(e && e.message || e) }; }
   if (!r || !r.ok) { toast('打不开字幕工作台：' + ((r && r.reason) || '未知错误')); return; }
-  _swb = { srtPath: r.srtPath, mediaPath: r.mediaPath || '', cues: Array.isArray(r.cues) ? r.cues : [], past: [], future: [], savedAt: r.savedAt || 0, recovered: !!r.recovered, staleDraft: !!r.staleDraft, glossary: r.glossary || [], speakers: r.speakers || null, words: Array.isArray(r.words) ? r.words : null, spkTarget: r.mediaPath || r.srtPath, dirty: false, timer: null, lastPushAt: 0, polish: null, busy: '', caret: null, glossOpen: false, stopAt: null, editSeq: 0, notes: null, rdrOpen: '', rdrBusy: '', hlQ: '', hlColor: 'yellow', hlDraft: null, rdrDraftQ: '' };
+  _swb = { srtPath: r.srtPath, mediaPath: r.mediaPath || '', cues: Array.isArray(r.cues) ? r.cues : [], past: [], future: [], savedAt: r.savedAt || 0, recovered: !!r.recovered, staleDraft: !!r.staleDraft, glossary: r.glossary || [], speakers: r.speakers || null, words: Array.isArray(r.words) ? r.words : null, spkTarget: r.mediaPath || r.srtPath, dirty: false, timer: null, lastPushAt: 0, polish: null, busy: '', caret: null, glossOpen: false, stopAt: null, editSeq: 0 };
   swbRenderShell();
   swbRenderSpks();
   swbRenderList();
   swbRenderGloss();
-  rdrInit();
   if (_swb.recovered) toast('已恢复上次未导出的编辑草稿 ✓');
   else if (_swb.staleDraft) toast('字幕文件在外部被改过，旧草稿已作废（以磁盘字幕为准）', { kind: 'warn' });
 }
@@ -7656,6 +7668,7 @@ function swbRenderShell() {
       <button type="button" class="ks-btn sm" onclick="swbExport('src')" title="把校对后的原文写回 .srt（首次自动备份 .bak）">保存字幕</button>
       <button type="button" class="ks-btn sm" onclick="swbExport('bilingual')" title="导出原文+译文双语 .zh.srt">导出双语 SRT</button>
       <button type="button" class="ks-btn sm" onclick="swbExport('txt')">导出文字稿</button>
+      <button type="button" class="ks-btn sm" onclick="swbOpenReader()" title="在独立阅读页打开（正文阅读 / 时间戳大纲 / 高亮批注 / Side 问答）">阅读</button>
       <button type="button" class="btn-ghost" onclick="swbClose()" aria-label="关闭字幕工作台">✕</button>
     </div>
     <div class="swb-tools">
@@ -7674,16 +7687,6 @@ function swbRenderShell() {
     <div id="swbGloss" class="swb-panel" hidden></div>
     <div id="swbPolish" class="swb-panel" hidden></div>
     <div id="swbSpks" class="swb-spks"></div>
-    <div class="swb-rdr">
-      <div class="swb-rdr-bar">
-        <b class="swb-rdr-title">阅读器</b>
-        <button type="button" class="ks-btn sm" id="rdrTabOutline" onclick="rdrToggle('outline')" aria-pressed="false">时间戳大纲</button>
-        <button type="button" class="ks-btn sm" id="rdrTabHl" onclick="rdrToggle('hl')" aria-pressed="false">高亮批注</button>
-        <button type="button" class="ks-btn sm" id="rdrTabQa" onclick="rdrToggle('qa')" aria-pressed="false">Side 问答</button>
-        <span id="rdrBusy" class="meta"></span>
-      </div>
-      <div id="swbRdr" class="swb-rdr-panel" hidden></div>
-    </div>
     <div class="swb-body">
       <div class="swb-left">${mediaHtml}<div class="meta" style="margin-top:8px">点时间码跳播；每句可单独编辑原文与译文，改动自动存草稿（崩溃/断电不丢）。</div></div>
       <div id="swbList" class="swb-list"></div>
@@ -7851,7 +7854,7 @@ function swbRenderList() {
     <select class="swb-spk-sel" aria-label="第${i + 1}句说话人" title="这一句是谁说的" onchange="swbSetCueSpk(${i}, this.value)">${swbSpkOptions(swbSpkOf(c))}</select>
     <textarea class="swb-ta" rows="1" spellcheck="false" aria-label="第${i + 1}句原文" oninput="swbEdit(${i},'src',this.value)" onfocus="swbCaret(${i},this)" onkeyup="swbCaret(${i},this)" onclick="swbCaret(${i},this)">${esc(c.src)}</textarea>
     <textarea class="swb-ta swb-dst" rows="1" spellcheck="false" placeholder="译文（可留空）" aria-label="第${i + 1}句译文" oninput="swbEdit(${i},'dst',this.value)">${esc(c.dst || '')}</textarea>
-    <span class="swb-ops"><button type="button" class="btn-mini" onclick="swbPlay(${i})" title="试听本句（播到句尾自动停）">▶</button><button type="button" class="btn-mini" onclick="swbSplit(${i})" title="在原文光标处拆分（未定位光标则取中间）">拆分</button><button type="button" class="btn-mini" onclick="swbMerge(${i})" title="与下一句合并">合并</button><button type="button" class="btn-mini" onclick="rdrHlCue(${i})" title="把这一句带入高亮批注">高亮</button></span>
+    <span class="swb-ops"><button type="button" class="btn-mini" onclick="swbPlay(${i})" title="试听本句（播到句尾自动停）">▶</button><button type="button" class="btn-mini" onclick="swbSplit(${i})" title="在原文光标处拆分（未定位光标则取中间）">拆分</button><button type="button" class="btn-mini" onclick="swbMerge(${i})" title="与下一句合并">合并</button></span>
     ${wordRow}
   </div>`;
   }).join('');
@@ -8079,7 +8082,10 @@ async function swbClose() {
   if (pending && pending.ok === false) toast('草稿保存失败，请重试', { kind: 'err' });
 }
 
-// ===== V08-05 阅读器（时间戳大纲 / 高亮批注 / Side 问答 / 截图 / 导出；数据存 <base>.notes.json）=====
+// ===== V08-05 阅读器（独立文章阅读页：正文 / 时间戳大纲 / 高亮批注 / Side 问答 / 截图 / 导出；数据存 <base>.notes.json）=====
+let _rd = null;   // 当前打开的文档：{ srtPath, mediaPath, title, cues, notes, tab, busy, hlQ, hlColor, hlDraft, draftQ, paras }
+let _rdList = { loaded: false, loading: false, pending: false, items: [], q: '', err: '', capped: false };
+let _rdListTimer = null;
 function rdrFmt(ms) {
   const s = Math.max(0, Math.floor(Number(ms || 0) / 1000));
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), ss = s % 60;
@@ -8087,41 +8093,149 @@ function rdrFmt(ms) {
   return h > 0 ? h + ':' + p(m) + ':' + p(ss) : p(m) + ':' + p(ss);
 }
 function rdrNotes() {
-  const w = _swb; if (!w) return null;
+  const w = _rd; if (!w) return null;
   if (!w.notes || typeof w.notes !== 'object') w.notes = { v: 1, at: 0, outline: null, highlights: [], qa: [] };
   if (!Array.isArray(w.notes.highlights)) w.notes.highlights = [];
   if (!Array.isArray(w.notes.qa)) w.notes.qa = [];
   return w.notes;
 }
-async function rdrInit() {
-  const w = _swb; if (!w) return;
-  let r; try { r = await window.keepsake.readerOpen(w.srtPath); } catch (e) { r = { ok: false }; }
-  if (_swb !== w) return;
-  if (r && r.ok) { w.notes = r.notes || null; rdrNotes(); if (w.rdrOpen) rdrRender(); }
-}
-function rdrSetBusy() { const el = $('rdrBusy'); if (el && _swb) el.textContent = _swb.rdrBusy || ''; }
-function rdrToggle(which) {
-  const w = _swb; if (!w) return;
-  w.rdrOpen = w.rdrOpen === which ? '' : which;
-  rdrRender();
-}
-function rdrRender() {
-  const w = _swb; const box = $('swbRdr'); if (!w || !box) return;
-  for (const pair of [['rdrTabOutline', 'outline'], ['rdrTabHl', 'hl'], ['rdrTabQa', 'qa']]) {
-    const b = $(pair[0]); if (b) { const on = w.rdrOpen === pair[1]; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); }
+function rdrIsAudio(p) { return /\.(mp3|m4a|wav|flac|aac|ogg|opus)$/i.test(String(p || '')); }
+// 正文段落：按句间停顿 ≥1.5s / 累计偏长切段（文章阅读观感；时间码锚到段首句）
+function rdrBuildParas(cues) {
+  const out = []; let cur = null;
+  const SENT_END = /[。！？!?；;.…]["'”’）)】」』]*$/;
+  for (let i = 0; i < (cues || []).length; i++) {
+    const c = cues[i] || {};
+    const s = String(c.src == null ? '' : c.src).trim();
+    const st = Math.max(0, Number(c.start) || 0), ed = Math.max(st, Number(c.end) || 0);
+    if (!cur) { cur = { from: i, to: i, startMs: st, endMs: ed, text: s, chars: s.length }; continue; }
+    const gap = st - cur.endMs;
+    if (gap >= 1500 || cur.chars >= 170 || (SENT_END.test(cur.text) && cur.chars >= 70)) {
+      out.push(cur); cur = { from: i, to: i, startMs: st, endMs: ed, text: s, chars: s.length };
+    } else {
+      const sp = (/[A-Za-z0-9.,!?;:]$/.test(cur.text) && /^[A-Za-z0-9]/.test(s)) ? ' ' : '';
+      cur.to = i; cur.endMs = Math.max(cur.endMs, ed); cur.text += sp + s; cur.chars += s.length + sp.length;
+    }
   }
-  if (!w.rdrOpen) { box.hidden = true; box.innerHTML = ''; return; }
-  box.hidden = false;
-  rdrNotes();
-  if (w.rdrOpen === 'outline') rdrRenderOutline();
-  else if (w.rdrOpen === 'hl') rdrRenderHl();
-  else rdrRenderQa();
+  if (cur) out.push(cur);
+  return out;
 }
+async function rdrOpenDoc(filePath) {
+  let r; try { r = await window.keepsake.readerOpen(filePath); } catch (e) { r = { ok: false, reason: String(e && e.message || e) }; }
+  if (!r || !r.ok) { toast('打开阅读页失败：' + ((r && r.reason) || '未知错误'), { kind: 'warn' }); return r; }
+  _rd = { srtPath: r.srtPath, mediaPath: r.mediaPath || '', title: r.title || '', cues: Array.isArray(r.cues) ? r.cues : [], notes: r.notes || null, tab: 'body', busy: '', hlQ: '', hlColor: 'yellow', hlDraft: null, draftQ: '', paras: null };
+  _rd.paras = rdrBuildParas(_rd.cues);
+  switchPage('reader');
+  return r;
+}
+function openReaderFor(filePath) { return rdrOpenDoc(filePath); }   // 档案抽屉按钮入口
+async function swbOpenReader() {
+  const w = _swb; if (!w) return;
+  const p = w.srtPath;
+  try { if (w.dirty) await swbSaveNow(); } catch (e) {}
+  await swbClose();
+  await rdrOpenDoc(p);
+}
+function rdrBackToList() {
+  const v = $('rdrPlayer'); if (v) { try { v.pause(); } catch (e) {} }
+  _rd = null; _rdList.loaded = false;
+  renderReaderPage();
+}
+function rdrSetBusy() { const el = $('rdrBusy'); if (el && _rd) el.textContent = _rd.busy || ''; }
+function rdrSetTab(which) {
+  const w = _rd; if (!w) return;
+  w.tab = ['body', 'outline', 'hl', 'qa'].includes(which) ? which : 'body';
+  const el = $('page-reader');
+  if (el) el.querySelectorAll('.rdr-tabs .ks-btn').forEach(b => { const on = b.dataset.tab === w.tab; b.classList.toggle('on', on); b.setAttribute('aria-pressed', on ? 'true' : 'false'); });
+  rdrRenderTab();
+}
+function rdrToggle(which) {
+  if (!_rd) return;
+  rdrSetTab(which);   // 标签页语义：重复点同一标签保持不动
+}
+function renderReaderPage() {
+  const el = $('page-reader'); if (!el) return;
+  if (!_rd) { renderReaderList(el); return; }
+  const w = _rd;
+  let durMs = 0;
+  for (const c of w.cues) { const e = Number(c && c.end) || 0; if (e > durMs) durMs = e; }
+  const player = w.mediaPath
+    ? (rdrIsAudio(w.mediaPath)
+      ? `<audio id="rdrPlayer" class="rdr-player-a" src="${escAttr(localImgUrl(w.mediaPath))}" controls></audio>`
+      : `<video id="rdrPlayer" class="rdr-player-v" src="${escAttr(localImgUrl(w.mediaPath))}" controls></video>`)
+    : '<div class="meta">未找到对应的音视频文件——仍可阅读正文与笔记。</div>';
+  const tabs = [['body', '正文'], ['outline', '时间戳大纲'], ['hl', '高亮批注'], ['qa', 'Side 问答']];
+  el.innerHTML = `<div class="rdr-page">
+    <div class="rdr-top">
+      <button type="button" class="ks-btn sm" onclick="rdrBackToList()" title="返回全部文档">← 全部文档</button>
+      <h2 class="rdr-doc-title">${esc(w.title || '')}</h2>
+      <span class="meta">${w.cues.length} 句 · 约 ${Math.max(1, Math.round(durMs / 60000))} 分钟</span>
+      <span class="sp"></span>
+      <span id="rdrBusy" class="meta">${esc(w.busy || '')}</span>
+    </div>
+    <div class="rdr-player">${player}</div>
+    <div class="rdr-tabs" role="tablist" aria-label="阅读视图">
+      ${tabs.map(t => `<button type="button" class="ks-btn sm${w.tab === t[0] ? ' on' : ''}" data-tab="${escAttr(t[0])}" id="rdrTab-${escAttr(t[0])}" aria-pressed="${w.tab === t[0]}" onclick="rdrSetTab('${escAttr(t[0])}')">${t[1]}</button>`).join('')}
+    </div>
+    <div id="rdrBody" class="rdr-panel"></div>
+  </div>`;
+  const v = $('rdrPlayer');
+  if (v) v.addEventListener('timeupdate', () => { if (_rd !== w) return; rdrMarkCueAt((v.currentTime || 0) * 1000); });
+  rdrRenderTab();
+}
+function rdrRenderTab() {
+  const w = _rd; const box = $('rdrBody'); if (!w || !box) return;
+  if (w.tab === 'outline') rdrRenderOutline();
+  else if (w.tab === 'hl') rdrRenderHl();
+  else if (w.tab === 'qa') rdrRenderQa();
+  else rdrRenderBody();
+}
+// ---- 正文（文章阅读视图）----
+function rdrRenderBody() {
+  const w = _rd; const box = $('rdrBody'); if (!w || !box) return;
+  const paras = Array.isArray(w.paras) ? w.paras : (w.paras = rdrBuildParas(w.cues));
+  if (!paras.length) { box.innerHTML = '<div class="meta" style="padding:8px 0">这个条目没有可阅读的字幕文本。</div>'; return; }
+  box.innerHTML = '<div class="rdr-article">' + paras.map((p, i) =>
+    '<p class="rdr-p" data-i="' + i + '">'
+    + '<button type="button" class="rdr-ptime" onclick="rdrSeekMs(' + (Number(p.startMs) || 0) + ')" title="从这一段开始播">' + rdrFmt(p.startMs) + '</button>'
+    + '<span class="rdr-ptext">' + esc(p.text) + '</span>'
+    + '<button type="button" class="btn-mini rdr-phl" onclick="rdrHlPara(' + i + ')" title="把这一段带入高亮批注">高亮</button></p>'
+  ).join('') + '</div>';
+}
+function rdrHlPara(i) {
+  const w = _rd; if (!w || !w.paras || !w.paras[i]) return;
+  const p = w.paras[i];
+  w.hlDraft = { startMs: p.startMs, endMs: p.endMs, text: p.text, note: '' };
+  w.hlColor = w.hlColor || 'yellow';
+  rdrSetTab('hl');
+}
+function rdrMarkCueAt(t) {
+  const w = _rd; const box = $('rdrBody'); if (!w || !box || w.tab !== 'body') return;
+  const paras = w.paras || [];
+  let idx = -1;
+  for (let i = 0; i < paras.length; i++) { if (t >= paras[i].startMs && t <= paras[i].endMs) { idx = i; break; } }
+  if (idx < 0) { for (let i = 0; i < paras.length; i++) { if (paras[i].startMs >= t) { idx = i; break; } } if (idx < 0 && paras.length) idx = paras.length - 1; }
+  box.querySelectorAll('.rdr-p.on').forEach(n => { if (Number(n.dataset.i) !== idx) n.classList.remove('on'); });
+  if (idx >= 0) { const n = box.querySelector('.rdr-p[data-i="' + idx + '"]'); if (n) { n.classList.add('on'); try { n.scrollIntoView({ block: 'nearest' }); } catch (e) {} } }
+}
+function rdrSeekMs(ms) {
+  const w = _rd; if (!w) return;
+  const t = Math.max(0, Number(ms) || 0);
+  const v = $('rdrPlayer') || $('swbPlayer');
+  if (v) {
+    try { if (typeof swbClearStop === 'function') swbClearStop(); } catch (e) {}
+    try { _swbSelfSeek = true; v.currentTime = t / 1000; } catch (e) {} finally { setTimeout(() => { _swbSelfSeek = false; }, 120); }
+    try { const p = v.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+  }
+  rdrMarkCueAt(t);
+}
+// ---- 时间戳大纲 ----
 function rdrRenderOutline() {
-  const w = _swb; const box = $('swbRdr'); if (!w || !box) return;
+  const w = _rd; const box = $('rdrBody'); if (!w || !box) return;
   const n = rdrNotes(); const o = n.outline;
   const segs = (o && Array.isArray(o.segments)) ? o.segments : [];
-  const head = '<div class="rdr-head"><button type="button" class="ks-btn sm" onclick="rdrGenOutline()" title="按停顿与句末标点把字幕切段（30 分钟素材约 12 段）">' + (segs.length ? '重新生成大纲' : '生成时间戳大纲') + '</button><span class="meta">' + (segs.length ? segs.length + ' 段 · 点击时间码跳播；可在段首截图存档' : '根据字幕自动分段，每段带标题与摘要，可截图存档') + '</span></div>';
+  const aiTxt = o && o.ai ? 'AI 标题/摘要' : '规则式标题/摘要';
+  const head = '<div class="rdr-head"><button type="button" class="ks-btn sm" onclick="rdrGenOutline()" title="按停顿与句末标点把字幕切段（30 分钟素材约 12 段）；设置页可开「AI 写大纲标题摘要」">' + (segs.length ? '重新生成大纲' : '生成时间戳大纲') + '</button><span class="meta">' + (segs.length ? segs.length + ' 段 · ' + aiTxt + ' · 点击时间码跳播；可在段首截图存档' : '根据字幕自动分段，每段带标题与摘要，可截图存档') + '</span></div>';
   if (!segs.length) { box.innerHTML = head + '<div class="meta" style="padding:8px 0">还没有大纲——点「生成时间戳大纲」。</div>'; return; }
   box.innerHTML = head + '<div class="rdr-list">' + segs.map((s, i) => {
     const st = Number(s.startMs) || 0;
@@ -8133,38 +8247,28 @@ function rdrRenderOutline() {
   }).join('') + '</div>';
 }
 async function rdrGenOutline() {
-  const w = _swb; if (!w) return;
-  if (w.rdrBusy) { toast('正在处理：' + w.rdrBusy); return; }
-  w.rdrBusy = '生成大纲中…'; rdrSetBusy();
+  const w = _rd; if (!w) return;
+  if (w.busy) { toast('正在处理：' + w.busy); return; }
+  w.busy = '生成大纲中…'; rdrSetBusy();
   let r; try { r = await window.keepsake.readerGenOutline(w.srtPath, w.cues); } catch (e) { r = { ok: false, reason: String(e && e.message || e) }; }
-  if (_swb !== w) return;
-  w.rdrBusy = ''; rdrSetBusy();
+  if (_rd !== w) return;
+  w.busy = ''; rdrSetBusy();
   if (!r || !r.ok) { toast('生成大纲失败：' + ((r && r.reason) || '未知错误'), { kind: 'warn' }); return; }
-  w.notes = r.notes || w.notes; w.rdrOpen = 'outline'; rdrNotes(); rdrRender();
-  toast('已生成时间戳大纲：' + r.count + ' 段');
-}
-function rdrMarkCueAt(t) {
-  const w = _swb; const list = $('swbList'); if (!w || !list) return;
-  let idx = -1;
-  for (let i = 0; i < w.cues.length; i++) { const c = w.cues[i]; if (t >= c.start && t < c.end) { idx = i; break; } }
-  if (idx < 0) { for (let i = 0; i < w.cues.length; i++) { if (w.cues[i].start >= t) { idx = i; break; } } if (idx < 0 && w.cues.length) idx = w.cues.length - 1; }
-  list.querySelectorAll('.swb-cue.on').forEach(n => n.classList.remove('on'));
-  if (idx >= 0) { const n = list.querySelector('.swb-cue[data-i="' + idx + '"]'); if (n) { n.classList.add('on'); try { n.scrollIntoView({ block: 'nearest' }); } catch (e) {} } }
-}
-function rdrSeekMs(ms) {
-  const w = _swb; if (!w) return;
-  const t = Math.max(0, Number(ms) || 0);
-  const v = $('swbPlayer');
-  if (v) {
-    swbClearStop();
-    try { _swbSelfSeek = true; v.currentTime = t / 1000; } catch (e) {} finally { setTimeout(() => { _swbSelfSeek = false; }, 120); }
-    try { const p = v.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
-  }
-  rdrMarkCueAt(t);
+  w.notes = r.notes || w.notes; rdrNotes();
+  rdrSetTab('outline');
+  if (r.aiNote) toast(r.aiNote, { kind: 'warn' });
+  else toast('已生成时间戳大纲：' + r.count + ' 段' + (r.ai ? '（AI 标题与摘要）' : ''));
 }
 // ---- 高亮批注 ----
+function rdrHlSync() {
+  const w = _rd; if (!w || w.tab !== 'hl') return;
+  const taT = $('rdrHlText'), taN = $('rdrHlNote');
+  if (!taT && !taN) return;
+  const d = w.hlDraft || { startMs: 0, endMs: 0, text: '', note: '' };
+  w.hlDraft = { ...d, text: taT ? taT.value : (d.text || ''), note: taN ? taN.value : (d.note || '') };
+}
 function rdrRenderHl() {
-  const w = _swb; const box = $('swbRdr'); if (!w || !box) return;
+  const w = _rd; const box = $('rdrBody'); if (!w || !box) return;
   const d = w.hlDraft || {};
   const colors = [['yellow', '黄'], ['green', '绿'], ['blue', '蓝'], ['pink', '粉']];
   let opts = '';
@@ -8176,20 +8280,20 @@ function rdrRenderHl() {
     + '<div class="rdr-hl-form">'
     + '<div class="rdr-hl-row"><span class="rdr-hl-range">' + rdrFmt(d.startMs || 0) + ' – ' + rdrFmt(d.endMs || 0) + '</span>'
     + '<select id="rdrHlColor" class="swb-inp" aria-label="高亮颜色" onchange="rdrHlSetColor(this.value)">' + opts + '</select>'
-    + '<span class="meta">在左侧句子点「高亮」可带入该句时间与文本</span></div>'
-    + '<textarea id="rdrHlText" class="rdr-hl-ta" rows="2" placeholder="高亮文本（可留空只写批注）" aria-label="高亮文本">' + esc(d.text || '') + '</textarea>'
-    + '<textarea id="rdrHlNote" class="rdr-hl-ta" rows="2" placeholder="批注（可选）" aria-label="批注">' + esc(d.note || '') + '</textarea>'
+    + '<span class="meta">在「正文」段落点「高亮」可带入该段文字与时间</span></div>'
+    + '<textarea id="rdrHlText" class="rdr-hl-ta" rows="2" placeholder="高亮文本（可留空只写批注）" aria-label="高亮文本" oninput="rdrHlOnInput()">' + esc(d.text || '') + '</textarea>'
+    + '<textarea id="rdrHlNote" class="rdr-hl-ta" rows="2" placeholder="批注（可选）" aria-label="批注" oninput="rdrHlOnInput()">' + esc(d.note || '') + '</textarea>'
     + '<div class="rdr-hl-row"><button type="button" class="ks-btn sm" id="rdrHlSaveBtn" onclick="rdrHlSave()">' + (d.id ? '更新高亮' : '保存高亮') + '</button>' + (d.id ? '<button type="button" class="ks-btn sm" onclick="rdrHlEditCancel()">取消编辑</button>' : '') + '</div></div>'
     + '<div id="rdrHlList" class="rdr-list"></div>';
   rdrRenderHlList();
 }
 function rdrRenderHlList() {
-  const w = _swb; const box = $('rdrHlList'); if (!w || !box) return;
+  const w = _rd; const box = $('rdrHlList'); if (!w || !box) return;
   const all = rdrNotes().highlights || [];
   const kw = String(w.hlQ || '').trim().toLowerCase();
   const list = kw ? all.filter(h => String(h.text || '').toLowerCase().includes(kw) || String(h.note || '').toLowerCase().includes(kw)) : all;
   const cnt = $('rdrHlCount'); if (cnt) cnt.textContent = list.length + ' / ' + all.length + ' 条';
-  if (!list.length) { box.innerHTML = '<div class="meta" style="padding:8px 0">' + (all.length ? '没有匹配的高亮' : '还没有高亮——在左侧句子点「高亮」，或在上面填写后点「保存高亮」。') + '</div>'; return; }
+  if (!list.length) { box.innerHTML = '<div class="meta" style="padding:8px 0">' + (all.length ? '没有匹配的高亮' : '还没有高亮——在「正文」段落点「高亮」，或在上面填写后点「保存高亮」。') + '</div>'; return; }
   let html = '';
   for (const h of list) {
     const id = escAttr(h.id);
@@ -8201,50 +8305,57 @@ function rdrRenderHlList() {
   }
   box.innerHTML = html;
 }
-function rdrHlSearch(v) { const w = _swb; if (!w) return; w.hlQ = String(v == null ? '' : v); rdrRenderHlList(); }
-function rdrHlSetColor(v) { const w = _swb; if (!w) return; w.hlColor = ['yellow', 'green', 'blue', 'pink'].includes(v) ? v : 'yellow'; }
+function rdrHlSearch(v) { const w = _rd; if (!w) return; w.hlQ = String(v == null ? '' : v); rdrRenderHlList(); }
+function rdrHlOnInput() {
+  const w = _rd; if (!w) return;
+  const d = w.hlDraft || { startMs: 0, endMs: 0, text: '', note: '' };
+  const taT = $('rdrHlText'), taN = $('rdrHlNote');
+  w.hlDraft = { ...d, text: taT ? taT.value : (d.text || ''), note: taN ? taN.value : (d.note || '') };
+}
+function rdrHlSetColor(v) { const w = _rd; if (!w) return; w.hlColor = ['yellow', 'green', 'blue', 'pink'].includes(v) ? v : 'yellow'; }
 function rdrHlCue(i) {
-  const w = _swb; if (!w || !w.cues[i]) return;
+  const w = _rd; if (!w || !w.cues[i]) return;
   const c = w.cues[i];
   w.hlDraft = { startMs: Number(c.start) || 0, endMs: Number(c.end) || 0, text: String(c.src || ''), note: '' };
   w.hlColor = w.hlColor || 'yellow';
-  w.rdrOpen = 'hl'; rdrRender();
+  rdrSetTab('hl');
 }
 function rdrHlEdit(id) {
-  const w = _swb; if (!w) return;
+  const w = _rd; if (!w) return;
   const h = (rdrNotes().highlights || []).find(x => x.id === id); if (!h) { toast('高亮不存在（可能已被删除）'); return; }
   w.hlDraft = { id: h.id, startMs: h.startMs, endMs: h.endMs, text: h.text || '', note: h.note || '' };
   w.hlColor = h.color || 'yellow';
-  w.rdrOpen = 'hl'; rdrRender();
+  rdrSetTab('hl');
 }
-function rdrHlEditCancel() { const w = _swb; if (!w) return; w.hlDraft = null; rdrRenderHl(); }
+function rdrHlEditCancel() { const w = _rd; if (!w) return; w.hlDraft = null; rdrSetTab('hl'); }
 async function rdrHlSave() {
-  const w = _swb; if (!w) return;
+  const w = _rd; if (!w) return;
+  rdrHlSync();
   const d = w.hlDraft || {};
-  const text = ($('rdrHlText') && $('rdrHlText').value) || '';
-  const note = ($('rdrHlNote') && $('rdrHlNote').value) || '';
-  if (!String(text).trim() && !String(note).trim()) { toast('高亮文本与批注不能都为空', { kind: 'warn' }); return; }
+  const text = String(d.text == null ? '' : d.text), note = String(d.note == null ? '' : d.note);
+  if (!text.trim() && !note.trim()) { toast('高亮文本与批注不能都为空', { kind: 'warn' }); return; }
   const hl = { startMs: Number(d.startMs) || 0, endMs: Number(d.endMs) || 0, text, note, color: w.hlColor || 'yellow' };
   const isEdit = !!d.id;
   if (isEdit) hl.id = d.id;
   let r; try { r = await window.keepsake.readerHlSave(w.srtPath, hl); } catch (e) { r = { ok: false, reason: String(e && e.message || e) }; }
-  if (_swb !== w) return;
+  if (_rd !== w) return;
   if (!r || !r.ok) { toast('保存高亮失败：' + ((r && r.reason) || '未知错误'), { kind: 'warn' }); return; }
-  w.notes = r.notes || w.notes; w.hlDraft = null; rdrRenderHl();
+  w.notes = r.notes || w.notes; w.hlDraft = null; rdrSetTab('hl');
   toast(isEdit ? '高亮已更新' : ('已添加高亮' + (String(note).trim() ? '与批注' : '')));
 }
 async function rdrHlDel(id) {
-  const w = _swb; if (!w) return;
+  const w = _rd; if (!w) return;
+  rdrHlSync();
   let r; try { r = await window.keepsake.readerHlDel(w.srtPath, id); } catch (e) { r = { ok: false, reason: String(e && e.message || e) }; }
-  if (_swb !== w) return;
+  if (_rd !== w) return;
   if (!r || !r.ok) { toast('删除高亮失败：' + ((r && r.reason) || '未知错误'), { kind: 'warn' }); return; }
-  w.notes = r.notes || w.notes; if (w.hlDraft && w.hlDraft.id === id) w.hlDraft = null; rdrRenderHl();
+  w.notes = r.notes || w.notes; if (w.hlDraft && w.hlDraft.id === id) w.hlDraft = null; rdrSetTab('hl');
   toast('已删除高亮');
 }
 async function rdrExportHl() {
-  const w = _swb; if (!w) return;
+  const w = _rd; if (!w) return;
   let r; try { r = await window.keepsake.readerExportHl(w.srtPath); } catch (e) { r = { ok: false, reason: String(e && e.message || e) }; }
-  if (_swb !== w) return;
+  if (_rd !== w) return;
   if (!r || !r.ok) { toast('导出高亮失败：' + ((r && r.reason) || '未知错误'), { kind: 'warn' }); return; }
   toast('已导出 ' + r.count + ' 条高亮与批注 ✓ ' + String(r.path).split(/[\\/]/).pop());
 }
@@ -8265,47 +8376,88 @@ function rdrAnswerHtml(txt) {
   return out;
 }
 function rdrRenderQa() {
-  const w = _swb; const box = $('swbRdr'); if (!w || !box) return;
+  const w = _rd; const box = $('rdrBody'); if (!w || !box) return;
   const qa = (rdrNotes().qa || []).slice().reverse();
   let listHtml = '';
   for (const it of qa) listHtml += '<div class="rdr-qa"><div class="rdr-qa-q">问：' + esc(it.q) + '</div><div class="rdr-qa-a">' + rdrAnswerHtml(it.a) + '</div></div>';
-  box.innerHTML = '<div class="rdr-head"><input id="rdrAskQ" class="swb-inp rdr-ask-inp" placeholder="问这段视频：例如「讲了哪几个重点？」" aria-label="Side 问答问题"><button type="button" class="ks-btn sm" id="rdrAskBtn" onclick="rdrAsk()"' + (w.rdrBusy ? ' disabled' : '') + '>提问</button><span class="meta">回答里的 [mm:ss] 可点击跳播 · 问答随笔记保存</span></div>'
+  box.innerHTML = '<div class="rdr-head"><input id="rdrAskQ" class="swb-inp rdr-ask-inp" placeholder="问这段视频：例如「讲了哪几个重点？」" aria-label="Side 问答问题"><button type="button" class="ks-btn sm" id="rdrAskBtn" onclick="rdrAsk()"' + (w.busy ? ' disabled' : '') + '>提问</button><span class="meta">回答里的 [mm:ss] 可点击跳播 · 问答随笔记保存</span></div>'
     + '<div class="rdr-list">' + (listHtml || '<div class="meta" style="padding:8px 0">还没有问答。Side 问答需要先在设置页配置 AI 接口。</div>') + '</div>';
-  const inp = $('rdrAskQ'); if (inp && w.rdrDraftQ) inp.value = w.rdrDraftQ;
+  const inp = $('rdrAskQ'); if (inp && w.draftQ) inp.value = w.draftQ;
 }
 async function rdrAsk() {
-  const w = _swb; if (!w) return;
-  if (w.rdrBusy) { toast('正在处理：' + w.rdrBusy); return; }
+  const w = _rd; if (!w) return;
+  if (w.busy) { toast('正在处理：' + w.busy); return; }
   const qEl = $('rdrAskQ'); const q = String((qEl && qEl.value) || '').trim();
   if (!q) { toast('先输入问题', { kind: 'warn' }); return; }
-  w.rdrDraftQ = q;
-  w.rdrBusy = 'AI 回答中…'; rdrSetBusy(); rdrRenderQa();
+  w.draftQ = q;
+  w.busy = 'AI 回答中…'; rdrSetBusy(); rdrRenderQa();
   let r; try { r = await window.keepsake.readerAsk(w.srtPath, q, w.cues, rdrNotes().outline); } catch (e) { r = { ok: false, reason: String(e && e.message || e) }; }
-  if (_swb !== w) return;
-  w.rdrBusy = ''; rdrSetBusy();
+  if (_rd !== w) return;
+  w.busy = ''; rdrSetBusy();
   if (!r || !r.ok) { rdrRenderQa(); toast('Side 问答失败：' + ((r && r.reason) || '未知错误'), { kind: 'warn' }); return; }
-  w.notes = r.notes || w.notes; w.rdrDraftQ = '';
+  w.notes = r.notes || w.notes; w.draftQ = '';
   rdrNotes(); rdrRenderQa();
   const nc = Array.isArray(r.citations) ? r.citations.length : 0;
   toast('已回答' + (nc ? '（' + nc + ' 处时间引用可点击跳播）' : ''));
 }
 // ---- 截图（按大纲段首抽帧到 <base>.shots/，路径回写 notes.outline）----
 async function rdrShot(i) {
-  const w = _swb; if (!w) return;
+  const w = _rd; if (!w) return;
   const n = rdrNotes(); const seg = n.outline && Array.isArray(n.outline.segments) ? n.outline.segments[i] : null;
   if (!seg) return;
-  if (w.rdrBusy) { toast('正在处理：' + w.rdrBusy); return; }
-  w.rdrBusy = '截图保存中…'; rdrSetBusy();
+  if (w.busy) { toast('正在处理：' + w.busy); return; }
+  w.busy = '截图保存中…'; rdrSetBusy();
   let r; try { r = await window.keepsake.readerShot(w.srtPath, seg.startMs); } catch (e) { r = { ok: false, reason: String(e && e.message || e) }; }
-  if (_swb !== w) return;
-  w.rdrBusy = ''; rdrSetBusy();
+  if (_rd !== w) return;
+  w.busy = ''; rdrSetBusy();
   if (!r || !r.ok) { toast('截图失败：' + ((r && r.reason) || '未知错误'), { kind: 'warn' }); return; }
   seg.shot = r.path;
   let sv; try { sv = await window.keepsake.readerSaveNotes(w.srtPath, rdrNotes()); } catch (e) { sv = { ok: false, reason: String(e && e.message || e) }; }
-  if (_swb !== w) return;
+  if (_rd !== w) return;
   if (sv && sv.ok && sv.notes) w.notes = sv.notes;
-  if (w.rdrOpen === 'outline') rdrRenderOutline();
+  if (w.tab === 'outline') rdrRenderTab();
   toast('截图已保存 ✓ ' + String(r.path).split(/[\\/]/).pop());
+}
+// ---- 文档列表（独立阅读页首页）----
+function rdrListPaint() {
+  const box = $('rdrList'); if (!box) return;
+  const st = _rdList;
+  if (st.loading && !st.loaded) { box.innerHTML = '<div class="meta" style="padding:8px 0">正在读取文档列表…</div>'; return; }
+  if (st.err) { box.innerHTML = '<div class="meta" style="padding:8px 0">读取失败：' + esc(st.err) + '</div>'; return; }
+  const items = st.items || [];
+  if (!items.length) { box.innerHTML = '<div class="meta" style="padding:8px 0">' + (st.q ? '没有匹配「' + esc(st.q) + '」的文档' : '还没有可阅读的文档——先转写/添加字幕后回到这里。') + '</div>'; return; }
+  box.innerHTML = items.map(it => {
+    const meta = [it.mediaPath ? '有音视频' : '纯文本', it.segCount ? '大纲 ' + it.segCount + ' 段' : '', it.hlCount ? '高亮 ' + it.hlCount + ' 条' : '', it.at ? new Date(it.at).toLocaleString('zh-CN', { hour12: false }) : ''].filter(Boolean).join(' · ');
+    return '<button type="button" class="rdr-doc-item" onclick="rdrOpenDoc(\'' + escAttr(it.srtPath) + '\')"><span class="rdr-doc-name">' + esc(it.title || '') + '</span><span class="meta">' + esc(meta) + '</span></button>';
+  }).join('');
+  const cnt = $('rdrListCnt'); if (cnt) cnt.textContent = items.length + ' 篇' + (st.capped ? '（列表已截断）' : '');
+}
+function renderReaderList(el) {
+  const st = _rdList;
+  el.innerHTML = `<div class="rdr-page">
+    <div class="rdr-head"><b class="rdr-doc-title">阅读</b><input id="rdrListQ" class="swb-inp" placeholder="搜索文档标题…" aria-label="搜索文档" value="${escAttr(st.q || '')}" oninput="rdrListSearch(this.value)"><button type="button" class="ks-btn sm" onclick="rdrListLoad(true)">刷新</button><span id="rdrListCnt" class="meta"></span></div>
+    <div class="meta" style="margin-bottom:8px">下载目录里的字幕/转写文稿与阅读笔记（.notes.json）。也可以从「字幕工作台」顶部点「阅读」或档案条目抽屉点「阅读」打开。</div>
+    <div class="rdr-list" id="rdrList"></div>
+  </div>`;
+  rdrListPaint();
+  if (!st.loaded && !st.loading) rdrListLoad(false);
+}
+async function rdrListLoad(force) {
+  if (_rdList.loading) { _rdList.pending = true; return; }
+  if (_rdList.loaded && !force) return;
+  _rdList.loading = true; _rdList.err = '';
+  if (force) rdrListPaint();
+  let r; try { r = await window.keepsake.readerList(_rdList.q || ''); } catch (e) { r = { ok: false, reason: String(e && e.message || e) }; }
+  _rdList.loading = false;
+  if (r && r.ok) { _rdList.items = Array.isArray(r.items) ? r.items : []; _rdList.loaded = true; _rdList.capped = !!r.capped; _rdList.err = ''; }
+  else { _rdList.err = (r && r.reason) || '读取失败'; _rdList.items = []; _rdList.loaded = true; }
+  if (!_rd && $('page-reader')) rdrListPaint();
+  if (_rdList.pending) { _rdList.pending = false; rdrListLoad(true); }
+}
+function rdrListSearch(v) {
+  _rdList.q = String(v == null ? '' : v);
+  clearTimeout(_rdListTimer);
+  _rdListTimer = setTimeout(() => { _rdList.loaded = false; rdrListLoad(true); }, 200);
 }
 
 // ===== V08-04 感知去重（pHash 重复组；默认只提示，不删除/移动任何文件）=====

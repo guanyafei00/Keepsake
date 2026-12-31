@@ -928,7 +928,7 @@ asrMod.configure(() => ({ win, settingsSaveResult, insideOutDir, enqueueTranscri
 const subworkMod = require('./lib/ipc_subwork');   // V08-02 字幕工作台：草稿/拆分合并/搜索替换/术语表/AI 润色/导出
 subworkMod.configure(() => ({ win, userData, insideOutDir, toastMsg, _engineFetchImpl }));
 const readerMod = require('./lib/ipc_reader');   // V08-05 阅读器：时间戳大纲/高亮批注/Side 问答/截图/高亮导出
-readerMod.configure(() => ({ userData, insideOutDir, toastMsg, _engineFetchImpl, enginePick, textindex }));
+readerMod.configure(() => ({ userData, insideOutDir, outDir: () => settings.get().outDir || '', toastMsg, _engineFetchImpl, enginePick, textindex, settings, aiRun: (ai.ready && ai.ready()) ? ((task, prompt) => ai.run(task, prompt, { fetchImpl: _engineFetchImpl || undefined })) : undefined }));
 const subsMod = require('./lib/ipc_subs');
 subsMod.configure(() => ({ win, shell, dialog, queue, checkAllSubs, insideOutDir, CHECK_INTERVAL_MS, CHECK_ROUND_HOST_QUOTA, stripFileExt, settings }));   // 找bug轮：补漏 settings
 const queueMod = require('./lib/ipc_queue');
@@ -2541,6 +2541,22 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
         const e = { path: f.path, key: f.path, title: f.name, up: g.uploader };
         if (NAME_CORPUS_SITES.has(g.site)) e.nameCorpus = cleanNameCorpus(f.name);
         entries.push(e);
+      }
+      // V08-05 修：阅读器高亮批注同步的 <base>.highlights.md 也要进本轮 entries，
+      // 否则完整扫描（prune=true）会把它当「媒体已删/移动的文稿」从索引里摘掉（高亮搜索失效）。
+      {
+        const _hlSeen = new Set();
+        for (const g of r.groups) for (const f of g.files) {
+          const b1 = String(f.path || '').replace(/\.[^.\\/]+$/, '');
+          if (!b1 || b1 === f.path) continue;
+          const b2 = b1.replace(/\.(zh|zh-only|zh-cn|zh-tw|en|ja|ko|ru|fr|de|es)(-[A-Za-z0-9]{2,8})?$/i, '');
+          for (const base of [b1, b2]) {
+            const hlMd = base + '.highlights.md';
+            if (_hlSeen.has(hlMd)) continue;
+            _hlSeen.add(hlMd);
+            try { if (fs.statSync(hlMd).isFile()) entries.push({ path: hlMd, src: hlMd, key: hlMd, title: f.name + ' · 高亮与批注', up: g.uploader }); } catch (e) {}
+          }
+        }
       }
       // P3：扫描不完整（目录不可达/读失败/超上限）时只增量、不全量摘除，防误摘没扫到的文稿索引
       const s = await textindex.reindexAsync(entries, { prune: r.complete !== false });

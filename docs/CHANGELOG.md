@@ -97,6 +97,13 @@
 - Side 问答：问题在前 + （可选）大纲 + 带 `[mm:ss]` 时间戳的字幕节选（超长时按问题关键词命中句及邻句裁剪，无命中取前 40 句，控制预算避免被 24k 截断把问题截掉），走 `ai.TASKS.readerAsk`；回答中的 `[mm:ss]` / `[h:mm:ss]` 渲染为可点击引用，点击跳播；问答记录（最近 30 条）随笔记保存；未配置 AI 时明确提示去设置页配置。
 - 新增 8 条 `reader:*` IPC（open/saveNotes/genOutline/hlSave/hlDel/ask/shot/exportHl，全部限定下载目录内）；单测 7/7（`test_v08_reader.js`：大纲段数与边界、notes 原子读写、高亮 CRUD/搜索/导出/上限、问答 prompt 裁剪与引用解析、`ipc_reader` 8 通道 handler 注入、接线契约）；真窗端到端 7/7（`verify_v08_reader_realwin.js`：真 ffmpeg 造 30 分钟 mp4+300 句字幕，真窗生成 12 段大纲→点大纲跳播 currentTime 到段首→高亮批注落盘与搜索→导出 Markdown→mock AI 问答引用点击跳播→真 ffmpeg 截图 PNG 落盘并回写→0 JS 错）。
 
+### 阅读器收口：独立文章阅读页 + AI 写大纲开关 + 自查修 bug（V08-05 续）
+
+- 阅读器改为独立文章阅读页：侧栏新增「阅读」（`#page-reader`）——首页列出下载目录里的字幕/转写文稿与阅读笔记（`<基础名>.notes.json`，同一视频多语言字幕按 baseStem 去重，支持标题搜索与刷新）；点条目进入阅读页：顶部音视频播放器 +「正文 / 时间戳大纲 / 高亮批注 / Side 问答」四个标签。正文按句间停顿（≥1.5s）与累计长度自动分段成文章段落，段首时间码点击跳播、播放时当前段高亮、每段「高亮」按钮带入该段文字与时间范围；字幕工作台顶部新增「阅读」按钮（先保存草稿再关闭工作台跳转阅读页），档案抽屉音视频操作新增「阅读」，工作台内嵌阅读器栏移除。
+- 新增设置「AI 写大纲标题摘要」（默认关，`readerAiOutline`，位置：设置页「字幕与文稿自动化」）：开启后生成时间戳大纲时调用 `ai.TASKS.readerOutline` 为每段改写标题（≤18 字）与摘要（≤60 字），解析严格 JSON（容忍代码块围栏 / 0 基下标 / 越界项），成功后大纲标记 `ai:true` 并提示；未配 AI、调用失败或返回无法解析时自动回退规则式标题摘要并明确提示原因。新增 IPC `settings:setReaderAiOutline`。
+- 自查修 bug：① 清空全部高亮后 `.highlights.md` 已删但全文索引条目残留（`textindex.removeDoc` 未导出，`typeof` 检查恒假）→ 导出 `removeDoc`；② 媒体库完整扫描（prune）把 `.highlights.md` 当僵尸文稿摘掉导致高亮搜索在下次扫描后失效 → `runTextReindex` 把各媒体同名 `.highlights.md` 纳入索引条目；③ 带点文件名（如 `my.lecture.2024.srt`）笔记路径被剥两次扩展名串号成 `my.lecture.notes.json` → `notesPathOf` 改为直接 `baseStem + '.notes.json'`；④ 高亮页点「编辑」/取消编辑时旧输入框内容被渲染前同步写回、覆盖或复活草稿 → 改 `oninput` 实时写草稿，渲染不再自动同步；⑤ 文档列表搜索连打时加载中请求被丢弃 → 补 `pending` 重跑；另备份导入布尔钳制补 `readerAiOutline/ocrOn/diarizeOn`、侧栏点「阅读」回列表首页、标签 `onclick` 插值走 `escAttr`。
+- 新增 IPC 2 条（`reader:list`、`settings:setReaderAiOutline`），基线 220→230 并同步 8 个测试断言；单测 8/8（`test_v08_reader.js`：新增 AI 提示词/解析/开关回退、`reader:list` 列举与过滤、带点文件名 notes 路径、接线契约）；真窗端到端 9/9（`verify_v08_reader_realwin.js`：工作台→独立阅读页、AI 大纲 12 段且标题为 mock 返回、点大纲跳播+正文段落高亮、段落带入高亮批注、导出 Markdown、Side 问答引用跳播、真 ffmpeg 截图、返回列表重开、AI 开关 IPC、0 JS 错）；hermetic 130/130、smoke 230/230、contract 7/7、backup_ui 145、design 36、lint 107、registry 180、deps 11/11、asar PASS。
+
 ## v0.7.1
 
 知识库修复与对接版：修复知识库「生成笔记」按钮点击无反应，补齐知识库对接（Obsidian 目录直连 / IMA / Notion / 导出 zip），并并入删除记忆（不再下载）与订阅级媒体类型过滤。

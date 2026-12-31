@@ -671,4 +671,4 @@ function listDocs(limit = 500) {
   return out.slice(0, lim);
 }
 
-module.exports = { onSaveError, lastSaveError, savePending, flush, configure, reindex, reindexAsync, search, stats, docFor, listDocs, _srcAllowed: srcAllowed, exportIndexJson, _driver: () => DRIVER };
+module.exports = { onSaveError, lastSaveError, savePending, flush, configure, reindex, reindexAsync, removeDoc, search, stats, docFor, listDocs, _srcAllowed: srcAllowed, exportIndexJson, _driver: () => DRIVER };

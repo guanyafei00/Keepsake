@@ -57,6 +57,7 @@
       <button class="side-item" data-view="tasks" data-testid="nav-tasks" onclick="go('tasks')" title="下载、转写与重试的实时状态"><span class="side-item-left"><svg class="ric" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>任务</span></span><span class="side-cnt" id="q-cnt">0</span></button>
       <button class="side-item" data-view="library" data-testid="nav-library" onclick="go('library')" title="所有本地已归档媒体，支持同位多选批量操作"><span class="side-item-left"><svg class="ric" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M3 10h18"/></svg><span>档案</span></span><span class="side-cnt" id="l-fileAll" title="档案总量">0</span><span id="l-fileOnly" hidden>0</span><span id="l-fileManual" hidden>0</span></button>
       <button class="side-item" data-view="knowledge" data-testid="nav-knowledge" onclick="go('knowledge')" title="知识库：转写文稿、AI 摘要与学习数据的沉淀入口（筹备中）"><span class="side-item-left"><svg class="ric" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l2.3 5.2 5.7.6-4.3 3.9 1.2 5.6L12 15.6l-4.9 2.7 1.2-5.6L4 8.8l5.7-.6z"/></svg><span>知识库</span></span></button>
+<button class="side-item" data-view="reader" data-testid="nav-reader" onclick="go('reader')" title="阅读：独立文章阅读页——正文、时间戳大纲、高亮批注与 Side 问答"><span class="side-item-left"><svg class="ric" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5.5A2.5 2.5 0 0 1 6.5 3H20v15.5H6.5A2.5 2.5 0 0 0 4 21z"/><path d="M4 18.5A2.5 2.5 0 0 1 6.5 16H20"/></svg><span>阅读</span></span></button>
       <button class="side-item" data-view="guardian" data-testid="nav-guardian" onclick="go('guardian')" title="限流策略、引擎健康、并发限速、本地转写与数据保护"><span class="side-item-left"><svg class="ric" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5.5C19 16 16 19.5 12 21c-4-1.5-7-5-7-9.5V6z"/></svg><span>守护</span></span></button>
       <button class="side-item" data-view="system" data-testid="nav-system" onclick="go('system')" title="引擎、登录凭据与本地策略等全部偏好"><span class="side-item-left"><svg class="ric" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3M5.6 5.6l2.1 2.1M16.3 16.3l2.1 2.1M18.4 5.6l-2.1 2.1M7.7 16.3l-2.1 2.1"/></svg><span>系统</span></span></button>
     </nav>
@@ -498,6 +499,11 @@
         <label>自动 AI 总结</label>
         <input type="checkbox" id="autoSummaryChk" onchange="saveAutoSummary(this.checked)">
         <span class="note">开启后，新归档的内容若有文本源（转写稿/字幕/正文 .md）则自动生成 .ai.md 结构化摘要（AI 接口串行调用、默认关闭）；未配 AI 接口时静默跳过。媒体库文件操作里点 AI 摘要图标即可单独总结</span>
+      </div>
+      <div class="row" style="margin:12px 0 0">
+        <label>AI 写大纲标题摘要</label>
+        <input type="checkbox" id="readerAiOutlineChk" data-testid="setting-reader-ai-outline" onchange="saveReaderAiOutline(this.checked)">
+        <span class="note">开启后，生成「时间戳大纲」时由 AI 为每段改写标题（≤18 字）与摘要（≤60 字）；默认关闭用规则式（取段首句）；需先配好 AI 接口，未配或 AI 失败时自动回退规则式并提示</span>
       </div>
       <div class="row" style="margin:12px 0 0">
         <label>截图/封面 OCR</label>
@@ -1000,6 +1006,7 @@
 
   <!-- 知识页（2026-12-27 晚主人拍板：改为「知识库」筹备页，原转写/AI 卡分流至守护与系统；内容由 renderKnowledge 填充） -->
   <div class="page" id="page-knowledge"></div>
+  <div class="page" id="page-reader"></div>
 
   <!-- 守护页（2026-12-27 主人拍板：限流/引擎/并发/数据保护从设置分离成侧栏独立页） -->
   <div class="page" id="page-guardian"></div>

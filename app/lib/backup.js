@@ -24,6 +24,7 @@ const SETTINGS_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'aiUrl', 'aiModel',
   'storageQuotaMB', 'storageProtected',   // V07-02 W3：存储治理 2 键（storageProtected 为本机文件路径清单，跨机迁移按路径过滤——apply 侧会剔除不存在的）
   'rkNightFrom', 'rkNightTo', 'rkHourCap',   // V07-08b：风控配置 3 键（时间窗与上限，跨机随包）
   'recycleRetainDays',   // V07-09：回收站保留期（0=永不自动清；0-3650 天）
+  'readerAiOutline',   // V08-05：阅读器大纲 AI 写标题与摘要开关（默认关）
   'kbOutDir', 'asrModelsDir'];   // V07.1：知识库输出目录（本机绝对路径，见 NO_MIGRATE_KEYS 不跨机）；V08-01 遗留：模型下载目录（本机绝对路径，同样不跨机）
 // A3：aiKey 永不随包（导出剔除 + 导入剔除双闸）。settings.json 里它是 safeStorage 密文，
 // 跨机器解不开——导出只会得到一串废密文，导入还会被当明文 key 配给 AI（换机 AI 必坏的根因）
@@ -574,7 +575,7 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
   for (const k of ['minFreeMB', 'maxConcurrent', 'rateLimitMB', 'backfillParallel', 'bridgePort']) {
     if (patch[k] !== undefined && !Number.isFinite(Number(patch[k]))) { delete patch[k]; out.errors.push(k + ': 类型非法，已跳过'); }
   }
-  for (const k of ['notifyDone', 'autoCbz', 'autoSubtitle', 'clipboardWatch', 'wereadEnabled', 'autoStart', 'autoSummary', 'mcpOn', 'bridgeOn', 'engineAutoUpdate', 'appAutoUpdate']) if (patch[k] !== undefined) patch[k] = !!patch[k];
+  for (const k of ['notifyDone', 'autoCbz', 'autoSubtitle', 'clipboardWatch', 'wereadEnabled', 'autoStart', 'autoSummary', 'readerAiOutline', 'ocrOn', 'diarizeOn', 'mcpOn', 'bridgeOn', 'engineAutoUpdate', 'appAutoUpdate']) if (patch[k] !== undefined) patch[k] = !!patch[k];
   // W2 审核 axis2 E-02：备份中心 4 键随迁移包——类型钳制（与 settings.js 归一口径一致），
   // 防篡改包把 {"evil":true}/数组/字符串写进 settings（settingsSetter 若非 settings.set 则无第二道闸）
   for (const k of ['backupIncludeMedia', 'backupIncludeAsr', 'backupIncludeThumbs']) if (patch[k] !== undefined) patch[k] = !!patch[k];

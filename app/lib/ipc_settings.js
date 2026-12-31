@@ -192,6 +192,11 @@ function registerIpc(ipcMain) {
     const r = settings.set({ autoSummary: !!on });
     return settingsSaveResult(r, { autoSummary: r.autoSummary });
   });
+  // V08-05：AI 写阅读器大纲标题与摘要开关（默认关；开启后生成大纲时走 AI，失败自动回退规则式）
+  ipcMain.handle('settings:setReaderAiOutline', (e, { on } = {}) => {
+    const r = settings.set({ readerAiOutline: !!on });
+    return settingsSaveResult(r, { readerAiOutline: r.readerAiOutline });
+  });
   // U6 外观设置（theme/accent；layout 留给 U6.2）。渲染层负责即时生效，主进程只持久化
   ipcMain.handle('settings:setUi', (e, ui) => {
     const r = settings.set({ ui: ui || {} });

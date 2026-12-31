@@ -37,6 +37,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   mcpClear: () => ipcRenderer.invoke('mcp:clear'),     // C6 页化：清空审计日志
   mcpExport: () => ipcRenderer.invoke('mcp:export'),   // C6 页化：导出 jsonl（另存对话框）
   settingsSetAutoSummary: (on) => ipcRenderer.invoke('settings:setAutoSummary', { on }),
+  settingsSetReaderAiOutline: (on) => ipcRenderer.invoke('settings:setReaderAiOutline', { on }),   // V08-05 AI 写大纲标题/摘要开关（默认关）
   settingsSetOcr: (on) => ipcRenderer.invoke('settings:setOcr', { on }),   // V08-03a 截图/封面 OCR 开关   // 归档后自动 AI 总结（默认关）
   settingsSetDiarize: (on) => ipcRenderer.invoke('settings:setDiarize', { on }),   // V08-03b 说话人分离开关（默认关）
   bridgeState: () => ipcRenderer.invoke('bridge:state'),           // 功能① D1 浏览器插件桥
@@ -242,6 +243,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   readerAsk: (filePath, question, cues, outline) => ipcRenderer.invoke('reader:ask', { filePath, question, cues, outline }),
   readerShot: (filePath, ms) => ipcRenderer.invoke('reader:shot', { filePath, ms }),
   readerExportHl: (filePath, title) => ipcRenderer.invoke('reader:exportHl', { filePath, title }),
+  readerList: (kw) => ipcRenderer.invoke('reader:list', { kw }),
   // V08-04 感知去重（pHash 重复组；只提示不删文件）
   dedupScan: (opts) => ipcRenderer.invoke('dedup:scan', opts || {}),
   dedupStatus: () => ipcRenderer.invoke('dedup:status'),
