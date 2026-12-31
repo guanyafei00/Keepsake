@@ -332,6 +332,18 @@ for i in (10, 55, 100):
     assert.ok(/ipcMain\.handle\('asr:engines',\s*\(e, opts\)\s*=>\s*asr\.enginesStatus\(\{ fresh: !!\(opts && opts\.fresh\) \}\)\)/.test(ipcAsr), 'asr:engines 透传 fresh');
   });
 
+  // ⑬ 插件脚本回归（V08-01 基准实测发现的两个真问题）
+  await t('⑬ 插件脚本回归：faster-whisper 直读 16k wav 绕开 PyAV + 中文简体 prompt；SenseVoice 模型缓存落 models 目录', async () => {
+    const fw = fs.readFileSync(path.join(ROOT, 'app', 'resources', 'asr_plugins', 'asr_plugin_faster_whisper.py'), 'utf8');
+    assert.ok(/def read_wav_pcm16_16k\(/.test(fw), 'faster-whisper 插件有 16k PCM16 wav 直读函数');
+    assert.ok(/audio_input = read_wav_pcm16_16k\(a\.input\)/.test(fw), '转写输入走直读（绕开 faster-whisper 1.2.1 调 PyAV metadata_errors 在 av 19.x 抛 TypeError）');
+    assert.ok(/initial_prompt=prompt/.test(fw), 'transcribe 传 initial_prompt（中文简体引导，防 small 模型输出繁体）');
+    assert.ok(/以下是普通话的句子，使用简体中文和标点/.test(fw) && /if lang == "zh"/.test(fw), '简体 prompt 仅用于中文（先 detect_language）');
+    const sv = fs.readFileSync(path.join(ROOT, 'app', 'resources', 'asr_plugins', 'asr_plugin_sensevoice.py'), 'utf8');
+    assert.ok(/os\.environ\["MODELSCOPE_CACHE"\] = a\.models_dir/.test(sv), 'SenseVoice 用 MODELSCOPE_CACHE 把模型收进 models_dir');
+    assert.ok(!/kw\["model_dir"\] = model_dir/.test(sv), '不再传 AutoModel 不认的 model_dir 参数（模型会落 HOME/.cache）');
+  });
+
   console.log(`\n${pass}/${pass + fail} 通过`);
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error('FATAL', e); process.exit(1); });

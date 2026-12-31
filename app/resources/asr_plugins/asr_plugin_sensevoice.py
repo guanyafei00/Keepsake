@@ -73,14 +73,21 @@ def main():
     except Exception as e:
         fail("未安装 funasr（pip install funasr torch torchaudio modelscope）：%s" % e)
 
+    # 模型缓存落点：FunASR 内部走 modelscope snapshot_download（不认 model_dir 参数），
+    # 用 MODELSCOPE_CACHE 把 SenseVoice + VAD 模型统一收进软件管理的 models 目录，
+    # 避免散落到用户 HOME 的 .cache/modelscope（换机清理/迁移时漏掉 900MB 模型）。
+    if a.models_dir:
+        try:
+            os.makedirs(a.models_dir, exist_ok=True)
+            os.environ["MODELSCOPE_CACHE"] = a.models_dir
+        except Exception:
+            pass
+
     device = "cuda" if a.device == "cuda" else "cpu"
-    model_dir = a.models_dir or ""
     emit_progress(5)
 
     def build(with_vad):
         kw = {"model": "iic/SenseVoiceSmall", "device": device, "disable_update": True}
-        if model_dir:
-            kw["model_dir"] = model_dir
         if with_vad:
             kw["vad_model"] = "fsmn-vad"
             kw["vad_kwargs"] = {"max_single_segment_time": 30000}

@@ -139,6 +139,7 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/verify_v08_pip_install_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9399，真实 userData 拷贝；PIP_NO_INDEX=1 让 pip 快速失败，不装包不联网） | Win | 分钟级 | 否 |
 | `_tools/verify_v08_asr_engines_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9396，真实 userData 拷贝 + PYTHONPATH stub 模块模拟 python 依赖） | Win | 分钟级 | 否 |
 | `_tools/verify_v08_inapp_downloads_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9398，真实 userData 拷贝） | Win | 分钟级 | 否 |
+| `_tools/verify_v08_packaged_resources.js` | manual | 是 | 否 | 打包态 win-unpacked（先 `electron-builder --win nsis` 出包；隔离 userData + CDP 9402；PATH 前置基准 venv 模拟 python 依赖） | Win | 分钟级 | 否 |
 | `_tools/verify_v08_kb_gennote_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9391，真实 userData 拷贝 + localhost mock AI） | Win | 分钟级 | 否 |
 | `_tools/verify_online_manifest.js` | manual | 否 | 是 | 真网匿名 HTTPS（Pages+jsdelivr 双源双清单验签，四心法铁证） | 全平台 | 秒级 | 否 |
 | `_tools/verify_v07_09_recycle_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9376，outDir/recycle 造真实文件） | Win | 分钟级 | 否 |

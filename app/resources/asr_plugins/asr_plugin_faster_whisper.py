@@ -36,6 +36,27 @@ def fmt_ts(sec):
     return "%02d:%02d:%02d,%03d" % (h, m, s, ms)
 
 
+def read_wav_pcm16_16k(path):
+    """直接读 16k 单声道 PCM16 wav 为 float32 数组（Keepsake 的 ffmpeg 提取产物恒为此格式）。
+
+    绕过 faster-whisper 的 PyAV 解码路径：1.2.1 调 av.open(metadata_errors=...) 在部分
+    PyAV 版本（如 19.1.0）抛 unexpected keyword argument，且直读对 wav 更快、零额外解码依赖。
+    不是该格式时返回 None，回退给库自带解码。
+    """
+    try:
+        import wave
+        import numpy as np
+        with wave.open(path, "rb") as w:
+            if w.getnchannels() != 1 or w.getframerate() != 16000 or w.getsampwidth() != 2:
+                return None
+            raw = w.readframes(w.getnframes())
+        if not raw:
+            return None
+        return np.frombuffer(raw, dtype="<i2").astype("float32") / 32768.0
+    except Exception:
+        return None
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--input", required=True)
@@ -74,8 +95,21 @@ def main():
             fail("加载模型失败（%s）：%s" % (a.model, e))
 
     lang = None if (not a.language or a.language == "auto") else a.language
+    audio_input = read_wav_pcm16_16k(a.input)
+    src = audio_input if audio_input is not None else a.input
+    # 中文场景：先探测语种再给简体引导 prompt。faster-whisper 的 small 等模型对中文常输出繁体
+    # （如 "時候/小鎮"），加简体 prompt 可显著降低繁体错字；非中文不传 prompt，避免误拉成中文。
+    prompt = None
+    if lang is None:
+        try:
+            code, _prob, _all = model.detect_language(src)
+            lang = code
+        except Exception:
+            lang = None
+    if lang == "zh":
+        prompt = "以下是普通话的句子，使用简体中文和标点。"
     try:
-        segments, info = model.transcribe(a.input, language=lang, vad_filter=False, beam_size=5)
+        segments, info = model.transcribe(src, language=lang, vad_filter=False, beam_size=5, initial_prompt=prompt)
     except Exception as e:
         fail("转写失败：%s" % e)
     duration = float(getattr(info, "duration", 0) or 0)

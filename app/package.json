@@ -78,11 +78,21 @@
         },
         {
           "from": "resources/asr_plugins",
-          "to": "asr_plugins"
+          "to": "asr_plugins",
+          "filter": [
+            "**/*",
+            "!**/__pycache__/**",
+            "!**/*.pyc"
+          ]
         },
         {
           "from": "../extension",
-          "to": "extension"
+          "to": "extension",
+          "filter": [
+            "**/*",
+            "!**/.DS_Store",
+            "!**/Thumbs.db"
+          ]
         }
       ],
       "identity": null,
@@ -113,11 +123,21 @@
         },
         {
           "from": "resources/asr_plugins",
-          "to": "asr_plugins"
+          "to": "asr_plugins",
+          "filter": [
+            "**/*",
+            "!**/__pycache__/**",
+            "!**/*.pyc"
+          ]
         },
         {
           "from": "../extension",
-          "to": "extension"
+          "to": "extension",
+          "filter": [
+            "**/*",
+            "!**/.DS_Store",
+            "!**/Thumbs.db"
+          ]
         }
       ]
     },

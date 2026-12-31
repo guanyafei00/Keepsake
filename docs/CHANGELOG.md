@@ -31,6 +31,14 @@
 - 转写引擎切换落盘失败不再谎报成功（返回失败原因并保持原引擎）；重启后激活的插件引擎若不可用（Python/依赖被卸载），转写自动回退内置 whisper.cpp 并把回退结果落盘，显式指定的引擎仍按原样报错不悄悄替换。
 - Python 引擎探测加 30 秒结果缓存与超时收紧（避免状态查询在主进程反复同步启动 Python 卡住界面），新增「重新检测」按钮跳过缓存立即重测（pip 安装后不用等缓存过期）；插件脚本导出先整体校验文件名再写盘，失败不留半个导出。
 
+### V08-01 验收：真实转写暴露的修复 + 基准数据
+
+- 修复 faster-whisper 插件真实转写必失败：faster-whisper 1.2.1 内部走 PyAV 解码，调用 `av.open(metadata_errors=...)` 在当前 PyAV（19.1.0）抛 `unexpected keyword argument 'metadata_errors'`。插件改为直接读取 ffmpeg 产出的 16k 单声道 PCM16 wav（numpy float32）送入 `transcribe`，绕开 PyAV（也更快）；非该格式仍回退库默认解码。
+- 修复 faster-whisper 中文输出繁体（small 等模型把「时候/小镇」识别成繁体字）：先 `detect_language`，语种为中文时带简体引导 prompt（非中文不传，避免误拉成中文）。
+- 修复 SenseVoice 模型落点偏离：FunASR 不认 `model_dir` 参数，模型仍下到用户 HOME 的 `.cache/modelscope`；插件改用 `MODELSCOPE_CACHE` 把 SenseVoice + VAD 模型统一收进引擎模型目录（`asr-models/sensevoice`）。
+- 安装包 `extraResources` 过滤 `__pycache__`/`*.pyc`（本地跑插件产生的字节码不进安装包）与 `.DS_Store`/`Thumbs.db`；打包核实 `resources/asr_plugins`（2 个脚本）与 `resources/extension`（11 个文件）在包内，打包版真窗能识别随包插件就绪。
+- 基准数据（Ryzen 7 8845HS 8 核 16 线程 / 30GB / 无 NVIDIA GPU→CPU 路径；29.3 秒中文 TTS 样本；3 轮中位，含 ffmpeg 提取与进程启动）：whisper.cpp `large-v3-turbo` 38.9s、RTF 1.33、峰值内存 1.85GB、CER 1.7%；faster-whisper `large-v3-turbo` 17.2s、RTF 0.59、1.88GB、CER 1.7%；faster-whisper `small` 8.6s、RTF 0.29、0.67GB、CER 2.5%；SenseVoiceSmall 11.4s、RTF 0.39、2.27GB、CER 0.8%。
+
 ## v0.7.1
 
 知识库修复与对接版：修复知识库「生成笔记」按钮点击无反应，补齐知识库对接（Obsidian 目录直连 / IMA / Notion / 导出 zip），并并入删除记忆（不再下载）与订阅级媒体类型过滤。
