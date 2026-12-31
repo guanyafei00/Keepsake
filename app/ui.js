@@ -1331,13 +1331,14 @@ function kbNotesBody() {
       <span class="meta">转写完成的内容自动出现在这里 · 知识笔记<b>默认不生成</b>，按条点「生成笔记」或一键整理（需已配 AI 接口，走你的 Key）</span>
       <span class="rv-spacer"></span>
       ${expandBtn}
+      <button type="button" class="ks-btn sm" onclick="openKbSync()">对接 Obsidian / IMA / Notion</button>
       <button type="button" class="ks-btn sm" onclick="kbOpenDir()">打开知识库文件夹</button>
       <button type="button" class="ks-btn sm pri" onclick="kbGenAll()" ${kbNotesBusy ? 'disabled' : ''}>${kbNotesBusy ? '整理中…' : '整理全部'}</button>
     </div>
     ${nav}
     ${kbGenAllMsg ? '<div class="card kb-empty"><span class="meta">' + esc(kbGenAllMsg) + '</span></div>' : ''}
     ${groups || '<div class="card kb-empty"><span class="meta">还没有可收录的内容——视频/音频在档案抽屉点「本地转写」，转写完成后自动出现在这里。</span></div>'}
-    <div class="meta kb-dir">笔记目录：${esc(d.dir)}（Obsidian 可直接把该目录当 vault 打开）</div>`;
+    <div class="meta kb-dir">笔记目录：${esc(d.dir)}（Obsidian 可直接把该目录当 vault 打开；也可点「对接」直推 IMA / Notion）</div>`;
 }
 // 折叠/展开某个博主组（2026-12-28：默认每组只显示 5 条预览，解决大博主组把其他博主顶到多屏之外的问题）
 function kbToggleUp(gi) {
@@ -1391,12 +1392,24 @@ async function kbLoadNotes() {
   if (r && r.ok) kbNotesData = r;
   if (kbTab === 'notes') renderKnowledge();
 }
+// 推送结果 → toast 附加文案（未启用任何渠道/全部跳过时为空串）
+function kbPushText(push) {
+  if (!push) return '';
+  if (push.ok) {
+    if (!(push.pushed > 0)) return '';
+    const names = [];
+    if (push.ima && push.ima.ok && !push.ima.skipped) names.push('IMA');
+    if (push.notion && push.notion.ok && !push.notion.skipped) names.push('Notion');
+    return ' · 已同步到 ' + (names.join(' / ') || '云端');
+  }
+  return ' · 云同步失败：' + (push.reason || '未知错误');
+}
 async function kbGenNote(p) {
   if (kbNotesBusy) return;
   kbNotesBusy = true; renderKnowledge();
   const r = await window.keepsake.kbNoteRun(p).catch(e => ({ ok: false, reason: String(e) }));
   kbNotesBusy = false;
-  toast(r && r.ok ? '笔记已生成：' + r.file : '生成失败：' + ((r && r.reason) || '未知错误'));
+  toast(r && r.ok ? ('笔记已生成：' + r.file + kbPushText(r.push)) : '生成失败：' + ((r && r.reason) || '未知错误'), r && r.push && !r.push.ok ? { kind: 'err' } : undefined);
   kbNotesData = null; kbLoadNotes();
 }
 async function kbGenAll() {
@@ -1404,10 +1417,139 @@ async function kbGenAll() {
   kbNotesBusy = true; kbGenAllMsg = ''; renderKnowledge();
   const r = await window.keepsake.kbNotesGenerateAll().catch(e => null);
   kbNotesBusy = false;
-  kbGenAllMsg = r && r.ok ? ('整理完成：生成 ' + r.done + ' 篇，跳过 ' + r.skipped + ' 篇（已有或无文稿），失败 ' + r.failed + ' 篇') : '整理失败：' + ((r && r.reason) || '未知错误');
+  kbGenAllMsg = r && r.ok ? ('整理完成：生成 ' + r.done + ' 篇，跳过 ' + r.skipped + ' 篇（已有或无文稿），失败 ' + r.failed + ' 篇' + (r.pushDone ? '；已同步 ' + r.pushDone + ' 篇' : '') + (r.pushFailed ? '（云同步失败 ' + r.pushFailed + ' 篇）' : '')) : '整理失败：' + ((r && r.reason) || '未知错误');
   kbNotesData = null; kbLoadNotes();
 }
 function kbOpenDir() { if (kbNotesData && kbNotesData.dir) openPath(kbNotesData.dir); }
+
+// ===== V07.1 知识库对接（Obsidian 目录直连 / IMA / Notion / 导出 zip） =====
+let kbSyncData = null;
+async function openKbSync() {
+  const r = await window.keepsake.kbSyncGet().catch(e => ({ ok: false, reason: String(e) }));
+  if (!r || !r.ok) { toast('读取对接配置失败：' + ((r && r.reason) || '未知错误'), { kind: 'err' }); return; }
+  kbSyncData = r;
+  renderKbSyncModal();
+}
+function kbSyncMsg(txt, kind) {
+  const el = document.getElementById('kbSyncMsg');
+  if (el) { el.textContent = txt || ''; el.style.color = kind === 'err' ? 'var(--sem-err)' : kind === 'ok' ? 'var(--sem-ok)' : 'var(--txt2)'; }
+}
+function renderKbSyncModal() {
+  const d = kbSyncData || {};
+  const ima = d.ima || {}, no = d.notion || {};
+  const inp = (id, val, ph, type) => `<input id="${id}" type="${type || 'text'}" value="${escHtmlAttr(val || '')}" placeholder="${escHtmlAttr(ph || '')}" style="width:100%;margin:4px 0;box-sizing:border-box" autocomplete="off">`;
+  const body = `
+    <div style="font-size:12px;line-height:1.7;color:var(--txt2)">生成的笔记是标准 Markdown（带 YAML 头），可直连下列工具；未启用的渠道不会产生任何网络请求，凭据加密存本机。</div>
+    <div class="card" style="margin-top:10px;padding:10px 12px">
+      <b>Obsidian / 本地目录</b>
+      <div class="meta" style="margin:4px 0">笔记输出目录（指向 Obsidian 仓库即实时可见）：</div>
+      ${inp('kbSyncDir', d.dir, d.defaultDir || '')}
+      <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:4px">
+        <button type="button" class="ks-btn sm" onclick="kbSyncPickDir()">选择目录…</button>
+        <button type="button" class="ks-btn sm" onclick="kbSyncResetDir()">恢复默认</button>
+      </div>
+    </div>
+    <div class="card" style="margin-top:8px;padding:10px 12px">
+      <label style="display:flex;align-items:center;gap:6px"><input id="kbSyncImaEn" type="checkbox" ${ima.enable ? 'checked' : ''}><b>IMA 知识库（腾讯 ima 开放平台）</b></label>
+      <div class="meta" style="margin:4px 0">Client ID / API Key 在 ima.qq.com/agent-interface 申请；知识库 ID 可点「测试连接 / 读取知识库」后从列表填入。</div>
+      ${inp('kbSyncImaCid', ima.clientId, 'Client ID')}
+      ${inp('kbSyncImaKey', '', ima.hasKey ? 'API Key 已保存（留空不改）' : 'API Key', 'password')}
+      ${inp('kbSyncImaKb', ima.kbId, '知识库 ID（knowledge_base_id）')}
+      <select id="kbSyncImaKbList" style="display:none;width:100%;margin:4px 0"></select>
+      <button type="button" class="ks-btn sm" id="kbSyncImaKbFill" style="display:none;margin-bottom:4px" onclick="kbSyncFillImaKb()">把所选知识库填入上面的 ID</button>
+      ${inp('kbSyncImaFolder', ima.folderId, '文件夹 ID（可选，留空=知识库根目录）')}
+      <div style="margin-top:4px"><button type="button" class="ks-btn sm" onclick="kbSyncTest('ima')">测试连接 / 读取知识库</button></div>
+    </div>
+    <div class="card" style="margin-top:8px;padding:10px 12px">
+      <label style="display:flex;align-items:center;gap:6px"><input id="kbSyncNoEn" type="checkbox" ${no.enable ? 'checked' : ''}><b>Notion（Integration API）</b></label>
+      <div class="meta" style="margin:4px 0">在 notion.so/my-integrations 建 Internal Integration 拿 Token，并把目标父页面「Share to」该 Integration；父页面可粘贴页面链接或 32 位 ID。</div>
+      ${inp('kbSyncNoToken', '', no.hasToken ? 'Token 已保存（留空不改）' : 'Integration Token（secret_… 或 ntn_…）', 'password')}
+      ${inp('kbSyncNoParent', no.parentId, '父页面链接或 ID')}
+      <div style="margin-top:4px"><button type="button" class="ks-btn sm" onclick="kbSyncTest('notion')">测试连接</button></div>
+    </div>
+    <div id="kbSyncMsg" class="meta" style="min-height:18px;margin:8px 0 0"></div>
+    <div style="display:flex;gap:6px;flex-wrap:wrap;margin-top:10px">
+      <button type="button" class="ks-btn pri" onclick="kbSyncSave()">保存配置</button>
+      <button type="button" class="ks-btn sm" onclick="kbSyncPushAll()">立即推送全部笔记</button>
+      <button type="button" class="ks-btn sm" onclick="kbSyncZip()">导出 zip（手动导入其它工具）</button>
+    </div>`;
+  openModal('知识库对接', body);
+}
+function kbSyncCollect() {
+  const v = id => (document.getElementById(id) ? document.getElementById(id).value.trim() : '');
+  const chk = id => !!(document.getElementById(id) && document.getElementById(id).checked);
+  const cfg = {
+    dir: v('kbSyncDir'),
+    ima: { enable: chk('kbSyncImaEn'), clientId: v('kbSyncImaCid'), kbId: v('kbSyncImaKb'), folderId: v('kbSyncImaFolder') },
+    notion: { enable: chk('kbSyncNoEn'), parentId: v('kbSyncNoParent') },
+  };
+  const ik = v('kbSyncImaKey'); if (ik) cfg.ima.apiKey = ik;
+  const nt = v('kbSyncNoToken'); if (nt) cfg.notion.token = nt;
+  return cfg;
+}
+async function kbSyncPickDir() {
+  const r = await window.keepsake.kbSyncPickDir().catch(e => ({ ok: false, reason: String(e) }));
+  if (!r || !r.ok) { if (r && r.canceled) return; toast('选择目录失败：' + ((r && r.reason) || '未知错误'), { kind: 'err' }); return; }
+  const el = document.getElementById('kbSyncDir'); if (el) el.value = r.dir;
+  kbSyncMsg('已选择目录，点「保存配置」生效：' + r.dir, 'ok');
+}
+function kbSyncResetDir() { const el = document.getElementById('kbSyncDir'); if (el) el.value = ''; kbSyncMsg('已清空目录（恢复默认目录，点保存生效）', 'ok'); }
+async function kbSyncSave(silent) {
+  const cfg = kbSyncCollect();
+  const r = await window.keepsake.kbSyncSet(cfg).catch(e => ({ ok: false, reason: String(e) }));
+  if (!r || !r.ok) { if (!silent) kbSyncMsg('保存失败：' + ((r && r.reason) || '未知错误'), 'err'); if (!silent) toast('保存失败：' + ((r && r.reason) || '未知错误'), { kind: 'err' }); return false; }
+  kbSyncData = r;
+  if (!silent) {
+    kbSyncMsg('已保存 ✓' + (r.dir ? ' 目录：' + r.dir : ''), 'ok');
+    toast('对接配置已保存 ✓');
+    kbNotesData = null; if (kbTab === 'notes') kbLoadNotes();
+    renderKbSyncModal();
+    const el = document.getElementById('kbSyncMsg'); if (el) { el.textContent = '已保存 ✓ 目录：' + (r.dir || ''); el.style.color = 'var(--sem-ok)'; }
+  }
+  return true;
+}
+async function kbSyncTest(channel) {
+  kbSyncMsg('先保存配置再测试…');
+  const saved = await kbSyncSave(true);
+  if (!saved) { kbSyncMsg('保存配置失败，未测试', 'err'); return; }
+  kbSyncMsg('正在连接…');
+  const r = await window.keepsake.kbSyncTest(channel).catch(e => ({ ok: false, reason: String(e) }));
+  if (channel === 'ima') {
+    const sel = document.getElementById('kbSyncImaKbList'), fill = document.getElementById('kbSyncImaKbFill');
+    if (r && r.ok) {
+      const kbs = r.kbs || [];
+      if (sel) {
+        sel.innerHTML = kbs.map(k => `<option value="${escAttr(k.id)}">${esc(k.name || k.id)}（${esc(k.id)}）</option>`).join('');
+        sel.style.display = kbs.length ? '' : 'none';
+      }
+      if (fill) fill.style.display = kbs.length ? '' : 'none';
+      const kbEl = document.getElementById('kbSyncImaKb');
+      if (kbs.length === 1 && kbEl && !kbEl.value.trim()) kbEl.value = kbs[0].id;
+      kbSyncMsg(kbs.length ? ('连接成功 ✓ 可添加的知识库 ' + kbs.length + ' 个，选一个点「填入」' + (kbs.length === 1 ? '（已自动填入）' : '')) : '连接成功 ✓ 但没有可添加的知识库，请先在 IMA 里创建/开启权限', 'ok');
+    } else { kbSyncMsg('连接失败：' + ((r && r.reason) || '未知错误'), 'err'); }
+  } else {
+    kbSyncMsg(r && r.ok ? ('连接成功 ✓ ' + (r.name || 'Token 有效') + '；父页面可访问') : ('连接失败：' + ((r && r.reason) || '未知错误')), r && r.ok ? 'ok' : 'err');
+  }
+}
+function kbSyncFillImaKb() {
+  const sel = document.getElementById('kbSyncImaKbList'), el = document.getElementById('kbSyncImaKb');
+  if (sel && el && sel.value) { el.value = sel.value; kbSyncMsg('已填入知识库 ID，记得点「保存配置」', 'ok'); }
+}
+async function kbSyncPushAll() {
+  kbSyncMsg('正在推送全部笔记…');
+  const r = await window.keepsake.kbSyncPush().catch(e => ({ ok: false, reason: String(e) }));
+  if (!r) { kbSyncMsg('推送失败：无响应', 'err'); return; }
+  const head = '推送完成：共 ' + (r.total || 0) + ' 篇，推送 ' + (r.pushed || 0) + ' 篇，跳过 ' + (r.skipped || 0) + ' 篇（无变化），失败 ' + (r.failed || 0) + ' 篇';
+  const fails = (r.results || []).slice(0, 3).map(x => x.reason).filter(Boolean);
+  kbSyncMsg(head + (fails.length ? '；' + fails[0] : (r.ok ? '' : '；' + (r.reason || ''))), r.ok ? 'ok' : 'err');
+  toast(head, { kind: r.ok ? 'ok' : 'err' });
+}
+async function kbSyncZip() {
+  const r = await window.keepsake.kbSyncExportZip().catch(e => ({ ok: false, reason: String(e) }));
+  if (!r || !r.ok) { if (r && r.canceled) return; kbSyncMsg('导出失败：' + ((r && r.reason) || '未知错误'), 'err'); return; }
+  kbSyncMsg('已导出 ' + r.count + ' 篇 → ' + r.file, 'ok');
+  toast('已导出 zip：' + r.file, { kind: 'ok' });
+}
 
 // ===== 六视图改版（2026-12-06）：守护台 + 转写文稿渲染（数据全部来自现有全局量与 libraryScan 字段，零新 IPC） =====
 function dashFmtN(n) { return String(n || 0).replace(/\B(?=(\d{3})+(?!\d))/g, ','); }

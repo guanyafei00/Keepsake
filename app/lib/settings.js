@@ -50,6 +50,11 @@ function diskCopy() {
       out.notifyRemote.mail.pass = encryptField('notifyRemote.mail.pass', out.notifyRemote.mail.pass);
     }
   }
+  // V07.1 知识库对接凭据（IMA apiKey / Notion token）同口径加密落盘
+  if (out.kbSync && typeof out.kbSync === 'object') {
+    if (out.kbSync.ima) out.kbSync.ima.apiKey = encryptField('kbSync.ima.apiKey', out.kbSync.ima.apiKey);
+    if (out.kbSync.notion) out.kbSync.notion.token = encryptField('kbSync.notion.token', out.kbSync.notion.token);
+  }
   scrubSecretsInPlace(out, { stripIfUnavailable: false });   // P2 bridge 密钥只以密文/哈希落盘；加密不可用时与 proxy 同口径诚实明文降级，绝不剥空主文件密钥
   return out;
 }
@@ -77,6 +82,11 @@ function scrubSecretsInPlace(obj, { stripIfUnavailable = true } = {}) {
     scrub(obj.notifyRemote, 'token'); scrub(obj.notifyRemote, 'webhookUrl');
     if (obj.notifyRemote.mail && typeof obj.notifyRemote.mail === 'object') scrub(obj.notifyRemote.mail, 'pass');   // V07-05 SMTP 密码同口径
   }
+  // V07.1 知识库对接凭据（IMA apiKey / Notion token）
+  if (obj.kbSync && typeof obj.kbSync === 'object') {
+    if (obj.kbSync.ima && typeof obj.kbSync.ima === 'object') scrub(obj.kbSync.ima, 'apiKey');
+    if (obj.kbSync.notion && typeof obj.kbSync.notion === 'object') scrub(obj.kbSync.notion, 'token');
+  }
   if (Array.isArray(obj.bridgeDevices)) for (const d of obj.bridgeDevices) if (d && typeof d === 'object') scrub(d, 'keyEnc');
   const tok = obj.bridgePairToken;
   if (tok && typeof tok === 'object' && tok.value) {
@@ -92,6 +102,9 @@ function hasPlainSecret(obj) {
   const nr = obj.notifyRemote || {};
   if (plain(nr.token) || plain(nr.webhookUrl)) return true;
   if (nr.mail && typeof nr.mail === 'object' && plain(nr.mail.pass)) return true;   // V07-05
+  const ks = obj.kbSync || {};
+  if (ks.ima && plain(ks.ima.apiKey)) return true;   // V07.1
+  if (ks.notion && plain(ks.notion.token)) return true;
   if (Array.isArray(obj.bridgeDevices) && obj.bridgeDevices.some(d => d && plain(d.keyEnc))) return true;
   if (obj.bridgePairToken && obj.bridgePairToken.value) return true;
   return false;
@@ -150,6 +163,14 @@ function normBackupKeep(v) {
   if (!Number.isFinite(n)) return 5;
   return Math.min(30, Math.max(1, Math.round(n)));
 }
+// V07.1 知识库输出目录归一化：只收干净绝对路径（空串=回默认）；坏值洗空
+function normKbOutDir(v) {
+  if (typeof v !== 'string') return '';
+  const s = v.trim();
+  if (!s || s.length > 400 || /[\u0000-\u001f\u007f]/.test(s)) return '';
+  if (!path.isAbsolute(s)) return '';
+  return s;
+}
 
 function configure({ file, defaultOutDir }) {
   FILE = file;
@@ -165,6 +186,11 @@ function configure({ file, defaultOutDir }) {
     if (data.notifyRemote.mail && typeof data.notifyRemote.mail === 'object') {
       data.notifyRemote.mail.pass = decryptField('notifyRemote.mail.pass', data.notifyRemote.mail.pass);
     }
+  }
+  // V07.1 知识库对接凭据解密入内存
+  if (data.kbSync && typeof data.kbSync === 'object') {
+    if (data.kbSync.ima && typeof data.kbSync.ima === 'object') data.kbSync.ima.apiKey = decryptField('kbSync.ima.apiKey', data.kbSync.ima.apiKey);
+    if (data.kbSync.notion && typeof data.kbSync.notion === 'object') data.kbSync.notion.token = decryptField('kbSync.notion.token', data.kbSync.notion.token);
   }
   configure._hadPlainSecret = _hadPlainSecret;
   if (!data.outDir || typeof data.outDir !== 'string') data.outDir = defaultOutDir;
@@ -212,6 +238,23 @@ function configure({ file, defaultOutDir }) {
     if (typeof nr.webhookUrl !== 'string' || !isHttpsOrLocalhost(nr.webhookUrl)) nr.webhookUrl = '';   // 3.4 webhook https-only（localhost 例外）
     if (!nr.events || typeof nr.events !== 'object') nr.events = {};
     for (const k of ['gone', 'subNew', 'queueDone', 'subPaused', 'backupFailed']) if (nr.events[k] === undefined) nr.events[k] = true;
+  }
+  // V07.1 知识库输出目录（空=默认 userData/知识库；自定义须为干净绝对路径，坏值洗空回默认）
+  data.kbOutDir = normKbOutDir(data.kbOutDir);
+  // V07.1 知识库对接配置：ima{enable,clientId,apiKey(密),kbId,folderId} / notion{enable,token(密),parentId}
+  if (!data.kbSync || typeof data.kbSync !== 'object' || Array.isArray(data.kbSync)) data.kbSync = {};
+  {
+    const ks = data.kbSync;
+    if (!ks.ima || typeof ks.ima !== 'object') ks.ima = {};
+    if (!ks.notion || typeof ks.notion !== 'object') ks.notion = {};
+    ks.ima.enable = !!ks.ima.enable;
+    if (typeof ks.ima.clientId !== 'string') ks.ima.clientId = '';
+    if (typeof ks.ima.apiKey !== 'string') ks.ima.apiKey = '';
+    if (typeof ks.ima.kbId !== 'string') ks.ima.kbId = '';
+    if (typeof ks.ima.folderId !== 'string') ks.ima.folderId = '';
+    ks.notion.enable = !!ks.notion.enable;
+    if (typeof ks.notion.token !== 'string') ks.notion.token = '';
+    if (typeof ks.notion.parentId !== 'string') ks.notion.parentId = '';
   }
   // 备份中心设置（W2）：backupDir='' 表示用默认（userData 同级的 Keepsake-backups）；保留份数 1-30 默认 5；三项纳入开关默认关
   data.backupDir = normBackupDir(data.backupDir);
@@ -295,6 +338,30 @@ function set(patch) {
     if (p.ui.motionReduce !== undefined) p.ui.motionReduce = !!p.ui.motionReduce;
     if (p.ui.opacitySolid !== undefined) p.ui.opacitySolid = !!p.ui.opacitySolid;
   }
+  if (p.kbOutDir !== undefined) p.kbOutDir = normKbOutDir(p.kbOutDir);
+  if (p.kbSync !== undefined) {
+    const cur = data.kbSync || {};
+    const raw = (p.kbSync && typeof p.kbSync === 'object') ? p.kbSync : {};
+    const rIma = (raw.ima && typeof raw.ima === 'object') ? raw.ima : {};
+    const rNo = (raw.notion && typeof raw.notion === 'object') ? raw.notion : {};
+    const cIma = cur.ima || {}, cNo = cur.notion || {};
+    const str = (v, fb) => typeof v === 'string' ? v.trim().slice(0, 300) : fb;
+    const ima = {
+      enable: rIma.enable === undefined ? !!cIma.enable : !!rIma.enable,
+      clientId: str(rIma.clientId, cIma.clientId || ''),
+      kbId: str(rIma.kbId, cIma.kbId || ''),
+      folderId: str(rIma.folderId, cIma.folderId || ''),
+      // 凭据输入不回显：空串/未传=保留现值；clearApiKey 显式清空；非空=替换
+      apiKey: rIma.clearApiKey ? '' : (typeof rIma.apiKey === 'string' && rIma.apiKey.trim() ? rIma.apiKey.trim() : (cIma.apiKey || '')),
+    };
+    const notion = {
+      enable: rNo.enable === undefined ? !!cNo.enable : !!rNo.enable,
+      parentId: str(rNo.parentId, cNo.parentId || ''),
+      token: rNo.clearToken ? '' : (typeof rNo.token === 'string' && rNo.token.trim() ? rNo.token.trim() : (cNo.token || '')),
+    };
+    p.kbSync = { ima, notion };
+    p._rawKbSync = { ima: rIma, notion: rNo };
+  }
   if (p.notifyRemote !== undefined) {
     const rawNr = (p.notifyRemote && typeof p.notifyRemote === 'object') ? p.notifyRemote : {};
     const nr = { ...(data.notifyRemote || {}), ...rawNr };
@@ -324,6 +391,11 @@ function set(patch) {
     if (rawNr.token === null || rawNr.token) { delete _preservedCipher['notifyRemote.token']; dropSecretError('notifyRemote.token'); }
     if (rawNr.webhookUrl === null || rawNr.webhookUrl) { delete _preservedCipher['notifyRemote.webhookUrl']; dropSecretError('notifyRemote.webhookUrl'); }
   }
+  if (p.kbSync) {
+    const rawKs = p._rawKbSync || {}; delete p._rawKbSync;
+    if (rawKs.ima && (rawKs.ima.clearApiKey || rawKs.ima.apiKey)) { delete _preservedCipher['kbSync.ima.apiKey']; dropSecretError('kbSync.ima.apiKey'); }
+    if (rawKs.notion && (rawKs.notion.clearToken || rawKs.notion.token)) { delete _preservedCipher['kbSync.notion.token']; dropSecretError('kbSync.notion.token'); }
+  }
   Object.assign(data, p);
   let _saveError = null;
   try { saveDisk(); scrubBak(); } catch (e) {
@@ -342,7 +414,7 @@ function validateDir(dir) {
 }
 
 // 3.1 渲染层 DTO：字段白名单，永不返回 bridgeDeviceKey/bridgeDevices/bridgePairToken/aiKey/notifyRemote.token
-const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'downloadSource', 'aiUrl', 'aiModel', 'updateUrl', 'proxy', 'autoStart', 'autoSummary', 'appUpdateLastCheckAt', 'appUpdateLastResult', 'backupDir', 'backupRetentionCount', 'backupIncludeMedia', 'backupIncludeAsr', 'backupIncludeThumbs', 'storageQuotaMB', 'storageProtected', 'rkNightFrom', 'rkNightTo', 'rkHourCap', 'recycleRetainDays'];
+const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'downloadSource', 'aiUrl', 'aiModel', 'updateUrl', 'proxy', 'autoStart', 'autoSummary', 'appUpdateLastCheckAt', 'appUpdateLastResult', 'backupDir', 'backupRetentionCount', 'backupIncludeMedia', 'backupIncludeAsr', 'backupIncludeThumbs', 'storageQuotaMB', 'storageProtected', 'rkNightFrom', 'rkNightTo', 'rkHourCap', 'recycleRetainDays', 'kbOutDir'];
 function publicGet() {
   const out = {};
   for (const k of PUBLIC_KEYS) if (data[k] !== undefined) out[k] = data[k];

@@ -94,7 +94,7 @@ ok(main.indexOf('backupMod.registerIpc(ipcMain);') > main.indexOf('settingsMod.r
 // ---------- U5：通道基线 6 条备份通道 ----------
 // 基线文件每行形如 ` backup:create'`（与 test_main_smoke.js 的采集格式一致），先归一化再比对
 const blRaw = baseline.split(/\r?\n/).map(s => s.replace(/\r$/, '')).filter(s => s.length > 0);
-ok(blRaw.length === 189, 'U5 基线总数 189（v0.6.4 合入 +4 KB 通道；V07-04 +4 health:*；V07-06 +2 export:run/import:run；V07-07 +3 tags:data/query/mutate；V07-08 +2 risk:state/resume；V07-08b +1 settings:setRiskCfg；V07-09 +4 recycle:* +1 settings:setRecycleRetain；V07-10 +1 diag:export；V08-E1 +1 recycle:setNoRedownload）');
+ok(blRaw.length === 195, 'U5 基线总数 195（v0.6.4 合入 +4 KB 通道；V07-04 +4 health:*；V07-06 +2 export:run/import:run；V07-07 +3 tags:data/query/mutate；V07-08 +2 risk:state/resume；V07-08b +1 settings:setRiskCfg；V07-09 +4 recycle:* +1 settings:setRecycleRetain；V07-10 +1 diag:export；V08-E1 +1 recycle:setNoRedownload；V07.1 +6 kb:sync:*）');
 ok(blRaw.includes(" diag:export'"), 'U5 基线含 diag:export');   // V07-10c
 ok(blRaw.includes(" recycle:setNoRedownload'"), 'U5 基线含 recycle:setNoRedownload');   // V08-E1
 for (const ch of ['health:run', 'health:get', 'health:export', 'health:ignore']) ok(blRaw.includes(" " + ch + "'"), 'U5 基线含 ' + ch);   // V07-04 W5
@@ -103,6 +103,7 @@ ok(blRaw.filter(x => x.includes('backup:')).length === 6, 'U5 基线备份通道
 for (const ch of ['storage:usage', 'storage:cleanupPreview', 'storage:cleanup', 'storage:setProtected', 'settings:setStorageQuota']) ok(blRaw.includes(" " + ch + "'"), 'U5 基线含 ' + ch);   // V07-02 W3
 for (const ch of ['recycle:list', 'recycle:restore', 'recycle:removeForever', 'recycle:purgeExpired', 'settings:setRecycleRetain']) ok(blRaw.includes(" " + ch + "'"), 'U5 基线含 ' + ch);   // V07-09 回收站
 ok(blRaw.includes(" recycle:setNoRedownload'"), 'U5 基线含 recycle:setNoRedownload');   // V08-E1 删除记忆
+for (const ch of ['kb:sync:get', 'kb:sync:set', 'kb:sync:pickDir', 'kb:sync:test', 'kb:sync:push', 'kb:sync:exportZip']) ok(blRaw.includes(" " + ch + "'"), 'U5 基线含 ' + ch);   // V07.1 知识库对接
 
 // ---------- U6：docs/TESTING.md 登记 2 新测试 ----------
 ok(/\| `_tools\/test_ipc_backup\.js` \| unit \| 否 \| 否 \| [^|]+ \| 全平台 \| 秒级 \| 是 \|/.test(testing), 'U6 TESTING.md 登记 test_ipc_backup.js（unit/阻断=是）');

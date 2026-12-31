@@ -70,6 +70,7 @@ const asr = require('./lib/asr');
 const { runEngine } = require('./lib/engine_probe');
 const ai = require('./lib/ai');
 const kb = require('./lib/kb');
+const kbsync = require('./lib/kbsync');   // V07.1 知识库对接：IMA 开放平台 / Notion API / zip 导出
 const health = require('./lib/health');   // V07-04 完整性/健康：巡检只读、坏文件标记、报告导出
 const enginesBoot = require('./lib/engines_boot');
 // 首启/更新引擎下载走 net.request+专用 session（2026-12-15 P0/P1 修复）：
@@ -1982,7 +1983,83 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
     return { ok: true, results: textindex.search(q, lim), stats: textindex.stats() };
   });
   // ===== 知识库（2026-12-27 P1-P3）：问答 = textindex 召回 + BYOK 生成；笔记 = AI 提取存 userData/知识库（默认关） =====
-  const kbDir = () => path.join(app.getPath('userData'), '知识库');
+  // V07.1：输出目录可配（settings.kbOutDir；直接指向 Obsidian 仓库即直连）；生成/整理后可自动推送 IMA / Notion
+  const kbDefaultDir = () => path.join(app.getPath('userData'), '知识库');
+  const kbDir = () => { const c = String(((settings.get() || {}).kbOutDir) || '').trim(); return c || kbDefaultDir(); };
+  const kbSyncStateFile = () => path.join(app.getPath('userData'), 'kb-sync-state.json');
+  const loadKbSyncState = () => { try { const j = JSON.parse(fs.readFileSync(kbSyncStateFile(), 'utf8')); return (j && typeof j === 'object') ? j : {}; } catch (e) { return {}; } };
+  const saveKbSyncState = st => { try { fs.writeFileSync(kbSyncStateFile(), JSON.stringify(st, null, 2)); } catch (e) { log.warn('kb', '同步状态写入失败: ' + (e.message || e)); } };
+  const kbSyncCfg = () => {
+    const k = (settings.get() || {}).kbSync || {};
+    const ima = k.ima || {}, notion = k.notion || {};
+    return {
+      ima: { enable: !!ima.enable, clientId: String(ima.clientId || ''), apiKey: String(ima.apiKey || ''), kbId: String(ima.kbId || ''), folderId: String(ima.folderId || '') },
+      notion: { enable: !!notion.enable, token: String(notion.token || ''), parentId: String(notion.parentId || '') },
+    };
+  };
+  const kbSyncReady = c => ({
+    ima: !!(c.ima.enable && c.ima.clientId && c.ima.apiKey && c.ima.kbId),
+    notion: !!(c.notion.enable && c.notion.token && kbsync.parseNotionPageId(c.notion.parentId)),
+  });
+  const kbSyncDto = () => {
+    const c = kbSyncCfg();
+    return {
+      ok: true, dir: kbDir(), defaultDir: kbDefaultDir(),
+      ima: { enable: c.ima.enable, clientId: c.ima.clientId, kbId: c.ima.kbId, folderId: c.ima.folderId, hasKey: !!c.ima.apiKey },
+      notion: { enable: c.notion.enable, parentId: c.notion.parentId, hasToken: !!c.notion.token },
+      ready: kbSyncReady(c),
+    };
+  };
+  // 推送单篇笔记到已启用的渠道（内容 hash 去重：未变跳过；未启用任何渠道返回 null）
+  async function kbPushFile(file) {
+    const cfg = kbSyncCfg(); const ready = kbSyncReady(cfg);
+    if (!ready.ima && !ready.notion) return null;
+    let raw = '';
+    try { raw = fs.readFileSync(file, 'utf8'); } catch (e) { return { ok: false, reason: '读不到笔记文件' }; }
+    const hash = require('crypto').createHash('sha1').update(raw).digest('hex');
+    const title = kbsync.titleFromMarkdown(raw) || path.basename(file).replace(/\.md$/i, '');
+    const markdown = kbsync.stripFrontmatter(raw);
+    const st = loadKbSyncState();
+    const rec = (st[file] && typeof st[file] === 'object') ? st[file] : {};
+    const out = { ok: true, file, ima: null, notion: null, pushed: 0 };
+    if (ready.ima) {
+      if (rec.ima && rec.ima.hash === hash) out.ima = { ok: true, skipped: true };
+      else {
+        const r = await kbsync.imaPushNote({ clientId: cfg.ima.clientId, apiKey: cfg.ima.apiKey, kbId: cfg.ima.kbId, folderId: cfg.ima.folderId, title, markdown, fetchImpl: _engineFetchImpl || undefined });
+        out.ima = r;
+        if (r.ok) { rec.ima = { hash, at: Date.now(), mediaId: r.mediaId || '' }; out.pushed++; }
+      }
+    }
+    if (ready.notion) {
+      if (rec.notion && rec.notion.hash === hash) out.notion = { ok: true, skipped: true };
+      else {
+        const r = await kbsync.notionPushNote({ token: cfg.notion.token, parentId: cfg.notion.parentId, title, markdown, fetchImpl: _engineFetchImpl || undefined });
+        out.notion = r;
+        if (r.ok) { rec.notion = { hash, at: Date.now(), pageId: r.pageId || '', url: r.url || '' }; out.pushed++; }
+      }
+    }
+    if (out.ima || out.notion) { st[file] = rec; saveKbSyncState(st); }
+    const fails = [];
+    if (out.ima && !out.ima.ok) fails.push('IMA：' + out.ima.reason);
+    if (out.notion && !out.notion.ok) fails.push('Notion：' + out.notion.reason);
+    if (fails.length) { out.ok = false; out.reason = fails.join('；'); }
+    return out;
+  }
+  // 递归列出知识库目录下全部 .md 笔记
+  function kbListMd(root) {
+    const out = [];
+    const walk = (d, depth) => {
+      if (depth > 4) return;
+      let es = []; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { return; }
+      for (const e of es) {
+        const p = path.join(d, e.name);
+        if (e.isDirectory()) walk(p, depth + 1);
+        else if (/\.md$/i.test(e.name)) out.push(p);
+      }
+    };
+    walk(root, 0);
+    return out.sort();
+  }
   ipcMain.handle('kb:ask', async (e, { q, k } = {}) => {
     try {
       const r = await kb.ask(q, k, { fetchImpl: _engineFetchImpl || undefined });
@@ -2066,14 +2143,16 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
       let file = path.join(dir, kb.safeName(title) + '.md');
       for (let i = 2; fs.existsSync(file); i++) file = path.join(dir, kb.safeName(title) + ' ' + i + '.md');
       fs.writeFileSync(file, kb.noteMarkdown({ title, up, site: '', srcPath: resolved, archived: doc.mtime ? new Date(doc.mtime).toISOString().slice(0, 10) : '' }, text, outBody));
-      return { ok: true, file };
+      let push = null;
+      try { push = await kbPushFile(file); } catch (err) { push = { ok: false, reason: String(err.message || err).slice(0, 200) }; }
+      return { ok: true, file, push };
     } catch (err) { return { ok: false, reason: String(err.message || err).slice(0, 200) }; }
   });
   // 一键整理全部：串行补齐缺失笔记（防打爆接口；默认关，用户手动触发）
   ipcMain.handle('kb:notes:generateAll', async () => {
     const root = kbDir();
     const docs = textindex.listDocs(500);
-    let done = 0, failed = 0, skipped = 0;
+    let done = 0, failed = 0, skipped = 0, pushDone = 0, pushFailed = 0;
     for (const d of docs) {
       const expect = path.join(root, kb.safeName(d.up, '未知作者'), kb.safeName(d.title, '未命名') + '.md');
       if (fs.existsSync(expect)) { skipped++; continue; }
@@ -2090,9 +2169,85 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
         for (let i = 2; fs.existsSync(file); i++) file = path.join(dir, kb.safeName(d.title || '未命名') + ' ' + i + '.md');
         fs.writeFileSync(file, kb.noteMarkdown({ title: d.title, up: d.up, site: '', srcPath: resolved, archived: d.mtime ? new Date(d.mtime).toISOString().slice(0, 10) : '' }, text, outBody));
         done++;
+        try { const pr = await kbPushFile(file); if (pr && pr.pushed > 0) pushDone++; else if (pr && !pr.ok) pushFailed++; } catch (e) { pushFailed++; }
       } catch (err) { failed++; log.warn('kb', '笔记生成失败 ' + d.path + ': ' + (err.message || err)); }
     }
-    return { ok: true, done, failed, skipped, total: docs.length };
+    return { ok: true, done, failed, skipped, total: docs.length, pushDone, pushFailed };
+  });
+  // ===== V07.1 知识库对接（Obsidian 目录直连 / IMA / Notion / 导出 zip）=====
+  ipcMain.handle('kb:sync:get', () => kbSyncDto());
+  ipcMain.handle('kb:sync:set', (e, cfg = {}) => {
+    try {
+      const patch = {};
+      if (cfg && cfg.dir !== undefined) {
+        const s = String(cfg.dir || '').trim();
+        if (s) {
+          if (!path.isAbsolute(s)) return { ok: false, reason: '目录须为绝对路径' };
+          const v = settings.validateDir(s);
+          if (!v.ok) return { ok: false, reason: '目录不可用：' + v.reason };
+        }
+        patch.kbOutDir = s;
+      }
+      if (cfg && (cfg.ima || cfg.notion)) {
+        const k = {};
+        if (cfg.ima) {
+          const i = cfg.ima; k.ima = {};
+          for (const f of ['enable', 'clientId', 'kbId', 'folderId', 'apiKey', 'clearApiKey']) if (i[f] !== undefined) k.ima[f] = i[f];
+          if (k.ima.kbId && (String(k.ima.kbId).length > 200 || /[\s\u0000-\u001f]/.test(String(k.ima.kbId)))) return { ok: false, reason: 'IMA 知识库 ID 含非法字符（空白/控制字符）' };
+        }
+        if (cfg.notion) {
+          const n = cfg.notion; k.notion = {};
+          for (const f of ['enable', 'token', 'parentId', 'clearToken']) if (n[f] !== undefined) k.notion[f] = n[f];
+          if (typeof k.notion.parentId === 'string') k.notion.parentId = k.notion.parentId.trim();
+          if (k.notion.parentId && !kbsync.parseNotionPageId(k.notion.parentId)) return { ok: false, reason: 'Notion 父页面 ID 无法识别（请粘贴页面链接或 32 位 ID）' };
+        }
+        patch.kbSync = k;
+      }
+      const r = settings.set(patch);
+      if (r && r._saveOk === false) return { ok: false, reason: '保存失败：' + (r._saveError || '写盘失败') };
+      return kbSyncDto();
+    } catch (err) { return { ok: false, reason: String(err.message || err).slice(0, 200) }; }
+  });
+  ipcMain.handle('kb:sync:pickDir', async () => {
+    try {
+      const r = await dialog.showOpenDialog(win, { title: '选择知识库输出目录（可直接选 Obsidian 仓库）', properties: ['openDirectory', 'createDirectory'] });
+      if (r.canceled || !r.filePaths || !r.filePaths[0]) return { ok: false, canceled: true };
+      return { ok: true, dir: r.filePaths[0] };
+    } catch (err) { return { ok: false, reason: String(err.message || err).slice(0, 200) }; }
+  });
+  ipcMain.handle('kb:sync:test', async (e, { channel } = {}) => {
+    try {
+      const c = kbSyncCfg();
+      if (channel === 'ima') return await kbsync.imaTest({ clientId: c.ima.clientId, apiKey: c.ima.apiKey, fetchImpl: _engineFetchImpl || undefined });
+      if (channel === 'notion') return await kbsync.notionTest({ token: c.notion.token, parentId: c.notion.parentId, fetchImpl: _engineFetchImpl || undefined });
+      return { ok: false, reason: '未知渠道' };
+    } catch (err) { return { ok: false, reason: String(err.message || err).slice(0, 200) }; }
+  });
+  ipcMain.handle('kb:sync:push', async () => {
+    try {
+      const files = kbListMd(kbDir());
+      const ready = kbSyncReady(kbSyncCfg());
+      if (!ready.ima && !ready.notion) return { ok: false, reason: '还没有启用任何对接渠道（先配置并勾选 IMA 或 Notion）', total: files.length, pushed: 0, skipped: 0, failed: 0, results: [] };
+      let pushed = 0, skipped = 0, failed = 0; const results = [];
+      for (const f of files) {
+        const r = await kbPushFile(f);
+        if (!r) continue;
+        if (r.ok) { if (r.pushed > 0) pushed++; else skipped++; }
+        else { failed++; if (results.length < 50) results.push({ file: f, ok: false, reason: r.reason }); }
+      }
+      return { ok: failed === 0, total: files.length, pushed, skipped, failed, results, ...(failed ? { reason: failed + ' 篇推送失败' } : {}) };
+    } catch (err) { return { ok: false, reason: String(err.message || err).slice(0, 200) }; }
+  });
+  ipcMain.handle('kb:sync:exportZip', async () => {
+    try {
+      const root = kbDir(); const files = kbListMd(root);
+      if (!files.length) return { ok: false, reason: '知识库里还没有笔记文件' };
+      const r = await dialog.showSaveDialog(win, { title: '导出知识库笔记（zip）', defaultPath: 'Keepsake-知识库-' + new Date().toISOString().slice(0, 10) + '.zip', filters: [{ name: 'ZIP 压缩包', extensions: ['zip'] }] });
+      if (r.canceled || !r.filePath) return { ok: false, canceled: true };
+      const entries = files.map(f => ({ name: path.relative(root, f).replace(/\\/g, '/'), data: fs.readFileSync(f) }));
+      fs.writeFileSync(r.filePath, kbsync.zipStore(entries));
+      return { ok: true, file: r.filePath, count: entries.length };
+    } catch (err) { return { ok: false, reason: String(err.message || err).slice(0, 200) }; }
   });
   // AI 文本源统一查找（U1）：覆盖三种落盘形态——
   //   ① 视频/音频转写稿：同名 .txt / .srt（whisper 产物）

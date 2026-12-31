@@ -91,6 +91,13 @@ contextBridge.exposeInMainWorld('keepsake', {
   kbNotes: () => ipcRenderer.invoke('kb:notes'),
   kbNoteRun: (p) => ipcRenderer.invoke('kb:note:run', { p }),
   kbNotesGenerateAll: () => ipcRenderer.invoke('kb:notes:generateAll'),
+  // V07.1 知识库对接（Obsidian 目录直连 / IMA / Notion / 导出 zip）
+  kbSyncGet: () => ipcRenderer.invoke('kb:sync:get'),
+  kbSyncSet: (cfg) => ipcRenderer.invoke('kb:sync:set', cfg || {}),
+  kbSyncPickDir: () => ipcRenderer.invoke('kb:sync:pickDir'),
+  kbSyncTest: (channel) => ipcRenderer.invoke('kb:sync:test', { channel }),
+  kbSyncPush: () => ipcRenderer.invoke('kb:sync:push'),
+  kbSyncExportZip: () => ipcRenderer.invoke('kb:sync:exportZip'),
   healthGet: () => ipcRenderer.invoke('health:get'),
   healthRun: (opts) => ipcRenderer.invoke('health:run', opts || {}),
   healthExport: () => ipcRenderer.invoke('health:export'),
