@@ -62,7 +62,7 @@ const lines = f => fs.readFileSync(path.join(ROOT, f), 'utf8').split(/\r?\n/).fi
     const target = path.join(tmp, 'linked-target'); fs.mkdirSync(target, { recursive: true });
     fs.writeFileSync(path.join(target, 'inside.bin'), Buffer.alloc(300));
     let linked = true;
-    try { fs.symlinkSync(target, path.join(d, 'diarize'), 'junction'); } catch (e) { linked = false; }
+    try { fs.symlinkSync(target, path.join(d, 'diarize'), process.platform === 'win32' ? 'junction' : 'dir'); } catch (e) { linked = false; }
     const list = MD.listModelEntries(d);
     const names = list.map(x => x.name);
     for (const must of ['ggml-small.bin', 'faster-whisper']) assert.ok(names.includes(must), '应包含 ' + must);
@@ -90,7 +90,7 @@ const lines = f => fs.readFileSync(path.join(ROOT, f), 'utf8').split(/\r?\n/).fi
     const tgt = path.join(tmp, 'mv-link-target'); fs.mkdirSync(tgt, { recursive: true });
     fs.writeFileSync(path.join(tgt, 'keep.bin'), Buffer.alloc(64, 4));
     let linked = true;
-    try { fs.symlinkSync(tgt, path.join(oldD, 'diarize'), 'junction'); } catch (e) { linked = false; }
+    try { fs.symlinkSync(tgt, path.join(oldD, 'diarize'), process.platform === 'win32' ? 'junction' : 'dir'); } catch (e) { linked = false; }
     fs.mkdirSync(newD, { recursive: true });
     fs.writeFileSync(path.join(newD, 'ggml-base.bin'), Buffer.alloc(10, 9));
 
