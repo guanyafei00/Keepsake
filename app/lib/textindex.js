@@ -17,6 +17,9 @@ let READ_ONLY = false;   // P3 夜审计持久化⑤：MCP 只读工具以 readO
 // 文稿内容含这些词时 reindex 写入会命中原型键、search 的 `data.index[tk]` 判断被原型污染
 let data = { version: 1, docs: Object.create(null), index: Object.create(null) };   // docs: path → { mtime, title, up, size } ; index: token → [path,...]
 let _revMap = null;   // doc → token[] 反向表（懒构建，见 removeDoc；仅 JSON 驱动用）
+let _ocrTextOf = null;   // V08-03a：图片 OCR 文本解析器 (mediaPath) => 缓存txt路径|null（由 main 注入；ocrOn=false 时返回 null）
+let _ocrDir = null;      // V08-03a：OCR 缓存目录（snippet 回显 OCR 文本时放行的唯一界外根）
+const OCR_IMAGE_RE = /\.(png|jpe?g|webp|bmp|gif)$/i;
 
 // ---- S1 驱动开关 ----
 // driver: 'json'（默认，旧行为）| 'sqlite'（WAL；不可用时如实回落 JSON 并 warn）
@@ -82,9 +85,11 @@ function toNullProto(obj) {
     : Object.create(null);
 }
 
-function configure({ file, readOnly, driver }) {
+function configure({ file, readOnly, driver, ocrTextOf, ocrDir }) {
   FILE = file;
   READ_ONLY = !!readOnly;
+  _ocrTextOf = typeof ocrTextOf === 'function' ? ocrTextOf : null;
+  _ocrDir = ocrDir ? path.resolve(String(ocrDir)) : null;
   // 2026-12-19 修复（MCP 只读桥 + 迁移标记）：
 //  - READ_ONLY 允许 sqlite 驱动：以只读连接（readOnly:true）查 text-index.db，绝不写盘；
 //  - 迁移只做一次：meta.imported=1 标记，DB 合法为空（清空文稿）后重启不再从旧 JSON 复活；
@@ -312,10 +317,18 @@ function* reindexGen(entries, opts = {}) {
       if (actual) src = path.join(path.dirname(e.path), actual);
       else { const sub = subtitles.findSubtitle(e.path, { names: stemSiblings(listing, e.path) }); src = sub ? sub.path : txt; }
     }
+    // V08-03a：图片无同名文稿/字幕时，用 OCR 缓存文本作正文（截图关键词可搜）；OCR 关闭时 _ocrTextOf 返回 null
+    let ocrSrc = null;
+    if (!fs.existsSync(src) && _ocrTextOf && OCR_IMAGE_RE.test(e.path || '') && e.kind !== 'article') {
+      try {
+        const cand = _ocrTextOf(e.path);
+        if (cand && typeof cand === 'string' && fs.existsSync(cand)) { ocrSrc = cand; src = cand; }
+      } catch (e3) {}
+    }
     const key = e.key || src;
     // P2 安全②：候选源 realpath 越界（符号链接指向界外）→ 不读正文；
     // 有文件名语料则退化语料 doc，无则摘除旧 doc（不留界外内容索引）
-    if (src && fs.existsSync(src) && !srcAllowed(src, e.path || key)) {
+    if (src && fs.existsSync(src) && !(ocrSrc && src === ocrSrc) && !srcAllowed(src, e.path || key)) {
       if (!e.nameCorpus) {
         const had = DRIVER === 'sqlite' ? !!dbGetDoc(key) : !!data.docs[key];
         if (had) { removeDoc(key); removed++; }
@@ -585,7 +598,7 @@ function search(q, limit = 30) {
     try {
       const d = docByPath.get(r.path) || {};
       const srcFile = d.src || r.path;   // 文章条目：key 是目录路径，正文实际在 article.md（docs.src 指路）
-      if (!srcAllowed(srcFile, r.path)) continue;   // P2 安全②：存量索引里的越界 src 不回显原文
+      if (!srcAllowed(srcFile, r.path) && !(_ocrDir && path.dirname(path.resolve(srcFile)) === _ocrDir)) continue;   // P2 安全②：存量索引里的越界 src 不回显原文（OCR 缓存目录放行）
       // openSync/readSync 只读前 256KB——转写文稿可达数百 KB，整篇同步读会拖慢 IPC；
       // 尾部截断最多损失一个多字节字符（解码替换），snippet 足够
       const fd = fs.openSync(srcFile, 'r');

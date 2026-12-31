@@ -274,6 +274,8 @@ function configure({ file, defaultOutDir }) {
   if (data.updateUrl !== undefined && data.updateUrl !== '' && !isHttpsOrLocalhost(data.updateUrl)) data.updateUrl = '';
   // 公众号追更总开关（M-A5；默认开——仅控制 weread 相关 IPC 与订阅检查入口，不影响其他订阅）
   if (data.wereadEnabled === undefined) data.wereadEnabled = true; else data.wereadEnabled = !!data.wereadEnabled;
+  // V08-03a：截图/封面 OCR 开关（默认开；关闭后图片文字不进全文索引）
+  if (data.ocrOn === undefined) data.ocrOn = true; else data.ocrOn = !!data.ocrOn;
   // U6 外观设置（主题 light/dark/auto；强调色 brand/purple/green）
   // 2026-11-21 主人拍板：界面风格只保留默认 grid，方案 X(stream)/Y(dash) 已移除；
   // 老用户 settings.json 里若存了 stream/dash，这里统一洗回 grid，避免卡在无法切回的风格。
@@ -323,6 +325,7 @@ function set(patch) {
   // P2：updateUrl 写入校验——非 https（localhost 例外）拒绝并保留旧值，不落盘坏源
   if (p.updateUrl !== undefined && p.updateUrl !== '' && !isHttpsOrLocalhost(p.updateUrl)) p.updateUrl = data.updateUrl || '';
   if (p.wereadEnabled !== undefined) p.wereadEnabled = !!p.wereadEnabled;
+  if (p.ocrOn !== undefined) p.ocrOn = !!p.ocrOn;
   // 备份设置写入归一化（与 configure 同规则，双保险）
   if (p.backupDir !== undefined) p.backupDir = normBackupDir(p.backupDir);
   if (p.backupRetentionCount !== undefined) p.backupRetentionCount = normBackupKeep(p.backupRetentionCount);
@@ -416,7 +419,7 @@ function validateDir(dir) {
 }
 
 // 3.1 渲染层 DTO：字段白名单，永不返回 bridgeDeviceKey/bridgeDevices/bridgePairToken/aiKey/notifyRemote.token
-const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'downloadSource', 'aiUrl', 'aiModel', 'updateUrl', 'proxy', 'autoStart', 'autoSummary', 'appUpdateLastCheckAt', 'appUpdateLastResult', 'backupDir', 'backupRetentionCount', 'backupIncludeMedia', 'backupIncludeAsr', 'backupIncludeThumbs', 'storageQuotaMB', 'storageProtected', 'rkNightFrom', 'rkNightTo', 'rkHourCap', 'recycleRetainDays', 'kbOutDir'];
+const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ocrOn', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'downloadSource', 'aiUrl', 'aiModel', 'updateUrl', 'proxy', 'autoStart', 'autoSummary', 'appUpdateLastCheckAt', 'appUpdateLastResult', 'backupDir', 'backupRetentionCount', 'backupIncludeMedia', 'backupIncludeAsr', 'backupIncludeThumbs', 'storageQuotaMB', 'storageProtected', 'rkNightFrom', 'rkNightTo', 'rkHourCap', 'recycleRetainDays', 'kbOutDir'];
 function publicGet() {
   const out = {};
   for (const k of PUBLIC_KEYS) if (data[k] !== undefined) out[k] = data[k];

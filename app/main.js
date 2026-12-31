@@ -47,6 +47,7 @@ const identify = require('./lib/identify');
 const { ClipWatcher, classifyNotifiable, withinDedupe, DEDUPE_WINDOW_MS } = require('./lib/clipwatch');
 const { DownloadQueue, configure, setBiliLine, engineState: queueEngine, knownIdsToMark, failedIdsToRecord, unproducedIds, collectOutputs, matchCoverForFile, metaForFile, matchInfoForFile } = require('./lib/queue');
 const { EmbedBrowserManager } = require('./lib/embed_browser');   // #32 视频号/小红书受控内嵌浏览器
+const ocr = require('./lib/ocr');   // V08-03a 截图/封面 OCR（Windows 内置 WinRT；本地识别进全文索引；须在 textindex.configure 之前 require）
 const strategy = require('./lib/strategy');
 const observability = require('./lib/observability');
 const { exportGone } = require('./lib/csv');
@@ -677,7 +678,7 @@ app.whenReady().then(() => {
     onSaveError: r => log.warn('health', r && r.reason || ''),
     sourceGet: p => source.get(p)
   });
-  textindex.configure({ file: path.join(userData, 'text-index.json'), driver: STORE_DRIVER });   // #70③：文稿全文检索索引（S1 第一增量已双驱动，此处切默认）
+  textindex.configure({ file: path.join(userData, 'text-index.json'), driver: STORE_DRIVER, ocrDir: ocr.ocrDir(userData), ocrTextOf: (p) => { try { return settings.get().ocrOn ? ocr.cachedOcrText(userData, p) : null; } catch (e) { return null; } } });   // V08-03a：图片 OCR 文本进全文索引（ocrOn=false 时不采用）   // #70③：文稿全文检索索引（S1 第一增量已双驱动，此处切默认）
   source.configure({ file: path.join(userData, 'source-index.json'), manifestFile: path.join(userData, 'archive-manifest.json'), outDir, driver: STORE_DRIVER });
   try { weread.onSaveError(e => log.warn('weread', '状态保存失败: ' + e.message)); mpadmin.onSaveError(e => log.warn('mpadmin', '状态保存失败: ' + e.message)); textindex.onSaveError(e => log.warn('textindex', '索引保存失败: ' + e.message)); } catch(e) {}
   try { source.onSaveError(r => log.warn('source', '保存失败: ' + (r.reason || ''))); subs.onSaveError(r => { log.warn('subs', '保存失败: ' + (r.reason || '')); toastMsg('订阅保存失败：' + (r.reason || '')); }); strategy.onSaveError(r => log.warn('strategy', '保存失败: ' + (r.reason || ''))); } catch(e) {}   // 来源索引+归档清单（A2）持久化（此前从未接线：重启清零导致手动下载判定全丢、订阅角标消失）
@@ -2443,8 +2444,10 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
         return _noteCache.get(dir) ? path.join(dir, 'note.md') : null;
       };
       let _entrySlice = 0;
+      const _ocrImages = [];
       for (const g of r.groups) for (const f of g.files) {
         if (++_entrySlice % 2000 === 0) await new Promise(res => setImmediate(res));   // 万级库组装也分片，不成一片冻结
+        if (f.kind === 'image') _ocrImages.push(f.path);
         if (f.kind === 'article') { entries.push({ path: f.path, src: path.join(f.path, 'article.md'), key: f.path, title: f.name, up: g.uploader }); continue; }
         // 归档文本化 T1/T3/S2：小红书 / X(twitter) 媒体所在目录有 note.md 时纳入全文索引。
         // 视频（小红书）：note.md 与 mp4 同目录、扩展名换 .md，key=mp4 path；
@@ -2479,12 +2482,45 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
       const s = await textindex.reindexAsync(entries, { prune: r.complete !== false });
       if (r.complete === false) log.warn('library', '本次扫描不完整（scanErrors=' + (r.scanErrors || 0) + '），文稿索引跳过全量摘除');
       if (s.indexed) log.info('textindex', `文稿索引更新 ${s.indexed} 篇（共 ${textindex.stats().docs} 篇）`);
+      try { scheduleOcr(r, _ocrImages); } catch (e) {}
     }
   }
+  // V08-03a：截图/封面 OCR 队列——扫描后的图片后台逐张本地识别（缓存命中跳过，每轮上限 80 张，失败不中断）；
+  // 有新结果时再跑一轮文稿索引（OCR 文本经 ocrTextOf 进 textindex），直到全部缓存就绪或失败。
+  let _ocrRunning = false;
+  const scheduleOcr = (r, images) => {
+    if (_ocrRunning || !images || !images.length) return;
+    if (!settings.get().ocrOn) return;
+    if (!ocr.available().ok) return;
+    _ocrRunning = true;
+    (async () => {
+      let more = false;
+      try {
+        const res = await ocr.processImages({ images, userData, enabled: true, recognize: p => ocr.recognizeWin(p), limit: ocr.OCR_BATCH_LIMIT });
+        if (res.processed > 0) {
+          log.info('ocr', `截图 OCR 新增 ${res.processed} 张（跳过 ${res.skipped}，失败 ${res.failed}）`);
+          more = true;
+        } else if (res.failed) {
+          log.warn('ocr', `截图 OCR 失败 ${res.failed} 张` + (res.errors[0] ? '：' + res.errors[0].reason : ''));
+        }
+      } catch (e) { log.warn('ocr', 'OCR 队列异常: ' + ((e && e.message) || e)); }
+      finally { _ocrRunning = false; }
+      if (more) { try { await runTextReindex(r); } catch (e2) {} }
+    })();
+  };
   ipcMain.handle('library:scan', async () => {
     const r = await library.scan();
     scheduleTextReindex(r);   // 索引后台增量，不阻塞 scan 返回（见上注）
     return r;
+  });
+  // V08-03a：截图/封面 OCR 开关（默认开）——落盘成功后立刻后台重扫 + 重建索引（开=识别图片文字进搜索；关=摘除 OCR 文本）
+  ipcMain.handle('settings:setOcr', (e, { on } = {}) => {
+    const r = settings.set({ ocrOn: !!on });
+    const out = settingsSaveResult(r, { ocrOn: r.ocrOn });
+    if (out.ok) {
+      try { library.scan({ force: true }).then(x => { try { scheduleTextReindex(x); } catch (e2) {} }).catch(() => {}); } catch (e2) {}
+    }
+    return out;
   });
   // V07-08 风控 IPC（+2 通道）：risk:state 摘要 / risk:resume 手动恢复停手
   ipcMain.handle('risk:state', () => {

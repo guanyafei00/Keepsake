@@ -2465,6 +2465,7 @@ async function loadSettings(opts) {
   _setChk('autoSubtitleChk', !!s.autoSubtitle);
   if ($('srtKeepSel')) _setVal('srtKeepSel', ['all','bilingual','zh','original'].includes(s.srtKeep) ? s.srtKeep : 'all');
   _setChk('autoSummaryChk', !!s.autoSummary);
+  _setChk('ocrChk', s.ocrOn !== false);
   _setChk('clipChk', !!s.clipboardWatch);
   loadAiConfig();
   _setChk('engineAutoChk', s.engineAutoUpdate !== false);
@@ -3145,6 +3146,12 @@ async function saveAutoSummary(on) {
   const r = await saveCall(() => window.keepsake.settingsSetAutoSummary(on));
   if (saveFailed(r)) return;
   toast(on ? '已开启：新归档自动生成 .ai.md 摘要（需已配 AI 接口）' : '已关闭自动 AI 总结');
+}
+// 截图/封面 OCR（V08-03a，默认开）：本地识别图片文字加入全文搜索；关闭后图片文字不参与搜索
+async function saveOcr(on) {
+  const r = await saveCall(() => window.keepsake.settingsSetOcr(on));
+  if (saveFailed(r)) return;
+  toast(on ? '已开启截图 OCR：扫描后后台识别图片文字并加入全文搜索 ✓' : '已关闭截图 OCR：图片文字不再进入搜索');
 }
 // 剪贴板监听（复制链接自动填输入框，不自动入队）
 async function saveClipboardWatch(on) {

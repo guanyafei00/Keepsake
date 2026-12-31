@@ -36,7 +36,8 @@ contextBridge.exposeInMainWorld('keepsake', {
   mcpPage: () => ipcRenderer.invoke('mcp:page'),       // C6 页化：全量按天归组（5MB 上限）
   mcpClear: () => ipcRenderer.invoke('mcp:clear'),     // C6 页化：清空审计日志
   mcpExport: () => ipcRenderer.invoke('mcp:export'),   // C6 页化：导出 jsonl（另存对话框）
-  settingsSetAutoSummary: (on) => ipcRenderer.invoke('settings:setAutoSummary', { on }),   // 归档后自动 AI 总结（默认关）
+  settingsSetAutoSummary: (on) => ipcRenderer.invoke('settings:setAutoSummary', { on }),
+  settingsSetOcr: (on) => ipcRenderer.invoke('settings:setOcr', { on }),   // V08-03a 截图/封面 OCR 开关   // 归档后自动 AI 总结（默认关）
   bridgeState: () => ipcRenderer.invoke('bridge:state'),           // 功能① D1 浏览器插件桥
   bridgePairToken: () => ipcRenderer.invoke('bridge:pairToken'),
   bridgeRevoke: () => ipcRenderer.invoke('bridge:revoke'),

@@ -498,6 +498,11 @@
         <input type="checkbox" id="autoSummaryChk" onchange="saveAutoSummary(this.checked)">
         <span class="note">开启后，新归档的内容若有文本源（转写稿/字幕/正文 .md）则自动生成 .ai.md 结构化摘要（AI 接口串行调用、默认关闭）；未配 AI 接口时静默跳过。媒体库文件操作里点 AI 摘要图标即可单独总结</span>
       </div>
+      <div class="row" style="margin:12px 0 0">
+        <label>截图/封面 OCR</label>
+        <input type="checkbox" id="ocrChk" data-testid="setting-ocr" onchange="saveOcr(this.checked)">
+        <span class="note">开启后，图片（截图/封面）由系统内置 OCR 本地识别文字并加入全文搜索（结果缓存在本地，不上传；关闭后图片文字不再参与搜索；目前仅 Windows 可用）</span>
+      </div>
     </div>
 
     <div class="card">

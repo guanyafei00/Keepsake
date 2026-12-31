@@ -132,6 +132,7 @@
  settings:setMinFree'
  settings:setNotify'
  settings:setNotifyRemote'
+ settings:setOcr'
  settings:setProxy'
  settings:setQueue'
  settings:setSrtKeep'
