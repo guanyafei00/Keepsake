@@ -3279,15 +3279,18 @@ async function openRecycleModal() {
   if (!r || !r.ok) { toast('回收站读取失败：' + ((r && r.reason) || '未知原因'), { kind: 'err' }); return; }
   const rows = r.items.map(it => {
     const exp = it.expireAt ? new Date(it.expireAt).toLocaleDateString('zh-CN') : '不自动清';
+    const noRe = !!it.noRedownload;
     return `<div class="gone-row" style="cursor:default">` +
       `<span class="g-tag" style="color:var(--sem-warn)">已回收</span>` +
+      (noRe ? `<span class="g-tag" style="color:var(--acc2)" title="订阅检查/回溯不再自动下载这条内容">不再下载</span>` : '') +
       `<span class="g-title" title="${escHtmlAttr(it.origPath || '')}">${esc(it.origPath || it.name || '')}</span>` +
       `<span class="g-date">${_stgFmtBytes(it.size || 0)} · 删于 ${it.deletedAt ? new Date(it.deletedAt).toLocaleDateString('zh-CN') : ''} · 到期 ${exp}</span>` +
-      `<span class="g-ok"><button type="button" class="ks-btn sm" onclick="recycleRestoreOne('${escAttr(it.id)}')">恢复</button>` +
+      `<span class="g-ok"><button type="button" class="ks-btn sm" onclick="recycleToggleNoDownload('${escAttr(it.id)}',${noRe ? 'false' : 'true'})">${noRe ? '取消不再下载' : '不再下载'}</button>` +
+      `<button type="button" class="ks-btn sm" onclick="recycleRestoreOne('${escAttr(it.id)}')">恢复</button>` +
       `<button type="button" class="ks-btn sm" onclick="recycleRemoveOne('${escAttr(it.id)}')">彻底删</button></span></div>`;
   }).join('');
   openModal('应用回收站 · ' + r.items.length + ' 项（' + _stgFmtBytes(r.bytes) + '）',
-    `<div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:8px">清理任务移出的文件在此缓冲（保留 ${r.retainDays} 天，0=不自动清）。恢复回到原路径；被占用/冲突时自动换名不覆盖。到期自动转入系统回收站兜底——彻底删除前任何一步都可找回。</div>` +
+    `<div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:8px">清理任务移出的文件在此缓冲（保留 ${r.retainDays} 天，0=不自动清）。恢复回到原路径；被占用/冲突时自动换名不覆盖。到期自动转入系统回收站兜底——彻底删除前任何一步都可找回。点「不再下载」会记住该内容的来源链接：订阅检查/回溯不再把它下回来（彻底删/到期清理后记忆仍在；恢复或取消标记即撤销）。</div>` +
     `<div class="gone-list">${rows || '回收站为空'}</div>` +
     (r.items.length ? `<div style="margin-top:10px"><button type="button" class="ks-btn sm" onclick="recyclePurgeNow()">立即清理已到期</button></div>` : ''));
   loadRecycle();
@@ -3308,6 +3311,15 @@ async function recyclePurgeNow() {
   const r = await window.keepsake.recyclePurgeExpired().catch(e => ({ ok: false, reason: String(e && e.message || e) }));
   if (!r || !r.ok) { toast('清理失败：' + ((r && r.reason) || '未知原因'), { kind: 'err' }); return; }
   toast(r.purged && r.purged.length ? ('已清理 ' + r.purged.length + ' 项过期文件 ✓') : '没有已到期的项', { kind: 'ok' });
+  openRecycleModal();
+}
+// V08-E1 删除记忆：开/关「不再下载」（主进程负责记忆来源 URL；这里只触发与如实提示）
+async function recycleToggleNoDownload(id, on) {
+  if (!window.keepsake.recycleSetNoRedownload) return;
+  const r = await window.keepsake.recycleSetNoRedownload(id, on === true).catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  if (!r || !r.ok) { toast('设置失败：' + ((r && r.reason) || '未知原因'), { kind: 'err' }); return; }
+  if (on) toast((r.urls && r.urls.length) ? ('已标记不再下载 ✓（记住 ' + r.urls.length + ' 条来源链接）') : '已标记不再下载（此文件无来源记录：对无链接的老文件不生效，仅对有来源记录的内容生效）', { kind: 'ok' });
+  else toast('已取消「不再下载」✓（订阅可重新发现这条内容）', { kind: 'ok' });
   openRecycleModal();
 }
 // V07-10c 一键脱敏诊断包：密钥剔除+路径脱敏由主进程 diagbundle 保证，这里只触发与透出落点
@@ -3382,6 +3394,7 @@ async function previewStorageCleanup() {
     return;
   }
   host.innerHTML = '<div class="note">候选 <b>' + r.candidateCount + '</b> 个文件，合计 <b>' + _stgFmtBytes(r.totalBytes) + '</b>' + (r.skippedProtectedCount ? ('（另有 ' + r.skippedProtectedCount + ' 个受保护文件已排除）') : '') + '。预览不物理删。取消勾选的文件不会删除：</div>'
+    + '<label class="row" style="gap:6px;margin:6px 0"><input type="checkbox" id="stgNoRedownload"><span>删除后<b>不再自动下载</b>这些内容（记住来源链接，订阅检查/回溯跳过；对有来源记录的下载生效）</span></label>'
     + '<div style="max-height:260px;overflow:auto;margin-top:6px">'
     + r.candidates.map((f, i) => '<label class="row" style="gap:6px;margin:0 0 2px"><input type="checkbox" class="stg-pick" data-i="' + i + '" checked><span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title="' + esc(f.path) + '">' + esc(f.path.split(/[\\\\/]/).pop()) + '</span><span class="note">' + esc(_stgFmtBytes(f.size)) + '</span></label>').join('')
     + '</div>';
@@ -3403,10 +3416,11 @@ async function runStorageCleanup() {
     if (!r || !r.ok) { toast('保护清单保存失败，清理已中止', { kind: 'err' }); return; }
     toast('已把 ' + keep.length + ' 个文件加入保护清单（今后清理都不会碰它们）', { kind: 'ok' });
   }
-  if (!confirm('确认物理删除所选 ' + kill.length + ' 个文件？此操作不可撤销（回收站不经过）。')) return;
-  const r = await window.keepsake.storageCleanup(_stgLastRule, true, kill).catch(e => ({ ok: false, reason: String(e && e.message || e) }));
+  const noRe = !!($('stgNoRedownload') && $('stgNoRedownload').checked);
+  if (!confirm('确认把所选 ' + kill.length + ' 个文件移入应用回收站？' + (noRe ? '\n并标记「不再下载」：记住其来源链接，后续订阅检查/回溯不再下回来。' : '') + '\n移入后可在回收站保留期内恢复。')) return;
+  const r = await window.keepsake.storageCleanup(_stgLastRule, true, kill, { noRedownload: noRe }).catch(e => ({ ok: false, reason: String(e && e.message || e) }));
   if (!r || !r.ok) { toast('清理失败：' + ((r && r.reason) || '未知原因'), { kind: 'err' }); return; }
-  const host = $('stgPreview'); if (host) host.innerHTML = '<div class="note">已删除 <b>' + r.deleted.length + '</b> 个文件，释放 <b>' + _stgFmtBytes(r.freedBytes) + '</b>' + (r.failed.length ? ('；失败 ' + r.failed.length + ' 个（占用中的文件下次再试）') : '') + '。</div>';
+  const host = $('stgPreview'); if (host) host.innerHTML = '<div class="note">已移入回收站 <b>' + r.deleted.length + '</b> 个文件，释放 <b>' + _stgFmtBytes(r.freedBytes) + '</b>' + (r.failed.length ? ('；失败 ' + r.failed.length + ' 个（占用中的文件下次再试）') : '') + (noRe ? ('；已记住 <b>' + (r.remembered || 0) + '</b> 条来源链接不再下载') : '') + '。</div>';
   $('stgRunBtn').style.display = 'none';
   toast('清理完成：释放 ' + _stgFmtBytes(r.freedBytes), { kind: 'ok' });
   loadStorageUsage();
@@ -4099,6 +4113,27 @@ async function saveKw(id) {
   const r = await window.keepsake.subsSetKw(id, $('kwInput').value);
   if (!r.ok) return toast(r.reason || '保存失败');
   closeModal(); toast('关键词过滤已保存 ✓'); loadSubs();
+}
+
+// ===== V08-E2 订阅级媒体类型过滤（视频/图片/文本）=====
+const _MT_LB = { video: '视频', image: '图片', text: '文本' };
+function editMediaTypes(id) {
+  const s = subsItems.find(x => x.id === id); if (!s) return;
+  const cur = Array.isArray(s.mediaTypes) ? s.mediaTypes : [];
+  const row = (v, lb) => `<label class="row" style="gap:6px;margin:4px 0"><input type="checkbox" class="mt-pick" value="${v}"${cur.includes(v) ? ' checked' : ''}><span>${lb}</span></label>`;
+  openModal('媒体类型 · ' + s.name, `
+    <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:8px">只自动下载勾选的类型；<b>全不勾 = 全部接收</b>。被过滤掉的新内容记为已见、不下载（与关键词过滤同口径，回溯也生效）。</div>
+    ${row('video', '视频（yt-dlp）')}
+    ${row('image', '图片（图站/图集）')}
+    ${row('text', '文本/文章（专栏、公众号、RSS 文章）')}
+    <div style="text-align:right;margin-top:10px"><button class="btn-mini" style="color:var(--acc2)" onclick="saveMediaTypes('${escAttr(id)}')">保存</button></div>`);
+}
+async function saveMediaTypes(id) {
+  const picks = [...document.querySelectorAll('.mt-pick')].filter(c => c.checked).map(c => c.value);
+  const r = await window.keepsake.subsUpdate(id, { mediaTypes: picks });
+  if (!r || !r.ok) return toast((r && r.reason) || '保存失败', { kind: 'err' });
+  closeModal(); toast(picks.length ? ('媒体类型过滤已保存 ✓（只收：' + picks.map(v => _MT_LB[v] || v).join('/') + '）') : '已恢复全部类型 ✓', { kind: 'ok' });
+  loadSubs();
 }
 
 // ===== AI 文稿助理 =====
@@ -7080,6 +7115,7 @@ function openLibDrawer(key) {
     <div class="d-actions">
       <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="editSubOpts('${escAttr(sub.id)}')">${ico('gear',14)} 订阅设置</button>
       <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="editKw('${escAttr(sub.id)}')">${ico('tag',14)} 关键词过滤</button>
+      <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="editMediaTypes('${escAttr(sub.id)}')">${ico('tag',14)} 媒体类型${Array.isArray(sub.mediaTypes) && sub.mediaTypes.length ? '（' + sub.mediaTypes.map(v => _MT_LB[v] || v).join('/') + '）' : ''}</button>
       <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="backfillSub('${escAttr(sub.id)}')">${ico('dl',14)} 全部加入下载队列</button>
       <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="openSubLink('${escAttr(sub.id)}')">${ico('link',14)} 原链接</button>
       <button type="button" class="btn-mini" style="color:var(--red-strong)" onclick="removeSub('${escAttr(sub.id)}')">取消订阅</button>

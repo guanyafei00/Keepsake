@@ -184,5 +184,6 @@
  recycle:restore'
  recycle:removeForever'
  recycle:purgeExpired'
+ recycle:setNoRedownload'
  settings:setRecycleRetain'
  diag:export'

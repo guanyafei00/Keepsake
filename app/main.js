@@ -892,10 +892,14 @@ riskMod.configure({   // V07-08：状态落 risk-state.json（派生数据）；
   onSaveError: (r) => { if (win && !win.isDestroyed()) win.webContents.send('toast:event', { msg: r.reason || '风控状态保存失败' }); },
 });
 const recycleMod = require('./lib/recycle');   // V07-09 应用回收站：清理候选移入 userData/recycle/，可恢复，到期 purge 走系统回收站兜底
+const delmemoMod = require('./lib/delmemo');   // V08-E1 删除记忆（不再下载）：记住用户选「不再下载」的内容来源链接，订阅检查/回溯命中即跳过
+delmemoMod.configure({ file: path.join(app.getPath('userData'), 'deleted-memory.json'), log });
 recycleMod.configure({
   dirOf: () => app.getPath('userData'),
   log,
   retainDaysOf: () => { const s = settings.get(); const v = Number(s.recycleRetainDays); return (Number.isFinite(v) && v >= 0) ? v : 30; },
+  // V08-E1：原路径→来源 URL（归档清单反查；老文件无来源记录返回空数组，按链接记忆对它们不生效）
+  urlsOf: (p) => { try { const m = source.archiveByPath(p); const u = m && (m.url || m.archiveId); return u ? [String(u)] : []; } catch (e) { return []; } },
 });
 
 // V07-10c 一键脱敏诊断包：settings.publicGet 白名单 + 引擎自检 + 日志尾部（写盘已自带 redact），
@@ -2317,11 +2321,28 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
     try { riskMod.resume(); log.info('risk', '用户手动恢复：验证码停手已清除'); return { ok: true }; }
     catch (e) { return { ok: false, reason: e.message }; }
   });
-  // V07-09 应用回收站 IPC（+4 通道）：列表 / 恢复 / 彻底删 / 到期清理
+  // V07-09 应用回收站 IPC（+4 通道）：列表 / 恢复 / 彻底删 / 到期清理；V08-E1 +1：不再下载标记
   ipcMain.handle('recycle:list', () => { try { return recycleMod.list(); } catch (e) { return { ok: false, reason: e.message }; } });
-  ipcMain.handle('recycle:restore', async (e, { id } = {}) => { try { return await recycleMod.restore(String(id || '')); } catch (err) { return { ok: false, reason: err.message }; } });
+  ipcMain.handle('recycle:restore', async (e, { id } = {}) => {
+    try {
+      const r = await recycleMod.restore(String(id || ''));
+      // V08-E1：恢复即撤销删除记忆（用户把内容找回来了，订阅再发现时应照常可下）
+      if (r && r.ok && Array.isArray(r.urls) && r.urls.length) { try { delmemoMod.forget(r.urls); } catch (e2) {} }
+      return r;
+    } catch (err) { return { ok: false, reason: err.message }; }
+  });
   ipcMain.handle('recycle:removeForever', async (e, { id } = {}) => { try { return await recycleMod.removeForever(String(id || '')); } catch (err) { return { ok: false, reason: err.message }; } });
   ipcMain.handle('recycle:purgeExpired', async () => { try { return await recycleMod.purgeExpired(); } catch (err) { return { ok: false, reason: err.message }; } });
+  ipcMain.handle('recycle:setNoRedownload', (e, { id, on } = {}) => {
+    try {
+      const r = recycleMod.setNoRedownload(String(id || ''), !!on);
+      if (r && r.ok && Array.isArray(r.urls) && r.urls.length) {
+        if (r.noRedownload) delmemoMod.remember(r.urls, { path: r.origPath });
+        else delmemoMod.forget(r.urls);
+      }
+      return r;
+    } catch (err) { return { ok: false, reason: err.message }; }
+  });
   // V07-10c 一键脱敏诊断包：落 userData/diagnostics/，返回路径（不自动外发）
   ipcMain.handle('diag:export', async () => {
     try {
@@ -2588,6 +2609,7 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
           // 占位名/URL 兜底名（订阅 N、Instagram · nasa）先补救：入队标题才有真名，不再出现「订阅 3」这种标记（bilibili 也在 refreshName 覆盖范围内）
           if ((real.name || '').startsWith('订阅 ') || real._auto) { try { await subs.refreshName(real.id); } catch (e) {} }
           const gdlSeqs = [];   // gallery-dl 型订阅：新内容只有序号没有独立 URL，先收集再合并连续段
+          let delmemoSkipped = 0, mediaSkipped = 0;   // V08-E1/E2：删除记忆拦截数 / 媒体类型过滤拦截数（进 r 显形，不安静吞）
           queue.beginBatch();   // S-queue 批量入队：批内 add 查重走索引 O(1)/不 tick/push，结束统一一次（百条回溯不再 O(n²) 卡主进程）
           let r;   // S-queue P0 修复：r 在 try 内赋值，但 finally 收批之后的回溯判定/results.push/通知还要读它——const 锁死在 try 块作用域，出块即 ReferenceError: r is not defined，0.5.6 每轮订阅检查必炸（2026-12-17 用户实测抓到）
           try {
@@ -2596,6 +2618,11 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
               if (it.type === 'text') return 'skip';   // 纯文字动态无媒体，只记录不入队
               // R4 观察档：发现新增不入队（返回 false 不记 known，下轮仍算 fresh；用户「批准执行」后自然入队）
               if (real.observe) return false;   // P3 计数只在 subs.checkSub 一处（recordObserveFresh），此处逐条再加会双计
+              // V08-E1 删除记忆：用户选「不再下载」的内容链接命中即跳过（记 known，下轮不再反复冒出来）
+              const _itemUrl = subs.itemUrl(real, it);
+              if (_itemUrl && delmemoMod.isBlocked(_itemUrl)) { delmemoSkipped++; return 'skip'; }
+              // V08-E2 订阅级媒体类型过滤（视频/图片/文本）：feed 条目按实际分流引擎归类，与入队引擎同源
+              if (!subs.mediaAllowed(real, it, it.type === 'feed' && _itemUrl ? engineForFeedItem(_itemUrl) : null)) { mediaSkipped++; return 'skip'; }
               if (!kwMatch(real, it.text || it.title)) return 'skip';   // 关键词不匹配：记 known 但不入队（text||title：探针字段错位兜底，第三批④）
               if (it.type === 'gdl') { gdlSeqs.push({ seq: it.seq, id: it.id }); return 'pending'; }   // 合并段真入队后才计数（duplicate 不谎报）
               // RSS feed 条目：按链接分流引擎（文章/视频/图站各自走对），不硬塞 article
@@ -2632,6 +2659,12 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
               if (t && t.duplicate) return false;   // 同 URL 任务已在队列（可能失败/被取消）→ 不记 known，下轮仍算 fresh 重查，防增量被永久吞掉
               return true;
             }, { forceRetry: !!onlyId });   // P2（第三批⑦）：手动单查 = 用户明确重试，绕过失败退避/上限
+            // V08-E1/E2：拦截计数挂进 r（UI/日志显形；入队数 enqueued 口径不变，不把被拦的算成已入库）
+            if (r && (delmemoSkipped || mediaSkipped)) {
+              if (delmemoSkipped) r.deletedSkipped = delmemoSkipped;
+              if (mediaSkipped) r.mediaSkipped = mediaSkipped;
+              log.info('subs', `检查 ${real.name}: 删除记忆拦截 ${delmemoSkipped} 条，媒体类型过滤 ${mediaSkipped} 条`);
+            }
             // gdl 新内容：连续序号合并成 range 段（如 1,2,3,7 → 1-3 与 7 两段），gallery-dl 按段拉取
             if (gdlSeqs.length && subStillActive(real.id)) {   // P2：同上，合并段入队前重查
               gdlSeqs.sort((x, y) => x.seq - y.seq);

@@ -1572,8 +1572,35 @@ function remove(id) {
   const [gone] = subs.splice(i, 1); const sv = save(); if (!sv.ok) { subs.splice(i, 0, gone); return false; } return true;
 }
 
+// V08-E2 订阅级媒体类型过滤（视频/图片/文本）：空/未设置 = 全部接收。
+// 归类与入队引擎同源：video→yt-dlp；article→article；gdl/默认→gallery-dl（image）；
+// feed 条目按 engineForFeedItem 实际分流结果归类（由调用方传入 feedEngine）。
+const MEDIA_TYPES = ['video', 'image', 'text'];
+function normMediaTypes(v) {
+  if (v == null) return { ok: true, list: [] };
+  if (!Array.isArray(v)) return { ok: false, reason: '媒体类型须为数组（可选 ' + MEDIA_TYPES.join('/') + '）' };
+  const raw = v.map(x => String(x == null ? '' : x).trim().toLowerCase()).filter(Boolean);
+  const bad = raw.filter(x => !MEDIA_TYPES.includes(x));
+  if (bad.length) return { ok: false, reason: '未知媒体类型：' + bad.slice(0, 5).join('/') + '（只支持 ' + MEDIA_TYPES.join('/') + '）' };
+  const set = new Set(raw);
+  return { ok: true, list: MEDIA_TYPES.filter(t => set.has(t)) };   // 规范顺序 + 去重
+}
+function itemMediaCat(it, feedEngine) {
+  const t = it && it.type;
+  if (t === 'video') return 'video';
+  if (t === 'article' || t === 'text') return 'text';
+  if (t === 'gdl') return 'image';
+  if (t === 'feed') return feedEngine === 'yt-dlp' ? 'video' : feedEngine === 'article' ? 'text' : 'image';
+  return 'image';
+}
+function mediaAllowed(sub, it, feedEngine) {
+  const mt = sub && sub.mediaTypes;
+  if (!Array.isArray(mt) || !mt.length) return true;   // 未设置 = 全部允许
+  return mt.includes(itemMediaCat(it, feedEngine));
+}
+
 // #70② 订阅属性更新（白名单字段，防注入未知键）
-const UPDATABLE = ['name', 'userPaused', 'group', 'intervalMin', 'autoTranscribe', 'autoSubs', 'autoAudio', 'latestN', 'maxBackfill', 'observe', 'acceptSwap'];   // observe=R4 观察档（全日冷却自动转/用户批准执行解除）
+const UPDATABLE = ['name', 'userPaused', 'group', 'intervalMin', 'autoTranscribe', 'autoSubs', 'autoAudio', 'latestN', 'maxBackfill', 'observe', 'acceptSwap', 'mediaTypes'];   // observe=R4 观察档（全日冷却自动转/用户批准执行解除）；mediaTypes=V08-E2 媒体类型过滤
 function update(id, patch) {
   const s = get(id);
   if (!s) return { ok: false, reason: '订阅不存在' };
@@ -1649,6 +1676,11 @@ function update(id, patch) {
     }
     else if (k === 'maxBackfill') {   // #42：回溯条数上限（0=不限；档位枚举外归 0）
       s[k] = normMaxBackfill(patch[k]);
+    }
+    else if (k === 'mediaTypes') {   // V08-E2：媒体类型过滤（非法整批拒绝保旧值；[]=清除=全收）
+      const mv = normMediaTypes(patch[k]);
+      if (!mv.ok) { Object.assign(s, _before); return { ok: false, reason: mv.reason }; }
+      if (mv.list.length) s.mediaTypes = mv.list; else delete s.mediaTypes;
     }
   }
   const sv = save(); if (!sv.ok) { for (const k of Object.keys(s)) delete s[k]; Object.assign(s, _before); return { ok: false, reason: '保存失败: ' + sv.reason }; }
@@ -2663,4 +2695,4 @@ function itemUrl(sub, it) {
   return null;
 }
 
-module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordBackfillOutcome, BACKFILL_FAIL_MAX, intervalDue, detectWindowGap, GAP_BACKFILL_KINDS, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, setCollectionFetcher, setGdlFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, judgeCollection, detectRenames, mergeRenames, RENAME_EVENTS_CAP, deriveRemovedState, listSemanticsOf, isCollectionSub, COLLECTION_KINDS, COLLECTION_DEFAULT_INTERVAL_MIN, REMOVED_CONFIRM_ROUNDS, collectionFirstPlan, parseYtDlpPlaylist, ownerGate, parseBiliCookieUid, detectListSwap, ownerIdUsable, compactLedger, recentCut, newestAtTailOf, validatedFetchUrl, REMOVED_CONFIRM_SPAN_MS, EMPTY_CONVERGE_ROUNDS, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl, fetchViaYtDlp, parseGdlSimulate, normalizeYtDlpItems, beginBatch, endBatch, inBatch, collectionAccessPlan, fetchCollectionGuestFirst, shouldGuestDownload, classifyGuestFailure: guestFallback.classifyGuestFailure, _markAccessMode: markAccessMode, ACCESS_EMPTY_VERIFY_MS, flushJsonSnapshot, notePartialStale, PARTIAL_STALE_MAX };
+module.exports = { sanitizeSubName, configure, list, get, markKnown, add, addWeread, remove, update, restoreIncrement, checkSub, itemUrl, backfill, shouldRunAutoBackfill, autoBackfillDecision, recordBackfillOutcome, BACKFILL_FAIL_MAX, intervalDue, detectWindowGap, GAP_BACKFILL_KINDS, recordItemFailures, itemRetryGate, ITEM_FAIL_MAX, normalizeBiliItems, setProxy, setCookieBrowser, setBiliLine, setWereadFetcher, setXhsFetcher, setKsFetcher, setZhihuFetcher, setCollectionFetcher, setGdlFetcher, refreshName, onNameChange, save, classify, resetCookieCache, gdlBaseArgs, pixivAuthorized, latestCut, normMaxBackfill, MAX_BACKFILL_CHOICES, fetchFeed, parseFeed, fetchFeedItems, checkGapMs, checkGapHost, fetchBiliArticles, judgeGone, judgeCollection, detectRenames, mergeRenames, RENAME_EVENTS_CAP, deriveRemovedState, listSemanticsOf, isCollectionSub, COLLECTION_KINDS, COLLECTION_DEFAULT_INTERVAL_MIN, REMOVED_CONFIRM_ROUNDS, collectionFirstPlan, parseYtDlpPlaylist, ownerGate, parseBiliCookieUid, detectListSwap, ownerIdUsable, compactLedger, recentCut, newestAtTailOf, validatedFetchUrl, REMOVED_CONFIRM_SPAN_MS, EMPTY_CONVERGE_ROUNDS, GONE_CONFIRM_ROUNDS, GONE_CONFIRM_SPAN_MS, goneObserveMs, deriveGoneState, recordGone, setObserve, recordObserveFresh, approveObserve, expireObserve, findByUrl, newSubId, onSaveError, lastSaveError, getJson, fetchViaGdl, fetchViaYtDlp, parseGdlSimulate, normalizeYtDlpItems, beginBatch, endBatch, inBatch, collectionAccessPlan, fetchCollectionGuestFirst, shouldGuestDownload, classifyGuestFailure: guestFallback.classifyGuestFailure, _markAccessMode: markAccessMode, ACCESS_EMPTY_VERIFY_MS, flushJsonSnapshot, notePartialStale, PARTIAL_STALE_MAX, MEDIA_TYPES, normMediaTypes, itemMediaCat, mediaAllowed };

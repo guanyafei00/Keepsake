@@ -115,6 +115,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   recycleRestore: (id) => ipcRenderer.invoke('recycle:restore', { id }),
   recycleRemoveForever: (id) => ipcRenderer.invoke('recycle:removeForever', { id }),
   recyclePurgeExpired: () => ipcRenderer.invoke('recycle:purgeExpired'),
+  recycleSetNoRedownload: (id, on) => ipcRenderer.invoke('recycle:setNoRedownload', { id, on: on === true }),   // V08-E1 删除记忆（不再下载）
   diagExport: () => ipcRenderer.invoke('diag:export'),   // V07-10c 一键脱敏诊断包
   settingsSetRecycleRetain: (days) => ipcRenderer.invoke('settings:setRecycleRetain', { days }),
   settingsSetQueue: (max, rate) => ipcRenderer.invoke('settings:setQueue', { max, rate }),
@@ -155,7 +156,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   // V07-02 W3：存储治理（storage:* 四通道）
   storageUsage: () => ipcRenderer.invoke('storage:usage'),
   storageCleanupPreview: (rule) => ipcRenderer.invoke('storage:cleanupPreview', rule || {}),
-  storageCleanup: (rule, confirm, paths) => ipcRenderer.invoke('storage:cleanup', { rule: rule || {}, confirm: confirm === true, paths: Array.isArray(paths) ? paths : undefined }),
+  storageCleanup: (rule, confirm, paths, opts) => ipcRenderer.invoke('storage:cleanup', { rule: rule || {}, confirm: confirm === true, paths: Array.isArray(paths) ? paths : undefined, noRedownload: !!(opts && opts.noRedownload) }),
   storageSetProtected: (add, remove) => ipcRenderer.invoke('storage:setProtected', { add: add || [], remove: remove || [] }),
   settingsSetStorageQuota: (mb) => ipcRenderer.invoke('settings:setStorageQuota', { mb }),
   settingsSetAutoSubtitle: (on) => ipcRenderer.invoke('settings:setAutoSubtitle', { on }),   // 自动字幕总开关（S2）

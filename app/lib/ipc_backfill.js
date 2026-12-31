@@ -10,6 +10,7 @@ const mpadmin = require('./mpadmin');
 const subs = require('./subs');
 const settings = require('./settings');
 const strategy = require('./strategy');
+const delmemo = require('./delmemo');   // V08-E1 删除记忆：回溯入队前命中即跳过
 const log = require('./log');
 
 let _getCtx = null;
@@ -186,6 +187,10 @@ async function _runBackfillNow(real, opts = {}) {
     if (!subStillActive(real.id)) { skipped++; return; }   // P2：拉清单/逐条入队期间暂停/删除，剩余条目不再入队
     const url = subs.itemUrl(s, it);
     if (!url) return;
+    // V08-E1 删除记忆：用户选「不再下载」的内容链接，回溯也不重下
+    if (delmemo.isBlocked(url)) { skipped++; return; }
+    // V08-E2 订阅级媒体类型过滤（与增量检查同口径：feed 按分流引擎归类）
+    if (!subs.mediaAllowed(real, it, it.type === 'feed' ? engineForFeedItem(url) : null)) { skipped++; return; }
     if (!kwMatch(real, it.text || it.title)) return;   // 关键词过滤（text||title 兜底同检查路径）
     // B 落地小红书回溯：暂存到 xhsBackfillQueue，循环结束后按发帖时间升序逐条解析入队
     if (s.kind === 'xhs-user') {

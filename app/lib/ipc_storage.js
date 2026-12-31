@@ -8,6 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const storage = require('./storage');
 const recycle = require('./recycle');
+const delmemo = require('./delmemo');   // V08-E1：勾选「不再下载」的清理，把来源链接记进删除记忆
 
 let _ctxFn = null;   // () => ({ getOutDir, settings, log })（main 注册时注入）
 
@@ -52,7 +53,7 @@ function registerIpc(ipcMain) {
     };
   });
 
-  ipcMain.handle('storage:cleanup', (e, { rule, confirm, paths } = {}) => {
+  ipcMain.handle('storage:cleanup', (e, { rule, confirm, paths, noRedownload } = {}) => {
     const root = outDir();
     if (!root) return { ok: false, reason: '未配置下载目录' };
     if (confirm !== true) return { ok: false, reason: '缺少 confirm:true（清理预览不物理删，实删必须显式确认）' };
@@ -65,10 +66,17 @@ function registerIpc(ipcMain) {
       const want = new Set(paths.map(storage.normKey));
       candidates = candidates.filter(f => want.has(storage.normKey(f.path)));
     }
-    const r = recycle.moveInto(root, candidates, protectedSet());   // V07-09：移入应用回收站（可恢复），不再物理直删
+    const r = recycle.moveInto(root, candidates, protectedSet(), { noRedownload: noRedownload === true });   // V07-09 移入回收站；V08-E1 可勾选不再下载
     if (r.ok) storage.refreshUsage();   // 用量缓存已过期，强制重算
-    if (r.ok && c.log && typeof c.log.info === 'function') c.log.info('storage', '清理完成：移入回收站 ' + r.moved.length + ' 个文件，释放 ' + r.freedBytes + ' 字节，失败 ' + r.failed.length);
-    return { ok: r.ok, reason: r.reason, deleted: r.moved || [], failed: r.failed || [], skippedProtected: r.skippedProtected || [], freedBytes: r.freedBytes || 0, recycle: true, recycleCount: (r.moved || []).length };
+    // V08-E1：勾选「不再下载」→ 移入条目的来源 URL（如有）写入删除记忆（无来源记录的老文件记不到，按实际数报）
+    let remembered = 0;
+    if (r.ok && noRedownload === true) {
+      const urls = [];
+      for (const m of (r.moved || [])) for (const u of (Array.isArray(m.urls) ? m.urls : [])) urls.push(u);
+      if (urls.length) { const dm = delmemo.remember(urls); remembered = dm.added || 0; }
+    }
+    if (r.ok && c.log && typeof c.log.info === 'function') c.log.info('storage', '清理完成：移入回收站 ' + r.moved.length + ' 个文件，释放 ' + r.freedBytes + ' 字节，失败 ' + r.failed.length + '，不再下载记忆 +' + remembered);
+    return { ok: r.ok, reason: r.reason, deleted: r.moved || [], failed: r.failed || [], skippedProtected: r.skippedProtected || [], freedBytes: r.freedBytes || 0, recycle: true, recycleCount: (r.moved || []).length, noRedownload: noRedownload === true, remembered };
   });
 
   ipcMain.handle('storage:setProtected', (e, { add, remove } = {}) => {
