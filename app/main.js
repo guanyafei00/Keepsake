@@ -71,6 +71,7 @@ const { runEngine } = require('./lib/engine_probe');
 const ai = require('./lib/ai');
 const kb = require('./lib/kb');
 const kbsync = require('./lib/kbsync');   // V07.1 知识库对接：IMA 开放平台 / Notion API / zip 导出
+const inappAssets = require('./lib/inapp_assets');   // V08：应用内获取随包资源（浏览器插件包 zip / ASR 插件脚本导出）
 const health = require('./lib/health');   // V07-04 完整性/健康：巡检只读、坏文件标记、报告导出
 const enginesBoot = require('./lib/engines_boot');
 // 首启/更新引擎下载走 net.request+专用 session（2026-12-15 P0/P1 修复）：
@@ -860,7 +861,7 @@ backfillMod.configure(() => ({ queue, win, toastMsg, subStillActive, kwMatch, en
 const wereadMod = require('./lib/ipc_weread');
 wereadMod.configure(() => ({ win, checkAllSubs, _wereadGate }));
 const asrMod = require('./lib/ipc_asr');
-asrMod.configure(() => ({ win, settingsSaveResult, insideOutDir, enqueueTranscribe, enqueueTranslate, enqueueBurn, asrQueue, toastMsg }));
+asrMod.configure(() => ({ win, settingsSaveResult, insideOutDir, enqueueTranscribe, enqueueTranslate, enqueueBurn, asrQueue, toastMsg, dialog, app }));
 const subsMod = require('./lib/ipc_subs');
 subsMod.configure(() => ({ win, shell, dialog, queue, checkAllSubs, insideOutDir, CHECK_INTERVAL_MS, CHECK_ROUND_HOST_QUOTA, stripFileExt, settings }));   // 找bug轮：补漏 settings
 const queueMod = require('./lib/ipc_queue');
@@ -2356,6 +2357,18 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
   ipcMain.handle('bridge:state', () => bridge.state());
   ipcMain.handle('bridge:pairToken', () => bridge.newPairToken());
   ipcMain.handle('bridge:revoke', (e, { deviceId } = {}) => bridge.revoke(deviceId));   // P2 第四批①：透传落盘失败，不谎报已撤销
+  // V08：软件内直接保存浏览器插件包（zip）——随包 extension/ 现场打包，不用去 GitHub 找附件
+  ipcMain.handle('bridge:downloadExt', async () => {
+    try {
+      const extDir = inappAssets.extensionDir({ isPackaged: app.isPackaged, appDir: __dirname, resourcesPath: process.resourcesPath });
+      return await inappAssets.saveExtensionZip({
+        extDir,
+        downloadsDir: app.getPath('downloads'),
+        showSaveDialog: o => dialog.showSaveDialog(win, o),
+        writeFile: (p, b) => fs.writeFileSync(p, b),
+      });
+    } catch (err) { return { ok: false, reason: String((err && err.message) || err).slice(0, 200) }; }
+  });
   ipcMain.handle('bridge:setOn', async (e, { on }) => {
     const _sr = settings.set({ bridgeOn: !!on });
     if (_sr._saveOk === false) {

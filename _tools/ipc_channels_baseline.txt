@@ -195,3 +195,5 @@
  diag:export'
  asr:engines'
  asr:setEngine'
+ bridge:downloadExt'
+ asr:exportPlugins'

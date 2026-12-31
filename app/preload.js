@@ -41,6 +41,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   bridgePairToken: () => ipcRenderer.invoke('bridge:pairToken'),
   bridgeRevoke: () => ipcRenderer.invoke('bridge:revoke'),
   bridgeSetOn: (on) => ipcRenderer.invoke('bridge:setOn', { on }),
+  bridgeDownloadExt: () => ipcRenderer.invoke('bridge:downloadExt'),   // V08：软件内保存浏览器插件包（zip）
   applyUpdate: (engine, channel, allowDowngrade) => ipcRenderer.invoke('engine:applyUpdate', { engine, channel: channel || 'stable', allowDowngrade: allowDowngrade === true }),   // R1.6 url/哈希以主进程清单为准；allowDowngrade 仅回退确认后显式传
   pickLocalEngine: (engine) => ipcRenderer.invoke('engine:pickLocal', { engine }),
   strategySnapshot: () => ipcRenderer.invoke('strategy:snapshot'),
@@ -196,6 +197,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   asrModels: () => ipcRenderer.invoke('asr:models'),
   asrEngines: () => ipcRenderer.invoke('asr:engines'),
   asrSetEngine: (id) => ipcRenderer.invoke('asr:setEngine', { id }),
+  asrExportPlugins: () => ipcRenderer.invoke('asr:exportPlugins'),   // V08：导出两个 Python 插件脚本（.py）
   asrSetMirror: (id) => ipcRenderer.invoke('asr:setMirror', { id }),
   asrDownload: (id) => ipcRenderer.invoke('asr:download', { id }),
   asrCancelDownload: (id) => ipcRenderer.invoke('asr:cancelDownload', { id }),

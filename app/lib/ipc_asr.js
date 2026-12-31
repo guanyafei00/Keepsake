@@ -5,6 +5,8 @@
 // enqueueTranscribe/enqueueTranslate/enqueueBurn/asrQueue/toastMsg 走惰性 ctx（同 ipc_backfill 模式）。
 'use strict';
 const asr = require('./asr');
+const asrEngines = require('./asr_engines');
+const inappAssets = require('./inapp_assets');
 const settings = require('./settings');
 const ai = require('./ai');
 const fs = require('fs');
@@ -21,7 +23,7 @@ const _asrDownloading = new Set();
 const _asrCanceling = new Set();   // cancelDownload 关闭时 stream / 清理 .part 时被占用
 
 function registerIpc(ipcMain) {
-  const { win, settingsSaveResult, asrQueue, toastMsg } = ctx();
+  const { win, settingsSaveResult, asrQueue, toastMsg, dialog, app } = ctx();
   ipcMain.handle('asr:models', () => ({ models: asr.listModels(), mirrors: asr.MIRRORS, mirror: asr.getMirror(), activeModel: asr.anyModel(), engineReady: asr.engineReady() }));
   // V08-01：转写引擎适配器（多引擎探测/切换；设备回退说明在 enginesStatus 内）
   ipcMain.handle('asr:engines', () => asr.enginesStatus());
@@ -29,6 +31,17 @@ function registerIpc(ipcMain) {
     const r = asr.setActiveEngine(id);
     if (!r || !r.ok) return { ok: false, reason: (r && r.reason) || '切换失败' };
     return { ok: true, active: r.engine, status: asr.enginesStatus() };
+  });
+  // V08：软件内导出两个 Python 插件脚本（faster-whisper / SenseVoice），不用去 GitHub 取
+  ipcMain.handle('asr:exportPlugins', async () => {
+    try {
+      return await inappAssets.exportPlugins({
+        enginesMod: asrEngines,
+        dirs: asrEngines.pluginsDirs(),
+        downloadsDir: app.getPath('downloads'),
+        showOpenDialog: o => dialog.showOpenDialog(win, o),
+      });
+    } catch (err) { return { ok: false, reason: String((err && err.message) || err).slice(0, 200) }; }
   });
   ipcMain.handle('asr:setMirror', (e, { id }) => { const _prev = asr.getMirror(); asr.setMirror(id); const _sr = settings.set({ asrMirror: asr.getMirror() }); if (_sr._saveOk === false) { asr.setMirror(_prev); return settingsSaveResult(_sr); } return { ok: true, mirror: asr.getMirror() }; });   // 镜像选择持久化，重启不再退回默认；落盘失败回滚运行时不谎报
   // 设默认转写模型（已下载的模型可互相切换）

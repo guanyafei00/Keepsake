@@ -836,6 +836,13 @@
         <input type="checkbox" id="bridgeOnChk" onchange="saveBridgeOn(this.checked)" style="transform:scale(1.2)">
         <span style="font-size:12px;line-height:1.6;color:var(--txt2)" id="bridgeStateTxt">默认关闭——插件推链接会被拒收</span>
       </div>
+      <div class="row">
+        <label>插件包</label>
+        <div style="flex:1">
+          <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="downloadExtensionPkg()">下载浏览器插件包（zip）</button>
+          <span class="meta" style="margin-left:8px">软件内直接保存 zip，不用去 GitHub；解压后在 chrome://extensions 开「开发者模式」→「加载解压缩的扩展」</span>
+        </div>
+      </div>
       <div class="row" style="margin-bottom:0">
         <label>配对</label>
         <div style="flex:1">
@@ -848,7 +855,7 @@
           <button class="btn-mini" onclick="bridgeRevokeNow()" style="margin-top:8px">撤销已配对的浏览器</button>
         </div>
       </div>
-      <div class="note" style="margin:6px 0 0">插件「<b>Keepsake 收藏按钮</b>」不在 Chrome 商店上架，下载安装与配对步骤见 <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="window.keepsake.openExternal('https://github.com/guanyafei00/Keepsake#教程浏览器插件keepsake-收藏按钮')">浏览器插件教程</button>；调用审计看本机 <code style="font-family:Consolas,monospace">bridge-calls.jsonl</code>。</div>
+      <div class="note" style="margin:6px 0 0">插件「<b>Keepsake 收藏按钮</b>」不在 Chrome 商店上架，点上方「下载浏览器插件包」可直接在软件内保存 zip；图文步骤见 <button type="button" class="btn-mini" style="color:var(--acc2)" onclick="window.keepsake.openExternal('https://github.com/guanyafei00/Keepsake#教程浏览器插件keepsake-收藏按钮')">浏览器插件教程</button>；调用审计看本机 <code style="font-family:Consolas,monospace">bridge-calls.jsonl</code>。</div>
     </div>
 
     <div class="card">

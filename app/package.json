@@ -79,6 +79,10 @@
         {
           "from": "resources/asr_plugins",
           "to": "asr_plugins"
+        },
+        {
+          "from": "../extension",
+          "to": "extension"
         }
       ],
       "identity": null,
@@ -110,6 +114,10 @@
         {
           "from": "resources/asr_plugins",
           "to": "asr_plugins"
+        },
+        {
+          "from": "../extension",
+          "to": "extension"
         }
       ]
     },

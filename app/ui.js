@@ -1054,7 +1054,7 @@ function renderAsrEngines(st) {
       ${right}
     </div>`;
   }).join('');
-  const html = `<div class="meta" style="margin-bottom:6px">转写引擎（适配器）：${esc(gpuTxt)}</div>${rows}`;
+  const html = `<div class="meta" style="margin-bottom:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">转写引擎（适配器）：${esc(gpuTxt)}<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="exportAsrPlugins()">导出插件脚本（.py）</button></div>${rows}`;
   hosts.forEach(h => { h.innerHTML = html; });
 }
 async function loadAsrEngines() {
@@ -1066,6 +1066,14 @@ async function switchAsrEngine(id) {
   const eng = (r.status && (r.status.engines || []).find(e => e.id === r.active)) || null;
   toast('已切换转写引擎：' + ((eng && eng.label) || r.active));
   loadAsr();
+}
+// V08：软件内导出两个 Python 插件脚本（faster-whisper / SenseVoice），不用去 GitHub 取
+async function exportAsrPlugins() {
+  try {
+    const r = await window.keepsake.asrExportPlugins();
+    if (!r || r.ok === false) { if (r && r.canceled) return; toast('插件脚本导出失败：' + ((r && r.reason) || '未知原因')); return; }
+    toast('已导出 ' + ((r.files || []).length) + ' 个插件脚本到：' + r.dir, { kind: 'ok' });
+  } catch (e) { toast('插件脚本导出失败：' + ((e && e.message) || e)); }
 }
 // ===== 模型目录 =====
 async function loadAsr() {
@@ -3050,6 +3058,15 @@ async function refreshBridgeCard() {
   if (meta) meta.textContent = '监听 127.0.0.1:' + s.port + '（配对页端口填这个）· ' + (s.paired ? '已配对 ✓ ' + (s.origins.length ? '来源：' + s.origins.join('、') : '') : '尚未配对') + (s.hasPairToken ? ' · 配对码待使用' : '');
 }
 refreshBridgeCard();
+
+// V08：软件内保存浏览器插件包（zip）——随包 extension/ 现场打包，不用去 GitHub
+async function downloadExtensionPkg() {
+  try {
+    const r = await window.keepsake.bridgeDownloadExt();
+    if (!r || r.ok === false) { if (r && r.canceled) return; toast('插件包保存失败：' + ((r && r.reason) || '未知原因')); return; }
+    toast('插件包已保存：' + r.file + '（解压后到 chrome://extensions 开开发者模式 → 加载解压缩的扩展）', { kind: 'ok' });
+  } catch (e) { toast('插件包保存失败：' + ((e && e.message) || e)); }
+}
 
 async function saveCookieBrowser() {
   const r = await saveCall(() => window.keepsake.settingsSetCookieBrowser($('cookieBrowserSel').value));

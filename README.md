@@ -225,7 +225,7 @@ AI 能用的工具：`library_query`（搜标题/作者/字幕全文）、`expor
 
 插件不在 Chrome 商店上架。插件包随发布页附件提供（附件名 `Keepsake-Extension-*.zip`），不要去第三方站点找来路不明的同名包。下载与安装：
 
-1. 到 [GitHub 发布页](https://github.com/guanyafei00/Keepsake/releases/latest) 下载附件 `Keepsake-Extension-*.zip` 并解压。
+1. 软件内直接取：Keepsake → 设置 → AI 与集成 → 浏览器插件桥 → 点「下载浏览器插件包（zip）」保存并解压（也可到 [GitHub 发布页](https://github.com/guanyafei00/Keepsake/releases/latest) 下载附件 `Keepsake-Extension-*.zip`）。
 2. Chrome 地址栏打开 `chrome://extensions`（Edge：`edge://extensions`），打开「开发者模式」，点「加载解压缩的扩展」，选择解压出的文件夹。
 3. Keepsake → 设置 → 转写与 AI → 浏览器插件桥，打开「启用浏览器插件桥」，点「生成配对码」；点浏览器工具栏的 Keepsake 图标，在弹窗里点「去配对」（已配对时按钮为「配对 / 设置」），把配对码粘进配对页，点「配对」（10 分钟有效、只能用一次）。
 4. 之后网页或链接上右键 →「保存到 Keepsake」即可。
