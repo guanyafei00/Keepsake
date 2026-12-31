@@ -131,6 +131,8 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/test_v07_11_manifest_v3.js` | unit | 否 | 否 | 临时目录（临时 Ed25519 密钥对，不碰作者真私钥） | 全平台 | 秒级 | 是 |
 | `_tools/test_v08_delmemo.js` | unit | 否 | 否 | 临时目录（独立 deleted-memory.json / recycle 账本） | 全平台 | 秒级 | 是 |
 | `_tools/test_v08_mediatypes.js` | unit | 否 | 否 | 临时目录（独立 subs.json） | 全平台 | 秒级 | 是 |
+| `_tools/test_v08_kb_onclick_quote.js` | unit | 否 | 否 | 无（静态扫 ui.js onclick 引号） | 全平台 | 秒级 | 是 |
+| `_tools/verify_v08_kb_gennote_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9391，真实 userData 拷贝 + localhost mock AI） | Win | 分钟级 | 否 |
 | `_tools/verify_online_manifest.js` | manual | 否 | 是 | 真网匿名 HTTPS（Pages+jsdelivr 双源双清单验签，四心法铁证） | 全平台 | 秒级 | 否 |
 | `_tools/verify_v07_09_recycle_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9376，outDir/recycle 造真实文件） | Win | 分钟级 | 否 |
 | `_tools/verify_v07_10_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9378，种子含真实 aiKey 断言脱敏） | Win | 分钟级 | 否 |

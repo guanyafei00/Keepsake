@@ -1303,8 +1303,8 @@ function kbNotesBody() {
   const rowOf = it => {
     const dateTxt = it.mtime ? new Date(it.mtime).toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' }) : '';
     const noteBtn = it.noteFile
-      ? '<button type="button" class="ks-btn sm" onclick="openPath(' + escAttr(it.noteFile) + ')">打开笔记</button>'
-      : '<button type="button" class="ks-btn sm" onclick="kbGenNote(' + escAttr(it.path) + ')"' + (kbNotesBusy ? ' disabled' : '') + '>生成笔记</button>';
+      ? '<button type="button" class="ks-btn sm" onclick="openPath(\'' + escAttr(it.noteFile) + '\')">打开笔记</button>'
+      : '<button type="button" class="ks-btn sm" onclick="kbGenNote(\'' + escAttr(it.path) + '\')"' + (kbNotesBusy ? ' disabled' : '') + '>' + (kbNotesBusy ? '生成中…' : '生成笔记') + '</button>';
     return '<div class="kb-note-row"><span class="kb-note-main"><b>' + esc(it.title) + '</b><span class="meta">' + (it.noteFile ? '已生成笔记' : '仅文稿') + (dateTxt ? ' · ' + dateTxt : '') + '</span></span>' + noteBtn + '</div>';
   };
   const groups = [...byUp.entries()].map(([up, items], gi) => {
