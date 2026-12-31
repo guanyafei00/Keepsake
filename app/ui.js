@@ -5654,7 +5654,9 @@ function renderLibrary() {
   if (_sig !== _libLimitSig) { _libLimitSig = _sig; _libLimit = LIB_PAGE; }
   const el=$('libList'); if(!el)return;
   _captureFocus(el);   // 夜审计⑩：转写进度 tick 触发的档案重建不打回键盘焦点
-  if (libView === 'dup') { renderDupView(); return; }   // V08-04 感知去重视图（独立于 libData）
+  // V08-04 感知去重视图（独立于 libData）：只有「未搜索/未下钻」才驻留；顶栏搜索有关键词时让位给正常结果列表
+  if (libView === 'dup' && !libKw && !libGroup) { renderDupView(); return; }
+  const _bb = $('libBulkBar'); if (_bb) _bb.style.display = '';   // renderDupView 会行内隐藏批量条；回普通视图必须撤销（行内样式优先于 .bulk-bar.open）
   if(!libData){
     if(_libScanError){el.innerHTML='<div class="banner-strip warn" style="margin-bottom:10px"><span class="tag warn">扫描失败</span><span>'+esc(_libScanError)+'——本地文件完整无损，未受影响。</span><button type="button" class="ks-btn" onclick="loadLibrary(true)">重试扫描</button></div>';return;}
     el.innerHTML='<div class="inset-group"><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:38%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:26%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:33%;margin:auto 14px"></span></div></div>';return;
@@ -8169,7 +8171,9 @@ function renderDupView() {
     const items = (g.items || []).map(it => itemHtml(g, it, primary === it.path)).join('');
     return '<div class="dup-group" data-id="' + gid + '">' + headHtml + '<div class="dup-items">' + items + '</div></div>';
   };
-  let body = '';
+  let body = (_dup.status && _dup.status.truncated)
+    ? '<div class="banner-strip warn" style="margin-bottom:10px"><span class="tag warn">组数过多</span><span>重复组超过 2000 组，只展示前 2000 组；先处置已列出的组再扫描。</span></div>'
+    : '';
   if (_dup.active.length) body += '<div class="dup-section-title meta">待处置 ' + _dup.active.length + ' 组</div>' + _dup.active.map(groupHtml).join('');
   else body += '<div class="card"><div class="trow"><span class="tag ok">已全部处置</span><span class="tt">当前没有待处置的重复组；已处置的在下方可撤销。</span></div></div>';
   if (_dup.decided.length) body += '<div class="dup-section-title meta" style="margin-top:14px">已处置 ' + _dup.decided.length + ' 组</div>' + _dup.decided.map(groupHtml).join('');

@@ -258,6 +258,12 @@ function grayImg(kind, seed) {
     assert.ok(/\.dup-group\b/.test(css) && /\.dup-item\b/.test(css), '重复视图样式存在');
     const dj = src('app/lib/dedup.js');
     assert.ok(!/require\('electron'\)|require\('https?'\)|require\('net'\)|https?:\/\//.test(dj), 'dedup.js 零 electron 零网络');
+    // V08-04 自检修 bug 回归
+    assert.ok(/libView === 'dup' && !libKw && !libGroup/.test(ui), 'dup 视图仅在未搜索/未下钻时驻留（顶栏搜索让位给结果列表）');
+    assert.ok(/_bb\.style\.display = ''/.test(ui), '回普通视图恢复批量条行内 display');
+    assert.ok(/_dup\.status && _dup\.status\.truncated/.test(ui), '组数超上限有提示');
+    assert.ok(/Math\.max\(0\.0001, dedup\.VIDEO_FRAMES \/ dur\)/.test(main), '长视频不因 fps 下限只覆盖前 2500 秒');
+    assert.ok(/usedEv/.test(main) && /dedupEvidenceDir/.test(main), '扫描完成后清理孤儿证据帧');
   });
 
   console.log('\n' + pass + '/' + (pass + fail) + ' 通过');

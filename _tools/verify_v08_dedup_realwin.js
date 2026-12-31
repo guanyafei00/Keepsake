@@ -306,6 +306,62 @@ function pngSize(file) {
       && c.phase2 === 'done' && c.st2 && c.st2.reused > 0 && c.active === 0 && c.decided === 2
       && Array.isArray(c.errs) && c.errs.length === 0]);
 
+    // ⑨ 孤儿证据帧清理：放一个未被索引引用的 20-hex png → 增量扫描完成后被清掉；在用证据帧保留
+    const evBefore2 = fs.existsSync(evDir) ? fs.readdirSync(evDir).filter(f => /^[0-9a-f]{20}\.png$/.test(f)) : [];
+    if (evBefore2.length) {
+      const orphan = path.join(evDir, 'aaaaaaaaaaaaaaaaaaaa.png');
+      fs.copyFileSync(path.join(evDir, evBefore2[0]), orphan);
+      const scan3Raw = await cdpEval(Ws, `(async () => {
+        await window.keepsake.dedupScan({ force: false });
+        let s = null;
+        for (let i = 0; i < 120; i++) { await new Promise(r => setTimeout(r, 300)); s = await window.keepsake.dedupStatus(); if (s && s.running === false && (s.phase === 'done' || s.phase === 'error')) break; }
+        await dupPollList();
+        return JSON.stringify({ phase: (s || {}).phase, errs: window.__errs || [] });
+      })()`, 120000);
+      const s3r = JSON.parse(scan3Raw);
+      const orphanRemoved = !fs.existsSync(orphan);
+      const evKept = evBefore2.every(f => fs.existsSync(path.join(evDir, f)));
+      checks.push(['⑨ 孤儿证据帧清理：增量扫描后未被索引引用的 dedup-evidence/*.png 被删掉，在用的证据帧全部保留',
+        s3r.phase === 'done' && orphanRemoved && evKept && Array.isArray(s3r.errs) && s3r.errs.length === 0]);
+    } else {
+      checks.push(['⑨ 孤儿证据帧清理：dedup-evidence 为空，无法验证', false]);
+    }
+
+    // ⑩ UI 回归：dup 视图下顶栏搜索让位给正常结果列表；回普通视图批量条行内 display 恢复
+    const uiFixRaw = await cdpEval(Ws, `(async () => {
+      const out = {};
+      switchPage('lib'); libViewGo('manual');
+      await new Promise(r => setTimeout(r, 700));
+      const first = (typeof libData !== 'undefined' && libData && libData.groups && libData.groups[0] && libData.groups[0].files && libData.groups[0].files[0]) ? libData.groups[0].files[0].path : '';
+      if (first) toggleLibSel(first, true);
+      const bb = document.getElementById('libBulkBar');
+      const bbOpen1 = bb.classList.contains('open');
+      libDupGo();
+      await new Promise(r => setTimeout(r, 500));
+      const bbHiddenInDup = bb.style.display === 'none';
+      libViewGo('manual');
+      await new Promise(r => setTimeout(r, 600));
+      out.bulk = { first: !!first, bbOpen1, bbHiddenInDup, dispBack: bb.style.display, openBack: bb.classList.contains('open') };
+      try { clearLibSel(); } catch (e) {}
+      libDupGo();
+      await new Promise(r => setTimeout(r, 400));
+      libKw = 'vidA'; renderLibrary();
+      await new Promise(r => setTimeout(r, 400));
+      out.search = { title: (document.getElementById('libTitle') || {}).textContent || '', hasDupHead: !!document.querySelector('#libList .dup-head'), text: (document.getElementById('libList').textContent || '') };
+      libKw = ''; renderLibrary();
+      await new Promise(r => setTimeout(r, 300));
+      out.backDup = { title: (document.getElementById('libTitle') || {}).textContent || '', hasDupHead: !!document.querySelector('#libList .dup-head'), view: libView };
+      out.errs = window.__errs || [];
+      return JSON.stringify(out);
+    })()`, 60000);
+    console.log('UI 回归:', uiFixRaw.slice(0, 1200));
+    const uf = JSON.parse(uiFixRaw);
+    checks.push(['⑩ UI 回归：dup 视图下顶栏搜索让位给正常结果（标题「搜索结果」、无 dup-head），清空后回 dup；批量条回档案视图行内 display 恢复且 open',
+      uf.bulk.first === true && uf.bulk.bbOpen1 === true && uf.bulk.bbHiddenInDup === true && uf.bulk.dispBack === '' && uf.bulk.openBack === true
+      && uf.search.title === '搜索结果' && uf.search.hasDupHead === false && uf.search.text.includes('vidA')
+      && uf.backDup.title === '重复内容' && uf.backDup.hasDupHead === true && uf.backDup.view === 'dup'
+      && Array.isArray(uf.errs) && uf.errs.length === 0]);
+
     // ⑧ 全程 0 JS 错 + 文件最终完好
     const afterAll = listTree(DL);
     const errsRaw = await cdpEval(Ws, `JSON.stringify(window.__errs || [])`);

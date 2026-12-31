@@ -344,6 +344,36 @@ for i in (10, 55, 100):
     assert.ok(!/kw\["model_dir"\] = model_dir/.test(sv), '不再传 AutoModel 不认的 model_dir 参数（模型会落 HOME/.cache）');
   });
 
+  // ⑭ V08-01 遗留收口：SenseVoice 逐句时间戳（VAD 分段 + 回退）/ 启动清理临时转写文件
+  await t('⑭ V08-01 遗留：SenseVoice 逐句分段(VAD 逐段识别 + 标点比例回退) / cleanupTempFiles 只清 tmp-*.wav 与 tmp-asr-*', async () => {
+    const sv = fs.readFileSync(path.join(ROOT, 'app', 'resources', 'asr_plugins', 'asr_plugin_sensevoice.py'), 'utf8');
+    assert.ok(/AutoModel\(model="fsmn-vad"/.test(sv), 'SenseVoice 插件单独建 fsmn-vad 切语音段');
+    assert.ok(/max_end_silence_time=_VAD_SILENCE_MS/.test(sv) && /_VAD_SILENCE_MS = \d+/.test(sv), 'VAD 静音阈值显式配置');
+    assert.ok(/def split_sentences\(/.test(sv) && /def allocate_by_weight\(/.test(sv), '无 VAD/单段时按标点切句 + 字符权重比例分配');
+    assert.ok(/cues\.append\(\(st_ms \/ 1000\.0, ed_ms \/ 1000\.0, t\)\)/.test(sv), '逐段识别结果按 VAD 边界产出多条字幕');
+    const asrMod = require('../app/lib/asr');
+    assert.strictEqual(typeof asrMod.cleanupTempFiles, 'function', 'asr.cleanupTempFiles 导出');
+    const md = fs.mkdtempSync(path.join(tmp, 'asr-models-'));
+    fs.writeFileSync(path.join(md, 'tmp-1793447571405.wav'), 'x'.repeat(10));
+    fs.writeFileSync(path.join(md, 'tmp-asr-1793447571405-ab12.srt'), '1\n');
+    fs.writeFileSync(path.join(md, 'tmp-asr-1793447571405-ab12.txt'), 't');
+    fs.writeFileSync(path.join(md, 'ggml-large-v3-turbo.bin'), 'model');
+    fs.writeFileSync(path.join(md, 'tmp-abc.wav'), 'keep');
+    fs.mkdirSync(path.join(md, 'tmp-asr-dir'));
+    asrMod.configure({ binDir: tmp, modelsDir: md });
+    const c = asrMod.cleanupTempFiles();
+    assert.strictEqual(c.removed, 3, '删 3 个临时文件');
+    assert.strictEqual(c.failed, 0);
+    assert.strictEqual(c.bytes, 13);
+    assert.ok(!fs.existsSync(path.join(md, 'tmp-1793447571405.wav')));
+    assert.ok(!fs.existsSync(path.join(md, 'tmp-asr-1793447571405-ab12.srt')));
+    assert.ok(fs.existsSync(path.join(md, 'ggml-large-v3-turbo.bin')), '模型不动');
+    assert.ok(fs.existsSync(path.join(md, 'tmp-abc.wav')), '非数字后缀 tmp-abc.wav 不删');
+    assert.ok(fs.existsSync(path.join(md, 'tmp-asr-dir')), '目录跳过');
+    const mmain = fs.readFileSync(path.join(ROOT, 'app', 'main.js'), 'utf8');
+    assert.ok(/asr\.cleanupTempFiles\(\)/.test(mmain), 'main 启动调用 cleanupTempFiles');
+  });
+
   console.log(`\n${pass}/${pass + fail} 通过`);
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error('FATAL', e); process.exit(1); });

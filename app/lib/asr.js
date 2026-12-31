@@ -666,6 +666,27 @@ function createTranscribeQueue(run, onChange, opts = {}) {
 function cleanupPartialOutputs(tmpBase) {
   for (const ext of ['.srt', '.txt', '.words.json']) { try { fs.unlinkSync(tmpBase + ext); } catch (e) {} }
 }
+// 启动兜底清理：进程被强杀/崩溃/断电时子进程 close 回调不会跑，asr-models 顶层会残留
+// tmp-<stamp>.wav（内置/插件路径的提取 wav）与 tmp-asr-<stamp>*（临时字幕产物）。
+// 实测真实用户目录残留 7 个 wav 共 ~165MB（最早 10-31）。只清 MODELS_DIR 顶层、只认这两类
+// 临时命名（不动模型/插件/其它文件），启动阶段没有在途转写可全删；失败不抛。
+function cleanupTempFiles() {
+  const out = { removed: 0, failed: 0, bytes: 0 };
+  if (!MODELS_DIR) return out;
+  let names = [];
+  try { names = fs.readdirSync(MODELS_DIR); } catch (e) { return out; }
+  for (const n of names) {
+    if (!/^tmp-\d[\d-]*\.wav$/i.test(n) && !/^tmp-asr-/i.test(n)) continue;
+    const p = path.join(MODELS_DIR, n);
+    try {
+      const st = fs.statSync(p);
+      if (!st.isFile()) continue;
+      fs.unlinkSync(p);
+      out.removed++; out.bytes += Number(st.size) || 0;
+    } catch (e) { out.failed++; }
+  }
+  return out;
+}
 // V08-03b 词级时间戳产物（可选增强）：校验 v1 + words 数组 + 每条 [startMs,endMs,word] 合法
 function validateWordsFile(file) {
   let j; try { j = JSON.parse(fs.readFileSync(file, 'utf-8')); } catch (e) { return { ok: false, count: 0 }; }
@@ -1048,4 +1069,4 @@ function transcribe(mediaPath, opts = {}) {
   }).finally(_unpin);
 }
 
-module.exports = { configure, setFetchImpl, MODELS, _modelMaxBytes: modelMaxBytes, verifyModelFile, MIRRORS, setMirror, getMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, validateTranscribeOutputs, validateWordsFile, extractWavForPlugin, getActiveEngine, restoreActiveEngine, setActiveEngine, enginesStatus, probeEngine };
+module.exports = { configure, setFetchImpl, MODELS, _modelMaxBytes: modelMaxBytes, verifyModelFile, MIRRORS, setMirror, getMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, cleanupTempFiles, validateTranscribeOutputs, validateWordsFile, extractWavForPlugin, getActiveEngine, restoreActiveEngine, setActiveEngine, enginesStatus, probeEngine };

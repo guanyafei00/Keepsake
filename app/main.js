@@ -692,6 +692,8 @@ app.whenReady().then(() => {
     bundledPluginsDir: app.isPackaged ? path.join(process.resourcesPath, 'asr_plugins') : path.join(__dirname, 'resources', 'asr_plugins')
   });
   asr.restoreActive(settings.get().asrModel);   // 恢复上次选的默认模型
+  // 启动兜底：清掉上次被强杀/崩溃残留的 tmp-*.wav / tmp-asr-*（实测真实用户目录残留 7 个 wav 约 165MB）
+  try { const ct = asr.cleanupTempFiles(); if (ct.removed) log.info('asr', `启动清理临时转写文件 ${ct.removed} 个（${Math.round(ct.bytes / 1048576)}MB）`); } catch (e) {}
   asr.restoreActiveEngine(settings.get().asrEngine);   // V08-01：恢复上次选的转写引擎（默认 whisper-cpp）
   if (settings.get().asrMirror) asr.setMirror(settings.get().asrMirror);   // 恢复持久化的模型下载源
   require('./lib/download_source').setMode(settings.get().downloadSource);   // 恢复引擎/更新下载源选择
@@ -2618,7 +2620,7 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
       if (!dur || dur < 0.2) return { ok: false, reason: '无法读取视频时长' };
       fs.mkdirSync(dedupEvidenceDir, { recursive: true });
       const out = path.join(dedupEvidenceDir, require('crypto').createHash('sha1').update(p).digest('hex').slice(0, 20) + '.png');
-      const fps = Math.max(0.01, dedup.VIDEO_FRAMES / dur);
+      const fps = Math.max(0.0001, dedup.VIDEO_FRAMES / dur);   // 不设 0.01 下限：>2500s 的长视频此前只覆盖前 2500 秒
       const cw = 160, ch = 100;
       const vf = `fps=${fps.toFixed(5)},scale=${cw}:${ch}:force_original_aspect_ratio=decrease,pad=${cw}:${ch}:(ow-iw)/2:(oh-ih)/2:color=black,tile=${dedup.VIDEO_GRID}x${dedup.VIDEO_GRID}`;
       const r = await dedupRunFf(ff, ['-hide_banner', '-loglevel', 'error', '-y', '-i', p, '-vf', vf, '-frames:v', '1', out], 120000);
@@ -2679,6 +2681,14 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
       const sv = dedup.saveIndex(dedupIndexFile, { items: r.items });
       if (!sv.ok) log.warn('dedup', sv.reason || '索引保存失败');
       _dedupGroups = { groups: r.groups || [], at: Date.now() };
+      // 清孤儿证据帧：只保留本轮索引仍引用的 dedup-evidence/*.png（源文件改名/删除后旧拼图不再残留）
+      try {
+        const usedEv = new Set(Object.values(r.items || {}).map(it => it && it.evidence ? path.basename(it.evidence) : '').filter(Boolean));
+        for (const fn of fs.readdirSync(dedupEvidenceDir)) {
+          if (!/^[0-9a-f]{20}\.png$/.test(fn) || usedEv.has(fn)) continue;
+          try { fs.unlinkSync(path.join(dedupEvidenceDir, fn)); } catch (e) {}
+        }
+      } catch (e) { /* 证据帧目录尚不存在等，忽略 */ }
       _dedupRunning = false;
       _dedupProgress.running = false; _dedupProgress.phase = 'done'; _dedupProgress.finishedAt = Date.now();
       _dedupProgress.groups = (r.groups || []).length; _dedupProgress.truncated = !!r.truncated;
