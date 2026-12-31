@@ -4,7 +4,7 @@
 const fs = require('fs');
 const path = require('path');
 const ROOT = path.join(__dirname, '..');
-const mods = ['ipc_backfill', 'ipc_weread', 'ipc_asr', 'ipc_subs', 'ipc_queue', 'ipc_cookie', 'ipc_settings', 'ipc_mcp', 'ipc_ai', 'ipc_app'];
+const mods = ['ipc_backfill', 'ipc_weread', 'ipc_asr', 'ipc_subwork', 'ipc_subs', 'ipc_queue', 'ipc_cookie', 'ipc_settings', 'ipc_mcp', 'ipc_ai', 'ipc_app'];
 let bad = 0;
 for (const m of mods) {
   const src = fs.readFileSync(path.join(ROOT, 'app/lib/' + m + '.js'), 'utf8');
@@ -24,5 +24,5 @@ for (const m of mods) {
   if (missing.length) { console.log(m + ' ✗ 漏 deps: ' + missing.join(', ')); bad++; }
   else console.log(m + ' ✓ deps 完整' + (unused.length ? '（未用: ' + unused.join(',') + '）' : ''));
 }
-console.log(bad ? 'FAIL | 共 ' + bad + ' 个模块 deps 缺失' : 'PASS | 全部 10 个模块 deps 完整 ✓');
+console.log(bad ? 'FAIL | 共 ' + bad + ' 个模块 deps 缺失' : 'PASS | 全部 11 个模块 deps 完整 ✓');
 process.exit(bad ? 1 : 0);

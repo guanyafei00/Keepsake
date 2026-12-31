@@ -862,6 +862,8 @@ const wereadMod = require('./lib/ipc_weread');
 wereadMod.configure(() => ({ win, checkAllSubs, _wereadGate }));
 const asrMod = require('./lib/ipc_asr');
 asrMod.configure(() => ({ win, settingsSaveResult, insideOutDir, enqueueTranscribe, enqueueTranslate, enqueueBurn, asrQueue, toastMsg, dialog, app }));
+const subworkMod = require('./lib/ipc_subwork');   // V08-02 字幕工作台：草稿/拆分合并/搜索替换/术语表/AI 润色/导出
+subworkMod.configure(() => ({ win, userData, insideOutDir, toastMsg, _engineFetchImpl }));
 const subsMod = require('./lib/ipc_subs');
 subsMod.configure(() => ({ win, shell, dialog, queue, checkAllSubs, insideOutDir, CHECK_INTERVAL_MS, CHECK_ROUND_HOST_QUOTA, stripFileExt, settings }));   // 找bug轮：补漏 settings
 const queueMod = require('./lib/ipc_queue');
@@ -3054,6 +3056,7 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
 
   // ===== 本地转写（Whisper，照 VidBee 方法：模型自选下载 + 镜像切换）=====
   asrMod.registerIpc(ipcMain);
+  subworkMod.registerIpc(ipcMain);   // V08-02 字幕工作台
   // 媒体库删除：移入系统回收站（可恢复），只许删下载目录内的文件
   ipcMain.handle('lib:trash', async (e, { filePath }) => {
     const resolved = insideOutDir(filePath);
