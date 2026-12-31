@@ -24,6 +24,7 @@ import wave
 
 _TAG = re.compile(r"<\|[^|]*\|>")
 _SENT_END = re.compile(r"(?<=[。！？!?；;])")
+_EN_SENT_END = re.compile(r"(?<=[.!?])\s+")   # 英文句点/问叹号 + 空白再切（不切 3.14 这类小数）
 _VAD_SILENCE_MS = 500      # VAD 静音阈值：太大的话整段不分句，太小会把句子切碎到短语
 _VAD_MAX_SEGS = 400        # 逐段识别的段数上限（超长音频防爆；超过则退回整段+标点比例）
 
@@ -81,13 +82,18 @@ def read_wav_16k_mono(path):
 
 
 def split_sentences(text):
-    """按句末标点切句（保留标点）；切不出多句返回 [text]。"""
+    """按句末标点切句（保留标点）：中文标点直接切；英文 .!? 后跟空白再切。
+    切不出多句返回 [text]。"""
     s = str(text or "").strip()
     if not s:
         return []
-    parts = [p.strip() for p in _SENT_END.split(s)]
-    parts = [p for p in parts if p]
-    return parts or [s]
+    out = []
+    for chunk in _SENT_END.split(s):
+        for p in _EN_SENT_END.split(chunk):
+            p = p.strip()
+            if p:
+                out.append(p)
+    return out or [s]
 
 
 def text_weight(s):

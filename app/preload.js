@@ -206,6 +206,8 @@ contextBridge.exposeInMainWorld('keepsake', {
   onAsrInstallLog: (cb) => evBind('asr:installLog', cb),
   offAsrInstallLog: (cb) => evUnbind('asr:installLog', cb),
   asrSetMirror: (id) => ipcRenderer.invoke('asr:setMirror', { id }),
+  // V08-01 遗留：模型下载目录选择/重置（opts.reset / opts.dir / opts.move 供测试直连；正常只传空对象弹系统目录框）
+  pickModelsDir: (opts) => ipcRenderer.invoke('settings:pickModelsDir', opts || {}),
   asrDownload: (id) => ipcRenderer.invoke('asr:download', { id }),
   asrCancelDownload: (id) => ipcRenderer.invoke('asr:cancelDownload', { id }),
   asrSetModel: (id) => ipcRenderer.invoke('asr:setModel', { id }),

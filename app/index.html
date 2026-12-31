@@ -520,6 +520,14 @@
         <label>模型下载源</label>
         <select id="asrMirror" onchange="switchMirror()"></select>
       </div>
+      <div class="row" style="margin:12px 0 0">
+        <label>模型下载目录</label>
+        <input id="asrModelsDirInput" readonly style="flex:1;min-width:0" aria-label="模型下载目录">
+        <button type="button" class="btn-mini" onclick="pickModelsDir()">更改目录</button>
+        <button type="button" class="btn-mini" onclick="resetModelsDir()" title="恢复默认目录（系统应用数据目录下的 Keepsake/asr-models）">恢复默认</button>
+        <button type="button" class="btn-mini" onclick="openModelsDir()" title="在文件夹中打开模型下载目录">打开目录</button>
+      </div>
+      <div class="note" style="margin:8px 0 0">默认在系统应用数据目录（C 盘）。模型体积大（Whisper 1.6GB / faster-whisper 约 2GB / SenseVoice 约 0.9GB / 说话人分离约 2.2GB），C 盘紧张可改到 D 盘等其它盘；切换时若旧目录已有模型可选择一起搬过去。只影响模型与转写临时音频，不影响下载目录和引擎程序。</div>
       <div style="margin-top:12px;padding:8px 12px;border-radius:var(--r-sm);background:var(--accbg,#F0F9FF);font-size:12px;color:var(--txt2,#525b66)">本地优先：转写模型在本机运行，音频<strong>不上传任何服务器</strong>，模型下载后完全离线可用。</div>
     </div>
 

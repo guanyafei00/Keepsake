@@ -11,6 +11,7 @@ const asrInstall = require('./asr_install');   // V08-01b 一键安装 Python �
 const settings = require('./settings');
 const ai = require('./ai');
 const fs = require('fs');
+const path = require('path');
 
 let _getCtx = null;
 function configure(getCtx) { _getCtx = getCtx; }
@@ -26,7 +27,7 @@ let _asrInstalling = null;   // V08-01b 一键安装依赖进行中：{ id, canc
 
 function registerIpc(ipcMain) {
   const { win, settingsSaveResult, asrQueue, toastMsg, dialog, app } = ctx();
-  ipcMain.handle('asr:models', () => ({ models: asr.listModels(), mirrors: asr.MIRRORS, mirror: asr.getMirror(), activeModel: asr.anyModel(), engineReady: asr.engineReady() }));
+  ipcMain.handle('asr:models', () => ({ models: asr.listModels(), mirrors: asr.MIRRORS, mirror: asr.getMirror(), activeModel: asr.anyModel(), engineReady: asr.engineReady(), modelsDir: asr.modelsDir() || '', defaultModelsDir: path.join(app.getPath('userData'), 'asr-models') }));
   // V08-01：转写引擎适配器（多引擎探测/切换；设备回退说明在 enginesStatus 内）
   // opts.fresh=true：跳过 python 探测缓存重新检测（「重新检测」按钮 / pip 安装完成后用）
   ipcMain.handle('asr:engines', (e, opts) => asr.enginesStatus({ fresh: !!(opts && opts.fresh) }));
@@ -57,6 +58,7 @@ function registerIpc(ipcMain) {
     _asrInstalling = { id, cancel: job.cancel };
     return job.promise.then(r => {
       asrEngines.clearProbeCache();   // 安装结束后清缓存，下次 fresh 探测看到新依赖
+      try { require('./diarize').clearProbeCache(); } catch (e) {}   // 说话人分离的 30s 探测缓存同步作废（否则立即点分离仍报未装 FunASR）
       if (r && r.ok) return { ok: true, id };
       if (r && r.canceled) return { ok: false, canceled: true, reason: '已取消安装' };
       const tailLine = String((r && (r.tail || '')) || '').trim().split(/\r?\n/).filter(Boolean).slice(-3).join(' / ').slice(0, 300);

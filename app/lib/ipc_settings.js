@@ -15,6 +15,7 @@ const library = require('./library');
 const source = require('./source');
 const subs = require('./subs');
 const backfillMod = require('./ipc_backfill');
+const modelsDirLib = require('./models_dir');   // V08-01 遗留：模型下载目录可配置（搬迁/列条目纯逻辑）
 const { app } = require('electron');
 const fs = require('fs');
 const path = require('path');
@@ -222,6 +223,65 @@ function registerIpc(ipcMain) {
     return { ok: true, backfillParallel: nN };
   });
   ipcMain.handle('app:outDir', () => settings.get().outDir);
+  // V08-01 遗留：模型下载目录选择（默认 userData/asr-models，可改到其它盘）。
+  // opts.reset=true 回默认目录；opts.dir 直传目标目录（脚本/测试用，不走系统对话框）；
+  // opts.move=true/false 跳过原生确认框（测试用）。旧目录有模型时默认弹框问「搬迁并切换 / 仅切换 / 取消」。
+  ipcMain.handle('settings:pickModelsDir', async (e, opts = {}) => {
+    const { asr, asrModelsDirNow } = ctx();
+    const defDir = path.resolve(path.join(userData, 'asr-models'));
+    const curDir = path.resolve(asrModelsDirNow());
+    let target = '';
+    if (opts && opts.reset) target = defDir;
+    else if (opts && typeof opts.dir === 'string' && opts.dir.trim()) {
+      if (!path.isAbsolute(opts.dir.trim())) return { ok: false, reason: '模型目录须为绝对路径（如 D:\\Keepsake-models）' };
+      target = opts.dir.trim();
+    }
+    else {
+      if (win && !win.isDestroyed()) { win.show(); win.focus(); }
+      const r = await dialog.showOpenDialog({ properties: ['openDirectory', 'createDirectory'], title: '选择模型下载目录', defaultPath: curDir });
+      if (r.canceled || !r.filePaths.length) return { ok: false, canceled: true, reason: '已取消' };
+      target = r.filePaths[0];
+    }
+    target = path.resolve(String(target || ''));
+    if (target === curDir) {
+      // 目录没变；如果设置里存的是非空自定义值（恰好等于默认目录）顺手洗回 ''
+      if (opts && opts.reset && settings.get().asrModelsDir) {
+        const sr = settings.set({ asrModelsDir: '' });
+        if (sr._saveOk === false) return { ok: false, reason: '保存失败：' + (sr._saveError || '磁盘写入失败') };
+      }
+      return { ok: true, dir: curDir, unchanged: true, move: false, moved: [], skipped: [], failed: [], count: 0, bytes: 0 };
+    }
+    const busy = typeof asr.busyReason === 'function' ? asr.busyReason() : '';
+    if (busy) return { ok: false, reason: busy + '，请等当前任务结束后再切换模型目录' };
+    const v = settings.validateDir(target);
+    if (!v.ok) return { ok: false, reason: '目录不可写：' + v.reason };
+    const entries = modelsDirLib.listModelEntries(curDir);
+    const bytes = entries.reduce((s, x) => s + (Number(x.bytes) || 0), 0);
+    let move = false;
+    if (entries.length) {
+      if (typeof (opts && opts.move) === 'boolean') move = opts.move;
+      else {
+        const mb = Math.round(bytes / 1048576);
+        const sizeTxt = mb >= 1024 ? (mb / 1024).toFixed(1) + ' GB' : mb + ' MB';
+        const dlg = await dialog.showMessageBox(win, {
+          type: 'question', buttons: ['搬迁并切换', '仅切换（不搬）', '取消'], defaultId: 0, cancelId: 2,
+          title: '切换模型目录',
+          message: '旧目录里有 ' + entries.length + ' 个模型条目（约 ' + sizeTxt + '）',
+          detail: '搬迁并切换：把已有模型移到新目录（跨盘会复制，大文件需要一会儿；新目录已有同名条目时跳过不覆盖）。\n仅切换（不搬）：旧模型留在原处，新目录视为空，需要时可重新下载。',
+        });
+        if (dlg.response === 2) return { ok: false, canceled: true, reason: '已取消' };
+        move = dlg.response === 0;
+      }
+    }
+    let mv = { moved: [], skipped: [], failed: [] };
+    if (move && entries.length) mv = await modelsDirLib.moveEntries(curDir, target, entries.map(x => x.name));
+    const isDefault = target === defDir;
+    const sr = settings.set({ asrModelsDir: isDefault ? '' : target });
+    if (sr._saveOk === false) return { ok: false, reason: '保存失败：' + (sr._saveError || '磁盘写入失败') };
+    // 热生效：只切 asr 的模型目录（不重跑 asr.configure，避免清掉已选默认模型/引擎状态）
+    asr.setModelsDir(target);
+    return { ok: true, dir: target, isDefault, move, moved: mv.moved, skipped: mv.skipped, failed: mv.failed, count: entries.length, bytes };
+  });
   ipcMain.handle('settings:get', () => settingsDto());
   // P2 degraded 处置入口：逐个尝试恢复只读保护的数据文件（主文件可读/恢复 .bak，
   // 现场另存 .bad），全部成功后重启重新加载——重启前写保护保持，退出刷盘不会

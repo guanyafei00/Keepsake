@@ -217,3 +217,4 @@
  dedup:status'
  dedup:list'
  dedup:act'
+ settings:pickModelsDir'

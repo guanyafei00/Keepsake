@@ -1122,6 +1122,8 @@ async function loadAsr() {
   window._asrData = r;
   loadAsrEngines();
   const active = r.activeModel;
+  const mdIn = $('asrModelsDirInput');
+  if (mdIn) { mdIn.value = r.modelsDir || ''; mdIn.title = r.modelsDir ? ('模型保存在：' + r.modelsDir + (r.modelsDir !== r.defaultModelsDir ? '（自定义目录）' : '（默认目录）')) : ''; }
   const engineNote = r.engineReady === false ? '<div class="empty">转写引擎尚未就绪（首次运行自动下载中，或下载失败——重启软件可重试）。模型可先下载，引擎就绪后即可转写。</div>' : '';
   $('asrModelList').innerHTML = engineNote + r.models.map(m => {
     const prog = window._asrProg && window._asrProg[m.id] !== undefined && window._asrProg[m.id] < 100;
@@ -1166,6 +1168,27 @@ async function dlModel(id) {
     toast('模型下载完成 ✓');
     loadAsr();
   } catch (e) { if (typeof dlChipClear === 'function') dlChipClear('转写模型下载'); if (e.message !== '已取消') toast('下载失败：' + e.message + '——检查网络或代理后重试'); loadAsr(); }
+}
+// V08-01 遗留：模型下载目录选择（默认 C 盘应用数据目录，可改到 D 盘等；旧目录有模型时主进程会问是否搬迁）
+async function pickModelsDir(opts) {
+  let r = null;
+  try { r = await window.keepsake.pickModelsDir(opts || {}); } catch (e) { r = { ok: false, reason: String((e && e.message) || e) }; }
+  if (!r || r.canceled) return r;
+  if (!r.ok) { toast('模型目录切换失败：' + ((r && r.reason) || '未知原因')); return r; }
+  await loadAsr().catch(() => {});
+  if (r.unchanged) { toast('模型目录未变化'); return r; }
+  const mv = (r.moved || []).length, sk = (r.skipped || []).length, fl = (r.failed || []).length;
+  let msg = '模型目录已切换到：' + r.dir;
+  if (mv) msg += '（已搬迁 ' + mv + ' 个模型条目）';
+  if (sk) msg += '（' + sk + ' 个同名条目已存在，未覆盖）';
+  if (fl) msg += '；有 ' + fl + ' 个条目未能搬迁（可能被占用），仍留在旧目录：' + (r.failed || []).map(x => x.name).join('、');
+  toast(msg, fl ? { kind: 'warn' } : { kind: 'ok' });
+  return r;
+}
+async function resetModelsDir() { return pickModelsDir({ reset: true }); }
+function openModelsDir() {
+  const d = (window._asrData && window._asrData.modelsDir) || (window._asrData && window._asrData.defaultModelsDir) || '';
+  if (d) openPath(d);
 }
 async function cancelDlModel(id) {
   const r = await window.keepsake.asrCancelDownload(id);

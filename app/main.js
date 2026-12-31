@@ -685,8 +685,10 @@ app.whenReady().then(() => {
   source.configure({ file: path.join(userData, 'source-index.json'), manifestFile: path.join(userData, 'archive-manifest.json'), outDir, driver: STORE_DRIVER });
   try { weread.onSaveError(e => log.warn('weread', '状态保存失败: ' + e.message)); mpadmin.onSaveError(e => log.warn('mpadmin', '状态保存失败: ' + e.message)); textindex.onSaveError(e => log.warn('textindex', '索引保存失败: ' + e.message)); } catch(e) {}
   try { source.onSaveError(r => log.warn('source', '保存失败: ' + (r.reason || ''))); subs.onSaveError(r => { log.warn('subs', '保存失败: ' + (r.reason || '')); toastMsg('订阅保存失败：' + (r.reason || '')); }); strategy.onSaveError(r => log.warn('strategy', '保存失败: ' + (r.reason || ''))); } catch(e) {}   // 来源索引+归档清单（A2）持久化（此前从未接线：重启清零导致手动下载判定全丢、订阅角标消失）
+  // V08-01 遗留：模型下载目录（settings.asrModelsDir 空=默认 userData/asr-models；改到 D 盘等由设置页切换）
+  function asrModelsDirNow() { return settings.get().asrModelsDir || path.join(userData, 'asr-models'); }
   asr.configure({
-    binDir: binDir(), enginesDir, modelsDir: path.join(userData, 'asr-models'),
+    binDir: binDir(), enginesDir, modelsDir: asrModelsDirNow(),
     onPersist: patch => settings.set(patch),   // 默认模型持久化到 settings.json
     userPluginsDir: path.join(userData, 'asr-plugins'),   // V08-01：用户可覆盖的插件脚本目录
     bundledPluginsDir: app.isPackaged ? path.join(process.resourcesPath, 'asr_plugins') : path.join(__dirname, 'resources', 'asr_plugins')
@@ -763,7 +765,7 @@ app.whenReady().then(() => {
     const pr = await diarize.probe({ pythonCmd: py });
     if (!pr.ok) return { ok: false, reason: pr.reason };
     const stamp = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
-    const workDir = path.join(userData, 'asr-models');
+    const workDir = asrModelsDirNow();   // V08-01 遗留：临时音频与 diarize 模型跟随模型下载目录（可配置到其它盘）
     const wav = path.join(workDir, 'tmp-diar-' + stamp + '.wav');
     const outBase = path.join(workDir, 'tmp-diar-' + stamp);
     try { fs.mkdirSync(workDir, { recursive: true }); } catch (e) {}
@@ -939,7 +941,7 @@ queueMod.configure(() => ({ queue, embed, win, insideOutDir, stripFileExt, aiTex
 const cookieMod = require('./lib/ipc_cookie');
 cookieMod.configure(() => ({ win, shell, dialog, enginePick, userData }));
 const settingsMod = require('./lib/ipc_settings');
-settingsMod.configure(() => ({ win, dialog, userData, settingsSaveResult, settingsDto, applyClipboardWatch, toastMsg, queue, _engineProxyReady, _engineFetchImpl, STORE_DRIVER, applyEngineDownloadProxy }));   // 找bug轮：补漏 applyEngineDownloadProxy
+settingsMod.configure(() => ({ win, dialog, userData, settingsSaveResult, settingsDto, applyClipboardWatch, toastMsg, queue, _engineProxyReady, _engineFetchImpl, STORE_DRIVER, applyEngineDownloadProxy, asr, asrModelsDirNow }));   // 找bug轮：补漏 applyEngineDownloadProxy；V08-01 遗留：模型目录切换用 asr/asrModelsDirNow
 // V07-01 W2：备份中心 IPC（backup:* 六通道 + 失败通知接线）
 const backupMod = require('./lib/ipc_backup');
 backupMod.configure(() => ({ win, dialog, userData, settings, toastMsg, notifyTray, pushEvent, log }));
@@ -2831,6 +2833,9 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
       const hit = insideDir(p, path.join(ud, sub));
       if (hit) return hit;
     }
+    // V08-01 遗留：自定义模型下载目录同样放行（打开模型目录/定位证据等）
+    const mhit = insideDir(p, asrModelsDirNow());
+    if (mhit) return mhit;
     return null;
   }
   // ===== #37 媒体库一键成册：散图目录 → 平级 <目录名>.cbz（与任务自动联动共用 lib/cbz 打包核心）=====
@@ -2854,7 +2859,7 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
         writer: uploader,
         web: src ? src.url : null,
         date: Date.now(),
-      }, { forbidDirs: [settings.get().outDir, path.join(app.getPath('userData'), 'engines'), path.join(app.getPath('userData'), 'asr-models')] });   // P3：应用根目录不成册
+      }, { forbidDirs: [settings.get().outDir, path.join(app.getPath('userData'), 'engines'), path.join(app.getPath('userData'), 'asr-models'), asrModelsDirNow()] });   // P3：应用根目录不成册；模型目录（含自定义位置）不成册
       if (!r.ok) { log.warn('cbz', '手动成册失败: ' + (r.reason || '?')); return { ok: false, reason: r.reason || '打包失败' }; }
       log.info('cbz', '手动成册: ' + r.cbz + (r.skipped ? '（已存在，幂等返回）' : ''));
       if (win && !win.isDestroyed()) win.webContents.send('library:changed');

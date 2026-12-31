@@ -106,6 +106,16 @@ function setActive(id) {
   return true;
 }
 function restoreActive(id) { if (id && MODELS.some(m => m.id === id) && downloaded(id)) activeModelId = id; }
+// V08-01 遗留：模型下载目录热切换（只换 MODELS_DIR，不重跑 configure，避免清掉 activeModelId/引擎选择）
+function setModelsDir(dir) { if (typeof dir === 'string' && dir.trim()) MODELS_DIR = dir.trim(); }
+function modelsDir() { return MODELS_DIR; }
+// 当前是否忙着转写/下模型（切换模型目录前检查：模型文件被占用/在途任务会失败）
+function busyReason() {
+  if (Object.keys(activeDownloads).length) return '正在下载模型';
+  if (_queueBusy > 0) return '转写队列还有任务';
+  for (const n of _modelInUse.values()) if (n > 0) return '正在转写';
+  return '';
+}
 
 // 删除已下载的模型文件，释放磁盘。使用中的模型不允许删（先切换到别的模型）——
 // 否则转写队列跑到一半模型文件没了，报错比拦截难看得多。
@@ -676,7 +686,9 @@ function cleanupTempFiles() {
   let names = [];
   try { names = fs.readdirSync(MODELS_DIR); } catch (e) { return out; }
   for (const n of names) {
-    if (!/^tmp-\d[\d-]*\.wav$/i.test(n) && !/^tmp-asr-/i.test(n)) continue;
+    // V08-01 遗留修复：插件转写用 Date.now()+'-'+base36 戳（含字母），旧正则只认数字把这类 wav 漏了；
+    // 说话人分离临时件 tmp-diar-*.wav/.speakers.json 也从未清。三类统一按前缀/通配识别。
+    if (!/^tmp-\d[\w-]*\.wav$/i.test(n) && !/^tmp-asr-/i.test(n) && !/^tmp-diar-/i.test(n)) continue;
     const p = path.join(MODELS_DIR, n);
     try {
       const st = fs.statSync(p);
@@ -1069,4 +1081,4 @@ function transcribe(mediaPath, opts = {}) {
   }).finally(_unpin);
 }
 
-module.exports = { configure, setFetchImpl, MODELS, _modelMaxBytes: modelMaxBytes, verifyModelFile, MIRRORS, setMirror, getMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, cleanupTempFiles, validateTranscribeOutputs, validateWordsFile, extractWavForPlugin, getActiveEngine, restoreActiveEngine, setActiveEngine, enginesStatus, probeEngine };
+module.exports = { configure, setFetchImpl, MODELS, _modelMaxBytes: modelMaxBytes, verifyModelFile, MIRRORS, setMirror, getMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, cleanupTempFiles, validateTranscribeOutputs, validateWordsFile, extractWavForPlugin, getActiveEngine, restoreActiveEngine, setActiveEngine, enginesStatus, probeEngine, setModelsDir, modelsDir, busyReason };

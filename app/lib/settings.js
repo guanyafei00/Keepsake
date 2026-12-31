@@ -241,6 +241,8 @@ function configure({ file, defaultOutDir }) {
   }
   // V07.1 知识库输出目录（空=默认 userData/知识库；自定义须为干净绝对路径，坏值洗空回默认）
   data.kbOutDir = normKbOutDir(data.kbOutDir);
+  // V08-01 遗留：模型下载目录（空=默认 userData/asr-models；自定义须为干净绝对路径，坏值洗空回默认）
+  data.asrModelsDir = normKbOutDir(data.asrModelsDir);
   // V07.1 知识库对接配置：ima{enable,clientId,apiKey(密),kbId,folderId} / notion{enable,token(密),parentId}
   if (!data.kbSync || typeof data.kbSync !== 'object' || Array.isArray(data.kbSync)) data.kbSync = {};
   {
@@ -347,6 +349,7 @@ function set(patch) {
     if (p.ui.opacitySolid !== undefined) p.ui.opacitySolid = !!p.ui.opacitySolid;
   }
   if (p.kbOutDir !== undefined) p.kbOutDir = normKbOutDir(p.kbOutDir);
+  if (p.asrModelsDir !== undefined) p.asrModelsDir = normKbOutDir(p.asrModelsDir);
   if (p.kbSync !== undefined) {
     const cur = data.kbSync || {};
     const raw = (p.kbSync && typeof p.kbSync === 'object') ? p.kbSync : {};
@@ -422,7 +425,7 @@ function validateDir(dir) {
 }
 
 // 3.1 渲染层 DTO：字段白名单，永不返回 bridgeDeviceKey/bridgeDevices/bridgePairToken/aiKey/notifyRemote.token
-const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ocrOn', 'diarizeOn', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'downloadSource', 'aiUrl', 'aiModel', 'updateUrl', 'proxy', 'autoStart', 'autoSummary', 'appUpdateLastCheckAt', 'appUpdateLastResult', 'backupDir', 'backupRetentionCount', 'backupIncludeMedia', 'backupIncludeAsr', 'backupIncludeThumbs', 'storageQuotaMB', 'storageProtected', 'rkNightFrom', 'rkNightTo', 'rkHourCap', 'recycleRetainDays', 'kbOutDir'];
+const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ocrOn', 'diarizeOn', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'downloadSource', 'aiUrl', 'aiModel', 'updateUrl', 'proxy', 'autoStart', 'autoSummary', 'appUpdateLastCheckAt', 'appUpdateLastResult', 'backupDir', 'backupRetentionCount', 'backupIncludeMedia', 'backupIncludeAsr', 'backupIncludeThumbs', 'storageQuotaMB', 'storageProtected', 'rkNightFrom', 'rkNightTo', 'rkHourCap', 'recycleRetainDays', 'kbOutDir', 'asrModelsDir'];
 function publicGet() {
   const out = {};
   for (const k of PUBLIC_KEYS) if (data[k] !== undefined) out[k] = data[k];
