@@ -58,38 +58,69 @@ function walk(root) {
     const m = JSON.parse(man.data.toString('utf8'));
     assert.strictEqual(m.manifest_version, 3);
     assert.ok(m.key, 'manifest 带固定 key（扩展 ID 稳定）');
-    // 同一目录连续打包两次条目顺序一致（确定性）
+    // 同一目录连续打包两次：条目顺序与字节完全一致（确定性：固定 DOS 时间，不随当天时间漂移）
     assert.deepStrictEqual(kb.readZipStore(A.buildExtensionZip(extDir).buffer).map(e => e.name), names);
+    assert.ok(pack.buffer.equals(A.buildExtensionZip(extDir).buffer), '同源重复打包字节一致（固定时间，非当天时间）');
   });
 
-  // ③ 打包校验：坏版本 / 缺 manifest / 缺目录 / symlink
-  await t('③ buildExtensionZip 校验：版本非法（路径穿越/超范围）、缺 manifest、目录不存在、含 symlink 一律拒绝', async () => {
+  // ③ 打包校验：坏版本 / 缺 manifest / 缺目录 / symlink / 白名单缺件与多件
+  await t('③ buildExtensionZip 校验：版本非法、缺 manifest、目录不存在、symlink、白名单缺件/多件一律拒绝', async () => {
     const mk = (name, files) => {
       const d = path.join(tmp, name); fs.mkdirSync(d, { recursive: true });
       for (const [rel, content] of Object.entries(files || {})) { const p = path.join(d, rel); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, content); }
       return d;
     };
-    const okDir = mk('ext-ok', { 'manifest.json': JSON.stringify({ manifest_version: 3, name: 'x', version: '1.2.3' }), 'popup.html': '<html></html>' });
+    const FULL = {
+      'README.md': '# ext',
+      'background.js': '// bg',
+      'icons/icon16.png': 'i16', 'icons/icon32.png': 'i32', 'icons/icon48.png': 'i48', 'icons/icon128.png': 'i128',
+      'manifest.json': JSON.stringify({ manifest_version: 3, name: 'x', version: '1.2.3', key: 'k' }),
+      'options.html': '<html></html>', 'options.js': '// opt',
+      'popup.html': '<html></html>', 'popup.js': '// pop',
+    };
+    const okDir = mk('ext-ok', FULL);
     const okPack = A.buildExtensionZip(okDir);
     assert.strictEqual(okPack.filename, 'Keepsake-Extension-1.2.3.zip');
-    assert.strictEqual(okPack.count, 2);
+    assert.strictEqual(okPack.count, Object.keys(FULL).length);
 
     assert.throws(() => A.buildExtensionZip(path.join(tmp, 'no-such-ext')), /不存在|找不到/, '目录不存在应报错');
-    const noMan = mk('ext-noman', { 'popup.html': '<html></html>' });
-    assert.throws(() => A.buildExtensionZip(noMan), /manifest/, '缺 manifest.json 应报错');
+    const noManFiles = { ...FULL }; delete noManFiles['manifest.json'];
+    assert.throws(() => A.buildExtensionZip(mk('ext-noman', noManFiles)), /manifest/, '缺 manifest.json 应报错');
     for (const bad of ['../evil', '1.0.0/../x', 'a.b', '', '1.99999', '1.0.0.0.0']) {
       const d = mk('ext-bad-' + Buffer.from(String(bad)).toString('hex'), { 'manifest.json': JSON.stringify({ manifest_version: 3, name: 'x', version: bad }) });
       assert.throws(() => A.buildExtensionZip(d), /版本/, '非法版本应拒绝: ' + JSON.stringify(bad));
     }
-    const badJson = mk('ext-badjson', { 'manifest.json': '{not json' });
+    const badJson = mk('ext-badjson', { ...FULL, 'manifest.json': '{not json' });
     assert.throws(() => A.buildExtensionZip(badJson), /manifest/, 'manifest 非 JSON 应报错');
+    // 白名单：缺一个发布文件必须拒绝（打包出来是坏插件）
+    const missingOne = { ...FULL }; delete missingOne['popup.js'];
+    assert.throws(() => A.buildExtensionZip(mk('ext-missing-one', missingOne)), /白名单|缺/, '缺白名单文件应拒绝');
+    // 白名单：多出未审查文件必须拒绝（防临时文件/密钥误打进插件包）
+    assert.throws(() => A.buildExtensionZip(mk('ext-extra', { ...FULL, 'secret.tmp': 'xxx' })), /白名单/, '白名单外文件应拒绝');
     // symlink 拒绝（Win 用 junction 免管理员；无权限时跳过该子断言）
     const target = mk('ext-target', { 'secret.txt': 'x' });
-    const linkDir = mk('ext-link', { 'manifest.json': JSON.stringify({ manifest_version: 3, name: 'x', version: '1.0.0' }) });
+    const linkDir = mk('ext-link', FULL);
     let linked = false;
     try { fs.symlinkSync(target, path.join(linkDir, 'link'), process.platform === 'win32' ? 'junction' : 'dir'); linked = true; } catch (e) {}
     if (linked) assert.throws(() => A.buildExtensionZip(linkDir), /symlink|符号链接|链接/, 'symlink 必须拒绝');
     else console.log('  (本机无 symlink 权限，跳过 symlink 子断言)');
+  });
+
+  // ③b 白名单与发布打包脚本同源 + 固定时间对齐
+  await t('③b 白名单与 pack_extension.js 同源（防漂移）+ zip 固定时间对齐发布打包口径', async () => {
+    const pk = src('_tools/pack_extension.js');
+    const m = /const WHITELIST = \[([\s\S]*?)\]/.exec(pk);
+    assert.ok(m, 'pack_extension.js 含 WHITELIST');
+    const names = (m[1].match(/'[^']+'/g) || []).map(s => s.slice(1, -1)).sort();
+    assert.deepStrictEqual([...A.EXT_WHITELIST].sort(), names, '应用内打包白名单与 pack_extension 白名单一致');
+    assert.ok(/\(2026, 11, 30, 0, 0, 0\)/.test(pk), 'pack_extension 固定时间 2026-11-30 00:00');
+    const d = A.ZIP_FIXED_DATE;
+    assert.ok(d instanceof Date, 'ZIP_FIXED_DATE 导出为 Date');
+    assert.strictEqual([d.getFullYear(), d.getMonth() + 1, d.getDate(), d.getHours(), d.getMinutes(), d.getSeconds()].join(','), '2026,11,30,0,0,0', '应用内 zip 固定时间与发布打包一致');
+    const pack = A.buildExtensionZip(path.join(ROOT, 'extension'));
+    const entries = kb.readZipStore(pack.buffer);
+    const rebuilt = kb.zipStore(entries.map(e => ({ name: e.name, data: e.data })), d);
+    assert.ok(rebuilt.equals(pack.buffer), 'buildExtensionZip 以固定时间走 zipStore');
   });
 
   // ④ saveExtensionZip：注入对话框与写文件
@@ -153,6 +184,10 @@ function walk(root) {
     assert.throws(() => A.writePluginScripts(items, path.join(tmp, 'no-such-plugin-dir')), /目录|不存在/, '目标目录不存在应报错');
     const asFile = path.join(tmp, 'a-file'); fs.writeFileSync(asFile, 'x');
     assert.throws(() => A.writePluginScripts(items, asFile), /目录|不存在/, '目标不是目录应报错');
+    // 先整体校验再写：第二个名字非法时第一个也不得落盘（不留半个导出）
+    const dest2 = path.join(tmp, 'plugins-out-half'); fs.mkdirSync(dest2, { recursive: true });
+    assert.throws(() => A.writePluginScripts([items[0], { name: 'bad name.py', content: Buffer.from('x') }], dest2), /文件名非法/);
+    assert.deepStrictEqual(fs.readdirSync(dest2), [], '坏名单整体拒绝，第一个文件也不写');
   });
 
   // ⑥ exportPlugins：注入选择目录与写文件

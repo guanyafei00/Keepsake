@@ -70,14 +70,27 @@ const _cfg = {
   userPluginsDir: null,
   bundledPluginsDir: path.join(__dirname, '..', 'resources', 'asr_plugins'),
   runPython: null,   // null = 生产默认（spawnSync）
+  probeCacheTtlMs: 30000,   // python 探测缓存 TTL：asr:engines 每次进页面都调，不缓存会同步 spawn 冻结主进程
 };
 const _defaultBundled = _cfg.bundledPluginsDir;
+const _probeCache = new Map();   // cacheKey -> { ready, reason, python, at }
+const _fnIds = new WeakMap();
+let _fnSeq = 0;
+function _fnId(fn) {
+  if (typeof fn !== 'function') return 0;
+  let id = _fnIds.get(fn);
+  if (!id) { id = ++_fnSeq; _fnIds.set(fn, id); }
+  return id;
+}
+function clearProbeCache() { _probeCache.clear(); }
 
 function configure(cfg = {}) {
   if (cfg.pythonCmd !== undefined) _cfg.pythonCmd = cfg.pythonCmd || 'python';
   if (cfg.userPluginsDir !== undefined) _cfg.userPluginsDir = cfg.userPluginsDir || null;
   if (cfg.bundledPluginsDir !== undefined) _cfg.bundledPluginsDir = cfg.bundledPluginsDir || _defaultBundled;
   if (cfg.runPython !== undefined) _cfg.runPython = typeof cfg.runPython === 'function' ? cfg.runPython : null;
+  if (cfg.probeCacheTtlMs !== undefined) _cfg.probeCacheTtlMs = Number(cfg.probeCacheTtlMs) >= 0 ? Number(cfg.probeCacheTtlMs) : 30000;
+  clearProbeCache();   // 任何配置变更（python 命令/注入实现）后旧探测结果作废
 }
 function defaultBundledDir() { return _cfg.bundledPluginsDir; }
 function pythonCommand() { return _cfg.pythonCmd; }
@@ -174,7 +187,7 @@ function findPlugin(pluginFile, dirs = {}) {
 // ---- python / 依赖探测 ----
 function defaultRunPython(python, args) {
   try {
-    const r = spawnSync(python, args, { encoding: 'utf8', timeout: 60000, windowsHide: true });
+    const r = spawnSync(python, args, { encoding: 'utf8', timeout: 15000, windowsHide: true });
     if (r && r.error) return null;
     return { ok: !!r && r.status === 0, stdout: (r && r.stdout) || '', stderr: (r && r.stderr) || '' };
   } catch (e) { return null; }
@@ -185,19 +198,31 @@ function pythonProbe(engineId, opts = {}) {
   if (!eng || eng.kind !== 'python') return { ready: false, reason: '不是 python 插件引擎', python: '' };
   const python = opts.pythonCmd || _cfg.pythonCmd || 'python';
   const runPython = typeof opts.runPython === 'function' ? opts.runPython : (_cfg.runPython || defaultRunPython);
+  const ttl = opts.cacheTtlMs !== undefined ? Number(opts.cacheTtlMs) : Number(_cfg.probeCacheTtlMs);
+  const now = typeof opts.now === 'number' ? opts.now : Date.now();
+  const key = engineId + '\u0000' + python + '\u0000' + _fnId(runPython);
+  const useCache = !opts.noCache && ttl > 0;
+  if (useCache && !opts.refresh) {
+    const hit = _probeCache.get(key);
+    if (hit && (now - hit.at) >= 0 && (now - hit.at) < ttl) return { ready: hit.ready, reason: hit.reason, python: hit.python };
+  }
+  const done = res => {
+    if (useCache) _probeCache.set(key, { ready: res.ready, reason: res.reason, python: res.python, at: now });
+    return res;
+  };
   let ver = null;
   try { ver = runPython(python, ['--version']); } catch (e) { ver = null; }
-  if (!ver || !ver.ok) return { ready: false, reason: '未检测到 Python 3（安装 Python 3 并加入 PATH 后重试）', python: '' };
+  if (!ver || !ver.ok) return done({ ready: false, reason: '未检测到 Python 3（安装 Python 3 并加入 PATH 后重试）', python: '' });
   let imp = null;
   try { imp = runPython(python, ['-c', 'import ' + eng.module]); } catch (e) { imp = null; }
   if (!imp || !imp.ok) {
-    return { ready: false, reason: '缺少 ' + eng.module + ' 依赖（在终端执行 ' + eng.pipHint + ' 后重试）', python: '' };
+    return done({ ready: false, reason: '缺少 ' + eng.module + ' 依赖（在终端执行 ' + eng.pipHint + ' 后重试）', python: '' });
   }
-  return { ready: true, reason: '', python };
+  return done({ ready: true, reason: '', python });
 }
 
 module.exports = {
   ENGINES, DEFAULT_ENGINE, isEngineId, engineById, defaultModelOf,
-  configure, defaultBundledDir, pythonCommand, pluginsDirs,
+  configure, defaultBundledDir, pythonCommand, pluginsDirs, clearProbeCache,
   detectGpu, resolveDevice, buildPythonRun, parsePluginLine, findPlugin, pythonProbe,
 };

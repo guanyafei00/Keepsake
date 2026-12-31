@@ -76,10 +76,10 @@ function cdpEval(wsUrl, expr, timeoutMs = 60000) {
       await new Promise(r => setTimeout(r, 1200));
       const host = document.getElementById('asrEngineList');
       const html = host ? host.innerHTML : '';
-      return JSON.stringify({ n: host ? host.querySelectorAll('.model').length : -1, hasCuda: /转写引擎（适配器）/.test(html), fwReady: /faster-whisper/.test(html), svHint: /pip install funasr/.test(html), hasSwitch: /switchAsrEngine\\('faster-whisper'\\)/.test(html), activeTxt: /使用中/.test(html) });
+      return JSON.stringify({ n: host ? host.querySelectorAll('.model').length : -1, hasCuda: /转写引擎（适配器）/.test(html), fwReady: /faster-whisper/.test(html), svHint: /pip install funasr/.test(html), hasSwitch: /switchAsrEngine\\('faster-whisper'\\)/.test(html), activeTxt: /使用中/.test(html), hasRecheck: /loadAsrEngines\\(true\\)/.test(html) });
     })()`));
     console.log('设置页引擎区:', JSON.stringify(ui1));
-    checks.push(['③ 设置页引擎区渲染 3 行：含 GPU/CPU 说明、faster-whisper 切换按钮、sensevoice 安装提示', ui1.n === 3 && ui1.hasCuda === true && ui1.fwReady === true && ui1.svHint === true && ui1.hasSwitch === true && ui1.activeTxt === true]);
+    checks.push(['③ 设置页引擎区渲染 3 行：含 GPU/CPU 说明、faster-whisper 切换按钮、sensevoice 安装提示、重新检测按钮', ui1.n === 3 && ui1.hasCuda === true && ui1.fwReady === true && ui1.svHint === true && ui1.hasSwitch === true && ui1.activeTxt === true && ui1.hasRecheck === true]);
 
     // ④ 点击「切换」faster-whisper：生效 + 落盘 + 回显
     const sw1 = JSON.parse(await cdpEval(W, `(async () => {
@@ -117,6 +117,22 @@ function cdpEval(wsUrl, expr, timeoutMs = 60000) {
     console.log('切回 whisper-cpp:', JSON.stringify(sw3));
     const d3 = JSON.parse(fs.readFileSync(sp, 'utf8'));
     checks.push(['⑦ 切回内置 whisper-cpp：active 与磁盘均恢复 whisper-cpp', sw3.active === 'whisper-cpp' && d3.asrEngine === 'whisper-cpp' && (sw3.toasts || []).some(t => /已切换转写引擎/.test(t))]);
+
+    // ⑦b「重新检测」按钮：fresh 探测 IPC 可用 + 点击后卡片仍渲染 3 行、无异常
+    const rc = JSON.parse(await cdpEval(W, `(async () => {
+      switchPage('settings'); await new Promise(r => setTimeout(r, 800));
+      try { switchSet('set-asr'); } catch (e) {}
+      await new Promise(r => setTimeout(r, 800));
+      const b = [...document.querySelectorAll('#asrEngineList button')].find(x => (x.getAttribute('onclick') || '').includes('loadAsrEngines(true)'));
+      if (!b) return JSON.stringify({ clicked: false });
+      b.click();
+      await new Promise(r => setTimeout(r, 2500));
+      const st = await window.keepsake.asrEngines(true);
+      const host = document.getElementById('asrEngineList');
+      return JSON.stringify({ clicked: true, n: host ? host.querySelectorAll('.model').length : -1, active: st.active, cnt: (st.engines || []).length });
+    })()`));
+    console.log('重新检测:', JSON.stringify(rc));
+    checks.push(['⑦b 点「重新检测」：fresh 探测 IPC 返回 3 引擎、卡片仍渲染 3 行、无异常', rc.clicked === true && rc.n === 3 && rc.cnt === 3 && rc.active === 'whisper-cpp']);
 
     // ⑧ 转写页引擎区也渲染 + 无 JS 异常
     const tr = JSON.parse(await cdpEval(W, `(async () => {

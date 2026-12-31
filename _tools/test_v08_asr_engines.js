@@ -157,13 +157,57 @@ for i in (10, 55, 100):
   const asr = require('../app/lib/asr');
   let persisted = [];
   let pyOk = true;
+  let persistRet;   // 模拟 settings.set 的返回值（_saveOk:false = 落盘失败）
   const wavCalls = [];
   asr.configure({
     binDir: path.join(tmp, 'bin'), enginesDir, modelsDir: modelsDir,
-    onPersist: patch => persisted.push(patch),
+    onPersist: patch => { persisted.push(patch); return persistRet; },
     pythonCmd: 'python', userPluginsDir: updir,
     runPython: (cmd, args) => (pyOk || (Array.isArray(args) && args[0] === '--version')) ? { ok: true, stdout: '', stderr: '' } : { ok: false, stdout: '', stderr: 'ModuleNotFoundError: No module named faster_whisper' },
     makeWav: (mediaPath, wav) => { wavCalls.push(wav); fs.writeFileSync(wav, 'RIFF0000WAVEfmt '); },
+  });
+
+  // ⑦b pythonProbe 结果缓存（避免 asr:engines 在主进程反复同步 spawn 冻结 UI）
+  await t('⑦b pythonProbe 缓存：TTL 内同探测不重复跑 python；clearProbeCache / ttl=0 重新探测', async () => {
+    let calls = 0;
+    const run = () => { calls++; return { ok: true, stdout: '', stderr: '' }; };
+    E.clearProbeCache();
+    const r1 = E.pythonProbe('faster-whisper', { pythonCmd: 'python', runPython: run });
+    const r2 = E.pythonProbe('faster-whisper', { pythonCmd: 'python', runPython: run });
+    assert.strictEqual(r1.ready, true); assert.strictEqual(r2.ready, true);
+    assert.strictEqual(calls, 2, '首次探测 2 次（--version + import），第二次命中缓存: ' + calls);
+    E.clearProbeCache();
+    E.pythonProbe('faster-whisper', { pythonCmd: 'python', runPython: run });
+    assert.strictEqual(calls, 4, 'clearProbeCache 后重新探测: ' + calls);
+    E.pythonProbe('faster-whisper', { pythonCmd: 'python', runPython: run, cacheTtlMs: 0 });
+    assert.strictEqual(calls, 6, 'ttl=0 不缓存: ' + calls);
+    // 失败结果同样缓存（缺依赖时别每次进门都跑一遍 import）
+    let failCalls = 0;
+    const runFail = (cmd, args) => { failCalls++; return { ok: String((args || [])[0]) === '--version', stdout: '', stderr: 'ModuleNotFoundError' }; };
+    E.clearProbeCache();
+    const f1 = E.pythonProbe('sensevoice', { pythonCmd: 'python', runPython: runFail });
+    const f2 = E.pythonProbe('sensevoice', { pythonCmd: 'python', runPython: runFail });
+    assert.strictEqual(f1.ready, false); assert.strictEqual(f2.ready, false);
+    assert.strictEqual(failCalls, 2, '失败探测也缓存: ' + failCalls);
+    // 旧 ok 路径行为保持不变（缓存键包含 runPython 引用，不同注入互不串）
+    const rOk = E.pythonProbe('faster-whisper', { pythonCmd: 'python', runPython: run });
+    assert.strictEqual(rOk.ready, true);
+    E.clearProbeCache();
+  });
+
+  // ⑦c refresh：跳过旧缓存重新探测并写回（pip 安装完/点重新检测后立刻生效，不等 TTL）
+  await t('⑦c pythonProbe refresh：跳过旧缓存重测并写回，后续普通探测即见新结果', async () => {
+    let ok = false, calls = 0;
+    const run = () => { calls++; return { ok, stdout: '', stderr: '' }; };
+    E.clearProbeCache();
+    assert.strictEqual(E.pythonProbe('faster-whisper', { pythonCmd: 'python', runPython: run }).ready, false);
+    ok = true;
+    assert.strictEqual(E.pythonProbe('faster-whisper', { pythonCmd: 'python', runPython: run }).ready, false, 'TTL 内不 refresh 命中旧缓存');
+    const c = E.pythonProbe('faster-whisper', { pythonCmd: 'python', runPython: run, refresh: true });
+    assert.strictEqual(c.ready, true, 'refresh 重新探测拿到新结果');
+    assert.strictEqual(E.pythonProbe('faster-whisper', { pythonCmd: 'python', runPython: run }).ready, true, 'refresh 结果写回缓存');
+    assert.strictEqual(calls, 3, 'a 探测 1 次（--version 失败即停）+ refresh 2 次（--version + import）= 3: ' + calls);
+    E.clearProbeCache();
   });
 
   // ⑧ enginesStatus：三引擎状态、激活引擎、GPU 信息、设备回退说明
@@ -190,13 +234,28 @@ for i in (10, 55, 100):
     const rbad = asr.setActiveEngine('nope');
     assert.strictEqual(rbad.ok, false); assert.ok(rbad.reason);
     pyOk = false;
+    E.clearProbeCache();   // 依赖刚变化：清探测缓存再测不可用拒绝
     persisted = [];
     try {
       const r2 = asr.setActiveEngine('sensevoice');
       assert.strictEqual(r2.ok, false); assert.ok(/pip install/.test(r2.reason || ''), '拒绝原因给出 pip 安装提示');
       assert.strictEqual(asr.getActiveEngine(), 'faster-whisper', '切换失败不改当前引擎');
       assert.strictEqual(persisted.length, 0, '切换失败不写设置');
-    } finally { pyOk = true; }
+    } finally { pyOk = true; E.clearProbeCache(); }
+  });
+
+  // ⑨b 落盘失败不谎报（项目不变量：settings.set 返回 _saveOk:false 时不得报成功）
+  await t('⑨b setActiveEngine 落盘失败：返回 ok:false 并保持原引擎（不谎报切换成功）', async () => {
+    pyOk = true; E.clearProbeCache();
+    const r0 = asr.setActiveEngine('faster-whisper');
+    assert.strictEqual(r0.ok, true);
+    persistRet = { _saveOk: false, reason: '磁盘只读' };
+    try {
+      const r = asr.setActiveEngine('sensevoice');
+      assert.strictEqual(r.ok, false, '落盘失败必须返回失败');
+      assert.ok(/保存失败|磁盘/.test(r.reason || ''), '原因说明保存失败: ' + (r.reason || ''));
+      assert.strictEqual(asr.getActiveEngine(), 'faster-whisper', '落盘失败保持原引擎');
+    } finally { persistRet = undefined; }
   });
 
   // ⑩ 端到端：激活 python 引擎后 transcribe 走插件协议
@@ -237,6 +296,19 @@ for i in (10, 55, 100):
     }
   });
 
+  // ⑪b 重启后激活引擎不可用：transcribe 自动回退内置引擎并持久化；显式指定引擎则不回退
+  await t('⑪b 激活的插件引擎重启后不可用（Python/依赖被卸）：transcribe 自动回退 whisper-cpp 并落盘；显式 engine 明确报错', async () => {
+    const media = path.join(tmp, 'clip.mp4');
+    pyOk = false; E.clearProbeCache(); persisted = [];
+    try {
+      await assert.rejects(() => asr.transcribe(media), e => /尚未下载|模型/.test(e.message || ''), '回退内置路径（缺模型报模型错，而非插件错）');
+      assert.strictEqual(asr.getActiveEngine(), 'whisper-cpp', '自动回退内置引擎');
+      assert.ok(persisted.some(p => p && p.asrEngine === 'whisper-cpp'), '回退结果落盘: ' + JSON.stringify(persisted));
+      await assert.rejects(() => asr.transcribe(media, { engine: 'faster-whisper' }),
+        e => /pip install|依赖|未就绪|Python/.test(e.message || ''), '显式指定不可用引擎不得静默回退');
+    } finally { pyOk = true; E.clearProbeCache(); }
+  });
+
   // ⑫ settings 归一化 + UI 契约
   await t('⑫ settings.asrEngine 归一化（非法不落盘）+ UI 契约（#asrEngineList 容器 / switchAsrEngine onclick 带引号）', async () => {
     const settings = require('../app/lib/settings');
@@ -251,9 +323,13 @@ for i in (10, 55, 100):
     assert.ok(html.includes('id="asrEngineList"'), 'index.html 引擎卡片容器');
     assert.ok(/async function switchAsrEngine\(/.test(ui), 'ui.js 定义 switchAsrEngine');
     assert.ok(/onclick="switchAsrEngine\('\$\{escAttr\(e\.id\)\}'\)"/.test(ui), 'switchAsrEngine onclick 单引号包裹 escAttr');
+    assert.ok(/onclick="loadAsrEngines\(true\)"/.test(ui), '引擎区有「重新检测」按钮（fresh 探测，不等 TTL）');
+    assert.ok(/asrEngines\(!!fresh\)/.test(ui), 'loadAsrEngines 透传 fresh');
     const pre = fs.readFileSync(path.join(ROOT, 'app', 'preload.js'), 'utf8');
-    assert.ok(pre.includes("asrEngines: () => ipcRenderer.invoke('asr:engines')"));
+    assert.ok(pre.includes("asrEngines: (fresh) => ipcRenderer.invoke('asr:engines', { fresh: !!fresh })"), 'preload 暴露 asrEngines(fresh)');
     assert.ok(pre.includes("asrSetEngine: (id) => ipcRenderer.invoke('asr:setEngine', { id })"));
+    const ipcAsr = fs.readFileSync(path.join(ROOT, 'app', 'lib', 'ipc_asr.js'), 'utf8');
+    assert.ok(/ipcMain\.handle\('asr:engines',\s*\(e, opts\)\s*=>\s*asr\.enginesStatus\(\{ fresh: !!\(opts && opts\.fresh\) \}\)\)/.test(ipcAsr), 'asr:engines 透传 fresh');
   });
 
   console.log(`\n${pass}/${pass + fail} 通过`);

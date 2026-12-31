@@ -26,7 +26,8 @@ function registerIpc(ipcMain) {
   const { win, settingsSaveResult, asrQueue, toastMsg, dialog, app } = ctx();
   ipcMain.handle('asr:models', () => ({ models: asr.listModels(), mirrors: asr.MIRRORS, mirror: asr.getMirror(), activeModel: asr.anyModel(), engineReady: asr.engineReady() }));
   // V08-01：转写引擎适配器（多引擎探测/切换；设备回退说明在 enginesStatus 内）
-  ipcMain.handle('asr:engines', () => asr.enginesStatus());
+  // opts.fresh=true：跳过 python 探测缓存重新检测（「重新检测」按钮 / pip 安装完成后用）
+  ipcMain.handle('asr:engines', (e, opts) => asr.enginesStatus({ fresh: !!(opts && opts.fresh) }));
   ipcMain.handle('asr:setEngine', (e, { id }) => {
     const r = asr.setActiveEngine(id);
     if (!r || !r.ok) return { ok: false, reason: (r && r.reason) || '切换失败' };

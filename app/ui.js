@@ -1054,11 +1054,11 @@ function renderAsrEngines(st) {
       ${right}
     </div>`;
   }).join('');
-  const html = `<div class="meta" style="margin-bottom:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">转写引擎（适配器）：${esc(gpuTxt)}<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="exportAsrPlugins()">导出插件脚本（.py）</button></div>${rows}`;
+  const html = `<div class="meta" style="margin-bottom:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">转写引擎（适配器）：${esc(gpuTxt)}<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="exportAsrPlugins()">导出插件脚本（.py）</button><button type="button" class="btn-mini" onclick="loadAsrEngines(true)">重新检测</button></div>${rows}`;
   hosts.forEach(h => { h.innerHTML = html; });
 }
-async function loadAsrEngines() {
-  try { const st = await window.keepsake.asrEngines(); renderAsrEngines(st); } catch (e) {}
+async function loadAsrEngines(fresh) {
+  try { const st = await window.keepsake.asrEngines(!!fresh); renderAsrEngines(st); } catch (e) {}
 }
 async function switchAsrEngine(id) {
   const r = await window.keepsake.asrSetEngine(id);

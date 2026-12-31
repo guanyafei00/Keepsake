@@ -234,10 +234,10 @@ function dosTime(d = new Date()) {
   return { time, date };
 }
 
-function zipStore(files) {
+function zipStore(files, fixedDate) {
   const locals = [], centrals = [];
   let offset = 0;
-  const { time, date } = dosTime();
+  const { time, date } = dosTime(fixedDate instanceof Date ? fixedDate : new Date());
   for (const f of files) {
     const name = Buffer.from(String(f.name || '').replace(/\\/g, '/'), 'utf8');
     const data = Buffer.isBuffer(f.data) ? f.data : Buffer.from(String(f.data || ''), 'utf8');

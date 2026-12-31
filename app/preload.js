@@ -195,7 +195,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   pixivState: () => ipcRenderer.invoke('pixiv:state'),
   pixivLogout: () => ipcRenderer.invoke('pixiv:logout'),
   asrModels: () => ipcRenderer.invoke('asr:models'),
-  asrEngines: () => ipcRenderer.invoke('asr:engines'),
+  asrEngines: (fresh) => ipcRenderer.invoke('asr:engines', { fresh: !!fresh }),
   asrSetEngine: (id) => ipcRenderer.invoke('asr:setEngine', { id }),
   asrExportPlugins: () => ipcRenderer.invoke('asr:exportPlugins'),   // V08：导出两个 Python 插件脚本（.py）
   asrSetMirror: (id) => ipcRenderer.invoke('asr:setMirror', { id }),

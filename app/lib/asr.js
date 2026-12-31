@@ -755,7 +755,8 @@ function getActiveEngine() { return activeEngineId; }
 function restoreActiveEngine(id) { if (engines.isEngineId(id)) activeEngineId = id; }
 
 // 探测单个引擎是否可用：内置看 whisper-cli 是否就绪；python 插件看 Python + 依赖模块 + 插件脚本
-function probeEngine(id) {
+// opts.fresh=true：跳过 python 探测缓存并刷新（用户刚 pip 安装完/点「重新检测」/即将切换时用）
+function probeEngine(id, opts = {}) {
   const eng = engines.engineById(id);
   if (!eng) return { ready: false, reason: '未知转写引擎' };
   if (eng.kind === 'bundled') {
@@ -765,7 +766,7 @@ function probeEngine(id) {
           ? '转写引擎尚未就绪（首启下载中或下载失败，重启软件可重试）'
           : 'whisper-cli.exe 缺失' };
   }
-  const py = engines.pythonProbe(id, { pythonCmd: _pythonCmd });
+  const py = engines.pythonProbe(id, { pythonCmd: _pythonCmd, refresh: !!opts.fresh });
   if (!py.ready) return { ready: false, reason: py.reason };
   const plug = engines.findPlugin(eng.plugin, { userPluginsDir: _userPluginsDir, bundledPluginsDir: engines.defaultBundledDir() });
   if (!plug) return { ready: false, reason: '插件脚本缺失：' + eng.plugin };
@@ -775,19 +776,24 @@ function probeEngine(id) {
 function setActiveEngine(id) {
   if (!engines.isEngineId(id)) return { ok: false, reason: '未知转写引擎' };
   let pr;
-  try { pr = probeEngine(id); } catch (e) { pr = { ready: false, reason: e && e.message || '引擎探测失败' }; }
+  try { pr = probeEngine(id, { fresh: true }); } catch (e) { pr = { ready: false, reason: e && e.message || '引擎探测失败' }; }
   if (!pr.ready) return { ok: false, reason: pr.reason || '引擎不可用' };
+  // 不变量：落盘失败不得谎报切换成功（与 asr:setMirror 同口径）——先持久化，成功才改运行时状态
+  if (PERSIST) {
+    let sr;
+    try { sr = PERSIST({ asrEngine: id }); } catch (e) { sr = null; }
+    if (sr && sr._saveOk === false) return { ok: false, reason: '引擎设置保存失败：' + (sr.reason || '磁盘写入失败') };
+  }
   activeEngineId = id;
-  if (PERSIST) { try { PERSIST({ asrEngine: id }); } catch (e) {} }
   return { ok: true, engine: id };
 }
 
 // 给 UI/IPC 的引擎总览：每引擎可用性+原因、设备解析（含回退说明）、模型列表
-function enginesStatus() {
+function enginesStatus(opts = {}) {
   const gpu = engines.detectGpu();
   const list = engines.ENGINES.map(eng => {
     let pr;
-    try { pr = probeEngine(eng.id); } catch (e) { pr = { ready: false, reason: e && e.message || '探测失败' }; }
+    try { pr = probeEngine(eng.id, { fresh: !!(opts && opts.fresh) }); } catch (e) { pr = { ready: false, reason: e && e.message || '探测失败' }; }
     const dv = engines.resolveDevice(eng.id, gpu, 'auto');
     return {
       id: eng.id, label: eng.label, kind: eng.kind, desc: eng.desc, pipHint: eng.pipHint || '',
@@ -914,7 +920,19 @@ async function transcribeWithPlugin(engineId, mediaPath, opts = {}) {
 // 转写：媒体文件 → 16k wav → whisper-cli → 同目录 SRT + TXT
 // onProgress(pct) 来自 whisper-cli 的 -pp 进度输出
 function transcribe(mediaPath, opts = {}) {
-  const engineId = opts.engine || activeEngineId || engines.DEFAULT_ENGINE;
+  const explicitEngine = !!(opts && opts.engine);
+  let engineId = explicitEngine ? opts.engine : (activeEngineId || engines.DEFAULT_ENGINE);
+  // 恢复的激活引擎可能已不可用（重启后 Python/依赖被卸、插件脚本被删）：静默失败会让所有转写全挂。
+  // 自动回退内置引擎并落盘（下一次 UI 刷新即看到回退结果）；显式指定引擎则按原样明确报错，不悄悄换引擎。
+  if (!explicitEngine && engineId !== engines.DEFAULT_ENGINE) {
+    let pr;
+    try { pr = probeEngine(engineId); } catch (e) { pr = { ready: false }; }
+    if (!pr || !pr.ready) {
+      engineId = engines.DEFAULT_ENGINE;
+      activeEngineId = engineId;
+      if (PERSIST) { try { PERSIST({ asrEngine: engineId }); } catch (e) {} }
+    }
+  }
   if (engineId !== 'whisper-cpp') return transcribeWithPlugin(engineId, mediaPath, opts);
   const _pinId = opts.modelId || anyModel();
   if (_pinId) _modelInUse.set(_pinId, (_modelInUse.get(_pinId) || 0) + 1);

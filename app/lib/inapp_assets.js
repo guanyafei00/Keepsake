@@ -17,6 +17,27 @@ const MAX_EXT_FILES = 400;
 const MAX_EXT_FILE_BYTES = 8 * 1024 * 1024;
 const MAX_PLUGIN_BYTES = 2 * 1024 * 1024;
 
+// 浏览器插件文件白名单：与 _tools/pack_extension.js 的 WHITELIST 同源（单测 ③b 断言两处一致防漂移）。
+// 缺件 → 打出来是坏插件；多件（临时文件/密钥/未审查脚本）→ 泄露或行为与发布附件不一致，两者都必须拒绝。
+const EXT_WHITELIST = [
+  'README.md',
+  'background.js',
+  'icons/icon16.png',
+  'icons/icon32.png',
+  'icons/icon48.png',
+  'icons/icon128.png',
+  'manifest.json',
+  'options.html',
+  'options.js',
+  'popup.html',
+  'popup.js',
+].sort();
+
+// zip 内固定 DOS 时间，与 pack_extension.js 的 date_time=(2026, 11, 30, 0, 0, 0) 对齐：
+// 同源重复打包字节确定（不随导出当天时间漂移）。注意本实现是 store（不压缩），
+// 内容与发布附件一致但压缩字节不逐字节相同。
+const ZIP_FIXED_DATE = new Date(2026, 10, 30, 0, 0, 0);
+
 // 浏览器插件源目录：打包态 resources/extension；开发态仓库根 extension/
 function extensionDir(o = {}) {
   if (o.isPackaged) return path.join(String(o.resourcesPath || ''), 'extension');
@@ -63,13 +84,18 @@ function buildExtensionZip(extDir) {
   const files = walkExtensionDir(extDir);
   if (!files.some(f => f.rel === 'manifest.json')) throw new Error('插件目录缺少 manifest.json');
   if (files.length > MAX_EXT_FILES) throw new Error('插件目录文件过多（' + files.length + '），拒绝打包');
+  // 白名单双向校验（同 pack_extension 口径）：多一个未审查文件 / 少一个发布文件都不出包
+  const extra = files.map(f => f.rel).filter(r => !EXT_WHITELIST.includes(r));
+  const missing = EXT_WHITELIST.filter(r => !files.some(f => f.rel === r));
+  if (extra.length) throw new Error('插件目录含白名单外文件，拒绝打包：' + extra.join(', '));
+  if (missing.length) throw new Error('插件目录缺白名单文件，拒绝打包：' + missing.join(', '));
   const base = 'Keepsake-Extension-' + version;
   const entries = files.map(f => {
     const data = fs.readFileSync(f.abs);
     if (data.length > MAX_EXT_FILE_BYTES) throw new Error('插件文件过大，拒绝打包：' + f.rel);
     return { name: base + '/' + f.rel, data };
   });
-  const buffer = zipStore(entries);
+  const buffer = zipStore(entries, ZIP_FIXED_DATE);
   return { filename: base + '.zip', version: String(version), buffer, count: entries.length, entries: entries.map(e => e.name) };
 }
 
@@ -109,11 +135,16 @@ function writePluginScripts(items, destDir, writeFileSyncImpl) {
   try { st = fs.statSync(destDir); } catch (e) { throw new Error('保存目录不存在：' + destDir); }
   if (!st.isDirectory()) throw new Error('保存目录不存在或不是目录：' + destDir);
   const write = writeFileSyncImpl || fs.writeFileSync;
-  const files = [];
+  // 先整体校验文件名再落盘：第二个名字非法时不留半个导出
+  const plan = [];
   for (const it of items) {
     const name = path.basename(String((it && it.name) || ''));
     if (!name || !/^[A-Za-z0-9._-]+\.py$/.test(name)) throw new Error('插件脚本文件名非法：' + (it && it.name));
-    const dest = path.join(destDir, name);
+    plan.push({ name, content: it.content });
+  }
+  const files = [];
+  for (const it of plan) {
+    const dest = path.join(destDir, it.name);
     write(dest, it.content);
     files.push(dest);
   }
@@ -133,6 +164,7 @@ async function exportPlugins({ enginesMod, dirs, downloadsDir, showOpenDialog, w
 }
 
 module.exports = {
+  EXT_WHITELIST, ZIP_FIXED_DATE,
   extensionDir, validateExtVersion, buildExtensionZip, saveExtensionZip,
   listAsrPluginScripts, writePluginScripts, exportPlugins,
 };
