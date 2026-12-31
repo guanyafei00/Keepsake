@@ -8,7 +8,7 @@ if (_mcpMode) {
   // mcp-entry 在 app.exit(0) 前不会返回到这里；保险兜底防止异步竞态走到 GUI 初始化
 } else {
 
-const { app, BrowserWindow, ipcMain, shell, Tray, Menu, Notification, dialog, clipboard, protocol } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, Tray, Menu, Notification, dialog, clipboard, protocol, nativeImage } = require('electron');
 
 // ★ Pixiv 授权深链接管（必须在 app ready 前、且全局只能调一次）：把 pixiv 注册为内部标准协议，
 // 页面 location 跳 pixiv:// 才会路由进 protocol.handle（pixivauth.installPixivProtocol），
@@ -49,6 +49,7 @@ const { DownloadQueue, configure, setBiliLine, engineState: queueEngine, knownId
 const { EmbedBrowserManager } = require('./lib/embed_browser');   // #32 视频号/小红书受控内嵌浏览器
 const ocr = require('./lib/ocr');   // V08-03a 截图/封面 OCR（Windows 内置 WinRT；本地识别进全文索引；须在 textindex.configure 之前 require）
 const diarize = require('./lib/diarize');   // V08-03b 说话人分离（FunASR 可选插件）+ <base>.speakers.json 数据模型
+const dedup = require('./lib/dedup');   // V08-04 感知去重（pHash 重复组；默认只提示不删文件）
 const asrEnginesMod = require('./lib/asr_engines');   // 与 asr.js 同一单例：取 python 命令名（分离插件探测/运行复用）
 const strategy = require('./lib/strategy');
 const observability = require('./lib/observability');
@@ -2565,6 +2566,172 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
       if (more) { try { await runTextReindex(r); } catch (e2) {} }
     })();
   };
+  // ===== V08-04 感知去重（pHash）=====
+  // 图片：nativeImage 缩 32x32 取 BGRA 灰度 → 64bit pHash；视频：ffmpeg 均匀抽 25 帧拼 5x5 拼图 → pHash（拼图存 dedup-evidence 作证据帧）。
+  // 默认只提示：不删除、不移动任何文件；keep/merge/ignore 只写 dedup-state.json 决定记录（merge 也只标记主项）。
+  const dedupIndexFile = path.join(userData, 'dedup-index.json');
+  const dedupStateFile = path.join(userData, 'dedup-state.json');
+  const dedupEvidenceDir = path.join(userData, 'dedup-evidence');
+  let _dedupGroups = null;
+  let _dedupRunning = false;
+  let _dedupCancel = false;
+  let _dedupLastEmit = 0;
+  let _dedupProgress = { running: false, phase: '', done: 0, total: 0, totalFiles: 0, reused: 0, groups: 0, startedAt: 0, finishedAt: 0, error: '', truncated: false };
+  const dedupStatusSnap = () => Object.assign({}, _dedupProgress, { running: _dedupRunning });
+  const sendDedupStatus = force => {
+    const now = Date.now();
+    if (!force && now - _dedupLastEmit < 250) return;
+    _dedupLastEmit = now;
+    if (win && !win.isDestroyed()) { try { win.webContents.send('dedup:status', dedupStatusSnap()); } catch (e) {} }
+  };
+  const dedupRunFf = (ff, args, timeoutMs) => new Promise(resolve => {
+    let stdout = '', stderr = '', done = false, timer = null, child = null;
+    const fin = r => { if (done) return; done = true; if (timer) clearTimeout(timer); resolve(r); };
+    try { child = spawn(ff, args, { windowsHide: true }); } catch (e) { return resolve({ code: -1, stdout: '', stderr: String((e && e.message) || e) }); }
+    timer = setTimeout(() => { try { child.kill(); } catch (e) {} fin({ code: -2, stdout, stderr }); }, timeoutMs || 60000);
+    try {
+      child.stdout.on('data', d => { stdout += d.toString(); });
+      child.stderr.on('data', d => { stderr += d.toString(); if (stderr.length > 200000) stderr = stderr.slice(-100000); });
+      child.on('error', e => fin({ code: -1, stdout, stderr: String((e && e.message) || e) }));
+      child.on('close', code => fin({ code, stdout, stderr }));
+    } catch (e) { fin({ code: -1, stdout, stderr: String((e && e.message) || e) }); }
+  });
+  const dedupExtractImage = p => {
+    try {
+      const img = nativeImage.createFromPath(p);
+      if (!img || img.isEmpty()) return { ok: false, reason: '无法解码图片' };
+      const sz = img.getSize();
+      if (!sz || !sz.width || !sz.height) return { ok: false, reason: '图片尺寸为 0' };
+      const bmp = img.resize({ width: dedup.SAMPLE_N, height: dedup.SAMPLE_N, quality: 'good' }).toBitmap();
+      const phash = dedup.phashFromBitmap(bmp, dedup.SAMPLE_N, dedup.SAMPLE_N);
+      if (!phash) return { ok: false, reason: 'pHash 计算失败' };
+      return { ok: true, phash, evidence: p };
+    } catch (e) { return { ok: false, reason: String((e && e.message) || e) }; }
+  };
+  const dedupExtractVideo = async p => {
+    try {
+      const ff = enginePick('ffmpeg');
+      if (!ff || !fs.existsSync(ff)) return { ok: false, reason: 'ffmpeg 未就绪' };
+      const probe = await dedupRunFf(ff, ['-hide_banner', '-i', p], 30000);
+      const m = /Duration:\s*(\d+):(\d+):(\d+(?:\.\d+)?)/.exec(probe.stderr || '');
+      const dur = m ? (+m[1]) * 3600 + (+m[2]) * 60 + parseFloat(m[3]) : 0;
+      if (!dur || dur < 0.2) return { ok: false, reason: '无法读取视频时长' };
+      fs.mkdirSync(dedupEvidenceDir, { recursive: true });
+      const out = path.join(dedupEvidenceDir, require('crypto').createHash('sha1').update(p).digest('hex').slice(0, 20) + '.png');
+      const fps = Math.max(0.01, dedup.VIDEO_FRAMES / dur);
+      const cw = 160, ch = 100;
+      const vf = `fps=${fps.toFixed(5)},scale=${cw}:${ch}:force_original_aspect_ratio=decrease,pad=${cw}:${ch}:(ow-iw)/2:(oh-ih)/2:color=black,tile=${dedup.VIDEO_GRID}x${dedup.VIDEO_GRID}`;
+      const r = await dedupRunFf(ff, ['-hide_banner', '-loglevel', 'error', '-y', '-i', p, '-vf', vf, '-frames:v', '1', out], 120000);
+      if (r.code !== 0 || !fs.existsSync(out)) return { ok: false, reason: '抽帧拼图失败：' + String(r.stderr || '').trim().slice(0, 120) };
+      const img = nativeImage.createFromPath(out);
+      if (!img || img.isEmpty()) return { ok: false, reason: '拼图无法解码' };
+      const bmp = img.resize({ width: dedup.SAMPLE_N, height: dedup.SAMPLE_N, quality: 'good' }).toBitmap();
+      const phash = dedup.phashFromBitmap(bmp, dedup.SAMPLE_N, dedup.SAMPLE_N);
+      if (!phash) return { ok: false, reason: 'pHash 计算失败' };
+      return { ok: true, phash, evidence: out };
+    } catch (e) { return { ok: false, reason: String((e && e.message) || e) }; }
+  };
+  const dedupRunScan = async opts => {
+    _dedupRunning = true; _dedupCancel = false;
+    _dedupProgress = { running: true, phase: 'collect', done: 0, total: 0, totalFiles: 0, reused: 0, groups: 0, startedAt: Date.now(), finishedAt: 0, error: '', truncated: false };
+    sendDedupStatus(true);
+    try {
+      const lib = await library.scan();
+      if (!lib || lib.offline) throw new Error('下载目录不可达');
+      const files = [];
+      for (const g of (lib.groups || [])) for (const f of (g.files || [])) {
+        if (!f || !f.path || (f.kind !== 'video' && f.kind !== 'image')) continue;
+        files.push({ path: f.path, kind: f.kind, size: Number(f.size) || 0, mtime: Number(f.mtime) || 0 });
+      }
+      _dedupProgress.totalFiles = files.length;
+      sendDedupStatus(true);
+      const prev = dedup.loadIndex(dedupIndexFile);
+      const r = await dedup.processFiles(files, prev.items, {
+        force: !!(opts && opts.force),
+        concurrency: 1,   // 视频抽帧 CPU/磁盘重，串行更稳
+        shouldCancel: () => _dedupCancel,
+        onProgress: p => {
+          _dedupProgress.phase = p.phase || _dedupProgress.phase;
+          if (typeof p.done === 'number') _dedupProgress.done = p.done;
+          if (typeof p.total === 'number') _dedupProgress.total = p.total;
+          if (typeof p.totalFiles === 'number') _dedupProgress.totalFiles = p.totalFiles;
+          if (typeof p.reused === 'number') _dedupProgress.reused = p.reused;
+          sendDedupStatus(false);
+        },
+        extract: async it => it.kind === 'image' ? dedupExtractImage(it.path) : dedupExtractVideo(it.path),
+        sha1: p => dedup.fileSha1(p)
+      });
+      if (r.canceled) {
+        // 取消后保存已完成条目；本轮未算完/被跳过的条目沿用旧缓存（同 size+mtime+kind 且有 phash），避免取消把已有索引清空
+        const merged = {};
+        for (const [p, it] of Object.entries(r.items || {})) {
+          const old = prev.items && prev.items[p];
+          if (!it.phash && old && old.phash && old.size === it.size && old.mtime === it.mtime && old.kind === it.kind && !old.err) merged[p] = old;
+          else merged[p] = it;
+        }
+        try { dedup.saveIndex(dedupIndexFile, { items: merged }); } catch (e) {}
+        _dedupRunning = false;
+        _dedupProgress.running = false; _dedupProgress.phase = 'canceled'; _dedupProgress.finishedAt = Date.now();
+        log.info('dedup', `扫描已取消（已处理 ${r.processed}，复用 ${r.reused}）`);
+        sendDedupStatus(true);
+        return { ok: true, canceled: true, processed: r.processed, reused: r.reused };
+      }
+      const sv = dedup.saveIndex(dedupIndexFile, { items: r.items });
+      if (!sv.ok) log.warn('dedup', sv.reason || '索引保存失败');
+      _dedupGroups = { groups: r.groups || [], at: Date.now() };
+      _dedupRunning = false;
+      _dedupProgress.running = false; _dedupProgress.phase = 'done'; _dedupProgress.finishedAt = Date.now();
+      _dedupProgress.groups = (r.groups || []).length; _dedupProgress.truncated = !!r.truncated;
+      log.info('dedup', `扫描完成：文件 ${files.length}，复用 ${r.reused}，新算 ${r.processed}，失败 ${r.failed}，重复组 ${(r.groups || []).length}`);
+      sendDedupStatus(true);
+      return { ok: true, groups: (r.groups || []).length, processed: r.processed, reused: r.reused, failed: r.failed };
+    } catch (e) {
+      _dedupRunning = false;
+      _dedupProgress.running = false; _dedupProgress.phase = 'error'; _dedupProgress.finishedAt = Date.now();
+      _dedupProgress.error = String((e && e.message) || e).slice(0, 300);
+      log.warn('dedup', '扫描失败: ' + _dedupProgress.error);
+      sendDedupStatus(true);
+      return { ok: false, reason: _dedupProgress.error };
+    } finally {
+      _dedupRunning = false;
+      _dedupCancel = false;
+    }
+  };
+  ipcMain.handle('dedup:scan', (e, { force, cancel } = {}) => {
+    if (cancel) { if (_dedupRunning) { _dedupCancel = true; return { ok: true, canceling: true }; } return { ok: true, canceling: false }; }
+    if (_dedupRunning) return { ok: false, reason: '正在扫描中' };
+    dedupRunScan({ force: !!force });   // 后台跑：IPC 立即返回，进度经 dedup:status 推送
+    return { ok: true, started: true };
+  });
+  ipcMain.handle('dedup:status', () => dedupStatusSnap());
+  ipcMain.handle('dedup:list', async () => {
+    try {
+      if (!_dedupGroups) {
+        const idx = dedup.loadIndex(dedupIndexFile);
+        const vals = Object.values(idx.items || {});
+        const g = vals.length ? await dedup.groupItems(vals) : { groups: [] };
+        _dedupGroups = { groups: g.groups || [], at: idx.at || 0 };
+      }
+      const st = dedup.loadState(dedupStateFile);
+      const dec = dedup.decorateGroups(_dedupGroups.groups, st);
+      return { ok: true, active: dec.active, decided: dec.decided, at: _dedupGroups.at, status: dedupStatusSnap() };
+    } catch (e) { return { ok: false, reason: String((e && e.message) || e), active: [], decided: [] }; }
+  });
+  ipcMain.handle('dedup:act', (e, { groupId, action, primary } = {}) => {
+    try {
+      if (action === 'merge') {
+        const g = ((_dedupGroups && _dedupGroups.groups) || []).find(x => x.id === String(groupId || ''));
+        if (!g) return { ok: false, reason: '找不到该重复组（请重新扫描）' };
+        if (!(g.items || []).some(it => it.path === String(primary || ''))) return { ok: false, reason: '合并主项必须属于该重复组' };
+      }
+      const st = dedup.loadState(dedupStateFile);
+      const r = dedup.applyDecision(st, { groupId, action, primary });
+      if (!r.ok) return r;
+      const sv = dedup.saveState(dedupStateFile, r.state);
+      if (!sv.ok) return sv;
+      return { ok: true, action: String(action) };
+    } catch (e) { return { ok: false, reason: String((e && e.message) || e) }; }
+  });
   ipcMain.handle('library:scan', async () => {
     const r = await library.scan();
     scheduleTextReindex(r);   // 索引后台增量，不阻塞 scan 返回（见上注）

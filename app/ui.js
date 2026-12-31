@@ -5654,6 +5654,7 @@ function renderLibrary() {
   if (_sig !== _libLimitSig) { _libLimitSig = _sig; _libLimit = LIB_PAGE; }
   const el=$('libList'); if(!el)return;
   _captureFocus(el);   // 夜审计⑩：转写进度 tick 触发的档案重建不打回键盘焦点
+  if (libView === 'dup') { renderDupView(); return; }   // V08-04 感知去重视图（独立于 libData）
   if(!libData){
     if(_libScanError){el.innerHTML='<div class="banner-strip warn" style="margin-bottom:10px"><span class="tag warn">扫描失败</span><span>'+esc(_libScanError)+'——本地文件完整无损，未受影响。</span><button type="button" class="ks-btn" onclick="loadLibrary(true)">重试扫描</button></div>';return;}
     el.innerHTML='<div class="inset-group"><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:38%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:26%;margin:auto 14px"></span></div><div class="ks-row" style="height:42px"><span class="skel" style="height:10px;width:33%;margin:auto 14px"></span></div></div>';return;
@@ -8040,4 +8041,148 @@ async function swbClose() {
   _swb = null;
   if (ov) { ov.hidden = true; ov.innerHTML = ''; }
   if (pending && pending.ok === false) toast('草稿保存失败，请重试', { kind: 'err' });
+}
+
+// ===== V08-04 感知去重（pHash 重复组；默认只提示，不删除/移动任何文件）=====
+let _dup = { active: [], decided: [], loaded: false, status: null, at: 0, err: '', busy: false, poll: 0 };
+const DUP_LEVEL_LABEL = { exact: '完全相同', high: '高度相似', medium: '中度相似', low: '轻度相似' };
+function dupLevelTag(level) {
+  const lb = DUP_LEVEL_LABEL[level] || level || '';
+  const cls = level === 'exact' ? 'err' : level === 'high' ? 'warn' : level === 'medium' ? 'ok' : 'neutral';
+  return '<span class="tag ' + cls + '">' + esc(lb) + '</span>';
+}
+function dupSizeTxt(n) { try { return fmtBytes(Number(n) || 0); } catch (e) { return String(n || 0); } }
+function libDupGo() {
+  switchPage('lib');
+  libView = 'dup';
+  libGroup = null;
+  if (libKw) { libKw = ''; const kb = $('libKw'); if (kb) kb.value = ''; }
+  try { syncLibNav(); } catch (e) {}
+  try { renderP2(); } catch (e) {}
+  try { renderLibrary(); } catch (e) {}
+  dupPollList();
+}
+async function dupPollList() {
+  let r = null;
+  try { r = await window.keepsake.dedupList(); } catch (e) { r = { ok: false, reason: String((e && e.message) || e) }; }
+  if (r && r.ok) {
+    _dup.active = r.active || []; _dup.decided = r.decided || []; _dup.at = r.at || 0; _dup.err = '';
+    if (r.status) _dup.status = r.status;
+    _dup.loaded = true;
+  } else if (r) _dup.err = r.reason || '读取重复列表失败';
+  if (libView === 'dup') renderDupView();
+  const st = _dup.status;
+  clearTimeout(_dup.poll);
+  if (st && st.running) _dup.poll = setTimeout(() => { if (libView === 'dup') dupPollList(); }, 900);
+}
+async function dupScan(force) {
+  if (_dup.busy) return;
+  _dup.busy = true;
+  let r = null;
+  try { r = await window.keepsake.dedupScan({ force: !!force }); } catch (e) { r = { ok: false, reason: String((e && e.message) || e) }; }
+  _dup.busy = false;
+  if (!r || !r.ok) { toast('扫描启动失败：' + ((r && r.reason) || '未知错误')); return; }
+  _dup.status = Object.assign({}, _dup.status || {}, { running: true, phase: 'collect', done: 0, total: 0, totalFiles: 0, reused: 0, startedAt: Date.now() });
+  if (libView === 'dup') renderDupView();
+  clearTimeout(_dup.poll); _dup.poll = setTimeout(() => { if (libView === 'dup') dupPollList(); }, 500);
+}
+async function dupScanCancel() {
+  try { const r = await window.keepsake.dedupScan({ cancel: true }); if (r && r.ok) toast(r.canceling ? '正在取消…' : '当前没有扫描任务'); } catch (e) {}
+}
+async function dupAct(groupId, action, primary) {
+  if (action === 'merge' && !primary) { toast('合并需要指定主项文件'); return; }
+  let r = null;
+  try { r = await window.keepsake.dedupAct(groupId, action, primary || ''); } catch (e) { r = { ok: false, reason: String((e && e.message) || e) }; }
+  if (!r || !r.ok) { toast('操作失败：' + ((r && r.reason) || '未知错误')); return; }
+  toast(action === 'keep' ? '已标记为全部保留（不删除任何文件）'
+    : action === 'ignore' ? '已忽略该组（不删除任何文件）'
+      : action === 'merge' ? '已记录合并决定（仅标记主项，不删除任何文件）' : '已撤销决定');
+  await dupPollList();
+}
+function renderDupView() {
+  const el = $('libList'); if (!el) return;
+  const t = $('libTitle'), s2 = $('libSub');
+  const lh = document.querySelector('.lib-head'); if (lh) lh.style.display = '';
+  const bk = $('libBackBtn'); if (bk) bk.style.display = 'none';
+  if (t) t.textContent = '重复内容';
+  if (s2) s2.textContent = '感知去重（pHash）· 只提示不自动删除文件';
+  for (const id of ['rvSubTools', 'rvLibFilters', 'libBulkBar', 'libTagBar', 'subKpi']) { const n = $(id); if (n) n.style.display = 'none'; }
+  const st = _dup.status || {};
+  const running = !!st.running;
+  const done = Number(st.done) || 0, total = Number(st.total) || 0;
+  const pct = total ? Math.min(100, Math.round(done * 100 / total)) : 0;
+  const phaseTxt = running
+    ? (st.phase === 'group' ? '正在比对画面指纹…' : st.phase === 'collect' ? '正在清点媒体库…' : '正在抽取画面指纹…')
+    : (st.phase === 'error' ? '扫描失败：' + esc(st.error || '') : st.phase === 'canceled' ? '上次扫描已取消' : st.finishedAt ? '上次扫描完成' : '尚未扫描');
+  const prog = running
+    ? '<div class="dup-prog"><div class="dup-prog__bar"><span style="width:' + pct + '%"></span></div><span class="meta">'
+      + (st.phase === 'collect' ? '清点文件…' : ('已处理 ' + done + ' / ' + total + (st.reused ? ' · 复用缓存 ' + st.reused : '')))
+      + '</span><button type="button" class="ks-btn sm" onclick="dupScanCancel()">取消</button></div>'
+    : '';
+  const head = '<div class="card dup-head">'
+    + '<div class="dup-head__row"><div><div class="dup-head__title">重复与近似重复</div><div class="meta">按画面指纹（pHash）比对：完全相同 = 字节一致；高度相似 ≤6 位差异；中度 ≤12；轻度 ≤18。视频取 25 帧拼图比对。只提示，绝不自动删除或移动任何文件。</div></div><span class="sp"></span>'
+    + '<button type="button" class="rv-btn rv-btn--primary" onclick="dupScan(false)"' + (running ? ' disabled' : '') + '>开始扫描</button>'
+    + '<button type="button" class="ks-btn sm" onclick="dupScan(true)"' + (running ? ' disabled' : '') + ' title="忽略缓存，重新抽取全部指纹">强制重算</button></div>'
+    + '<div class="dup-head__stat"><span class="meta">' + phaseTxt + (st.totalFiles ? ' · 库内媒体 ' + st.totalFiles + ' 件' : '') + '</span>'
+    + (st.finishedAt && !running ? '<span class="meta">· ' + esc(new Date(st.finishedAt).toLocaleString('zh-CN', { hour12: false })) + '</span>' : '')
+    + '<span class="sp"></span><span class="meta">待处置 ' + _dup.active.length + ' 组 · 已处置 ' + _dup.decided.length + ' 组</span></div>'
+    + prog + '</div>';
+  if (!_dup.loaded) {
+    el.innerHTML = head + '<div class="empty">正在读取重复内容列表…</div>';
+    return;
+  }
+  if (_dup.err) {
+    el.innerHTML = head + '<div class="banner-strip warn"><span class="tag warn">读取失败</span><span>' + esc(_dup.err) + '</span><button type="button" class="ks-btn sm" onclick="dupPollList()">重试</button></div>';
+    return;
+  }
+  if (!_dup.active.length && !_dup.decided.length) {
+    el.innerHTML = head + '<div class="rv-state"><div class="rv-state__title">还没有发现重复内容</div><div class="rv-state__desc">点「开始扫描」按画面指纹比对本地视频与图片；首次会为每个文件抽指纹，之后增量复用缓存。扫描只读，不会修改或删除任何文件。</div><div class="rv-state__actions"><button class="rv-btn rv-btn--primary" onclick="dupScan(false)">开始扫描</button></div></div>';
+    return;
+  }
+  const itemHtml = (g, it, isPrimary) => {
+    const ev = it.evidence || it.path;
+    const isVid = g.kind === 'video';
+    const base = String(it.path).split(/[\\/]/).pop() || it.path;
+    const thumb = '<img loading="lazy" alt="' + (isVid ? '证据帧拼图' : '图片缩略图') + '" src="' + localImgUrl(ev) + '" onerror="this.remove()">';
+    return '<div class="dup-item"><span class="dup-thumb">' + thumb + (isVid ? '<span class="work-dur">25 帧</span>' : '') + '</span>'
+      + '<div class="dup-item__main"><div class="dup-item__name" title="' + escHtmlAttr(it.path) + '">' + esc(base) + (isPrimary ? ' <span class="meta dup-primary">当前主项</span>' : '') + '</div>'
+      + '<div class="meta dup-item__path" title="' + escHtmlAttr(it.path) + '">' + esc(it.path) + '</div>'
+      + '<div class="meta">' + dupSizeTxt(it.size) + ' · 指纹 ' + esc(it.phash || '') + '</div></div>'
+      + '<span class="dup-item__act"><button type="button" class="ks-btn sm" onclick="openPath(\'' + escAttr(it.path) + '\')">文件夹</button>'
+      + (g.decision ? '' : '<button type="button" class="ks-btn sm" onclick="dupAct(\'' + escAttr(g.id) + '\',\'merge\',\'' + escAttr(it.path) + '\')" title="记录保留这一项为主项；不删除其他文件">以此为主项合并</button>')
+      + '</span></div>';
+  };
+  const groupHtml = g => {
+    const gid = escAttr(g.id);
+    const d = g.decision;
+    const primary = d && d.action === 'merge' ? d.primary : '';
+    const headHtml = '<div class="dup-group__head">' + dupLevelTag(g.level)
+      + '<b>' + (g.kind === 'video' ? '视频' : '图片') + '</b>'
+      + '<span class="meta">' + g.count + ' 件 · 共 ' + dupSizeTxt(g.totalSize) + (g.minDist ? ' · 最小差异 ' + g.minDist + ' 位' : '') + '</span>'
+      + (d ? '<span class="tag neutral">' + ({ keep: '已标记保留', merge: '已记录合并', ignore: '已忽略' }[d.action] || esc(d.action)) + '</span>' : '')
+      + '<span class="sp"></span>'
+      + (d
+        ? '<button type="button" class="ks-btn sm" onclick="dupAct(\'' + gid + '\',\'reset\')">撤销决定</button>'
+        : '<button type="button" class="ks-btn sm" onclick="dupAct(\'' + gid + '\',\'keep\')" title="都保留；仅关闭该组提示">全部保留</button>'
+          + '<button type="button" class="ks-btn sm" onclick="dupAct(\'' + gid + '\',\'ignore\')" title="忽略该组（不再提示）">忽略</button>')
+      + '</div>';
+    const items = (g.items || []).map(it => itemHtml(g, it, primary === it.path)).join('');
+    return '<div class="dup-group" data-id="' + gid + '">' + headHtml + '<div class="dup-items">' + items + '</div></div>';
+  };
+  let body = '';
+  if (_dup.active.length) body += '<div class="dup-section-title meta">待处置 ' + _dup.active.length + ' 组</div>' + _dup.active.map(groupHtml).join('');
+  else body += '<div class="card"><div class="trow"><span class="tag ok">已全部处置</span><span class="tt">当前没有待处置的重复组；已处置的在下方可撤销。</span></div></div>';
+  if (_dup.decided.length) body += '<div class="dup-section-title meta" style="margin-top:14px">已处置 ' + _dup.decided.length + ' 组</div>' + _dup.decided.map(groupHtml).join('');
+  el.innerHTML = head + body + '<div class="lib-footnote">只读提示：本页不会删除、移动或重命名任何文件；「合并」仅记录主项，删除请到对应条目手动操作。</div>';
+}
+if (window.keepsake && typeof window.keepsake.onDedupStatus === 'function') {
+  window.keepsake.onDedupStatus(st => {
+    if (!st) return;
+    _dup.status = st;
+    if (libView === 'dup') {
+      renderDupView();
+      clearTimeout(_dup.poll);
+      _dup.poll = setTimeout(() => { if (libView === 'dup') dupPollList(); }, st.running ? 900 : 300);
+    }
+  });
 }

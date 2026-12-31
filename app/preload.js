@@ -231,6 +231,13 @@ contextBridge.exposeInMainWorld('keepsake', {
   subDiarize: (filePath) => ipcRenderer.invoke('sub:diarize', { filePath }),
   onSubSpeakersReady: (cb) => evBind('sub:speakersReady', cb),
   offSubSpeakersReady: (cb) => evUnbind('sub:speakersReady', cb),
+  // V08-04 感知去重（pHash 重复组；只提示不删文件）
+  dedupScan: (opts) => ipcRenderer.invoke('dedup:scan', opts || {}),
+  dedupStatus: () => ipcRenderer.invoke('dedup:status'),
+  dedupList: () => ipcRenderer.invoke('dedup:list'),
+  dedupAct: (groupId, action, primary) => ipcRenderer.invoke('dedup:act', { groupId, action, primary }),
+  onDedupStatus: (cb) => evBind('dedup:status', cb),
+  offDedupStatus: (cb) => evUnbind('dedup:status', cb),
   srtTranslate: (filePath) => ipcRenderer.invoke('srt:translate', { filePath }),
   srtBurn: (filePath) => ipcRenderer.invoke('srt:burn', { filePath }),
   onLibJob: (cb) => evBind('lib:job', cb),

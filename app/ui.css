@@ -2133,3 +2133,25 @@
 .swb-word{padding:1px 5px;border:1px solid var(--line,rgba(0,0,0,.1));border-radius:var(--r-xs);background:var(--bg-soft,rgba(127,127,127,.08));color:inherit;font:11px/1.5 inherit;cursor:pointer}
 .swb-word:hover{border-color:var(--acc2,#2563eb);color:var(--acc2,#2563eb)}
 @media (max-width:900px){.swb-body{flex-direction:column;overflow:auto}.swb-left{width:100%}.swb-cue{grid-template-columns:56px 84px 1fr}.swb-ops{grid-column:2}.swb-words{grid-column:1/-1}}
+
+/* ===== V08-04 感知去重（重复内容视图） ===== */
+.dup-head{padding:14px 16px;margin-bottom:12px;display:flex;flex-direction:column;gap:10px}
+.dup-head__row{display:flex;align-items:flex-start;gap:10px;flex-wrap:wrap}
+.dup-head__title{font-weight:700;font-size:15px;margin-bottom:2px}
+.dup-head__stat{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.dup-prog{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.dup-prog__bar{flex:0 0 220px;height:6px;border-radius:var(--r-xs);background:var(--line);overflow:hidden}
+.dup-prog__bar span{display:block;height:100%;background:var(--acc);transition:width 200ms var(--ease-out)}
+.dup-section-title{margin:6px 2px 8px;font-weight:600}
+.dup-group{margin-bottom:12px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--panel);overflow:hidden}
+.dup-group__head{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line);background:var(--panel2);flex-wrap:wrap}
+.dup-items{display:flex;flex-direction:column}
+.dup-item{display:flex;align-items:center;gap:10px;padding:8px 12px;border-top:1px solid var(--line)}
+.dup-item:first-child{border-top:none}
+.dup-thumb{position:relative;flex:0 0 72px;width:72px;height:48px;border-radius:var(--r-xs);overflow:hidden;background:var(--panel2);display:grid;place-items:center}
+.dup-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.dup-item__main{min-width:0;flex:1 1 auto}
+.dup-item__name{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dup-item__path{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dup-item__act{display:flex;gap:6px;flex:none;align-items:center}
+.dup-primary{color:var(--acc2);font-weight:600}
