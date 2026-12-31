@@ -7580,7 +7580,7 @@ async function subWorkbench(filePath) {
   let r;
   try { r = await window.keepsake.subOpen(filePath); } catch (e) { r = { ok: false, reason: String(e && e.message || e) }; }
   if (!r || !r.ok) { toast('打不开字幕工作台：' + ((r && r.reason) || '未知错误')); return; }
-  _swb = { srtPath: r.srtPath, mediaPath: r.mediaPath || '', cues: Array.isArray(r.cues) ? r.cues : [], past: [], future: [], savedAt: r.savedAt || 0, recovered: !!r.recovered, staleDraft: !!r.staleDraft, glossary: r.glossary || [], dirty: false, timer: null, lastPushAt: 0, polish: null, busy: '', caret: null, glossOpen: false };
+  _swb = { srtPath: r.srtPath, mediaPath: r.mediaPath || '', cues: Array.isArray(r.cues) ? r.cues : [], past: [], future: [], savedAt: r.savedAt || 0, recovered: !!r.recovered, staleDraft: !!r.staleDraft, glossary: r.glossary || [], dirty: false, timer: null, lastPushAt: 0, polish: null, busy: '', caret: null, glossOpen: false, stopAt: null, editSeq: 0 };
   swbRenderShell();
   swbRenderList();
   swbRenderGloss();
@@ -7635,10 +7635,43 @@ function swbBindVideo() {
     if (!_swb) return;
     const t = (v.currentTime || 0) * 1000; let act = -1;
     for (let i = 0; i < _swb.cues.length; i++) { const c = _swb.cues[i]; if (t >= c.start && t < c.end) { act = i; break; } }
+    // 到句尾立即自动暂停（timeupdate ≈250ms 一次，作为定时器的第二道闸；后台节流时也能停）
+    if (_swb.stopAt && v.currentTime >= _swb.stopAt) swbStopNow();
     const list = $('swbList'); if (!list) return;
     list.querySelectorAll('.swb-cue.on').forEach(n => { if (Number(n.dataset.i) !== act) n.classList.remove('on'); });
     if (act >= 0) { const n = list.querySelector('.swb-cue[data-i="' + act + '"]'); if (n) n.classList.add('on'); }
   });
+  v.addEventListener('ended', () => { swbClearStop(); });
+  // 用户手动暂停（含空格/控件）＝接管播放，撤销单句自动停；自动停由 _swbStopHit 标记豁免
+  v.addEventListener('pause', () => { if (_swb && _swb.stopAt && !_swbStopHit) swbClearStop(); });
+  // 用户自己拖动进度条（排除 swbPlay/swbSeek 触发的程序 seek）：撤销自动停，按普通播放继续
+  v.addEventListener('seeking', () => { if (!_swbSelfSeek && _swb && _swb.stopAt) swbClearStop(); });
+}
+let _swbStopTimer = null;
+let _swbStopHit = false;
+let _swbSelfSeek = false;
+function swbStopNow() {
+  const cur = _swb; const v = $('swbPlayer');
+  if (cur) cur.stopAt = null;
+  if (_swbStopTimer) { clearInterval(_swbStopTimer); _swbStopTimer = null; }
+  if (!v) return;
+  _swbStopHit = true;
+  try { v.pause(); } catch (e) {}
+  _swbStopHit = false;
+}
+function swbClearStop() {
+  if (_swb) _swb.stopAt = null;
+  if (_swbStopTimer) { clearInterval(_swbStopTimer); _swbStopTimer = null; }
+}
+function swbArmStop() {
+  if (_swbStopTimer) { clearInterval(_swbStopTimer); _swbStopTimer = null; }
+  const w = _swb; if (!w || !w.stopAt) return;
+  _swbStopTimer = setInterval(() => {
+    const cur = _swb; const v = $('swbPlayer');
+    if (!cur || !cur.stopAt || !v) { swbClearStop(); return; }
+    // 注意：不能按 v.paused 判断「用户暂停」——play() 是异步的，刚点▶时 paused 仍可能是 true
+    if ((Number(v.currentTime) || 0) >= cur.stopAt - 0.01) swbStopNow();
+  }, 30);
 }
 function swbRenderList() {
   const w = _swb; const box = $('swbList'); if (!w || !box) return;
@@ -7647,11 +7680,21 @@ function swbRenderList() {
     <button type="button" class="swb-time" onclick="swbSeek(${i})" title="跳到这句">${i + 1} · ${swbTimeLabel(c.start)}</button>
     <textarea class="swb-ta" rows="1" spellcheck="false" aria-label="第${i + 1}句原文" oninput="swbEdit(${i},'src',this.value)" onfocus="swbCaret(${i},this)" onkeyup="swbCaret(${i},this)" onclick="swbCaret(${i},this)">${esc(c.src)}</textarea>
     <textarea class="swb-ta swb-dst" rows="1" spellcheck="false" placeholder="译文（可留空）" aria-label="第${i + 1}句译文" oninput="swbEdit(${i},'dst',this.value)">${esc(c.dst || '')}</textarea>
-    <span class="swb-ops"><button type="button" class="btn-mini" onclick="swbPlay(${i})" title="从这句播放">▶</button><button type="button" class="btn-mini" onclick="swbSplit(${i})" title="在原文光标处拆分（未定位光标则取中间）">拆分</button><button type="button" class="btn-mini" onclick="swbMerge(${i})" title="与下一句合并">合并</button></span>
+    <span class="swb-ops"><button type="button" class="btn-mini" onclick="swbPlay(${i})" title="试听本句（播到句尾自动停）">▶</button><button type="button" class="btn-mini" onclick="swbSplit(${i})" title="在原文光标处拆分（未定位光标则取中间）">拆分</button><button type="button" class="btn-mini" onclick="swbMerge(${i})" title="与下一句合并">合并</button></span>
   </div>`).join('');
 }
-function swbSeek(i) { const w = _swb; const v = $('swbPlayer'); if (!w || !w.cues[i] || !v) return; try { v.currentTime = Math.max(0, (Number(w.cues[i].start) || 0) / 1000); } catch (e) {} }
-function swbPlay(i) { const v = $('swbPlayer'); swbSeek(i); if (v) { try { const p = v.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {} } }
+function swbSeek(i) { const w = _swb; const v = $('swbPlayer'); if (!w || !w.cues[i] || !v) return; swbClearStop(); try { _swbSelfSeek = true; v.currentTime = Math.max(0, (Number(w.cues[i].start) || 0) / 1000); } catch (e) {} finally { setTimeout(() => { _swbSelfSeek = false; }, 120); } }
+function swbPlay(i) {
+  const w = _swb; const v = $('swbPlayer'); if (!w || !w.cues[i] || !v) return;
+  const c = w.cues[i];
+  const start = Math.max(0, (Number(c.start) || 0) / 1000);
+  const end = Math.max(0, (Number(c.end) || 0) / 1000);
+  if (_swbStopTimer) { clearInterval(_swbStopTimer); _swbStopTimer = null; }
+  w.stopAt = end > start ? end : null;   // 播到句尾（end）自动暂停
+  try { _swbSelfSeek = true; v.currentTime = start; } catch (e) {} finally { setTimeout(() => { _swbSelfSeek = false; }, 120); }
+  swbArmStop();
+  try { const p = v.play(); if (p && p.catch) p.catch(() => {}); } catch (e) {}
+}
 function swbSetSavedTxt(txt) {
   const el = $('swbSaved'); if (!el || !_swb) return;
   el.textContent = txt || (_swb.dirty ? '有未保存改动…' : (_swb.savedAt ? '草稿已保存 ' + new Date(_swb.savedAt).toLocaleTimeString() : '尚未修改'));
@@ -7661,7 +7704,7 @@ function swbPushHistory(force) {
   const now = Date.now();
   if (!force && now - w.lastPushAt < 600 && w.past.length) { w.lastPushAt = now; return; }
   w.past.push(JSON.stringify(w.cues)); if (w.past.length > 80) w.past.shift();
-  w.future = []; w.lastPushAt = now;
+  w.future = []; w.lastPushAt = force ? 0 : now;   // 结构操作切断打字合并：紧接着的输入必须另起一步撤销
 }
 function swbTouch() { const w = _swb; if (!w) return; w.dirty = true; swbSetSavedTxt('保存中…'); swbScheduleSave(); }
 function swbScheduleSave() { const w = _swb; if (!w) return; clearTimeout(w.timer); w.timer = setTimeout(() => { swbSaveNow(); }, 800); }
@@ -7674,15 +7717,15 @@ async function swbSaveNow() {
   else { swbSetSavedTxt('草稿保存失败：' + ((r && r.reason) || '未知错误')); toast('草稿保存失败：' + ((r && r.reason) || '未知错误'), { kind: 'err' }); }
   return r;
 }
-function swbEdit(i, field, val) { const w = _swb; if (!w || !w.cues[i]) return; swbPushHistory(); w.cues[i] = { ...w.cues[i], [field]: val }; swbTouch(); }
+function swbEdit(i, field, val) { const w = _swb; if (!w || !w.cues[i]) return; swbPushHistory(); w.cues[i] = { ...w.cues[i], [field]: val }; w.editSeq++; swbTouch(); }
 function swbCaret(i, el) { if (!_swb) return; _swb.caret = { i, pos: el.selectionStart == null ? 0 : el.selectionStart }; }
 function swbUndo() {
   const w = _swb; if (!w || !w.past.length) { toast('没有可撤销的改动'); return; }
-  w.future.push(JSON.stringify(w.cues)); w.cues = JSON.parse(w.past.pop()); w.lastPushAt = 0; swbRenderList(); swbTouch();
+  w.future.push(JSON.stringify(w.cues)); w.cues = JSON.parse(w.past.pop()); w.lastPushAt = 0; w.caret = null; w.editSeq++; swbRenderList(); swbTouch();
 }
 function swbRedo() {
   const w = _swb; if (!w || !w.future.length) { toast('没有可重做的改动'); return; }
-  w.past.push(JSON.stringify(w.cues)); w.cues = JSON.parse(w.future.pop()); w.lastPushAt = 0; swbRenderList(); swbTouch();
+  w.past.push(JSON.stringify(w.cues)); w.cues = JSON.parse(w.future.pop()); w.lastPushAt = 0; w.caret = null; w.editSeq++; swbRenderList(); swbTouch();
 }
 function swbSplit(i) {
   const w = _swb; if (!w || !w.cues[i]) return;
@@ -7698,7 +7741,7 @@ function swbSplit(i) {
   const dst = String(c.dst || ''); let ld = '', rd = '';
   if (dst) { const dp = Math.round(dst.length * pos / src.length); ld = dst.slice(0, dp).trim(); rd = dst.slice(dp).trim(); }
   const next = w.cues.slice(); next.splice(i, 1, { start, end: mid, src: ls, dst: ld }, { start: mid, end, src: rs, dst: rd });
-  w.cues = next; w.caret = null; swbRenderList(); swbTouch();
+  w.cues = next; w.caret = null; w.editSeq++; swbRenderList(); swbTouch();
 }
 function swbMerge(i) {
   const w = _swb; if (!w || !w.cues[i] || !w.cues[i + 1]) { toast('最后一句没有可合并的下一句'); return; }
@@ -7706,7 +7749,7 @@ function swbMerge(i) {
   const a = w.cues[i], b = w.cues[i + 1];
   const merged = { start: a.start, end: Math.max(a.end, b.end), src: swbJoinText(a.src, b.src), dst: swbJoinText(a.dst, b.dst) };
   const next = w.cues.slice(); next.splice(i, 2, merged);
-  w.cues = next; swbRenderList(); swbTouch();
+  w.cues = next; w.caret = null; w.editSeq++; swbRenderList(); swbTouch();
 }
 function swbReplaceAll() {
   const w = _swb; if (!w) return;
@@ -7723,12 +7766,12 @@ function swbReplaceAll() {
   const doRep = s => String(s == null ? '' : s).replace(re, (...args) => {
     count++;
     if (!useRe) return rep;
-    const m = args[0]; const groups = args.slice(1, -2);
+    const m = args[0]; const tail = typeof args[args.length - 1] === 'object' ? 3 : 2; const groups = args.slice(1, args.length - tail);
     return rep.replace(/\$(\$|&|\d{1,2})/g, (all, g) => g === '$' ? '$' : g === '&' ? m : (groups[Number(g) - 1] != null ? groups[Number(g) - 1] : all));
   });
   const next = w.cues.map(c => ({ ...c, src: scope === 'dst' ? c.src : doRep(c.src), dst: scope === 'src' ? c.dst : doRep(c.dst) }));
   if (!count) { toast('没有找到「' + q + '」'); return; }
-  swbPushHistory(true); w.cues = next; swbRenderList(); swbTouch(); toast('已替换 ' + count + ' 处');
+  swbPushHistory(true); w.cues = next; w.caret = null; w.editSeq++; swbRenderList(); swbTouch(); toast('已替换 ' + count + ' 处');
 }
 function swbToggleGloss() {
   const w = _swb; if (!w) return;
@@ -7756,6 +7799,7 @@ async function swbSaveGlossary(apply) {
   const w = _swb; if (!w) return;
   const terms = swbParseGloss();
   let r; try { r = await window.keepsake.subGlossarySet(terms); } catch (e) { r = { ok: false, reason: String(e && e.message || e) }; }
+  if (_swb !== w) return;
   if (!r || !r.ok) { toast('术语表保存失败：' + ((r && r.reason) || '未知错误')); return; }
   w.glossary = r.terms || terms;
   if (!apply) { toast('术语表已保存（' + w.glossary.length + ' 条）'); return; }
@@ -7772,7 +7816,7 @@ function swbApplyGlossary(terms) {
   const doRep = s => String(s == null ? '' : s).replace(re, m => { count++; return map.has(m.toLowerCase()) ? map.get(m.toLowerCase()) : m; });
   const next = w.cues.map(c => ({ ...c, src: doRep(c.src), dst: doRep(c.dst) }));
   if (!count) { toast('没有命中任何术语'); return; }
-  swbPushHistory(true); w.cues = next; swbRenderList(); swbTouch(); toast('术语表已应用：替换 ' + count + ' 处');
+  swbPushHistory(true); w.cues = next; w.caret = null; w.editSeq++; swbRenderList(); swbTouch(); toast('术语表已应用：替换 ' + count + ' 处');
 }
 function swbSetBusy() { const el = $('swbBusy'); if (el && _swb) el.textContent = _swb.busy || ''; }
 async function swbPolish() {
@@ -7780,10 +7824,15 @@ async function swbPolish() {
   if (w.busy) { toast('正在处理：' + w.busy); return; }
   if (!w.cues.length) return;
   w.busy = 'AI 润色中…'; swbSetBusy();
+  const seq0 = w.editSeq; const snap = w.cues.map(c => String(c.src == null ? '' : c.src));
   let r; try { r = await window.keepsake.subAiPolish(w.cues, w.cues.map((_, i) => i), w.glossary || []); } catch (e) { r = { ok: false, reason: String(e && e.message || e) }; }
+  if (_swb !== w) return;   // 等待期间工作台已关闭/重开：结果作废，绝不写进新会话
   w.busy = ''; swbSetBusy();
   if (!r || !r.ok) { toast('AI 润色失败：' + ((r && r.reason) || '未知错误')); return; }
-  w.polish = { items: r.items || [], failed: r.failed || 0, chosen: {} };
+  if (w.editSeq !== seq0) { toast('字幕在 AI 润色期间被改动过，本次建议已作废，请重新点「AI 润色」', { kind: 'warn' }); return; }
+  const kept = (r.items || []).filter(it => w.cues[it.id] && String(w.cues[it.id].src == null ? '' : w.cues[it.id].src) === it.before && it.before === snap[it.id]);
+  if (!kept.length && (r.items || []).length) { toast('字幕在 AI 润色期间被改动过，本次建议已作废，请重新点「AI 润色」', { kind: 'warn' }); return; }
+  w.polish = { items: kept, failed: r.failed || 0, chosen: {} };
   (w.polish.items || []).forEach(it => { w.polish.chosen[it.id] = true; });
   swbRenderPolish();
   if (w.polish.failed) toast('AI 润色完成，但有 ' + w.polish.failed + ' 句未返回（可重试）', { kind: 'warn' });
@@ -7807,9 +7856,11 @@ function swbAcceptPolish() {
   if (!items.length) { toast('没有勾选任何建议'); return; }
   swbPushHistory(true);
   const next = w.cues.map(c => ({ ...c }));
-  for (const it of items) { if (next[it.id]) next[it.id] = { ...next[it.id], src: it.after }; }
-  w.cues = next; w.polish = null; swbRenderPolish(); swbRenderList(); swbTouch();
-  toast('已采用 ' + items.length + ' 条润色建议');
+  let applied = 0;
+  for (const it of items) { if (next[it.id] && String(next[it.id].src == null ? '' : next[it.id].src) === it.before) { next[it.id] = { ...next[it.id], src: it.after }; applied++; } }
+  if (!applied) { w.polish = null; swbRenderPolish(); toast('建议已过期（句子被改过），请重新润色', { kind: 'warn' }); return; }
+  w.cues = next; w.caret = null; w.editSeq++; w.polish = null; swbRenderPolish(); swbRenderList(); swbTouch();
+  toast('已采用 ' + applied + ' 条润色建议' + (applied < items.length ? '（' + (items.length - applied) + ' 条已过期跳过）' : ''));
 }
 function swbClosePolish() { if (_swb) { _swb.polish = null; swbRenderPolish(); } }
 async function swbTranslate() {
@@ -7818,11 +7869,23 @@ async function swbTranslate() {
   const need = w.cues.filter(c => !String(c.dst || '').trim()).length;
   if (!need) { toast('所有句子都有译文了'); return; }
   w.busy = 'AI 翻译 ' + need + ' 句…'; swbSetBusy();
+  const snap = w.cues.map(c => ({ src: String(c.src == null ? '' : c.src), dst: String(c.dst == null ? '' : c.dst) }));
   let r; try { r = await window.keepsake.subAiTranslate(w.cues); } catch (e) { r = { ok: false, reason: String(e && e.message || e) }; }
+  if (_swb !== w) return;
   w.busy = ''; swbSetBusy();
   if (!r || !r.ok) { toast('AI 翻译失败：' + ((r && r.reason) || '未知错误')); return; }
-  swbPushHistory(true); w.cues = r.cues || w.cues; swbRenderList(); swbTouch();
-  toast('AI 翻译完成：' + (r.translated || 0) + ' 句' + (r.failed ? '（' + r.failed + ' 句未返回，可再点一次补译）' : ''));
+  // 只把译文合并回「请求时那一句：原文没变、译文仍为空」的位置——等待期间的编辑/拆分/撤销不被覆盖
+  const got = Array.isArray(r.cues) ? r.cues : [];
+  let applied = 0, gotAny = 0;
+  const next = w.cues.map((c, i) => {
+    const g = got[i]; const s = snap[i];
+    if (g && String(g.dst || '').trim()) gotAny++;
+    if (g && s && String(g.dst || '').trim() && String(c.src == null ? '' : c.src) === s.src && !String(c.dst || '').trim() && !s.dst) { applied++; return { ...c, dst: String(g.dst) }; }
+    return c;
+  });
+  if (!applied) { toast('AI 翻译完成，但字幕在等待期间被改过，译文没有写入，请重新点一次', { kind: 'warn' }); return; }
+  swbPushHistory(true); w.cues = next; w.caret = null; w.editSeq++; swbRenderList(); swbTouch();
+  toast('AI 翻译完成：' + applied + ' 句' + (r.failed ? '（' + r.failed + ' 句未返回，可再点一次补译）' : '') + (gotAny > applied ? '（' + (gotAny - applied) + ' 句因等待期间改动已跳过）' : ''));
 }
 async function swbExport(mode) {
   const w = _swb; if (!w) return;
@@ -7834,6 +7897,7 @@ async function swbClose() {
   const w = _swb; if (!w) return;
   clearTimeout(w.timer); w.timer = null;
   const ov = $('subwb'); const v = $('swbPlayer');
+  swbClearStop();
   if (v) { try { v.pause(); } catch (e) {} }
   let pending = null;
   if (w.dirty) { try { pending = await swbSaveNow(); } catch (e) { pending = { ok: false }; } }

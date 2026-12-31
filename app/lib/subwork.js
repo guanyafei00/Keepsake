@@ -145,7 +145,10 @@ function searchReplace(cues, opts = {}) {
     count++;
     if (useRegex) {
       // 正则模式允许 $1 捕获组：借 String.replace 的模板展开，再以回调计数
-      const m = args[0]; const groups = args.slice(1, -2);
+      const m = args[0];
+      // 有命名捕获组时回调末尾多一个 groups 对象：tail 取 3，否则 2，避免把 offset 当成捕获组
+      const tail = typeof args[args.length - 1] === 'object' ? 3 : 2;
+      const groups = args.slice(1, args.length - tail);
       const tpl = replacement.replace(/\$(\$|&|\d{1,2})/g, (all, g) => g === '$' ? '$' : g === '&' ? m : (groups[Number(g) - 1] != null ? groups[Number(g) - 1] : all));
       return tpl;
     }
@@ -418,7 +421,7 @@ function resolveOpen({ filePath, userData }) {
   let cues = fromDisk, recovered = false, savedAt = null, staleDraft = false;
   if (draft) {
     if (draft.savedAt >= mtime) { cues = draft.cues; recovered = true; savedAt = draft.savedAt; }
-    else staleDraft = true;
+    else { staleDraft = true; clearDraft(userData, srtPath); }   // 过期草稿清掉，避免每次打开都提示
   }
   return { ok: true, srtPath, mediaPath, bilingual, cues, recovered, savedAt, staleDraft };
 }

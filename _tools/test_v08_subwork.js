@@ -269,6 +269,7 @@ const SAMPLE_BI = [
     assert.strictEqual(op3.recovered, false, '过期草稿不覆盖磁盘字幕');
     assert.strictEqual(op3.staleDraft, true);
     assert.strictEqual(op3.cues[0].src, '傍晚的时候，小镇的街道慢慢安静下来。');
+    assert.strictEqual(fs.existsSync(S.draftFile(ud, srtPath)), false, '过期草稿打开时自动清理（不残留反复提示）');
 
     // 导出双语：无译文拒绝
     const exBad = S.exportWorkbook({ srtPath, cues: op3.cues, mode: 'bilingual', userData: ud });
@@ -311,6 +312,27 @@ const SAMPLE_BI = [
     assert.strictEqual(S.bilingualPath(enSrt), path.join(dir, 'vid2.zh.srt'));
     assert.strictEqual(S.bilingualPath(srtPath), path.join(dir, 'vid.zh.srt'));
     assert.strictEqual(S.bilingualPath(biFile), biFile, '已是双语名导出路径就是自身');
+  });
+
+  // ⑪ V08-02b 自查修复回归：命名捕获组 $N 越界不串到 offset；UI 单句试听自动停 + 竞态守卫
+  await t('⑪ 回归：正则命名捕获组 $3 越界保留原文（不串成 offset）；UI 含试听自动停与 AI 返回守卫', async () => {
+    const cues = [{ start: 0, end: 1000, src: 'a-b', dst: '' }];
+    const r = S.searchReplace(cues, { query: '(?<x>a)-(?<y>b)', replacement: '[$1|$2|$3]', regex: true });
+    assert.strictEqual(r.ok, true);
+    assert.strictEqual(r.cues[0].src, '[a|b|$3]', '数字捕获组越界应保留 $3，不能吃进 offset');
+    const r2 = S.searchReplace([{ start: 0, end: 1, src: 'a-b', dst: '' }], { query: '(a)-(b)', replacement: '$2+$1', regex: true });
+    assert.strictEqual(r2.cues[0].src, 'b+a', '普通数字捕获组仍正常');
+    const ui = src('app/ui.js');
+    assert.ok(/function swbArmStop\(/.test(ui) && /function swbClearStop\(/.test(ui), 'UI 有试听自动停的定时器与清理');
+    assert.ok(/w\.stopAt = end > start \? end : null/.test(ui), 'swbPlay 记录句尾时间');
+    assert.ok(/if \(_swb !== w\) return;/.test(ui), 'AI 异步返回后有会话守卫（关闭/重开不串）');
+    for (const fn of ['swbPolish', 'swbTranslate', 'swbSaveGlossary']) {
+      const seg = ui.slice(ui.indexOf('function ' + fn), ui.indexOf('function ' + fn) + 2600);
+      assert.ok(/if \(_swb !== w\) return;/.test(seg), fn + ' 等待返回后守卫会话');
+    }
+    assert.ok(/w\.editSeq !== seq0/.test(ui), '润色期间被编辑 → 建议作废');
+    assert.ok(/!String\(c\.dst \|\| ''\)\.trim\(\) && !s\.dst/.test(ui), '翻译只合并到仍未译且原文未变的句');
+    assert.ok(/w\.lastPushAt = force \? 0 : now/.test(ui), '结构操作切断打字撤销合并');
   });
 
   // ⑩ 接线契约
