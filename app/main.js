@@ -927,6 +927,8 @@ const asrMod = require('./lib/ipc_asr');
 asrMod.configure(() => ({ win, settingsSaveResult, insideOutDir, enqueueTranscribe, enqueueTranslate, enqueueBurn, asrQueue, toastMsg, dialog, app }));
 const subworkMod = require('./lib/ipc_subwork');   // V08-02 字幕工作台：草稿/拆分合并/搜索替换/术语表/AI 润色/导出
 subworkMod.configure(() => ({ win, userData, insideOutDir, toastMsg, _engineFetchImpl }));
+const readerMod = require('./lib/ipc_reader');   // V08-05 阅读器：时间戳大纲/高亮批注/Side 问答/截图/高亮导出
+readerMod.configure(() => ({ userData, insideOutDir, toastMsg, _engineFetchImpl, enginePick, textindex }));
 const subsMod = require('./lib/ipc_subs');
 subsMod.configure(() => ({ win, shell, dialog, queue, checkAllSubs, insideOutDir, CHECK_INTERVAL_MS, CHECK_ROUND_HOST_QUOTA, stripFileExt, settings }));   // 找bug轮：补漏 settings
 const queueMod = require('./lib/ipc_queue');
@@ -3349,6 +3351,7 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
   // ===== 本地转写（Whisper，照 VidBee 方法：模型自选下载 + 镜像切换）=====
   asrMod.registerIpc(ipcMain);
   subworkMod.registerIpc(ipcMain);   // V08-02 字幕工作台
+  readerMod.registerIpc(ipcMain);   // V08-05 阅读器（大纲/高亮批注/Side 问答/截图/导出）
   // 媒体库删除：移入系统回收站（可恢复），只许删下载目录内的文件
   ipcMain.handle('lib:trash', async (e, { filePath }) => {
     const resolved = insideOutDir(filePath);

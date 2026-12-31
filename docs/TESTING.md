@@ -149,6 +149,8 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/verify_v08_dedup_realwin.js` | manual | 是 | 否 | 隔离 userData + 隔离 outDir（CDP 9408；真实图片/近图+同一视频两份，真 ffmpeg 抽 25 帧拼图与 nativeImage pHash；验证分组/分级/证据帧/Keep-Merge-忽略-重置落盘/默认不删文件/取消/0 JS 错） | Win | 分钟级 | 否 |
 | `_tools/test_v08_models_dir.js` | unit | 否 | 否 | 临时目录（settings 归一化/models_dir 列表与搬迁 EXDEV·junction/热切换/临时清理正则/真实 python 跑 SenseVoice 分句/`settings:pickModelsDir` 处理器假对话框全流程；不启 electron/不联网） | 全平台 | 秒级 | 是 |
 | `_tools/verify_v08_modelsdir_realwin.js` | manual | 是 | 否 | 隔离 userData + 隔离命名目录（CDP 9409；设置页改模型目录→搬迁旧模型→重启保持→恢复默认搬回；启动清理插件/分离临时件；不碰真实库） | Win | 分钟级 | 否 |
+| `_tools/test_v08_reader.js` | unit | 否 | 否 | 临时目录（outline 归一化/时间戳大纲段数/notes.json 原子读写/高亮批注 CRUD·搜索·导出/Side 问答 prompt 裁剪与引用解析/`ipc_reader` 8 通道 handler 注入 aiRun·ffmpegRun·textindex；不启 electron/不联网） | 全平台 | 秒级 | 是 |
+| `_tools/verify_v08_reader_realwin.js` | manual | 是 | 否 | 隔离 userData + 隔离 outDir（CDP 9410；30 分钟素材真窗打开字幕工作台→生成 8–15 段大纲→点大纲跳播 currentTime 变化→高亮+批注落 .notes.json/.highlights.md→搜索→导出→Side 问答 mock AI 引用跳播→真 ffmpeg 截图→0 JS 错） | Win | 分钟级 | 否 |
 | `_tools/verify_v08_asr_engines_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9396，真实 userData 拷贝 + PYTHONPATH stub 模块模拟 python 依赖） | Win | 分钟级 | 否 |
 | `_tools/verify_v08_inapp_downloads_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9398，真实 userData 拷贝） | Win | 分钟级 | 否 |
 | `_tools/verify_v08_packaged_resources.js` | manual | 是 | 否 | 打包态 win-unpacked（先 `electron-builder --win nsis` 出包；隔离 userData + CDP 9402；PATH 前置基准 venv 模拟 python 依赖） | Win | 分钟级 | 否 |

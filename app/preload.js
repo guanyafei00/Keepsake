@@ -233,6 +233,15 @@ contextBridge.exposeInMainWorld('keepsake', {
   subDiarize: (filePath) => ipcRenderer.invoke('sub:diarize', { filePath }),
   onSubSpeakersReady: (cb) => evBind('sub:speakersReady', cb),
   offSubSpeakersReady: (cb) => evUnbind('sub:speakersReady', cb),
+  // V08-05 阅读器（时间戳大纲/高亮批注/Side 问答/截图/导出）
+  readerOpen: (filePath) => ipcRenderer.invoke('reader:open', { filePath }),
+  readerSaveNotes: (filePath, notes) => ipcRenderer.invoke('reader:saveNotes', { filePath, notes }),
+  readerGenOutline: (filePath, cues, maxSegments) => ipcRenderer.invoke('reader:genOutline', { filePath, cues, maxSegments }),
+  readerHlSave: (filePath, highlight) => ipcRenderer.invoke('reader:hlSave', { filePath, highlight }),
+  readerHlDel: (filePath, id) => ipcRenderer.invoke('reader:hlDel', { filePath, id }),
+  readerAsk: (filePath, question, cues, outline) => ipcRenderer.invoke('reader:ask', { filePath, question, cues, outline }),
+  readerShot: (filePath, ms) => ipcRenderer.invoke('reader:shot', { filePath, ms }),
+  readerExportHl: (filePath, title) => ipcRenderer.invoke('reader:exportHl', { filePath, title }),
   // V08-04 感知去重（pHash 重复组；只提示不删文件）
   dedupScan: (opts) => ipcRenderer.invoke('dedup:scan', opts || {}),
   dedupStatus: () => ipcRenderer.invoke('dedup:status'),

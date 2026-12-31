@@ -2133,6 +2133,39 @@
 .swb-word{padding:1px 5px;border:1px solid var(--line,rgba(0,0,0,.1));border-radius:var(--r-xs);background:var(--bg-soft,rgba(127,127,127,.08));color:inherit;font:11px/1.5 inherit;cursor:pointer}
 .swb-word:hover{border-color:var(--acc2,#2563eb);color:var(--acc2,#2563eb)}
 @media (max-width:900px){.swb-body{flex-direction:column;overflow:auto}.swb-left{width:100%}.swb-cue{grid-template-columns:56px 84px 1fr}.swb-ops{grid-column:2}.swb-words{grid-column:1/-1}}
+/* V08-05 阅读器（时间戳大纲 / 高亮批注 / Side 问答 / 截图） */
+.swb-rdr{border-bottom:1px solid var(--line,rgba(0,0,0,.08))}
+.swb-rdr-bar{display:flex;align-items:center;gap:8px;padding:8px 16px;flex-wrap:wrap}
+.swb-rdr-title{font-size:12px;color:var(--txt2,#5b6470)}
+.swb-rdr-bar .ks-btn.on{border-color:var(--acc2,#2563eb);color:var(--acc2,#2563eb)}
+.swb-rdr-panel{padding:10px 16px;border-top:1px solid var(--line,rgba(0,0,0,.08));background:var(--bg-recessed,rgba(0,0,0,.03));max-height:34vh;overflow:auto}
+.rdr-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:8px}
+.rdr-list{display:flex;flex-direction:column;gap:6px}
+.rdr-seg,.rdr-hl{display:flex;align-items:flex-start;gap:8px;padding:8px;border:1px solid var(--line,rgba(0,0,0,.1));border-radius:var(--r);background:var(--bg-card,#fff)}
+.rdr-time{font:12px/1.4 Consolas,monospace;background:none;border:none;color:var(--acc2,#2563eb);cursor:pointer;padding:2px 0;text-align:left;white-space:nowrap}
+.rdr-time:hover{text-decoration:underline}
+.rdr-seg-main{flex:1;min-width:0}
+.rdr-seg-title{font-size:13px;font-weight:600;color:var(--txt,#1f2328)}
+.rdr-seg-sum{font-size:12px;line-height:1.5;color:var(--txt2,#5b6470);margin-top:2px}
+.rdr-shot{height:54px;max-width:96px;object-fit:cover;border-radius:var(--r-sm);border:1px solid var(--line,rgba(0,0,0,.12));cursor:pointer;flex:none}
+.rdr-hl-form{display:flex;flex-direction:column;gap:6px;margin-bottom:10px;padding:8px;border:1px solid var(--line,rgba(0,0,0,.1));border-radius:var(--r);background:var(--bg-card,#fff)}
+.rdr-hl-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.rdr-hl-range{font:12px/1.4 Consolas,monospace;color:var(--txt2,#5b6470)}
+.rdr-hl-ta{width:100%;box-sizing:border-box;resize:vertical;min-height:32px;padding:6px 8px;border:1px solid var(--line,rgba(0,0,0,.12));border-radius:var(--r-sm);background:var(--bg-input,#fff);color:inherit;font:13px/1.5 inherit}
+.rdr-hl-dot{width:10px;height:10px;border-radius:999px;flex:none;margin-top:4px;border:1px solid var(--line,rgba(0,0,0,.2))}
+.rdr-c-yellow{background:#f2c94c}
+.rdr-c-green{background:#6fcf97}
+.rdr-c-blue{background:#56ccf2}
+.rdr-c-pink{background:#f178b6}
+.rdr-hl-text{font-size:13px;line-height:1.5;white-space:pre-wrap;word-break:break-word}
+.rdr-hl-note{font-size:12px;line-height:1.5;color:var(--txt2,#5b6470);margin-top:2px;white-space:pre-wrap;word-break:break-word}
+.rdr-hl-ops{display:flex;gap:4px;flex:none}
+.rdr-ask-inp{flex:1;min-width:220px}
+.rdr-qa{padding:8px;border:1px solid var(--line,rgba(0,0,0,.1));border-radius:var(--r);background:var(--bg-card,#fff)}
+.rdr-qa-q{font-size:13px;font-weight:600;margin-bottom:4px}
+.rdr-qa-a{font-size:13px;line-height:1.6;color:var(--txt,#1f2328);word-break:break-word}
+.rdr-cite{display:inline-block;margin:0 2px;padding:0 5px;border:1px solid var(--line,rgba(0,0,0,.14));border-radius:var(--r-xs);background:var(--accbg,rgba(37,99,235,.1));color:var(--acc2,#2563eb);font:12px/1.5 Consolas,monospace;cursor:pointer}
+.rdr-cite:hover{border-color:var(--acc2,#2563eb)}
 
 /* ===== V08-04 感知去重（重复内容视图） ===== */
 .dup-head{padding:14px 16px;margin-bottom:12px;display:flex;flex-direction:column;gap:10px}
