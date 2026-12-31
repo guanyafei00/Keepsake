@@ -178,7 +178,7 @@ function mkFetch(routes) {
       assert.ok(new RegExp("ipcMain\\.handle\\('" + ch + "'").test(main), 'main 注册 ' + ch);
       assert.ok(baseline.includes(ch), 'baseline 含 ' + ch);
     }
-    assert.strictEqual(baseline.length, 195, '基线总数 195（189 + 6）');
+    assert.ok(baseline.length >= 195, '基线总数不少于 195（V07.1 时 195，后续版本继续增长）');
     for (const fn of ['kbSyncGet', 'kbSyncSet', 'kbSyncPickDir', 'kbSyncTest', 'kbSyncPush', 'kbSyncExportZip']) {
       assert.ok(new RegExp('\\b' + fn + '\\s*:').test(pre), 'preload 暴露 ' + fn);
     }

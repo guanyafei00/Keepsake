@@ -238,6 +238,7 @@
       <div>
         <section class="card dash-card"><div class="chead"><h2 class="sec">Whisper 模型</h2><span class="sp"></span><label class="meta">下载源 <select id="transMirror" aria-label="模型下载源" onchange="switchTransMirror(this.value)" style="max-width:180px"></select></label></div>
           <div class="meta" style="margin-bottom:6px">官方 HuggingFace 可切换 · 下载后 SHA-256 校验 · 删除释放空间</div>
+          <div id="transEngines"></div>
           <div id="transModels"><div class="meta">模型状态加载中…</div></div>
           <div class="setline" style="margin-top:10px"><div><b>自动字幕</b><div class="meta">新视频先抓官方字幕，无字幕时本地转写兜底</div></div><span class="sp"></span><button type="button" class="ks-switch" id="transAutoSubSw" aria-label="自动字幕开关" onclick="toggleTransAuto('sub')"></button></div>
           <div class="setline"><div><b>双语字幕保留</b><div class="meta">生成双语后保留哪些文件</div></div><span class="sp"></span><select id="transSrtKeep" aria-label="双语字幕保留" onchange="saveSrtKeep(this.value)" style="flex:0 1 200px;min-width:120px;width:200px"><option value="all">全部保留</option><option value="bilingual">只留双语版</option><option value="zh">只留中文版</option><option value="original">只留原文</option></select></div>
@@ -502,6 +503,7 @@
     <div class="card">
       <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-text"></use></svg> 本地转写（Whisper）<span class="rec">推荐 Turbo</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc-solid);color:var(--acc-solid-text);margin-left:6px">本地 AI</span></h3>
       <div class="desc">下载转写模型到本机，<b>音频不会上传任何服务器</b>，模型下载后完全离线可用 · 下载任务勾「转写」或媒体库文件操作里点转写图标即可生成带时间戳的字幕（SRT）和文字稿（TXT）</div>
+      <div id="asrEngineList"><div class="empty">引擎状态加载中…</div></div>
       <div id="asrModelList"><div class="empty">加载中…</div></div>
       <div class="row" style="margin:12px 0 0">
         <label>模型下载源</label>

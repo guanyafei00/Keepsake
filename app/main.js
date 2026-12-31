@@ -682,9 +682,12 @@ app.whenReady().then(() => {
   try { source.onSaveError(r => log.warn('source', '保存失败: ' + (r.reason || ''))); subs.onSaveError(r => { log.warn('subs', '保存失败: ' + (r.reason || '')); toastMsg('订阅保存失败：' + (r.reason || '')); }); strategy.onSaveError(r => log.warn('strategy', '保存失败: ' + (r.reason || ''))); } catch(e) {}   // 来源索引+归档清单（A2）持久化（此前从未接线：重启清零导致手动下载判定全丢、订阅角标消失）
   asr.configure({
     binDir: binDir(), enginesDir, modelsDir: path.join(userData, 'asr-models'),
-    onPersist: patch => settings.set(patch)   // 默认模型持久化到 settings.json
+    onPersist: patch => settings.set(patch),   // 默认模型持久化到 settings.json
+    userPluginsDir: path.join(userData, 'asr-plugins'),   // V08-01：用户可覆盖的插件脚本目录
+    bundledPluginsDir: app.isPackaged ? path.join(process.resourcesPath, 'asr_plugins') : path.join(__dirname, 'resources', 'asr_plugins')
   });
   asr.restoreActive(settings.get().asrModel);   // 恢复上次选的默认模型
+  asr.restoreActiveEngine(settings.get().asrEngine);   // V08-01：恢复上次选的转写引擎（默认 whisper-cpp）
   if (settings.get().asrMirror) asr.setMirror(settings.get().asrMirror);   // 恢复持久化的模型下载源
   require('./lib/download_source').setMode(settings.get().downloadSource);   // 恢复引擎/更新下载源选择
 

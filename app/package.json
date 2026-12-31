@@ -75,6 +75,10 @@
         {
           "from": "../THIRD-PARTY-NOTICES.md",
           "to": "THIRD-PARTY-NOTICES.md"
+        },
+        {
+          "from": "resources/asr_plugins",
+          "to": "asr_plugins"
         }
       ],
       "identity": null,
@@ -102,6 +106,10 @@
         {
           "from": "../THIRD-PARTY-NOTICES.md",
           "to": "THIRD-PARTY-NOTICES.md"
+        },
+        {
+          "from": "resources/asr_plugins",
+          "to": "asr_plugins"
         }
       ]
     },

@@ -317,6 +317,8 @@ function set(patch) {
   if (p.mcpOn !== undefined) p.mcpOn = !!p.mcpOn;   // R1.7 MCP 总开关（默认关：AI 治理，开是用户主动行为）
   if (p.autoSubtitle !== undefined) p.autoSubtitle = !!p.autoSubtitle;
   if (p.srtKeep !== undefined && !['all', 'bilingual', 'zh', 'original'].includes(p.srtKeep)) p.srtKeep = 'all';
+  // V08-01：转写引擎名白名单（非法/未知不落盘，保持原值；默认 whisper-cpp）
+  if (p.asrEngine !== undefined && !['whisper-cpp', 'faster-whisper', 'sensevoice'].includes(p.asrEngine)) delete p.asrEngine;
   if (p.clipboardWatch !== undefined) p.clipboardWatch = !!p.clipboardWatch;
   // P2：updateUrl 写入校验——非 https（localhost 例外）拒绝并保留旧值，不落盘坏源
   if (p.updateUrl !== undefined && p.updateUrl !== '' && !isHttpsOrLocalhost(p.updateUrl)) p.updateUrl = data.updateUrl || '';

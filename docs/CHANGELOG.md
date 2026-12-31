@@ -4,6 +4,16 @@
 [GitHub Releases](https://github.com/guanyafei00/Keepsake/releases)，
 始终下最新版（Latest）即可，旧版本仅供查阅记录。
 
+## v0.8（未发布）
+
+### 转写引擎适配器（V08-01a）
+
+- 转写不再只支持内置 whisper.cpp：新增 ASR 适配器框架，设置页与转写文稿页可查看三个转写引擎状态并在「Whisper.cpp（内置）」「faster-whisper（Python 插件）」「SenseVoice（FunASR 中文优化）」之间切换；切换结果写入设置，重启后保持。
+- Python 插件引擎按需安装：自动探测本机 Python 3 与依赖模块，未安装时直接给出可执行的 pip 安装命令；未就绪的引擎不可切换并说明原因（不静默回退到其它引擎）。
+- GPU 自动探测与 CPU 回退：NVIDIA（CUDA）/ Apple Silicon（Metal）探测结果在界面显示；内置 whisper.cpp 固定 CPU，Python 引擎在检测到受支持 GPU 时自动启用，否则回退 CPU 并写明原因。
+- 插件转写复用既有产物安全管线：先写临时区校验字幕非空，覆盖旧字幕前自动备份，失败/超时不覆盖旧字幕并清理临时文件；进度走插件协议（KS_PROGRESS），错误原样透出（KS_ERROR）。
+- 随包附带两个零额外依赖的插件脚本（`resources/asr_plugins`）：faster-whisper（分段进度 + SRT/TXT）与 SenseVoice（带标点正文；FunASR 返回 VAD 分段时逐句字幕，否则整段单条字幕）。
+
 ## v0.7.1
 
 知识库修复与对接版：修复知识库「生成笔记」按钮点击无反应，补齐知识库对接（Obsidian 目录直连 / IMA / Notion / 导出 zip），并并入删除记忆（不再下载）与订阅级媒体类型过滤。

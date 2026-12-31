@@ -14,6 +14,7 @@ const urlMod = require('url');
 const subtitles = require('./subtitles');
 const netguard = require('./netguard');   // bug hunt P2 安全③：模型下载重定向逐跳校验
 const procreg = require('./procregistry');   // 退出只杀登记 PID（P2：whisper/ffmpeg 不再按名误杀）   // 注意：勿用变量名 url——downloadModel 里的下载地址字符串曾遮蔽此模块，302 重定向时 url.resolve 必炸
+const engines = require('./asr_engines');   // V08-01 ASR 适配器框架（多引擎注册/设备/插件协议）
 
 let BIN = null;          // 随包 bin 目录（回退位）；P1-10 起解析统一走 resolver：userData/engines 优先
 const { createResolver } = require('./engine_paths');
@@ -29,6 +30,10 @@ function engineReady() { return fs.existsSync(pickCli()); }
 let MODELS_DIR = null;
 let PERSIST = null;      // 持久化回调（settings.set），存 active 模型
 let activeModelId = null;
+let activeEngineId = engines.DEFAULT_ENGINE;   // V08-01：当前转写引擎（默认内置 whisper.cpp）
+let _pythonCmd = 'python';
+let _userPluginsDir = null;
+let _makeWav = null;   // 测试缝：注入 wav 提取（生产走 ffmpeg）
 const activeDownloads = {};   // id -> { tmp, req, out, ctrl, cancelled, done }：活跃中的模型下载（#21 取消用）
 // P3 夜审计持久化⑧：模型在用登记——transcribe 在途计数 + 转写队列
 // 待转/在转计数。deleteModel 旧检查只认 activeModelId，未显式设默认
@@ -37,11 +42,15 @@ const _modelInUse = new Map();   // modelId -> 在途 transcribe 数
 let _queueBusy = 0;              // 全部转写队列 pending+current 数
 
 function configure(cfg = {}) {
-  const { binDir, modelsDir, onPersist, enginesDir } = cfg;
+  const { binDir, modelsDir, onPersist, enginesDir, pythonCmd, userPluginsDir, makeWav, runPython, bundledPluginsDir } = cfg;
   BIN = binDir; MODELS_DIR = modelsDir; PERSIST = onPersist || null;
   if (Object.prototype.hasOwnProperty.call(cfg, 'fetchImpl')) setFetchImpl(cfg.fetchImpl);
   _resolver.configure({ bundledDir: binDir, enginesDir: enginesDir || null });
   activeModelId = null;
+  _pythonCmd = pythonCmd || 'python';
+  _userPluginsDir = userPluginsDir || null;
+  _makeWav = typeof makeWav === 'function' ? makeWav : null;
+  engines.configure({ pythonCmd: _pythonCmd, userPluginsDir: _userPluginsDir, bundledPluginsDir, runPython });
 }
 
 // Whisper 模型目录（ggerganov/whisper.cpp 官方 ggml 量化模型）
@@ -741,9 +750,172 @@ function installTranscribeOutputs(tmpBase, base) {
   return backups;
 }
 
+// ===== V08-01：ASR 适配器框架（多引擎 / 设备 / 插件转写）=====
+function getActiveEngine() { return activeEngineId; }
+function restoreActiveEngine(id) { if (engines.isEngineId(id)) activeEngineId = id; }
+
+// 探测单个引擎是否可用：内置看 whisper-cli 是否就绪；python 插件看 Python + 依赖模块 + 插件脚本
+function probeEngine(id) {
+  const eng = engines.engineById(id);
+  if (!eng) return { ready: false, reason: '未知转写引擎' };
+  if (eng.kind === 'bundled') {
+    return engineReady()
+      ? { ready: true, reason: '' }
+      : { ready: false, reason: process.platform === 'darwin'
+          ? '转写引擎尚未就绪（首启下载中或下载失败，重启软件可重试）'
+          : 'whisper-cli.exe 缺失' };
+  }
+  const py = engines.pythonProbe(id, { pythonCmd: _pythonCmd });
+  if (!py.ready) return { ready: false, reason: py.reason };
+  const plug = engines.findPlugin(eng.plugin, { userPluginsDir: _userPluginsDir, bundledPluginsDir: engines.defaultBundledDir() });
+  if (!plug) return { ready: false, reason: '插件脚本缺失：' + eng.plugin };
+  return { ready: true, reason: '', python: py.python || _pythonCmd, plugin: plug };
+}
+
+function setActiveEngine(id) {
+  if (!engines.isEngineId(id)) return { ok: false, reason: '未知转写引擎' };
+  let pr;
+  try { pr = probeEngine(id); } catch (e) { pr = { ready: false, reason: e && e.message || '引擎探测失败' }; }
+  if (!pr.ready) return { ok: false, reason: pr.reason || '引擎不可用' };
+  activeEngineId = id;
+  if (PERSIST) { try { PERSIST({ asrEngine: id }); } catch (e) {} }
+  return { ok: true, engine: id };
+}
+
+// 给 UI/IPC 的引擎总览：每引擎可用性+原因、设备解析（含回退说明）、模型列表
+function enginesStatus() {
+  const gpu = engines.detectGpu();
+  const list = engines.ENGINES.map(eng => {
+    let pr;
+    try { pr = probeEngine(eng.id); } catch (e) { pr = { ready: false, reason: e && e.message || '探测失败' }; }
+    const dv = engines.resolveDevice(eng.id, gpu, 'auto');
+    return {
+      id: eng.id, label: eng.label, kind: eng.kind, desc: eng.desc, pipHint: eng.pipHint || '',
+      ready: !!pr.ready, reason: pr.reason || '',
+      device: dv.device, deviceReason: dv.reason || '',
+      models: eng.kind === 'bundled'
+        ? listModels().map(m => ({ id: m.id, label: m.label, sizeMB: m.sizeMB, downloaded: m.downloaded, rec: m.rec }))
+        : eng.models.map(m => ({ id: m.id, label: m.label, sizeMB: m.sizeMB, rec: !!m.rec })),
+    };
+  });
+  return { active: activeEngineId, gpu, engines: list };
+}
+
+// 插件路径的 wav 提取（与 whisper 路径同参数：16kHz 单声道 s16le；测试可注入 makeWav）
+function extractWavForPlugin(mediaPath, wav) {
+  if (_makeWav) {
+    return new Promise((resolve, reject) => {
+      try { fs.mkdirSync(path.dirname(wav), { recursive: true }); _makeWav(mediaPath, wav); resolve(); }
+      catch (e) { reject(e); }
+    });
+  }
+  return new Promise((resolve, reject) => {
+    const ffmpeg = pickEngine(exe('ffmpeg'));
+    let ff;
+    try { ff = procreg.register(spawn(ffmpeg, ['-y', '-i', mediaPath, '-ar', '16000', '-ac', '1', '-c:a', 'pcm_s16le', wav], { windowsHide: true })); }
+    catch (e) { return reject(new Error('音频提取失败: ' + e.message)); }
+    applyLowPriority(ff);
+    let ffErr = '';
+    const timer = setTimeout(() => { try { ff.kill('SIGKILL'); } catch (e) {} reject(new Error('音频提取超时')); }, 10 * 60 * 1000);
+    ff.stderr.on('data', d => { ffErr = (ffErr + d).slice(-65536); });
+    ff.on('error', e => { clearTimeout(timer); reject(e); });
+    ff.on('close', code => {
+      clearTimeout(timer);
+      if (code !== 0) { try { fs.unlinkSync(wav); } catch (e) {} return reject(new Error('音频提取失败: ' + ffErr.slice(-150))); }
+      resolve();
+    });
+  });
+}
+
+// Python 插件引擎转写：ffmpeg 提 wav → python 插件（KS_PROGRESS/KS_ERROR 协议）→ 既有校验+原子安装管线
+async function transcribeWithPlugin(engineId, mediaPath, opts = {}) {
+  const eng = engines.engineById(engineId);
+  if (!eng || eng.kind !== 'python') throw new Error('该引擎不是插件引擎');
+  const pr = probeEngine(engineId);
+  if (!pr.ready) throw new Error(pr.reason || '转写引擎未就绪');
+  const modelId = opts.modelId || engines.defaultModelOf(eng) || '';
+  const gpu = engines.detectGpu();
+  const dv = engines.resolveDevice(engineId, gpu, opts.device || 'auto');
+  const stamp = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+  const wav = path.join(MODELS_DIR, 'tmp-' + stamp + '.wav');
+  const base = mediaPath.replace(/\.[^.]+$/, '');
+  const tmpBase = path.join(MODELS_DIR, 'tmp-asr-' + stamp);
+  fs.mkdirSync(MODELS_DIR, { recursive: true });
+  if (opts.onPhase) { try { opts.onPhase('ffmpeg'); } catch (e) {} }
+  const durationP = probeDurationSec(mediaPath).catch(() => null);
+  try { await extractWavForPlugin(mediaPath, wav); }
+  catch (e) { if (opts.onPhase) { try { opts.onPhase('whisper'); } catch (e2) {} } throw e; }
+  const timeoutMs = transcribeTimeoutMs(await durationP);
+  const run = engines.buildPythonRun({
+    engineId, python: pr.python || _pythonCmd, pluginPath: pr.plugin,
+    inputPath: wav, outBase: tmpBase, model: modelId, language: opts.language || 'auto',
+    device: dv.device, modelsDir: path.join(MODELS_DIR, engineId),
+  });
+  if (!run) { try { fs.unlinkSync(wav); } catch (e) {} throw new Error('无法构造插件命令'); }
+  if (opts.onPhase) { try { opts.onPhase('whisper'); } catch (e) {} }   // 与 UI 状态机同口径：转写阶段=有百分比进度
+  return new Promise((resolve, reject) => {
+    let child;
+    try { child = procreg.register(spawn(run.cmd, run.args, { windowsHide: true })); }
+    catch (e) { try { fs.unlinkSync(wav); } catch (e2) {} return reject(new Error('转写引擎启动失败：' + e.message)); }
+    applyLowPriority(child);
+    let outTail = '', errTail = '', pluginErr = '', lastPct = 0, settled = false;
+    const cleanupWav = () => { try { fs.unlinkSync(wav); } catch (e) {} };
+    const finishOnce = fn => { if (settled) return; settled = true; clearTimeout(timer); fn(); };
+    const timer = setTimeout(() => {
+      try { child.kill('SIGKILL'); } catch (e) {}
+      cleanupWav();
+      cleanupPartialOutputs(tmpBase);
+      finishOnce(() => reject(new Error(`转写超时（${Math.round(timeoutMs / 60000)} 分钟未完成，文件过长或 CPU 过载）`)));
+    }, timeoutMs);
+    let outBuf = '', errBuf = '';
+    const consume = (chunk, stream) => {
+      const text = chunk.toString();
+      if (stream === 'stderr') errTail = (errTail + text).slice(-8192);
+      const lines = ((stream === 'stderr' ? errBuf : outBuf) + text).split(/\r?\n/);
+      const tail = lines.pop() || '';
+      if (stream === 'stderr') errBuf = tail; else outBuf = tail;
+      for (const line of lines) {
+        const ev = engines.parsePluginLine(line);
+        if (!ev) continue;
+        if (ev.type === 'progress') {
+          if (ev.pct > lastPct && opts.onProgress) { lastPct = ev.pct; try { opts.onProgress(ev.pct); } catch (e) {} }
+        } else if (ev.type === 'error') pluginErr = ev.message;
+      }
+    };
+    child.stdout.on('data', d => consume(d, 'stdout'));
+    child.stderr.on('data', d => consume(d, 'stderr'));
+    child.on('error', e => {
+      cleanupWav(); cleanupPartialOutputs(tmpBase);
+      finishOnce(() => reject(new Error('转写引擎启动失败：' + e.message)));
+    });
+    child.on('close', code => {
+      cleanupWav();
+      if (code !== 0) {
+        cleanupPartialOutputs(tmpBase);
+        const msg = pluginErr || errTail.split('\n').map(s => s.trim()).filter(Boolean).pop() || ('退出码 ' + code);
+        return finishOnce(() => reject(new Error('转写失败（' + eng.label + '）：' + String(msg).slice(0, 200))));
+      }
+      const valid = validateTranscribeOutputs(tmpBase);
+      if (!valid.ok) { cleanupPartialOutputs(tmpBase); return finishOnce(() => reject(new Error(valid.reason))); }
+      let backups = [];
+      try { backups = installTranscribeOutputs(tmpBase, base); }
+      catch (e) { cleanupPartialOutputs(tmpBase); return finishOnce(() => reject(new Error('转写产物安装失败: ' + e.message))); }
+      lastPct = 100;
+      if (opts.onProgress) { try { opts.onProgress(100); } catch (e) {} }
+      finishOnce(() => resolve({
+        srt: (backups.installed && backups.installed.srt) || null,
+        txt: (backups.installed && backups.installed.txt) || null,
+        backups, model: modelId, engine: engineId, device: dv.device,
+      }));
+    });
+  });
+}
+
 // 转写：媒体文件 → 16k wav → whisper-cli → 同目录 SRT + TXT
 // onProgress(pct) 来自 whisper-cli 的 -pp 进度输出
 function transcribe(mediaPath, opts = {}) {
+  const engineId = opts.engine || activeEngineId || engines.DEFAULT_ENGINE;
+  if (engineId !== 'whisper-cpp') return transcribeWithPlugin(engineId, mediaPath, opts);
   const _pinId = opts.modelId || anyModel();
   if (_pinId) _modelInUse.set(_pinId, (_modelInUse.get(_pinId) || 0) + 1);
   const _unpin = () => { if (_pinId) _modelInUse.set(_pinId, Math.max(0, (_modelInUse.get(_pinId) || 1) - 1)); };
@@ -836,4 +1008,4 @@ function transcribe(mediaPath, opts = {}) {
   }).finally(_unpin);
 }
 
-module.exports = { configure, setFetchImpl, MODELS, _modelMaxBytes: modelMaxBytes, verifyModelFile, MIRRORS, setMirror, getMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, validateTranscribeOutputs };
+module.exports = { configure, setFetchImpl, MODELS, _modelMaxBytes: modelMaxBytes, verifyModelFile, MIRRORS, setMirror, getMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, validateTranscribeOutputs, getActiveEngine, restoreActiveEngine, setActiveEngine, enginesStatus, probeEngine };

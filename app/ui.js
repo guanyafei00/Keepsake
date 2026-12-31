@@ -1031,10 +1031,47 @@ if (window.keepsake && typeof window.keepsake.onHealthProgress === 'function') w
   el.textContent = (p && p.msg) || '';
 });
 
+// ===== 转写引擎（V08-01 适配器框架：Whisper.cpp 内置 / faster-whisper / SenseVoice 插件）=====
+function renderAsrEngines(st) {
+  window._asrEngines = st;
+  const hosts = ['asrEngineList', 'transEngines'].map(id => $(id)).filter(Boolean);
+  if (!hosts.length || !st) return;
+  const gpu = st.gpu || {};
+  const gpuTxt = gpu.backend === 'cuda' ? `NVIDIA GPU：${gpu.name || 'CUDA'}（${gpu.vramMB || 0}MB 显存）`
+    : gpu.backend === 'metal' ? 'Apple Silicon GPU（Metal）'
+    : '未检测到可用 GPU · CPU 运行';
+  const rows = (st.engines || []).map(e => {
+    const isAct = e.id === st.active;
+    const stTxt = e.ready ? ('可用 · ' + (e.device === 'cpu' ? 'CPU' : String(e.device).toUpperCase())) : ('未就绪：' + (e.reason || '不可用'));
+    const devNote = e.ready && e.deviceReason ? ' · ' + e.deviceReason : '';
+    const right = isAct
+      ? '<span class="dl-state ok">使用中</span>'
+      : e.ready
+        ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="switchAsrEngine('${escAttr(e.id)}')">切换</button>`
+        : `<span class="meta">${esc(e.pipHint || '')}</span>`;
+    return `<div class="model">
+      <div class="mt"><b>${esc(e.label)}</b>${isAct ? '<span class="rec">当前引擎</span>' : ''}<div class="d">${esc(e.desc || '')}</div><div class="d">${esc(stTxt)}${esc(devNote)}</div></div>
+      ${right}
+    </div>`;
+  }).join('');
+  const html = `<div class="meta" style="margin-bottom:6px">转写引擎（适配器）：${esc(gpuTxt)}</div>${rows}`;
+  hosts.forEach(h => { h.innerHTML = html; });
+}
+async function loadAsrEngines() {
+  try { const st = await window.keepsake.asrEngines(); renderAsrEngines(st); } catch (e) {}
+}
+async function switchAsrEngine(id) {
+  const r = await window.keepsake.asrSetEngine(id);
+  if (!r || r.ok === false) { toast('切换失败：' + ((r && r.reason) || '引擎不可用')); loadAsrEngines(); return; }
+  const eng = (r.status && (r.status.engines || []).find(e => e.id === r.active)) || null;
+  toast('已切换转写引擎：' + ((eng && eng.label) || r.active));
+  loadAsr();
+}
 // ===== 模型目录 =====
 async function loadAsr() {
   const r = await window.keepsake.asrModels();
   window._asrData = r;
+  loadAsrEngines();
   const active = r.activeModel;
   const engineNote = r.engineReady === false ? '<div class="empty">转写引擎尚未就绪（首次运行自动下载中，或下载失败——重启软件可重试）。模型可先下载，引擎就绪后即可转写。</div>' : '';
   $('asrModelList').innerHTML = engineNote + r.models.map(m => {

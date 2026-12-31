@@ -194,6 +194,8 @@ contextBridge.exposeInMainWorld('keepsake', {
   pixivState: () => ipcRenderer.invoke('pixiv:state'),
   pixivLogout: () => ipcRenderer.invoke('pixiv:logout'),
   asrModels: () => ipcRenderer.invoke('asr:models'),
+  asrEngines: () => ipcRenderer.invoke('asr:engines'),
+  asrSetEngine: (id) => ipcRenderer.invoke('asr:setEngine', { id }),
   asrSetMirror: (id) => ipcRenderer.invoke('asr:setMirror', { id }),
   asrDownload: (id) => ipcRenderer.invoke('asr:download', { id }),
   asrCancelDownload: (id) => ipcRenderer.invoke('asr:cancelDownload', { id }),

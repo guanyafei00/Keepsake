@@ -193,3 +193,5 @@
  recycle:setNoRedownload'
  settings:setRecycleRetain'
  diag:export'
+ asr:engines'
+ asr:setEngine'
