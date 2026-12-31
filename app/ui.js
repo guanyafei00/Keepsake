@@ -983,6 +983,15 @@ window.keepsake.onAsrDone(d => {
   libDirty = true; scheduleLibRefresh();   // P2：done 经合并通道重扫（新文稿入索引），不绕过合并
   if (document.getElementById('page-trans').classList.contains('on')) renderTrans();
 });
+// V08-03b：后台说话人分离完成（转写后自动 / 工作台手动）——工作台正开着同一文件时即时刷新标注
+window.keepsake.onSubSpeakersReady(d => {
+  const w = _swb; if (!w || !d) return;
+  if (d.filePath !== w.spkTarget && d.srtPath !== w.srtPath) return;
+  if (d.speakers) w.speakers = d.speakers;
+  if (typeof swbRenderSpks === 'function') swbRenderSpks();
+  if (typeof swbRenderList === 'function') swbRenderList();
+  toast('说话人分离完成：可在每句旁标注/改名');
+});
 window.keepsake.onAsrError(d => {
   recordAsrEvent(d,'error');asrStates[d.filePath].reason=d.reason;
   toast('转写失败：' + (d.reason || '').slice(0, 80) + '——可在设置里换模型后重试');
@@ -2466,6 +2475,7 @@ async function loadSettings(opts) {
   if ($('srtKeepSel')) _setVal('srtKeepSel', ['all','bilingual','zh','original'].includes(s.srtKeep) ? s.srtKeep : 'all');
   _setChk('autoSummaryChk', !!s.autoSummary);
   _setChk('ocrChk', s.ocrOn !== false);
+  _setChk('diarizeChk', !!s.diarizeOn);
   _setChk('clipChk', !!s.clipboardWatch);
   loadAiConfig();
   _setChk('engineAutoChk', s.engineAutoUpdate !== false);
@@ -3152,6 +3162,14 @@ async function saveOcr(on) {
   const r = await saveCall(() => window.keepsake.settingsSetOcr(on));
   if (saveFailed(r)) return;
   toast(on ? '已开启截图 OCR：扫描后后台识别图片文字并加入全文搜索 ✓' : '已关闭截图 OCR：图片文字不再进入搜索');
+}
+// 说话人分离（V08-03b，默认关）：开启时主进程探测本机 FunASR；未装只提示不阻断保存
+async function saveDiarize(on) {
+  const r = await saveCall(() => window.keepsake.settingsSetDiarize(on));
+  if (saveFailed(r)) return;
+  if (!on) { toast('已关闭说话人分离：新转写不再自动分离'); return; }
+  if (r && r.probe && r.probe.ok === false) toast('已开启，但本机暂不可用：' + String((r.probe.reason || '未检测到 FunASR')).slice(0, 90), { kind: 'warn' });
+  else toast('已开启说话人分离：转写完成后自动区分说话人，字幕工作台可改名/标注 ✓');
 }
 // 剪贴板监听（复制链接自动填输入框，不自动入队）
 async function saveClipboardWatch(on) {
@@ -7587,8 +7605,9 @@ async function subWorkbench(filePath) {
   let r;
   try { r = await window.keepsake.subOpen(filePath); } catch (e) { r = { ok: false, reason: String(e && e.message || e) }; }
   if (!r || !r.ok) { toast('打不开字幕工作台：' + ((r && r.reason) || '未知错误')); return; }
-  _swb = { srtPath: r.srtPath, mediaPath: r.mediaPath || '', cues: Array.isArray(r.cues) ? r.cues : [], past: [], future: [], savedAt: r.savedAt || 0, recovered: !!r.recovered, staleDraft: !!r.staleDraft, glossary: r.glossary || [], dirty: false, timer: null, lastPushAt: 0, polish: null, busy: '', caret: null, glossOpen: false, stopAt: null, editSeq: 0 };
+  _swb = { srtPath: r.srtPath, mediaPath: r.mediaPath || '', cues: Array.isArray(r.cues) ? r.cues : [], past: [], future: [], savedAt: r.savedAt || 0, recovered: !!r.recovered, staleDraft: !!r.staleDraft, glossary: r.glossary || [], speakers: r.speakers || null, spkTarget: r.mediaPath || r.srtPath, dirty: false, timer: null, lastPushAt: 0, polish: null, busy: '', caret: null, glossOpen: false, stopAt: null, editSeq: 0 };
   swbRenderShell();
+  swbRenderSpks();
   swbRenderList();
   swbRenderGloss();
   if (_swb.recovered) toast('已恢复上次未导出的编辑草稿 ✓');
@@ -7627,6 +7646,7 @@ function swbRenderShell() {
     </div>
     <div id="swbGloss" class="swb-panel" hidden></div>
     <div id="swbPolish" class="swb-panel" hidden></div>
+    <div id="swbSpks" class="swb-spks"></div>
     <div class="swb-body">
       <div class="swb-left">${mediaHtml}<div class="meta" style="margin-top:8px">点时间码跳播；每句可单独编辑原文与译文，改动自动存草稿（崩溃/断电不丢）。</div></div>
       <div id="swbList" class="swb-list"></div>
@@ -7680,11 +7700,69 @@ function swbArmStop() {
     if ((Number(v.currentTime) || 0) >= cur.stopAt - 0.01) swbStopNow();
   }, 30);
 }
+// ===== V08-03b 说话人标注（speakers.cues 为时间锚点段：按重叠最大对齐当前字幕；改名/标注立即落盘 .speakers.json）=====
+function swbSpkOf(cue) {
+  const w = _swb; const sp = w && w.speakers;
+  if (!sp || !Array.isArray(sp.cues) || !sp.cues.length || !cue) return '';
+  const s = Number(cue.start) || 0, e = Math.max(s, Number(cue.end) || 0);
+  const sum = new Map();
+  for (const t of sp.cues) { const ov = Math.min(e, t.end) - Math.max(s, t.start); if (ov > 0) sum.set(t.spk, (sum.get(t.spk) || 0) + ov); }
+  if (sum.size) { let best = '', bo = -1; for (const [id, ov] of sum) { if (ov > bo || (ov === bo && id < best)) { best = id; bo = ov; } } return best; }
+  let best = '', bd = Infinity; const mid = (s + e) / 2;
+  for (const t of sp.cues) { const tm = (t.start + t.end) / 2; const d = t.end <= s ? (s - t.end) : (t.start >= e ? (t.start - e) : Math.abs(tm - mid)); if (d < bd || (d === bd && t.spk < best)) { bd = d; best = t.spk; } }
+  return best;
+}
+function swbSpkOptions(cur) {
+  const sp = _swb && _swb.speakers;
+  const spks = (sp && Array.isArray(sp.spks)) ? sp.spks : [];
+  const names = (sp && sp.names) || {};
+  return `<option value=""${cur ? '' : ' selected'}>—</option>` + spks.map(id => `<option value="${escAttr(id)}"${id === cur ? ' selected' : ''}>${esc(names[id] || id)}</option>`).join('') + '<option value="__new__">＋ 新说话人</option>';
+}
+function swbRenderSpks() {
+  const w = _swb; const box = $('swbSpks'); if (!w || !box) return;
+  const sp = w.speakers;
+  const diarBtn = '<button type="button" class="ks-btn sm" onclick="swbDiarize()" title="用本机 FunASR（需已装 funasr）自动分离说话人，结果存到同目录 .speakers.json">自动分离说话人</button>';
+  if (!sp || !Array.isArray(sp.spks) || !sp.spks.length) {
+    box.innerHTML = '<span class="meta">说话人：未分离 / 未标注（可在每句旁手工指定，或点右侧自动分离）</span> ' + diarBtn;
+    return;
+  }
+  box.innerHTML = '<span class="meta">说话人（改名直接保存到 .speakers.json）：</span>' + sp.spks.map(id =>
+    `<span class="swb-spk"><input class="swb-spk-inp" data-spk="${escAttr(id)}" value="${escAttr((sp.names && sp.names[id]) || '')}" aria-label="说话人 ${escAttr(id)} 名称" onchange="swbRenameSpk(this.dataset.spk, this.value)"></span>`
+  ).join('') + ' ' + diarBtn;
+}
+async function swbRenameSpk(id, name) {
+  const w = _swb; if (!w || !w.speakers) return;
+  let r; try { r = await window.keepsake.subSpeakersRename(w.spkTarget, id, name); } catch (e) { r = { ok: false, reason: String(e && e.message || e) }; }
+  if (_swb !== w) return;
+  if (!r || !r.ok) { toast('说话人改名失败：' + ((r && r.reason) || '未知错误')); swbRenderSpks(); swbRenderList(); return; }
+  w.speakers = r.speakers; swbRenderSpks(); swbRenderList();
+  toast('已改名为「' + ((r.speakers.names && r.speakers.names[id]) || id) + '」');
+}
+async function swbSetCueSpk(i, spk) {
+  const w = _swb; if (!w || !w.cues[i]) return;
+  const cue = { start: w.cues[i].start, end: w.cues[i].end };
+  let r; try { r = await window.keepsake.subSpeakersSetCue(w.spkTarget, cue, spk); } catch (e) { r = { ok: false, reason: String(e && e.message || e) }; }
+  if (_swb !== w) return;
+  if (!r || !r.ok) { toast('标注说话人失败：' + ((r && r.reason) || '未知错误')); swbRenderSpks(); swbRenderList(); return; }
+  w.speakers = r.speakers; swbRenderSpks(); swbRenderList();
+}
+async function swbDiarize() {
+  const w = _swb; if (!w) return;
+  if (w.busy) { toast('正在处理：' + w.busy); return; }
+  w.busy = '说话人分离中…'; swbSetBusy();
+  let r; try { r = await window.keepsake.subDiarize(w.spkTarget); } catch (e) { r = { ok: false, reason: String(e && e.message || e) }; }
+  if (_swb !== w) return;
+  w.busy = ''; swbSetBusy();
+  if (!r || !r.ok) { toast('说话人分离未完成：' + ((r && r.reason) || '未知错误'), { kind: 'warn' }); return; }
+  w.speakers = r.speakers; swbRenderSpks(); swbRenderList();
+  toast('说话人分离完成：' + ((r.speakers && r.speakers.spks) || []).length + ' 位说话人，可改名或手工调整');
+}
 function swbRenderList() {
   const w = _swb; const box = $('swbList'); if (!w || !box) return;
   if (!w.cues.length) { box.innerHTML = '<div class="meta">没有可编辑的字幕句。</div>'; return; }
   box.innerHTML = w.cues.map((c, i) => `<div class="swb-cue" data-i="${i}">
     <button type="button" class="swb-time" onclick="swbSeek(${i})" title="跳到这句">${i + 1} · ${swbTimeLabel(c.start)}</button>
+    <select class="swb-spk-sel" aria-label="第${i + 1}句说话人" title="这一句是谁说的" onchange="swbSetCueSpk(${i}, this.value)">${swbSpkOptions(swbSpkOf(c))}</select>
     <textarea class="swb-ta" rows="1" spellcheck="false" aria-label="第${i + 1}句原文" oninput="swbEdit(${i},'src',this.value)" onfocus="swbCaret(${i},this)" onkeyup="swbCaret(${i},this)" onclick="swbCaret(${i},this)">${esc(c.src)}</textarea>
     <textarea class="swb-ta swb-dst" rows="1" spellcheck="false" placeholder="译文（可留空）" aria-label="第${i + 1}句译文" oninput="swbEdit(${i},'dst',this.value)">${esc(c.dst || '')}</textarea>
     <span class="swb-ops"><button type="button" class="btn-mini" onclick="swbPlay(${i})" title="试听本句（播到句尾自动停）">▶</button><button type="button" class="btn-mini" onclick="swbSplit(${i})" title="在原文光标处拆分（未定位光标则取中间）">拆分</button><button type="button" class="btn-mini" onclick="swbMerge(${i})" title="与下一句合并">合并</button></span>

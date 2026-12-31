@@ -142,6 +142,8 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/verify_v08_subwork_b_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9402，拷真实 settings.json + Local State 以解 DPAPI aiKey；真实 AI 接口 + 真实 sample.wav 试听） | Win | 分钟级 | 否 |
 | `_tools/test_v08_ocr.js` | unit | 否 | 否 | 临时目录（OCR 识别器注入，不启 PowerShell/不碰真实目录） | 全平台 | 秒级 | 是 |
 | `_tools/verify_v08_ocr_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9405，新建 settings 不碰真实库；Windows 内置 WinRT OCR 识别测试图） | Win | 分钟级 | 否 |
+| `_tools/test_v08_diarize.js` | unit | 否 | 否 | 临时目录（说话人数据模型/分离插件探测与运行注入 runPython；不启 FunASR/不碰真实目录） | 全平台 | 秒级 | 是 |
+| `_tools/verify_v08_diarize_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9406，新建 settings 不碰真实库；假媒体+4 句字幕+speakers.json，不装 FunASR 走失败路径） | Win | 分钟级 | 否 |
 | `_tools/verify_v08_asr_engines_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9396，真实 userData 拷贝 + PYTHONPATH stub 模块模拟 python 依赖） | Win | 分钟级 | 否 |
 | `_tools/verify_v08_inapp_downloads_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9398，真实 userData 拷贝） | Win | 分钟级 | 否 |
 | `_tools/verify_v08_packaged_resources.js` | manual | 是 | 否 | 打包态 win-unpacked（先 `electron-builder --win nsis` 出包；隔离 userData + CDP 9402；PATH 前置基准 venv 模拟 python 依赖） | Win | 分钟级 | 否 |

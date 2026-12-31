@@ -2116,11 +2116,16 @@
 .swb-body{display:flex;gap:14px;padding:14px 16px;overflow:hidden;min-height:0;flex:1}
 .swb-left{width:min(420px,38%);flex:none;display:flex;flex-direction:column;gap:8px}
 .swb-list{flex:1;overflow:auto;display:flex;flex-direction:column;gap:8px;padding-right:4px;min-height:200px}
-.swb-cue{display:grid;grid-template-columns:64px 1fr 1fr auto;gap:6px;align-items:start;padding:8px;border:1px solid var(--line,rgba(0,0,0,.1));border-radius:var(--r-lg);background:var(--bg-card,#fff)}
+.swb-cue{display:grid;grid-template-columns:64px 92px 1fr 1fr auto;gap:6px;align-items:start;padding:8px;border:1px solid var(--line,rgba(0,0,0,.1));border-radius:var(--r-lg);background:var(--bg-card,#fff)}
+/* V08-03b 说话人标注栏 + 每句说话人选择 */
+.swb-spks{display:flex;align-items:center;gap:8px;padding:8px 16px;border-bottom:1px solid var(--line,rgba(0,0,0,.08));flex-wrap:wrap}
+.swb-spk{display:inline-flex;align-items:center;gap:4px}
+.swb-spk-inp{height:26px;width:110px;padding:0 6px;border:1px solid var(--line,rgba(0,0,0,.14));border-radius:var(--r-sm);background:var(--bg-input,#fff);color:inherit;font:12px inherit}
+.swb-spk-sel{height:30px;max-width:92px;border:1px solid var(--line,rgba(0,0,0,.14));border-radius:var(--r-sm);background:var(--bg-input,#fff);color:inherit;font-size:12px}
 .swb-cue.on{border-color:var(--acc2,#2563eb);box-shadow:0 0 0 1px var(--acc2,#2563eb) inset}
 .swb-time:hover{text-decoration:underline}
 .swb-time{font:12px/1.4 Consolas,monospace;background:none;border:none;color:var(--acc2,#2563eb);cursor:pointer;padding:4px 0;text-align:left}
 .swb-ta{width:100%;box-sizing:border-box;resize:vertical;min-height:34px;padding:6px 8px;border:1px solid var(--line,rgba(0,0,0,.12));border-radius:var(--r-sm);background:var(--bg-input,#fff);color:inherit;font:13px/1.5 inherit}
 .swb-dst{color:var(--txt2,#5b6470)}
 .swb-ops{display:flex;gap:4px;flex-wrap:wrap;max-width:120px}
-@media (max-width:900px){.swb-body{flex-direction:column;overflow:auto}.swb-left{width:100%}.swb-cue{grid-template-columns:56px 1fr}.swb-ops{grid-column:2}}
+@media (max-width:900px){.swb-body{flex-direction:column;overflow:auto}.swb-left{width:100%}.swb-cue{grid-template-columns:56px 84px 1fr}.swb-ops{grid-column:2}}

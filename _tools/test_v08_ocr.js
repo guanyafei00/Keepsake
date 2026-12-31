@@ -144,7 +144,7 @@ const t = async (name, fn) => {
     const st = src('app/lib/settings.js');
     assert.ok(/if \(data\.ocrOn === undefined\) data\.ocrOn = true; else data\.ocrOn = !!data\.ocrOn;/.test(st), 'configure 默认开 + 归一');
     assert.ok(/if \(p\.ocrOn !== undefined\) p\.ocrOn = !!p\.ocrOn;/.test(st), 'set 归一');
-    assert.ok(/'wereadEnabled', 'ocrOn', 'ui'/.test(st), 'PUBLIC_KEYS 含 ocrOn');
+    assert.ok(/'wereadEnabled', 'ocrOn', 'diarizeOn', 'ui'/.test(st), 'PUBLIC_KEYS 含 ocrOn');
     const main = src('app/main.js');
     assert.ok(main.includes("require('./lib/ocr')"), 'main require ocr');
     assert.ok(/ocrDir: ocr\.ocrDir\(userData\), ocrTextOf:/.test(main), 'textindex.configure 注入 ocrDir + ocrTextOf（受 ocrOn 控制）');
@@ -160,7 +160,7 @@ const t = async (name, fn) => {
     assert.ok(/_setChk\('ocrChk', s\.ocrOn !== false\)/.test(ui), 'UI 回填开关状态');
     const base = src('_tools/ipc_channels_baseline.txt').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
     assert.ok(base.includes("settings:setOcr'"), '基线含 settings:setOcr');
-    assert.strictEqual(base.length, 210, '基线总数 209 + 1');
+    assert.strictEqual(base.length, 215, '基线总数 215（210 + V08-03b 5 通道）');
     // OCR 模块不联网、不引 electron
     const oc = src('app/lib/ocr.js');
     assert.ok(!/require\('electron'\)|https?:\/\//.test(oc), 'ocr.js 零网络零 electron');

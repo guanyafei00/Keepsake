@@ -11,6 +11,7 @@
 模型：按 --model 从 HuggingFace 拉取并缓存到 --models-dir（不传则用库默认缓存目录）。
 """
 import argparse
+import json
 import os
 import sys
 
@@ -109,11 +110,12 @@ def main():
     if lang == "zh":
         prompt = "以下是普通话的句子，使用简体中文和标点。"
     try:
-        segments, info = model.transcribe(src, language=lang, vad_filter=False, beam_size=5, initial_prompt=prompt)
+        segments, info = model.transcribe(src, language=lang, vad_filter=False, beam_size=5, initial_prompt=prompt, word_timestamps=True)
     except Exception as e:
         fail("转写失败：%s" % e)
     duration = float(getattr(info, "duration", 0) or 0)
     lines, texts, last = [], [], -1
+    words = []   # V08-03b 词级时间戳 [startMs, endMs, word]
     try:
         for i, seg in enumerate(segments, 1):
             text = (seg.text or "").strip()
@@ -121,6 +123,16 @@ def main():
                 continue
             lines.append("%d\n%s --> %s\n%s\n" % (i, fmt_ts(seg.start), fmt_ts(seg.end), text))
             texts.append(text)
+            for w in (getattr(seg, "words", None) or []):
+                wt = (w.word or "").strip()
+                if not wt:
+                    continue
+                ws = int(round(float(w.start) * 1000))
+                we = int(round(float(w.end) * 1000))
+                if ws < 0 or we < ws:
+                    continue
+                if len(words) < 60000:
+                    words.append([ws, we, wt])
             if duration > 0:
                 pct = int(min(99, max(1, float(seg.end) / duration * 100)))
                 if pct != last:
@@ -139,6 +151,9 @@ def main():
             f.write("\n".join(lines))
         with open(a.output_base + ".txt", "w", encoding="utf-8") as f:
             f.write("\n".join(texts) + "\n")
+        if words:
+            with open(a.output_base + ".words.json", "w", encoding="utf-8") as f:
+                json.dump({"v": 1, "engine": "faster-whisper", "model": a.model, "words": words}, f, ensure_ascii=False)
     except Exception as e:
         fail("写出结果失败：%s" % e)
     emit_progress(100)

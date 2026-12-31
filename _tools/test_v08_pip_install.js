@@ -147,7 +147,7 @@ function fakeSpawn(log) {
     const base = src('_tools/ipc_channels_baseline.txt').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
     assert.ok(base.includes("asr:installDeps'"), '基线含 asr:installDeps');
     assert.ok(base.includes("asr:installCancel'"), '基线含 asr:installCancel');
-    assert.strictEqual(base.length, 210, '基线总数 210（199 + 2 安装通道 + 8 字幕工作台 + 1 OCR 开关）');
+    assert.strictEqual(base.length, 215, '基线总数 215（210 + V08-03b 5 通道）');
 
     const pre = src('app/preload.js');
     assert.ok(pre.includes("asrInstallDeps: (id) => ipcRenderer.invoke('asr:installDeps', { id })"), 'preload asrInstallDeps');

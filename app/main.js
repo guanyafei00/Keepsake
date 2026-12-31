@@ -48,6 +48,8 @@ const { ClipWatcher, classifyNotifiable, withinDedupe, DEDUPE_WINDOW_MS } = requ
 const { DownloadQueue, configure, setBiliLine, engineState: queueEngine, knownIdsToMark, failedIdsToRecord, unproducedIds, collectOutputs, matchCoverForFile, metaForFile, matchInfoForFile } = require('./lib/queue');
 const { EmbedBrowserManager } = require('./lib/embed_browser');   // #32 视频号/小红书受控内嵌浏览器
 const ocr = require('./lib/ocr');   // V08-03a 截图/封面 OCR（Windows 内置 WinRT；本地识别进全文索引；须在 textindex.configure 之前 require）
+const diarize = require('./lib/diarize');   // V08-03b 说话人分离（FunASR 可选插件）+ <base>.speakers.json 数据模型
+const asrEnginesMod = require('./lib/asr_engines');   // 与 asr.js 同一单例：取 python 命令名（分离插件探测/运行复用）
 const strategy = require('./lib/strategy');
 const observability = require('./lib/observability');
 const { exportGone } = require('./lib/csv');
@@ -714,6 +716,8 @@ app.whenReady().then(() => {
       });
       if (win && !win.isDestroyed()) win.webContents.send('asr:done', { filePath: mediaPath, ...r });
       if (win && !win.isDestroyed()) win.webContents.send('library:changed');
+      // V08-03b：说话人分离（默认关）——字幕后台排队跑 FunASR 插件，失败只记日志绝不影响转写产物
+      if (r && r.srt && settings.get().diarizeOn) { try { enqueueDiarize(mediaPath); } catch (e) {} }
       // 自动摘要链尾：转写产出 .txt 后视频终于有文本源，autoSummary 开着就自动接上
       if (settings.get().autoSummary) {
         const aiMd = stripFileExt(mediaPath) + '.ai.md';
@@ -732,6 +736,56 @@ app.whenReady().then(() => {
   }, state => { if (win && !win.isDestroyed()) win.webContents.send('asr:queue', state); },
   { persistFile: path.join(userData, 'asr-queue.json') });   // P2：转写队列持久化，重启恢复未转完清单
   function enqueueTranscribe(mediaPath, source) { return asrQueue.enqueue(mediaPath, source).promise; }
+
+  // ===== V08-03b 说话人分离（可选引擎：FunASR paraformer-zh + cam++ 插件）=====
+  // 串行链：转写完成（diarizeOn 开）或字幕工作台手动「自动分离」触发；ffmpeg 提 16k wav → 插件写临时
+  // <tmp>.speakers.json → 归一后原子写 <媒体名>.speakers.json（已有标注被覆盖，用户改名可再改）。
+  let diarChain = Promise.resolve();
+  function enqueueDiarize(mediaPath) {
+    diarChain = diarChain.then(() => runDiarizeFor(mediaPath)).catch(e => {
+      const reason = String((e && e.message) || e);
+      log.warn('diarize', '说话人分离失败 ' + path.basename(String(mediaPath || '')) + '：' + reason.slice(0, 160));
+      return { ok: false, reason };
+    });
+    return diarChain;
+  }
+  async function runDiarizeFor(mediaPath) {
+    if (!settings.get().diarizeOn) return { ok: false, reason: '未开启说话人分离（到设置页打开「说话人分离」开关）' };
+    const plugin = diarize.findPlugin({
+      userPluginsDir: path.join(userData, 'asr-plugins'),
+      bundledPluginsDir: app.isPackaged ? path.join(process.resourcesPath, 'asr_plugins') : path.join(__dirname, 'resources', 'asr_plugins'),
+    });
+    if (!plugin) return { ok: false, reason: '缺少说话人分离插件脚本（asr_plugin_diarize.py）' };
+    const py = asrEnginesMod.pythonCommand();
+    const pr = await diarize.probe({ pythonCmd: py });
+    if (!pr.ok) return { ok: false, reason: pr.reason };
+    const stamp = Date.now() + '-' + Math.random().toString(36).slice(2, 8);
+    const workDir = path.join(userData, 'asr-models');
+    const wav = path.join(workDir, 'tmp-diar-' + stamp + '.wav');
+    const outBase = path.join(workDir, 'tmp-diar-' + stamp);
+    try { fs.mkdirSync(workDir, { recursive: true }); } catch (e) {}
+    try {
+      try { await asr.extractWavForPlugin(mediaPath, wav); }
+      catch (e) { return { ok: false, reason: '说话人分离准备音频失败：' + String((e && e.message) || e).slice(0, 160) }; }
+      const r = await diarize.runDiarize({
+        pluginPath: plugin, wavPath: wav, srtPath: '', outBase,
+        modelsDir: path.join(workDir, 'diarize'), pythonCmd: pr.python || py,
+      });
+      if (!r.ok) return r;
+      const outFile = diarize.speakersPathFor(mediaPath);
+      const norm = diarize.normalizeSpeakers({ v: 1, engine: r.engine || 'funasr-campplus', spks: [], names: {}, cues: r.turns });
+      const sv = diarize.saveSpeakers(outFile, norm);
+      if (!sv.ok) return sv;
+      log.info('diarize', '说话人分离完成 ' + path.basename(mediaPath) + '：' + sv.speakers.spks.length + ' 位说话人 / ' + r.turns.length + ' 段');
+      try {
+        if (win && !win.isDestroyed()) win.webContents.send('sub:speakersReady', { filePath: mediaPath, srtPath: asr.subtitlePath(mediaPath), speakers: sv.speakers });
+      } catch (e) {}
+      return { ok: true, speakers: sv.speakers };
+    } finally {
+      try { fs.unlinkSync(wav); } catch (e) {}
+      try { fs.unlinkSync(outBase + '.speakers.json'); } catch (e) {}
+    }
+  }
 
   // 归档后自动 AI 总结（2026-12-02 主理人拍板：默认关，设置「任务与磁盘」卡开关）：
   // AI 串行链（同 asrChain 思路，防并发打爆接口）；文本源复用 U1 的 aiTextSource（.txt/.srt/.md），
@@ -2521,6 +2575,22 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
       try { library.scan({ force: true }).then(x => { try { scheduleTextReindex(x); } catch (e2) {} }).catch(() => {}); } catch (e2) {}
     }
     return out;
+  });
+  // V08-03b：说话人分离开关（默认关）——开启时顺手探测本机 FunASR 是否可用（probe 结果随返回带给 UI 提示，不阻断保存）
+  ipcMain.handle('settings:setDiarize', async (e, { on } = {}) => {
+    const r = settings.set({ diarizeOn: !!on });
+    const out = settingsSaveResult(r, { diarizeOn: r.diarizeOn });
+    if (out.ok && r.diarizeOn) {
+      try { out.probe = await diarize.probe({ pythonCmd: asrEnginesMod.pythonCommand() }); } catch (e) { out.probe = { ok: false, reason: String((e && e.message) || e) }; }
+    }
+    return out;
+  });
+  // V08-03b：字幕工作台手动触发说话人分离（需 diarizeOn 开启 + 本机已装 funasr；失败返回原因不抛）
+  ipcMain.handle('sub:diarize', async (e, { filePath } = {}) => {
+    const resolved = insideOutDir(filePath);
+    if (!resolved) return { ok: false, reason: '只允许处理下载目录内的音视频文件' };
+    if (!fs.existsSync(resolved)) return { ok: false, reason: '文件不存在' };
+    try { return await enqueueDiarize(resolved); } catch (err) { return { ok: false, reason: String((err && err.message) || err).slice(0, 300) }; }
   });
   // V07-08 风控 IPC（+2 通道）：risk:state 摘要 / risk:resume 手动恢复停手
   ipcMain.handle('risk:state', () => {

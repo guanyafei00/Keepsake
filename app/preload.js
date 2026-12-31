@@ -38,6 +38,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   mcpExport: () => ipcRenderer.invoke('mcp:export'),   // C6 页化：导出 jsonl（另存对话框）
   settingsSetAutoSummary: (on) => ipcRenderer.invoke('settings:setAutoSummary', { on }),
   settingsSetOcr: (on) => ipcRenderer.invoke('settings:setOcr', { on }),   // V08-03a 截图/封面 OCR 开关   // 归档后自动 AI 总结（默认关）
+  settingsSetDiarize: (on) => ipcRenderer.invoke('settings:setDiarize', { on }),   // V08-03b 说话人分离开关（默认关）
   bridgeState: () => ipcRenderer.invoke('bridge:state'),           // 功能① D1 浏览器插件桥
   bridgePairToken: () => ipcRenderer.invoke('bridge:pairToken'),
   bridgeRevoke: () => ipcRenderer.invoke('bridge:revoke'),
@@ -223,6 +224,13 @@ contextBridge.exposeInMainWorld('keepsake', {
   subGlossarySet: (terms) => ipcRenderer.invoke('sub:glossarySet', { terms }),
   subAiPolish: (cues, ids, glossary) => ipcRenderer.invoke('sub:aiPolish', { cues, ids, glossary }),
   subAiTranslate: (cues, ids) => ipcRenderer.invoke('sub:aiTranslate', { cues, ids }),
+  // V08-03b 说话人标注/改名/自动分离
+  subSpeakersGet: (filePath) => ipcRenderer.invoke('sub:speakersGet', { filePath }),
+  subSpeakersRename: (filePath, id, name) => ipcRenderer.invoke('sub:speakersRename', { filePath, id, name }),
+  subSpeakersSetCue: (filePath, cue, spk) => ipcRenderer.invoke('sub:speakersSetCue', { filePath, cue, spk }),
+  subDiarize: (filePath) => ipcRenderer.invoke('sub:diarize', { filePath }),
+  onSubSpeakersReady: (cb) => evBind('sub:speakersReady', cb),
+  offSubSpeakersReady: (cb) => evUnbind('sub:speakersReady', cb),
   srtTranslate: (filePath) => ipcRenderer.invoke('srt:translate', { filePath }),
   srtBurn: (filePath) => ipcRenderer.invoke('srt:burn', { filePath }),
   onLibJob: (cb) => evBind('lib:job', cb),

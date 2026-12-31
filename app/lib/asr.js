@@ -664,7 +664,20 @@ function createTranscribeQueue(run, onChange, opts = {}) {
 // 覆盖已有字幕（官方/手动）前先备份为 <文件>.bak-<时间戳>，绝不无备份覆盖；
 // 失败/超时只清临时产物，已有字幕原样不动（部分字幕不得冒充完整）。
 function cleanupPartialOutputs(tmpBase) {
-  for (const ext of ['.srt', '.txt']) { try { fs.unlinkSync(tmpBase + ext); } catch (e) {} }
+  for (const ext of ['.srt', '.txt', '.words.json']) { try { fs.unlinkSync(tmpBase + ext); } catch (e) {} }
+}
+// V08-03b 词级时间戳产物（可选增强）：校验 v1 + words 数组 + 每条 [startMs,endMs,word] 合法
+function validateWordsFile(file) {
+  let j; try { j = JSON.parse(fs.readFileSync(file, 'utf-8')); } catch (e) { return { ok: false, count: 0 }; }
+  if (!j || j.v !== 1 || !Array.isArray(j.words) || !j.words.length) return { ok: false, count: 0 };
+  let count = 0;
+  for (const w of j.words) {
+    if (!Array.isArray(w) || w.length < 3) continue;
+    const s = Number(w[0]), e = Number(w[1]);
+    if (!Number.isFinite(s) || !Number.isFinite(e) || s < 0 || e < s || typeof w[2] !== 'string' || !w[2]) continue;
+    count++;
+  }
+  return { ok: count > 0, count };
 }
 // P2（第五批）：产物有效性校验——whisper 退出码 0 不等于有字幕（无语音/引擎异常
 // 会产出空文件或不产文件），旧实现照样报成功、空 srt 覆盖好字幕。
@@ -694,10 +707,16 @@ function installTranscribeOutputs(tmpBase, base) {
     if (derived.trim()) { try { fs.writeFileSync(txtSrc, derived); } catch (e) {} }
   }
   const plan = [];
-  for (const ext of ['.txt', '.srt']) {
+  for (const ext of ['.txt', '.srt', '.words.json']) {
     const src = tmpBase + ext, dest = base + ext;
-    const text = readTrim(src);
-    if (!text || !text.trim()) { try { fs.unlinkSync(src); } catch (e) {} continue; }   // 空产物绝不覆盖已有文件
+    if (ext === '.words.json') {
+      // V08-03b：词级时间戳是可选增强产物——缺失/非法不阻断转写安装（其他引擎不产此文件）
+      const wv = validateWordsFile(src);
+      if (!wv.ok) { try { if (fs.existsSync(src)) fs.unlinkSync(src); } catch (e) {} continue; }
+    } else {
+      const text = readTrim(src);
+      if (!text || !text.trim()) { try { fs.unlinkSync(src); } catch (e) {} continue; }   // 空产物绝不覆盖已有文件
+    }
     plan.push({ ext, src, dest, tmpDest: dest + '.tmp-' + process.pid + '-' + Math.random().toString(36).slice(2, 8), bak: null, hadDest: fs.existsSync(dest), installed: false });
   }
   const backups = [];
@@ -719,7 +738,8 @@ function installTranscribeOutputs(tmpBase, base) {
       }
     }
     // 成对 rename：srt（主产物）先装、txt 后装；失败回滚已装件
-    for (const it of [...plan].sort((a, b) => (a.ext === '.srt' ? -1 : 1))) {
+    const rankExt = e => (e === '.srt' ? 0 : e === '.txt' ? 1 : 2);
+    for (const it of [...plan].sort((a, b) => rankExt(a.ext) - rankExt(b.ext))) {
       fs.renameSync(it.tmpDest, it.dest);
       it.installed = true;
       installed[it.ext.slice(1)] = it.dest;
@@ -738,7 +758,7 @@ function installTranscribeOutputs(tmpBase, base) {
   for (const it of plan) { try { fs.unlinkSync(it.src); } catch (e) {} }
   // P3 .bak-<ts> 永不清理：每 dest 只留最近 3 份字幕备份，更旧的删
   // （范围严格限定同目录同 dest 前缀，不碰用户其他文件）
-  for (const ext of ['.srt', '.txt']) {
+  for (const ext of ['.srt', '.txt', '.words.json']) {
     try {
       const dest = base + ext, dir = path.dirname(dest), prefix = path.basename(dest) + '.bak-';
       const olds = fs.readdirSync(dir).filter(f => f.startsWith(prefix))
@@ -911,6 +931,7 @@ async function transcribeWithPlugin(engineId, mediaPath, opts = {}) {
       finishOnce(() => resolve({
         srt: (backups.installed && backups.installed.srt) || null,
         txt: (backups.installed && backups.installed.txt) || null,
+        words: (backups.installed && backups.installed['words.json']) || null,
         backups, model: modelId, engine: engineId, device: dv.device,
       }));
     });
@@ -1018,6 +1039,7 @@ function transcribe(mediaPath, opts = {}) {
         resolve({
           srt: (backups.installed && backups.installed.srt) || null,
           txt: (backups.installed && backups.installed.txt) || null,
+          words: (backups.installed && backups.installed['words.json']) || null,
           backups,
           model: modelId
         });
@@ -1026,4 +1048,4 @@ function transcribe(mediaPath, opts = {}) {
   }).finally(_unpin);
 }
 
-module.exports = { configure, setFetchImpl, MODELS, _modelMaxBytes: modelMaxBytes, verifyModelFile, MIRRORS, setMirror, getMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, validateTranscribeOutputs, getActiveEngine, restoreActiveEngine, setActiveEngine, enginesStatus, probeEngine };
+module.exports = { configure, setFetchImpl, MODELS, _modelMaxBytes: modelMaxBytes, verifyModelFile, MIRRORS, setMirror, getMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, validateTranscribeOutputs, validateWordsFile, extractWavForPlugin, getActiveEngine, restoreActiveEngine, setActiveEngine, enginesStatus, probeEngine };

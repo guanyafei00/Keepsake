@@ -94,7 +94,7 @@ ok(main.indexOf('backupMod.registerIpc(ipcMain);') > main.indexOf('settingsMod.r
 // ---------- U5：通道基线 6 条备份通道 ----------
 // 基线文件每行形如 ` backup:create'`（与 test_main_smoke.js 的采集格式一致），先归一化再比对
 const blRaw = baseline.split(/\r?\n/).map(s => s.replace(/\r$/, '')).filter(s => s.length > 0);
-ok(blRaw.length === 210, 'U5 基线总数 209（v0.6.4 合入 +4 KB 通道；V07-04 +4 health:*；V07-06 +2 export:run/import:run；V07-07 +3 tags:data/query/mutate；V07-08 +2 risk:state/resume；V07-08b +1 settings:setRiskCfg；V07-09 +4 recycle:* +1 settings:setRecycleRetain；V07-10 +1 diag:export；V08-E1 +1 recycle:setNoRedownload；V07.1 +6 kb:sync:*；V08-01a +2 asr:engines/asr:setEngine；V08 应用内下载 +2 bridge:downloadExt/asr:exportPlugins；V08-01b +2 asr:installDeps/asr:installCancel；V08-02 字幕工作台 +8 sub:*；V08-03a +1 settings:setOcr）');
+ok(blRaw.length === 215, 'U5 基线总数 209（v0.6.4 合入 +4 KB 通道；V07-04 +4 health:*；V07-06 +2 export:run/import:run；V07-07 +3 tags:data/query/mutate；V07-08 +2 risk:state/resume；V07-08b +1 settings:setRiskCfg；V07-09 +4 recycle:* +1 settings:setRecycleRetain；V07-10 +1 diag:export；V08-E1 +1 recycle:setNoRedownload；V07.1 +6 kb:sync:*；V08-01a +2 asr:engines/asr:setEngine；V08 应用内下载 +2 bridge:downloadExt/asr:exportPlugins；V08-01b +2 asr:installDeps/asr:installCancel；V08-02 字幕工作台 +8 sub:*；V08-03a +1 settings:setOcr；V08-03b +5 settings:setDiarize/sub:speakersGet/sub:speakersRename/sub:speakersSetCue/sub:diarize）');
 ok(blRaw.includes(" asr:engines'"), 'U5 基线含 asr:engines');   // V08-01a
 ok(blRaw.includes(" asr:setEngine'"), 'U5 基线含 asr:setEngine');   // V08-01a
 ok(blRaw.includes(" diag:export'"), 'U5 基线含 diag:export');   // V07-10c

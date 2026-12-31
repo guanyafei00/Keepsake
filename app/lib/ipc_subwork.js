@@ -4,6 +4,7 @@
 // 全部限定下载目录内文件（insideOutDir）；AI 走用户自带 Key（ai.run），不联网也能编辑/导出。
 'use strict';
 const subwork = require('./subwork');
+const diarize = require('./diarize');   // V08-03b：说话人数据模型（<base>.speakers.json）
 const ai = require('./ai');
 const fs = require('fs');
 
@@ -22,7 +23,11 @@ function registerIpc(ipcMain) {
     if (!resolved) return { ok: false, reason: '只允许打开下载目录内的文件' };
     if (!fs.existsSync(resolved)) return { ok: false, reason: '文件不存在' };
     const r = subwork.resolveOpen({ filePath: resolved, userData });
-    if (r.ok) r.glossary = subwork.loadGlossary(userData);
+    if (r.ok) {
+      r.glossary = subwork.loadGlossary(userData);
+      // V08-03b：附带说话人数据（<媒体名>.speakers.json，缺失为 null；不影响打开）
+      try { r.speakers = diarize.loadSpeakers(diarize.speakersPathFor(r.mediaPath || resolved)); } catch (e) { r.speakers = null; }
+    }
     return r;
   });
 
@@ -73,6 +78,40 @@ function registerIpc(ipcMain) {
         translator: prompt => ai.run('srtTranslate', prompt, { fetchImpl: _engineFetchImpl || undefined }),
       });
     } catch (err) { return { ok: false, reason: String((err && err.message) || err).slice(0, 300) }; }
+  });
+
+  // ===== V08-03b 说话人标注（<base>.speakers.json，与字幕同目录；全部限定下载目录内）=====
+  function spkFileOf(filePath) {
+    const resolved = insideOutDir(filePath);
+    if (!resolved) return { err: '只允许操作下载目录内的文件' };
+    return { file: diarize.speakersPathFor(resolved) };
+  }
+  ipcMain.handle('sub:speakersGet', (e, { filePath } = {}) => {
+    const t = spkFileOf(filePath);
+    if (t.err) return { ok: false, reason: t.err };
+    return { ok: true, file: t.file, speakers: diarize.loadSpeakers(t.file) };
+  });
+  ipcMain.handle('sub:speakersRename', (e, { filePath, id, name } = {}) => {
+    const t = spkFileOf(filePath);
+    if (t.err) return { ok: false, reason: t.err };
+    const cur = diarize.loadSpeakers(t.file) || diarize.normalizeSpeakers(null);
+    if (!cur.spks.includes(String(id || ''))) return { ok: false, reason: '说话人不存在' };
+    const next = diarize.renameSpk(cur, id, name);
+    const sv = diarize.saveSpeakers(t.file, next);
+    if (!sv.ok) return sv;
+    return { ok: true, speakers: sv.speakers };
+  });
+  ipcMain.handle('sub:speakersSetCue', (e, { filePath, cue, spk } = {}) => {
+    const t = spkFileOf(filePath);
+    if (t.err) return { ok: false, reason: t.err };
+    const start = Number(cue && cue.start), end = Number(cue && cue.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start) return { ok: false, reason: '字幕时间轴非法' };
+    const cur = diarize.loadSpeakers(t.file) || diarize.normalizeSpeakers(null);
+    const ap = diarize.applyCueSpk(cur, { start, end }, spk);
+    if (!ap.ok) return ap;
+    const sv = diarize.saveSpeakers(t.file, ap.speakers);
+    if (!sv.ok) return sv;
+    return { ok: true, speakers: sv.speakers };
   });
 }
 

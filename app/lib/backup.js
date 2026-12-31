@@ -17,7 +17,7 @@ const BUNDLE_VERSION = 2;
 // notifyRemote（脱敏）对齐——旧白名单仅 10 键，apply 里的校验代码大半成死代码，换机大半设置回默认。
 // 仍不迁移：aiKey/notifyRemote.token（密文跨机不可解）、bridge 设备密钥/配对码（本机凭据）。
 const SETTINGS_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'aiUrl', 'aiModel', 'asrMirror', 'minFreeMB', 'maxConcurrent', 'rateLimitMB',
-  'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ocrOn',
+  'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ocrOn', 'diarizeOn',
   'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'downloadSource', 'updateUrl', 'proxy', 'autoStart', 'autoSummary',
   'closeAction', 'notifyRemote', 'appAutoUpdate', 'asrModel', 'appUpdateLastCheckAt', 'appUpdateLastResult',
   'backupDir', 'backupRetentionCount', 'backupIncludeMedia', 'backupIncludeAsr', 'backupIncludeThumbs',   // V07-01 W2：备份中心 5 键（backupDir 见 NO_MIGRATE_KEYS，不随迁移包跨机）

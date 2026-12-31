@@ -503,6 +503,11 @@
         <input type="checkbox" id="ocrChk" data-testid="setting-ocr" onchange="saveOcr(this.checked)">
         <span class="note">开启后，图片（截图/封面）由系统内置 OCR 本地识别文字并加入全文搜索（结果缓存在本地，不上传；关闭后图片文字不再参与搜索；目前仅 Windows 可用）</span>
       </div>
+      <div class="row" style="margin:12px 0 0">
+        <label>说话人分离（实验）</label>
+        <input type="checkbox" id="diarizeChk" data-testid="setting-diarize" onchange="saveDiarize(this.checked)">
+        <span class="note">开启后，转写完成的音视频自动用本机 FunASR（paraformer-zh + cam++）区分说话人，字幕工作台可逐句查看、改名、手工标注（存 &lt;文件名&gt;.speakers.json）；需本机 Python 已装 funasr（pip install funasr），未装时仅提示不报错；默认关闭</span>
+      </div>
     </div>
 
     <div class="card">
