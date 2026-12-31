@@ -773,7 +773,10 @@ app.whenReady().then(() => {
       });
       if (!r.ok) return r;
       const outFile = diarize.speakersPathFor(mediaPath);
-      const norm = diarize.normalizeSpeakers({ v: 1, engine: r.engine || 'funasr-campplus', spks: [], names: {}, cues: r.turns });
+      // 重新分离保留已有改名：同一 SPK 编号的旧名字沿用（聚类编号语义稳定，尽量保住用户标注劳动）
+      let prevNames = {};
+      try { const prev = diarize.loadSpeakers(outFile); if (prev && prev.names) prevNames = prev.names; } catch (e) {}
+      const norm = diarize.normalizeSpeakers({ v: 1, engine: r.engine || 'funasr-campplus', spks: [], names: prevNames, cues: r.turns });
       const sv = diarize.saveSpeakers(outFile, norm);
       if (!sv.ok) return sv;
       log.info('diarize', '说话人分离完成 ' + path.basename(mediaPath) + '：' + sv.speakers.spks.length + ' 位说话人 / ' + r.turns.length + ' 段');
@@ -2581,7 +2584,7 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
     const r = settings.set({ diarizeOn: !!on });
     const out = settingsSaveResult(r, { diarizeOn: r.diarizeOn });
     if (out.ok && r.diarizeOn) {
-      try { out.probe = await diarize.probe({ pythonCmd: asrEnginesMod.pythonCommand() }); } catch (e) { out.probe = { ok: false, reason: String((e && e.message) || e) }; }
+      try { out.probe = await diarize.probe({ pythonCmd: asrEnginesMod.pythonCommand(), fresh: true }); } catch (e) { out.probe = { ok: false, reason: String((e && e.message) || e) }; }
     }
     return out;
   });
@@ -2590,6 +2593,7 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
     const resolved = insideOutDir(filePath);
     if (!resolved) return { ok: false, reason: '只允许处理下载目录内的音视频文件' };
     if (!fs.existsSync(resolved)) return { ok: false, reason: '文件不存在' };
+    if (!/\.(mp4|mkv|webm|mov|avi|flv|m4a|mp3|wav)$/i.test(resolved)) return { ok: false, reason: '说话人分离只支持音视频文件（字幕请到对应视频上分离）' };
     try { return await enqueueDiarize(resolved); } catch (err) { return { ok: false, reason: String((err && err.message) || err).slice(0, 300) }; }
   });
   // V07-08 风控 IPC（+2 通道）：risk:state 摘要 / risk:resume 手动恢复停手

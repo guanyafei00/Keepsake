@@ -61,6 +61,12 @@ const SPK = { v: 1, engine: 'funasr-campplus', at: 0, spks: ['SPK0', 'SPK1'], na
     fs.writeFileSync(path.join(DL, 'dialog.srt'), SRT, 'utf8');
     const spkFile = path.join(DL, 'dialog.speakers.json');
     fs.writeFileSync(spkFile, JSON.stringify(SPK), 'utf8');
+    // 词级时间戳（V08-03b）：<媒体名>.words.json，与字幕同目录
+    const wordsFile = path.join(DL, 'dialog.words.json');
+    fs.writeFileSync(wordsFile, JSON.stringify({ v: 1, engine: 'faster-whisper', words: [
+      [500, 900, '傍晚'], [900, 1100, '的'], [1100, 1500, '时候'], [1500, 1900, '小镇'], [1900, 2300, '街道'], [2300, 3000, '安静'],
+      [3200, 3600, '卖糖'], [3600, 4100, '葫芦'], [4100, 4800, '的老人'], [4800, 5400, '收起'], [5400, 6000, '摊子'],
+    ] }), 'utf8');
 
     const env = { ...process.env, KEEPSAKE_STORE_DRIVER: 'json', KEEPSAKE_E2E_EXTRA_ARGS: '--no-sandbox --disable-gpu' };
     delete env.ELECTRON_RUN_AS_NODE;
@@ -174,6 +180,61 @@ const SPK = { v: 1, engine: 'funasr-campplus', at: 0, spks: ['SPK0', 'SPK1'], na
     checks.push(['⑤ 拆分第 2 句为 5 句：拆出两半仍自动标 SPK0（时间锚点对齐不丢标注），其余句标注不变',
       spl.cues === 5 && JSON.stringify(spl.vals) === JSON.stringify(['SPK0', 'SPK0', 'SPK0', 'SPK2', 'SPK0'])]);
 
+    // ⑤b 词级时间戳进工作台：每句下渲染词块；双击词设句首、Shift/Ops 设句尾；改动落草稿
+    const wordRaw = await cdpEval(W, `(async () => {
+      await new Promise(r => setTimeout(r, 400));
+      const rows0 = [...document.querySelectorAll('#swbList .swb-words')];
+      const chips0 = [...document.querySelectorAll('#swbList .swb-word')];
+      const wordsLoaded = Array.isArray(_swb.words) ? _swb.words.length : -1;
+      const kx = _swb.words.findIndex(w => w.word === '小镇');
+      const before = { s: _swb.cues[0].start, e: _swb.cues[0].end, src: _swb.cues[0].src };
+      swbWordClick(0, kx, { detail: 2 });            // 双击：句首对齐到词首 1500
+      const afterStart = { s: _swb.cues[0].start, e: _swb.cues[0].end };
+      swbWordEdge(0, kx, 'end');                     // 句尾对齐到词尾 1900
+      const afterEnd = { s: _swb.cues[0].start, e: _swb.cues[0].end, src: _swb.cues[0].src };
+      // 反例：把「傍晚」(500-900) 设句尾会早于句首 → 拒绝并提示
+      const kb = _swb.words.findIndex(w => w.word === '傍晚');
+      swbWordEdge(0, kb, 'end');
+      const afterBad = { s: _swb.cues[0].start, e: _swb.cues[0].end };
+      // 词级越界拒绝：用前面已不覆盖的词设句首不算错（word 在句外也可设：只要 < end）；只验证不产生非法区间
+      const saved = await swbSaveNow();
+      const chips1 = document.querySelectorAll('#swbList .swb-word').length;
+      return JSON.stringify({ rows: rows0.length, chips: chips0.length, wordsLoaded, kx,
+        chipTexts: chips0.slice(0, 6).map(b => b.textContent), before, afterStart, afterEnd, afterBad, savedOk: !!(saved && saved.ok), chips1 });
+    })()`);
+    console.log('词级时间:', wordRaw);
+    const wd = JSON.parse(wordRaw);
+    checks.push(['⑤b 词级时间戳进工作台：读取 dialog.words.json 并在句下渲染词块；双击「小镇」句首=1500、设句尾=1900，文本不变；早于句首的句尾被拒；草稿保存成功',
+      wd.rows >= 2 && wd.chips >= 11 && wd.wordsLoaded === 11 && wd.kx >= 0 && wd.chipTexts.includes('小镇')
+      && wd.before.s === 500 && wd.before.e === 3000
+      && wd.afterStart.s === 1500 && wd.afterStart.e === 3000
+      && wd.afterEnd.s === 1500 && wd.afterEnd.e === 1900 && wd.afterEnd.src === wd.before.src
+      && wd.afterBad.s === 1500 && wd.afterBad.e === 1900 && wd.savedOk === true && wd.chips1 >= 1]);
+
+    // ⑤c 清除某句说话人：下拉选「—」后必须显示未标注（修复前会被最近段顶回原说话人）；落盘为显式未标注段
+    const clrRaw = await cdpEval(W, `(async () => {
+      const idx = 1;
+      const cue1 = { start: _swb.cues[idx].start, end: _swb.cues[idx].end };
+      await swbSetCueSpk(idx, '');
+      await new Promise(r => setTimeout(r, 500));
+      const sel = document.querySelectorAll('#swbList .swb-spk-sel')[idx];
+      const val = sel ? sel.value : null;
+      const txt = sel && sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].textContent : '';
+      const back = await window.keepsake.subSpeakersGet(${J(media)});
+      const blank = back.speakers.cues.find(c => c.spk === '' && c.start <= cue1.start && c.end >= cue1.end);
+      // 再标回 SPK0，确认可恢复
+      await swbSetCueSpk(idx, 'SPK0');
+      await new Promise(r => setTimeout(r, 500));
+      const sel2 = document.querySelectorAll('#swbList .swb-spk-sel')[idx];
+      return JSON.stringify({ cue1, val, txt, hasBlank: !!blank, val2: sel2.value, nCues: back.speakers.cues.length });
+    })()`, 60000);
+    console.log('清除标注:', clrRaw);
+    const clr = JSON.parse(clrRaw);
+    const diskClr = JSON.parse(fs.readFileSync(spkFile, 'utf8'));
+    checks.push(['⑤c 清除某句说话人：下拉选「—」显示未标注（不被最近段顶回），落盘显式未标注段；再标回 SPK0 恢复',
+      clr.val === '' && clr.txt === '—' && clr.hasBlank === true && clr.val2 === 'SPK0'
+      && diskClr.cues.every(c => Number.isFinite(c.start) && Number.isFinite(c.end) && c.start <= c.end)]);
+
     // ⑥ 设置页勾选 → diarizeOn 落盘 + 未装 FunASR 优雅失败（不破坏已有 speakers）
     const setRaw = await cdpEval(W, `(async () => {
       switchPage('settings');
@@ -193,7 +254,7 @@ const SPK = { v: 1, engine: 'funasr-campplus', at: 0, spks: ['SPK0', 'SPK1'], na
     const stOn = JSON.parse(fs.readFileSync(path.join(UD, 'settings.json'), 'utf8'));
     checks.push(['⑥ 设置页勾选 #diarizeChk 真路径：settings.json 落盘 diarizeOn=true；subDiarize 无 FunASR 返回失败原因含 FunASR（或未装 Python）且已有 speakers 不被破坏',
       set.on === true && set.chk === true && stOn.diarizeOn === true && set.fail === true && /FunASR|funasr|Python/.test(set.reason)
-      && disk3.names.SPK0 === '小明' && disk3.spks.length === 3 && disk3.cues.length === disk2.cues.length]);
+      && disk3.names.SPK0 === '小明' && disk3.spks.length === 3 && disk3.cues.length >= disk2.cues.length]);
 
     // 关闭开关 → 落盘 false
     const offRaw = await cdpEval(W, `(async () => {

@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Keepsake 说话人分离插件（可选引擎：FunASR paraformer-zh + cam++ 声纹聚类）。
+"""Keepsake 说话人分离插件（可选引擎：FunASR paraformer-zh + fsmn-vad + ct-punc + cam++ 声纹聚类）。
 
 协议（与 app/lib/asr.js 的 ASR 插件一致）：
   - stdout `KS_PROGRESS <0-100>` 报进度
   - stdout `KS_ERROR <原因>` 报错（调用方按失败处理）
   - 成功时写 <output-base>.speakers.json：{"v":1,"engine":"funasr-campplus","turns":[[start_ms,end_ms,"SPK0"], ...]}
 
-依赖：pip install funasr（+ 模型随 FunASR 首次运行下载到 --models-dir）
+依赖：pip install funasr（模型首次运行由 FunASR 自动下载到 --models-dir，约 2.2GB）
 输入：--input 为 16k 单声道 wav（调用方用 ffmpeg 提取）；--srt 仅作参考，不强依赖。
+
+注意：必须带 punc_model（ct-punc）。缺省时 FunASR 会退回 vad_segment 模式：按 VAD 静音段整段
+分配说话人，一段里换人（或停顿短于 800ms 的多句）会被合并成同一个说话人，实测会把两人对话
+错并成两段。带 punc 后按标点分句逐句给 spk，粒度对得上对话轮次。
 """
 import argparse
 import json
@@ -57,11 +61,12 @@ def main():
         model = AutoModel(
             model="paraformer-zh",
             vad_model="fsmn-vad",
+            punc_model="ct-punc",
             spk_model="cam++",
             disable_update=True,
         )
     except Exception as e:
-        fail("加载说话人模型失败（paraformer-zh + cam++）：%s" % e)
+        fail("加载说话人模型失败（paraformer-zh + fsmn-vad + ct-punc + cam++）：%s" % e)
 
     emit_progress(25)
     try:

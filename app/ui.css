@@ -2128,4 +2128,8 @@
 .swb-ta{width:100%;box-sizing:border-box;resize:vertical;min-height:34px;padding:6px 8px;border:1px solid var(--line,rgba(0,0,0,.12));border-radius:var(--r-sm);background:var(--bg-input,#fff);color:inherit;font:13px/1.5 inherit}
 .swb-dst{color:var(--txt2,#5b6470)}
 .swb-ops{display:flex;gap:4px;flex-wrap:wrap;max-width:120px}
-@media (max-width:900px){.swb-body{flex-direction:column;overflow:auto}.swb-left{width:100%}.swb-cue{grid-template-columns:56px 84px 1fr}.swb-ops{grid-column:2}}
+/* V08-03b 词级时间戳：每句下方词块（点击跳播 / 双击设句首 / Shift+点击设句尾） */
+.swb-words{grid-column:2/-1;display:flex;flex-wrap:wrap;gap:3px;align-items:center}
+.swb-word{padding:1px 5px;border:1px solid var(--line,rgba(0,0,0,.1));border-radius:var(--r-xs);background:var(--bg-soft,rgba(127,127,127,.08));color:inherit;font:11px/1.5 inherit;cursor:pointer}
+.swb-word:hover{border-color:var(--acc2,#2563eb);color:var(--acc2,#2563eb)}
+@media (max-width:900px){.swb-body{flex-direction:column;overflow:auto}.swb-left{width:100%}.swb-cue{grid-template-columns:56px 84px 1fr}.swb-ops{grid-column:2}.swb-words{grid-column:1/-1}}

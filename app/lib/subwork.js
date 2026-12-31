@@ -383,6 +383,32 @@ function baseStem(srtPath) {
 }
 function bilingualPath(srtPath) { return baseStem(srtPath) + '.zh.srt'; }
 
+// V08-03b 词级时间戳：<媒体名>.words.json（faster-whisper 插件产出，与 <媒体名>.srt 同 base）
+function wordsPathFor(mediaPath) {
+  const s = String(mediaPath || '');
+  if (!s) return '';
+  return s.replace(/\.[^./\\]+$/, '') + '.words.json';
+}
+// 读词级时间戳（缺失/坏文件/空 → null；不抛，不影响打开工作台）
+function loadWords(mediaPath) {
+  const f = wordsPathFor(mediaPath);
+  if (!f) return null;
+  let j; try { j = JSON.parse(fs.readFileSync(f, 'utf-8')); } catch (e) { return null; }
+  if (!j || j.v !== 1 || !Array.isArray(j.words)) return null;
+  const out = [];
+  for (const w of j.words) {
+    if (!Array.isArray(w) || w.length < 3) continue;
+    const s = Number(w[0]), e = Number(w[1]);
+    const t = String(w[2] == null ? '' : w[2]).trim();
+    if (!Number.isFinite(s) || !Number.isFinite(e) || s < 0 || e < s || !t) continue;
+    if (out.length >= 60000) break;
+    out.push({ start: Math.round(s), end: Math.round(e), word: t.slice(0, 60) });
+  }
+  if (!out.length) return null;
+  out.sort((a, b) => a.start - b.start);
+  return out;
+}
+
 function findSiblingMedia(srtPath) {
   const dir = path.dirname(srtPath);
   const base = baseStem(srtPath);
@@ -464,4 +490,5 @@ module.exports = {
   diffChars, polishCues, translateMissing,
   draftDir, draftFile, glossaryFile, saveDraft, loadDraft, clearDraft, loadGlossary, saveGlossary,
   baseStem, bilingualPath, findSiblingMedia, resolveOpen, exportWorkbook,
+  wordsPathFor, loadWords,
 };

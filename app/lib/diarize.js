@@ -36,9 +36,16 @@ function defaultSpkName(id) {
   const n = m ? Number(m[1]) : 0;
   return '说话人' + (n + 1);
 }
+// 说话人编号排序键：SPK<n> 按数字；空串（显式「未标注」）排最前；其他未知编号排最后
+function spkRank(s) {
+  const str = String(s == null ? '' : s);
+  if (str === '') return -1;
+  const m = /^SPK(\d+)$/.exec(str);
+  return m ? Number(m[1]) : 100000;
+}
 function spkSort(a, b) {
-  const na = Number((/^SPK(\d+)$/.exec(a) || [])[1] || 999), nb = Number((/^SPK(\d+)$/.exec(b) || [])[1] || 999);
-  return (na - nb) || String(a).localeCompare(String(b));
+  const ra = spkRank(a), rb = spkRank(b);
+  return (ra - rb) || String(a).localeCompare(String(b));
 }
 function cleanName(s) {
   return String(s == null ? '' : s).replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, MAX_NAME_LEN);
@@ -60,10 +67,12 @@ function normalizeSpeakers(data) {
   if (Array.isArray(d.cues)) {
     for (const c of d.cues) {
       if (!c || typeof c !== 'object') continue;
-      const start = Number(c.start), end = Number(c.end); const spk = String(c.spk || '').trim();
-      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start || !spk) continue;
+      const start = Number(c.start), end = Number(c.end); const spk = String(c.spk == null ? '' : c.spk).trim();
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start) continue;
+      if (spk.length > 24) continue;
       if (cues.length >= MAX_TURNS) break;
-      if (!addSpk(spk)) continue;
+      // spk='' 是显式「未标注」段：清除某句说话人后写入它，避免该句回退到最近段又显示出原来的说话人
+      if (spk && !addSpk(spk)) continue;
       cues.push({ start: Math.round(start), end: Math.round(end), spk });
     }
     cues.sort((a, b) => a.start - b.start);
@@ -95,7 +104,8 @@ function parseTurns(data) {
   return { engine: String(d.engine || ''), turns: out };
 }
 
-// 区间重叠最大者的 spk；完全没有重叠时取最近的一段（避免句间静音/时间微漂造成空标注）
+// 区间重叠最大者的 spk；完全没有重叠时取最近的一段（避免句间静音/时间微漂造成空标注）。
+// 空串 spk 段（显式「未标注」）同样参与比较：它覆盖范围内不会被邻居说话人吸走。
 function assignSpkForRange(turns, start, end) {
   if (!Array.isArray(turns) || !turns.length) return '';
   const s = Number(start) || 0, e = Math.max(s, Number(end) || 0);
@@ -105,21 +115,21 @@ function assignSpkForRange(turns, start, end) {
     if (ov > 0) sum.set(t.spk, (sum.get(t.spk) || 0) + ov);
   }
   if (sum.size) {
-    let best = '', bestOv = -1;
+    let best = null, bestOv = -1;
     for (const [spk, ov] of sum) {
-      if (ov > bestOv || (ov === bestOv && spkSort(spk, best) < 0)) { best = spk; bestOv = ov; }
+      if (best === null || ov > bestOv || (ov === bestOv && spkSort(spk, best) < 0)) { best = spk; bestOv = ov; }
     }
-    return best;
+    return String(best || '');
   }
   // 无重叠：取时间上最近的一段
-  let best = '', bestDist = Infinity;
+  let best = null, bestDist = Infinity;
   const mid = (s + e) / 2;
   for (const t of turns) {
     const tmid = (t.start + t.end) / 2;
     const dist = t.end <= s ? (s - t.end) : (t.start >= e ? (t.start - e) : Math.abs(tmid - mid));
-    if (dist < bestDist || (dist === bestDist && spkSort(t.spk, best) < 0)) { best = t.spk; bestDist = dist; }
+    if (best === null || dist < bestDist || (dist === bestDist && spkSort(t.spk, best) < 0)) { best = t.spk; bestDist = dist; }
   }
-  return best;
+  return String(best || '');
 }
 function assignSpksForCues(cues, turns) {
   return (Array.isArray(cues) ? cues : []).map(c => assignSpkForRange(turns, c.start, c.end));
@@ -137,6 +147,7 @@ function setCueSpk(speakers, cue, spk) {
     if (seg.end > e) out.push({ start: e, end: seg.end, spk: seg.spk });
   }
   if (id) out.push({ start: s, end: e, spk: id });
+  else out.push({ start: s, end: e, spk: '' });   // 显式「未标注」段：清空这句后不会被相邻说话人接管
   out.sort((a, b) => a.start - b.start);
   return normalizeSpeakers({ ...base, spks: id ? [...base.spks, id] : base.spks, names: base.names, cues: out });
 }
@@ -248,7 +259,7 @@ async function runDiarize(opts = {}) {
 
 module.exports = {
   MAX_SPKS, MAX_NAME_LEN, PLUGIN_NAME,
-  defaultSpkName, normalizeSpeakers, parseTurns,
+  defaultSpkName, spkRank, spkSort, normalizeSpeakers, parseTurns,
   speakersPathFor, findPlugin, nextSpkId, applyCueSpk,
   assignSpkForRange, assignSpksForCues, setCueSpk, renameSpk,
   loadSpeakers, saveSpeakers, probe, clearProbeCache, runDiarize, buildPluginArgs,

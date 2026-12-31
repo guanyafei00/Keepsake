@@ -25,8 +25,9 @@ function registerIpc(ipcMain) {
     const r = subwork.resolveOpen({ filePath: resolved, userData });
     if (r.ok) {
       r.glossary = subwork.loadGlossary(userData);
-      // V08-03b：附带说话人数据（<媒体名>.speakers.json，缺失为 null；不影响打开）
+      // V08-03b：附带说话人数据（<媒体名>.speakers.json，缺失为 null；不影响打开）与词级时间戳（<媒体名>.words.json）
       try { r.speakers = diarize.loadSpeakers(diarize.speakersPathFor(r.mediaPath || resolved)); } catch (e) { r.speakers = null; }
+      try { r.words = r.mediaPath ? subwork.loadWords(r.mediaPath) : null; } catch (e) { r.words = null; }
     }
     return r;
   });
@@ -106,6 +107,8 @@ function registerIpc(ipcMain) {
     if (t.err) return { ok: false, reason: t.err };
     const start = Number(cue && cue.start), end = Number(cue && cue.end);
     if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || end < start) return { ok: false, reason: '字幕时间轴非法' };
+    const want = String(spk == null ? '' : spk).trim();
+    if (want && want !== '__new__' && !/^SPK\d+$/.test(want)) return { ok: false, reason: '说话人编号非法' };
     const cur = diarize.loadSpeakers(t.file) || diarize.normalizeSpeakers(null);
     const ap = diarize.applyCueSpk(cur, { start, end }, spk);
     if (!ap.ok) return ap;

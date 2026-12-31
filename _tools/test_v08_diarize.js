@@ -38,7 +38,7 @@ const t = async (name, fn) => {
         { start: 900, end: 100, spk: 'SPK1' },      // end<start 丢弃
         { start: -1, end: 10, spk: 'SPK1' },        // 负数丢弃
         { start: 'abc', end: 10, spk: 'SPK1' },     // 非数字丢弃
-        { start: 1, end: 2, spk: '' },              // 无 spk 丢弃
+        { start: 1, end: 2, spk: '' },              // 显式「未标注」段：保留（清除某句说话人写的就是它）
         { start: 2, end: 3, spk: 'SPK9' },          // 新 spk 自动补登记
         null,
       ],
@@ -47,8 +47,8 @@ const t = async (name, fn) => {
     assert.strictEqual(n.names.SPK1, 'Alice');
     assert.strictEqual(n.names.SPK2.length, 30);
     assert.strictEqual(n.names.SPK9, '说话人10');
-    assert.strictEqual(n.cues.length, 3);
-    assert.deepStrictEqual(n.cues.map(c => c.spk), ['SPK2', 'SPK9', 'SPK1'], 'cues 按 start 排序：0-800 SPK2、2-3 SPK9、500-1500 SPK1');
+    assert.strictEqual(n.cues.length, 4);
+    assert.deepStrictEqual(n.cues.map(c => c.spk), ['SPK2', '', 'SPK9', 'SPK1'], 'cues 按 start 排序：0-800 SPK2、1-2 未标注、2-3 SPK9、500-1500 SPK1');
     assert.strictEqual(n.v, 1);
     // 上限 12：第 13 个 spk 的 cue 被丢弃
     const many = { cues: [] };
@@ -82,6 +82,14 @@ const t = async (name, fn) => {
     assert.strictEqual(D.assignSpkForRange(turns, 0, 0), 'SPK0');
     assert.strictEqual(D.assignSpkForRange([], 0, 100), '');
     assert.deepStrictEqual(D.assignSpksForCues([{ start: 0, end: 500 }, { start: 1500, end: 1800 }], turns), ['SPK0', 'SPK1']);
+    // 并列按数字编号（不是字典序）：SPK2 应胜过 SPK10
+    const tie = [{ start: 0, end: 1000, spk: 'SPK10' }, { start: 0, end: 1000, spk: 'SPK2' }];
+    assert.strictEqual(D.assignSpkForRange(tie, 0, 1000), 'SPK2', '并列按数字编号取小：SPK2 < SPK10');
+    // 显式未标注段：空串 spk 段覆盖范围不被邻居吸走
+    const withBlank = [{ start: 0, end: 500, spk: 'SPK0' }, { start: 500, end: 1000, spk: '' }, { start: 1000, end: 1500, spk: 'SPK1' }];
+    assert.strictEqual(D.assignSpkForRange(withBlank, 500, 1000), '', '显式未标注段返回空');
+    assert.strictEqual(D.assignSpkForRange(withBlank, 0, 500), 'SPK0');
+    assert.strictEqual(D.assignSpkForRange(withBlank, 1000, 1500), 'SPK1');
   });
 
   await t('④ setCueSpk/applyCueSpk：重叠段裁剪+插入；清空标注；__new__ 分配新编号；上限报错', async () => {
@@ -95,13 +103,23 @@ const t = async (name, fn) => {
       { start: 1000, end: 2000, spk: 'SPK1' },
     ]);
     assert.deepStrictEqual(base.cues.length, 2, '不改入参');
-    // 清空：只移除重叠段（若有两侧保留残段）
+    // 清空：写入显式「未标注」段（否则该句会回退到最近段，又显示回原来的说话人）
     const r2 = D.setCueSpk(base, { start: 200, end: 400 }, '');
     assert.deepStrictEqual(r2.cues, [
       { start: 0, end: 200, spk: 'SPK0' },
+      { start: 200, end: 400, spk: '' },
       { start: 400, end: 1000, spk: 'SPK0' },
       { start: 1000, end: 2000, spk: 'SPK1' },
     ]);
+    assert.strictEqual(D.assignSpkForRange(r2.cues, 200, 400), '', '清空后该句显示未标注（不会被邻居接走）');
+    assert.strictEqual(D.assignSpkForRange(r2.cues, 0, 200), 'SPK0');
+    // 清空整段覆盖的句：仍要留空标记；整句清除后不出现「最近段」顶替
+    const whole = D.setCueSpk(D.normalizeSpeakers({ cues: [{ start: 0, end: 1000, spk: 'SPK0' }, { start: 1000, end: 2000, spk: 'SPK1' }] }), { start: 0, end: 1000 }, '');
+    assert.strictEqual(D.assignSpkForRange(whole.cues, 0, 1000), '', '整句清空后保持未标注');
+    assert.strictEqual(D.assignSpkForRange(whole.cues, 1000, 2000), 'SPK1');
+    // 清空后再标回 SPK0：空标记被覆盖
+    const back = D.setCueSpk(r2, { start: 200, end: 400 }, 'SPK0');
+    assert.strictEqual(D.assignSpkForRange(back.cues, 200, 400), 'SPK0');
     // __new__：分配未占用最小编号 SPK2
     const r3 = D.applyCueSpk(base, { start: 500, end: 700 }, '__new__');
     assert.strictEqual(r3.ok, true);
@@ -210,7 +228,7 @@ const t = async (name, fn) => {
     const empty = path.join(tmp, 'empty-pl'); fs.mkdirSync(empty, { recursive: true });
     assert.strictEqual(D.findPlugin({ userPluginsDir: null, bundledPluginsDir: empty }), null);
     const py = src('app/resources/asr_plugins/asr_plugin_diarize.py');
-    for (const k of ['KS_PROGRESS', 'KS_ERROR', 'AutoModel', 'paraformer-zh', 'fsmn-vad', 'cam++', 'sentence_timestamp=True', 'MODELSCOPE_CACHE', '.speakers.json', '"turns"']) assert.ok(py.toLowerCase().includes(k.toLowerCase()), '插件脚本含 ' + k);
+    for (const k of ['KS_PROGRESS', 'KS_ERROR', 'AutoModel', 'paraformer-zh', 'fsmn-vad', 'punc_model="ct-punc"', 'cam++', 'sentence_timestamp=True', 'MODELSCOPE_CACHE', '.speakers.json', '"turns"']) assert.ok(py.toLowerCase().includes(k.toLowerCase()), '插件脚本含 ' + k);
     const pc = spawnSync('python', ['-m', 'py_compile', path.join(bundled, 'asr_plugin_diarize.py')], { windowsHide: true });
     if (!pc.error) assert.strictEqual(pc.status, 0, '插件脚本语法可过 py_compile：' + String(pc.stderr || ''));
   });
@@ -282,11 +300,16 @@ const t = async (name, fn) => {
     assert.ok(/enqueueDiarize\(mediaPath\)/.test(main), '转写完成后自动排队说话人分离');
     assert.ok(/sub:speakersReady/.test(main), '分离完成推送 sub:speakersReady');
     assert.ok(/extractWavForPlugin/.test(main), '分离前 ffmpeg 提 wav');
+    assert.ok(/prevNames/.test(main) && /loadSpeakers\(outFile\)/.test(main), '重新分离保留已有改名（prevNames 沿用旧 names）');
+    assert.ok(/diarize\.probe\(\{ pythonCmd: asrEnginesMod\.pythonCommand\(\), fresh: true \}\)/.test(main), '设置开关探测走 fresh');
+    assert.ok(/说话人分离只支持音视频文件/.test(main), 'sub:diarize 拒绝非音视频（如纯 srt）');
     assert.ok(/module\.exports\s*=\s*\{[^}]*extractWavForPlugin/.test(src('app/lib/asr.js')), 'asr 导出 extractWavForPlugin');
 
     const ipcSw = src('app/lib/ipc_subwork.js');
     for (const ch of ['sub:speakersGet', 'sub:speakersRename', 'sub:speakersSetCue']) assert.ok(ipcSw.includes("'" + ch + "'"), 'ipc_subwork 注册 ' + ch);
     assert.ok(/speakers:\s*diarize\.loadSpeakers\(/.test(ipcSw), 'sub:open 附带 speakers');
+    assert.ok(/r\.words = r\.mediaPath \? subwork\.loadWords\(/.test(ipcSw), 'sub:open 附带 words（词级时间戳）');
+    assert.ok(/说话人编号非法/.test(ipcSw), 'sub:speakersSetCue 只收 SPK<n>/空/__new__');
 
     const pre = src('app/preload.js');
     for (const k of ['subSpeakersGet', 'subSpeakersRename', 'subSpeakersSetCue', 'subDiarize', 'onSubSpeakersReady', 'settingsSetDiarize']) assert.ok(pre.includes(k + ':'), 'preload 暴露 ' + k);
@@ -297,6 +320,29 @@ const t = async (name, fn) => {
     for (const fn of ['saveDiarize', 'swbSpkOf', 'swbRenderSpks', 'swbRenameSpk', 'swbSetCueSpk', 'swbDiarize']) assert.ok(ui.includes('function ' + fn) || ui.includes(fn + ' ='), 'UI 有 ' + fn);
     assert.ok(/_setChk\('diarizeChk', \.\.\.|_setChk\('diarizeChk', [^)]*diarizeOn/.test(ui), '设置页回填 diarizeChk');
     assert.ok(/swbSpkOf\(/.test(ui) && /onSubSpeakersReady\(/.test(ui), 'UI 使用 swbSpkOf 并监听分离完成');
+    for (const fn of ['swbSpkRank', 'swbSpkLess', 'swbWordsOfCue', 'swbWordSeek', 'swbWordEdge', 'swbWordClick']) assert.ok(ui.includes('function ' + fn), 'UI 有 ' + fn + '（词级时间 + 统一并列排序）');
+    assert.ok(/window\.confirm\('重新分离会覆盖当前的说话人分段/.test(ui), '重新分离前弹确认');
+    assert.ok(/class="swb-words"/.test(ui) && /swbWordClick\(/.test(ui), '每句下渲染词块并绑定点击');
+    const css = src('app/ui.css');
+    assert.ok(/\.swb-words\{/.test(css) && /\.swb-word\{/.test(css), '词块样式存在');
+
+    // 词级时间戳读取：subwork.wordsPathFor / loadWords
+    const SW = require('../app/lib/subwork');
+    const wdir = path.join(tmp, 'words'); fs.mkdirSync(wdir, { recursive: true });
+    const media = path.join(wdir, 'dialog.mp4');
+    assert.strictEqual(SW.wordsPathFor(media), path.join(wdir, 'dialog.words.json'));
+    assert.strictEqual(SW.loadWords(media), null, '无文件返回 null');
+    fs.writeFileSync(SW.wordsPathFor(media), JSON.stringify({ v: 1, engine: 'faster-whisper', words: [[300, 600, '傍晚'], [0, 300, '好的'], [5, 1, 'bad'], [1, 2, ''], [2, 3, 123], 'x'] }));
+    const wl = SW.loadWords(media);
+    assert.deepStrictEqual(wl, [{ start: 0, end: 300, word: '好的' }, { start: 2, end: 3, word: '123' }, { start: 300, end: 600, word: '傍晚' }], '只保留合法词条并按 start 排序（数字词转字符串）');
+    fs.writeFileSync(SW.wordsPathFor(media), JSON.stringify({ v: 2, words: [[0, 1, 'a']] }));
+    assert.strictEqual(SW.loadWords(media), null, 'v!=1 不认');
+    fs.writeFileSync(SW.wordsPathFor(media), '{bad');
+    assert.strictEqual(SW.loadWords(media), null, '坏 JSON 返回 null');
+    // diarize.spkRank/spkSort 与 UI 同口径：空串最前、SPK 按数字
+    assert.ok(D.spkRank('') < D.spkRank('SPK0'));
+    assert.ok(D.spkSort('SPK2', 'SPK10') < 0);
+    assert.ok(/function swbSpkRank\(id\)[\s\S]{0,200}function swbSpkLess\(a, b\)/.test(ui), 'UI 侧有同口径排序（swbSpkRank/swbSpkLess）');
 
     const base = src('_tools/ipc_channels_baseline.txt').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
     for (const ch of ['settings:setDiarize', 'sub:diarize', 'sub:speakersGet', 'sub:speakersRename', 'sub:speakersSetCue']) assert.ok(base.includes(ch + "'"), '基线含 ' + ch);

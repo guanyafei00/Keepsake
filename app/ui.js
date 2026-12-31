@@ -7605,7 +7605,7 @@ async function subWorkbench(filePath) {
   let r;
   try { r = await window.keepsake.subOpen(filePath); } catch (e) { r = { ok: false, reason: String(e && e.message || e) }; }
   if (!r || !r.ok) { toast('打不开字幕工作台：' + ((r && r.reason) || '未知错误')); return; }
-  _swb = { srtPath: r.srtPath, mediaPath: r.mediaPath || '', cues: Array.isArray(r.cues) ? r.cues : [], past: [], future: [], savedAt: r.savedAt || 0, recovered: !!r.recovered, staleDraft: !!r.staleDraft, glossary: r.glossary || [], speakers: r.speakers || null, spkTarget: r.mediaPath || r.srtPath, dirty: false, timer: null, lastPushAt: 0, polish: null, busy: '', caret: null, glossOpen: false, stopAt: null, editSeq: 0 };
+  _swb = { srtPath: r.srtPath, mediaPath: r.mediaPath || '', cues: Array.isArray(r.cues) ? r.cues : [], past: [], future: [], savedAt: r.savedAt || 0, recovered: !!r.recovered, staleDraft: !!r.staleDraft, glossary: r.glossary || [], speakers: r.speakers || null, words: Array.isArray(r.words) ? r.words : null, spkTarget: r.mediaPath || r.srtPath, dirty: false, timer: null, lastPushAt: 0, polish: null, busy: '', caret: null, glossOpen: false, stopAt: null, editSeq: 0 };
   swbRenderShell();
   swbRenderSpks();
   swbRenderList();
@@ -7701,16 +7701,19 @@ function swbArmStop() {
   }, 30);
 }
 // ===== V08-03b 说话人标注（speakers.cues 为时间锚点段：按重叠最大对齐当前字幕；改名/标注立即落盘 .speakers.json）=====
+// 与主进程 diarize.spkSort 同口径：SPK<n> 按数字比较，''（未标注）最小，未知编号最后
+function swbSpkRank(id) { const s = String(id == null ? '' : id); if (!s) return -1; const m = /^SPK(\d+)$/.exec(s); return m ? Number(m[1]) : 100000; }
+function swbSpkLess(a, b) { const ra = swbSpkRank(a), rb = swbSpkRank(b); return ra < rb || (ra === rb && String(a) < String(b)); }
 function swbSpkOf(cue) {
   const w = _swb; const sp = w && w.speakers;
   if (!sp || !Array.isArray(sp.cues) || !sp.cues.length || !cue) return '';
   const s = Number(cue.start) || 0, e = Math.max(s, Number(cue.end) || 0);
   const sum = new Map();
   for (const t of sp.cues) { const ov = Math.min(e, t.end) - Math.max(s, t.start); if (ov > 0) sum.set(t.spk, (sum.get(t.spk) || 0) + ov); }
-  if (sum.size) { let best = '', bo = -1; for (const [id, ov] of sum) { if (ov > bo || (ov === bo && id < best)) { best = id; bo = ov; } } return best; }
-  let best = '', bd = Infinity; const mid = (s + e) / 2;
-  for (const t of sp.cues) { const tm = (t.start + t.end) / 2; const d = t.end <= s ? (s - t.end) : (t.start >= e ? (t.start - e) : Math.abs(tm - mid)); if (d < bd || (d === bd && t.spk < best)) { bd = d; best = t.spk; } }
-  return best;
+  if (sum.size) { let best = null, bo = -1; for (const [id, ov] of sum) { if (best === null || ov > bo || (ov === bo && swbSpkLess(id, best))) { best = id; bo = ov; } } return String(best || ''); }
+  let best = null, bd = Infinity; const mid = (s + e) / 2;
+  for (const t of sp.cues) { const tm = (t.start + t.end) / 2; const d = t.end <= s ? (s - t.end) : (t.start >= e ? (t.start - e) : Math.abs(tm - mid)); if (best === null || d < bd || (d === bd && swbSpkLess(t.spk, best))) { bd = d; best = t.spk; } }
+  return String(best || '');
 }
 function swbSpkOptions(cur) {
   const sp = _swb && _swb.speakers;
@@ -7721,7 +7724,7 @@ function swbSpkOptions(cur) {
 function swbRenderSpks() {
   const w = _swb; const box = $('swbSpks'); if (!w || !box) return;
   const sp = w.speakers;
-  const diarBtn = '<button type="button" class="ks-btn sm" onclick="swbDiarize()" title="用本机 FunASR（需已装 funasr）自动分离说话人，结果存到同目录 .speakers.json">自动分离说话人</button>';
+  const diarBtn = '<button type="button" class="ks-btn sm" onclick="swbDiarize()" title="用本机 FunASR（需已装 funasr）自动分离说话人，结果存到同目录 .speakers.json；首次运行需下载约 2.2GB 模型">自动分离说话人</button>';
   if (!sp || !Array.isArray(sp.spks) || !sp.spks.length) {
     box.innerHTML = '<span class="meta">说话人：未分离 / 未标注（可在每句旁手工指定，或点右侧自动分离）</span> ' + diarBtn;
     return;
@@ -7749,6 +7752,11 @@ async function swbSetCueSpk(i, spk) {
 async function swbDiarize() {
   const w = _swb; if (!w) return;
   if (w.busy) { toast('正在处理：' + w.busy); return; }
+  // 重新分离会按新聚类覆盖现有分段：已有说话人数据先确认（改名按 SPK 编号保留）
+  if (w.speakers && Array.isArray(w.speakers.cues) && w.speakers.cues.length) {
+    let ok = true; try { ok = typeof window.confirm === 'function' ? window.confirm('重新分离会覆盖当前的说话人分段与手工标注（已改的名字按编号保留）。继续？') : true; } catch (e) {}
+    if (!ok) return;
+  }
   w.busy = '说话人分离中…'; swbSetBusy();
   let r; try { r = await window.keepsake.subDiarize(w.spkTarget); } catch (e) { r = { ok: false, reason: String(e && e.message || e) }; }
   if (_swb !== w) return;
@@ -7757,16 +7765,59 @@ async function swbDiarize() {
   w.speakers = r.speakers; swbRenderSpks(); swbRenderList();
   toast('说话人分离完成：' + ((r.speakers && r.speakers.spks) || []).length + ' 位说话人，可改名或手工调整');
 }
+// ===== V08-03b 词级时间戳（<媒体名>.words.json）：每句下方词块；点击跳播 / 双击设句首 / Shift+点击设句尾 =====
+function swbWordsOfCue(c) {
+  const w = _swb; if (!w || !Array.isArray(w.words) || !w.words.length || !c) return [];
+  const out = [];
+  for (let k = 0; k < w.words.length; k++) {
+    const wd = w.words[k];
+    if (wd.start < c.end && wd.end > c.start) out.push(k);
+  }
+  return out;
+}
+function swbWordSeek(i, k) {
+  const w = _swb; const v = $('swbPlayer'); const wd = w && w.words && w.words[k];
+  if (!wd || !v) return;
+  swbClearStop();
+  try { _swbSelfSeek = true; v.currentTime = Math.max(0, (Number(wd.start) || 0) / 1000); } catch (e) {} finally { setTimeout(() => { _swbSelfSeek = false; }, 120); }
+}
+function swbWordEdge(i, k, edge) {
+  const w = _swb; const wd = w && w.words && w.words[k]; const c = w && w.cues[i];
+  if (!wd || !c) return;
+  if (edge === 'end') {
+    const ne = Math.max(0, Number(wd.end) || 0);
+    if (ne <= c.start) { toast('这个词在本句开头之前，不能设为本句结尾', { kind: 'warn' }); return; }
+    if (ne === c.end) return;
+    c.end = ne;
+  } else {
+    const ns = Math.max(0, Number(wd.start) || 0);
+    if (ns >= c.end) { toast('这个词在本句结尾之后，不能设为本句开头', { kind: 'warn' }); return; }
+    if (ns === c.start) return;
+    c.start = ns;
+  }
+  swbPushHistory(true); w.editSeq++; w.caret = null; swbTouch(); swbRenderList();
+}
+function swbWordClick(i, k, ev) {
+  const e = ev || window.event || {};
+  if (e.shiftKey) { swbWordEdge(i, k, 'end'); return; }
+  if (Number(e.detail) >= 2) { swbWordEdge(i, k, 'start'); return; }
+  swbWordSeek(i, k);
+}
 function swbRenderList() {
   const w = _swb; const box = $('swbList'); if (!w || !box) return;
   if (!w.cues.length) { box.innerHTML = '<div class="meta">没有可编辑的字幕句。</div>'; return; }
-  box.innerHTML = w.cues.map((c, i) => `<div class="swb-cue" data-i="${i}">
+  box.innerHTML = w.cues.map((c, i) => {
+    const wds = swbWordsOfCue(c);
+    const wordRow = wds.length ? `<div class="swb-words">${wds.map(k => `<button type="button" class="swb-word" data-k="${k}" onclick="swbWordClick(${i},${k},event)" title="点击跳到该词 · 双击设为本句开头 · Shift+点击设为本句结尾">${esc(w.words[k].word)}</button>`).join('')}</div>` : '';
+    return `<div class="swb-cue" data-i="${i}">
     <button type="button" class="swb-time" onclick="swbSeek(${i})" title="跳到这句">${i + 1} · ${swbTimeLabel(c.start)}</button>
     <select class="swb-spk-sel" aria-label="第${i + 1}句说话人" title="这一句是谁说的" onchange="swbSetCueSpk(${i}, this.value)">${swbSpkOptions(swbSpkOf(c))}</select>
     <textarea class="swb-ta" rows="1" spellcheck="false" aria-label="第${i + 1}句原文" oninput="swbEdit(${i},'src',this.value)" onfocus="swbCaret(${i},this)" onkeyup="swbCaret(${i},this)" onclick="swbCaret(${i},this)">${esc(c.src)}</textarea>
     <textarea class="swb-ta swb-dst" rows="1" spellcheck="false" placeholder="译文（可留空）" aria-label="第${i + 1}句译文" oninput="swbEdit(${i},'dst',this.value)">${esc(c.dst || '')}</textarea>
     <span class="swb-ops"><button type="button" class="btn-mini" onclick="swbPlay(${i})" title="试听本句（播到句尾自动停）">▶</button><button type="button" class="btn-mini" onclick="swbSplit(${i})" title="在原文光标处拆分（未定位光标则取中间）">拆分</button><button type="button" class="btn-mini" onclick="swbMerge(${i})" title="与下一句合并">合并</button></span>
-  </div>`).join('');
+    ${wordRow}
+  </div>`;
+  }).join('');
 }
 function swbSeek(i) { const w = _swb; const v = $('swbPlayer'); if (!w || !w.cues[i] || !v) return; swbClearStop(); try { _swbSelfSeek = true; v.currentTime = Math.max(0, (Number(w.cues[i].start) || 0) / 1000); } catch (e) {} finally { setTimeout(() => { _swbSelfSeek = false; }, 120); } }
 function swbPlay(i) {
