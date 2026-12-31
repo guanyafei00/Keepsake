@@ -135,6 +135,8 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/test_v07_1_kbsync.js` | unit | 否 | 否 | 临时目录（注入 fetchImpl 模拟 IMA/Notion，不碰真网络与真凭据） | 全平台 | 秒级 | 是 |
 | `_tools/test_v08_asr_engines.js` | unit | 否 | 否 | 临时目录（注入 runPython/GPU 探测；端到端用本机 python 跑 stub 插件，不碰真网络与真模型） | 全平台 | 秒级 | 是 |
 | `_tools/test_v08_inapp_assets.js` | unit | 否 | 是 | 临时目录（注入保存/打开对话框与写盘；浏览器插件 zip 用仓库 extension/ 现场打包） | 全平台 | 秒级 | 是 |
+| `_tools/test_v08_pip_install.js` | unit | 否 | 否 | 临时目录（注入 spawn 模拟 pip；真实子进程只跑 node 内联脚本，不跑真 pip/不联网） | 全平台 | 秒级 | 是 |
+| `_tools/verify_v08_pip_install_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9399，真实 userData 拷贝；PIP_NO_INDEX=1 让 pip 快速失败，不装包不联网） | Win | 分钟级 | 否 |
 | `_tools/verify_v08_asr_engines_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9396，真实 userData 拷贝 + PYTHONPATH stub 模块模拟 python 依赖） | Win | 分钟级 | 否 |
 | `_tools/verify_v08_inapp_downloads_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9398，真实 userData 拷贝） | Win | 分钟级 | 否 |
 | `_tools/verify_v08_kb_gennote_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9391，真实 userData 拷贝 + localhost mock AI） | Win | 分钟级 | 否 |

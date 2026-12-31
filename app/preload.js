@@ -198,6 +198,11 @@ contextBridge.exposeInMainWorld('keepsake', {
   asrEngines: (fresh) => ipcRenderer.invoke('asr:engines', { fresh: !!fresh }),
   asrSetEngine: (id) => ipcRenderer.invoke('asr:setEngine', { id }),
   asrExportPlugins: () => ipcRenderer.invoke('asr:exportPlugins'),   // V08：导出两个 Python 插件脚本（.py）
+  // V08-01b：一键安装 Python 引擎依赖（pip install 固定包列表，软件内完成）
+  asrInstallDeps: (id) => ipcRenderer.invoke('asr:installDeps', { id }),
+  asrInstallCancel: () => ipcRenderer.invoke('asr:installCancel'),
+  onAsrInstallLog: (cb) => evBind('asr:installLog', cb),
+  offAsrInstallLog: (cb) => evUnbind('asr:installLog', cb),
   asrSetMirror: (id) => ipcRenderer.invoke('asr:setMirror', { id }),
   asrDownload: (id) => ipcRenderer.invoke('asr:download', { id }),
   asrCancelDownload: (id) => ipcRenderer.invoke('asr:cancelDownload', { id }),

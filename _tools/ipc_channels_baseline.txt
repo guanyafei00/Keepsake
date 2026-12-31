@@ -197,3 +197,5 @@
  asr:setEngine'
  bridge:downloadExt'
  asr:exportPlugins'
+ asr:installDeps'
+ asr:installCancel'

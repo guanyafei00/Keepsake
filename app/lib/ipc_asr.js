@@ -7,6 +7,7 @@
 const asr = require('./asr');
 const asrEngines = require('./asr_engines');
 const inappAssets = require('./inapp_assets');
+const asrInstall = require('./asr_install');   // V08-01b 一键安装 Python 依赖（pip 白名单包，软件内完成）
 const settings = require('./settings');
 const ai = require('./ai');
 const fs = require('fs');
@@ -21,6 +22,7 @@ function ctx() {
 // 模型下载防双击并发状态（原 main.js 669-670）
 const _asrDownloading = new Set();
 const _asrCanceling = new Set();   // cancelDownload 关闭时 stream / 清理 .part 时被占用
+let _asrInstalling = null;   // V08-01b 一键安装依赖进行中：{ id, cancel }（同一时刻只允许一个安装任务）
 
 function registerIpc(ipcMain) {
   const { win, settingsSaveResult, asrQueue, toastMsg, dialog, app } = ctx();
@@ -43,6 +45,29 @@ function registerIpc(ipcMain) {
         showOpenDialog: o => dialog.showOpenDialog(win, o),
       });
     } catch (err) { return { ok: false, reason: String((err && err.message) || err).slice(0, 200) }; }
+  });
+  // V08-01b：一键安装 Python 转写引擎依赖（pip install 白名单包；输出按行推送 asr:installLog）
+  ipcMain.handle('asr:installDeps', (e, { id } = {}) => {
+    if (_asrInstalling) return { ok: false, reason: '正在安装其它转写引擎依赖，请稍候' };
+    if (!asrInstall.packagesFor(id)) return { ok: false, reason: '该引擎不支持一键安装依赖' };
+    const job = asrInstall.installDeps({
+      engineId: id, pythonCmd: asrEngines.pythonCommand(),
+      onLine: line => { if (win && !win.isDestroyed()) win.webContents.send('asr:installLog', { id, line }); },
+    });
+    _asrInstalling = { id, cancel: job.cancel };
+    return job.promise.then(r => {
+      asrEngines.clearProbeCache();   // 安装结束后清缓存，下次 fresh 探测看到新依赖
+      if (r && r.ok) return { ok: true, id };
+      if (r && r.canceled) return { ok: false, canceled: true, reason: '已取消安装' };
+      const tailLine = String((r && (r.tail || '')) || '').trim().split(/\r?\n/).filter(Boolean).slice(-3).join(' / ').slice(0, 300);
+      const head = r && r.error ? r.error : (r && r.timedOut ? '安装超时' : 'pip 退出码 ' + (r && r.code));
+      return { ok: false, reason: (head + (tailLine ? ' · ' + tailLine : '')).slice(0, 500) };
+    }).finally(() => { _asrInstalling = null; });
+  });
+  ipcMain.handle('asr:installCancel', () => {
+    if (!_asrInstalling) return { ok: false, reason: '当前没有安装任务' };
+    try { _asrInstalling.cancel(); } catch (e) {}
+    return { ok: true };
   });
   ipcMain.handle('asr:setMirror', (e, { id }) => { const _prev = asr.getMirror(); asr.setMirror(id); const _sr = settings.set({ asrMirror: asr.getMirror() }); if (_sr._saveOk === false) { asr.setMirror(_prev); return settingsSaveResult(_sr); } return { ok: true, mirror: asr.getMirror() }; });   // 镜像选择持久化，重启不再退回默认；落盘失败回滚运行时不谎报
   // 设默认转写模型（已下载的模型可互相切换）

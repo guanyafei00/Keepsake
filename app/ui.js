@@ -1044,21 +1044,53 @@ function renderAsrEngines(st) {
     const isAct = e.id === st.active;
     const stTxt = e.ready ? ('可用 · ' + (e.device === 'cpu' ? 'CPU' : String(e.device).toUpperCase())) : ('未就绪：' + (e.reason || '不可用'));
     const devNote = e.ready && e.deviceReason ? ' · ' + e.deviceReason : '';
+    const installing = window._asrInstalling === e.id;
+    // 有 Python 但缺依赖（不是缺 Python 本身）才可一键 pip 安装
+    const canInstall = !e.ready && e.kind === 'python' && /缺少/.test(e.reason || '') && /pip install/.test(e.pipHint || '');
     const right = isAct
       ? '<span class="dl-state ok">使用中</span>'
       : e.ready
         ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="switchAsrEngine('${escAttr(e.id)}')">切换</button>`
-        : `<span class="meta">${esc(e.pipHint || '')}</span>`;
+        : installing
+          ? `<span class="meta">安装中…</span><button type="button" class="btn-mini" onclick="cancelAsrDeps()">取消</button>`
+          : canInstall
+            ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="installAsrDeps('${escAttr(e.id)}')">一键安装依赖</button><span class="meta">${esc(e.pipHint || '')}</span>`
+            : `<span class="meta">${esc(e.pipHint || '')}</span>`;
     return `<div class="model">
       <div class="mt"><b>${esc(e.label)}</b>${isAct ? '<span class="rec">当前引擎</span>' : ''}<div class="d">${esc(e.desc || '')}</div><div class="d">${esc(stTxt)}${esc(devNote)}</div></div>
       ${right}
     </div>`;
   }).join('');
-  const html = `<div class="meta" style="margin-bottom:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">转写引擎（适配器）：${esc(gpuTxt)}<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="exportAsrPlugins()">导出插件脚本（.py）</button><button type="button" class="btn-mini" onclick="loadAsrEngines(true)">重新检测</button></div>${rows}`;
+  const tail = window._asrInstalling && window._asrInstallTail ? `<div class="meta" style="margin-bottom:4px">${esc(window._asrInstallTail)}</div>` : '';
+  const html = `${tail}<div class="meta" style="margin-bottom:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">转写引擎（适配器）：${esc(gpuTxt)}<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="exportAsrPlugins()">导出插件脚本（.py）</button><button type="button" class="btn-mini" onclick="loadAsrEngines(true)">重新检测</button></div>${rows}`;
   hosts.forEach(h => { h.innerHTML = html; });
 }
 async function loadAsrEngines(fresh) {
   try { const st = await window.keepsake.asrEngines(!!fresh); renderAsrEngines(st); } catch (e) {}
+}
+// V08-01b：软件内一键安装 Python 引擎依赖（pip install 固定白名单包）；安装中可取消，结束后 fresh 重测
+if (window.keepsake && typeof window.keepsake.onAsrInstallLog === 'function') window.keepsake.onAsrInstallLog(d => {
+  if (!d) return;
+  window._asrInstallTail = String(d.line || '').slice(0, 200);
+  renderAsrEngines(window._asrEngines || { engines: [] });
+});
+async function installAsrDeps(id) {
+  if (window._asrInstalling) { toast('正在安装中，请稍候…'); return; }
+  window._asrInstalling = id;
+  window._asrInstallTail = '正在安装 ' + id + ' 依赖（pip）…';
+  renderAsrEngines(window._asrEngines || { engines: [] });
+  try {
+    const r = await window.keepsake.asrInstallDeps(id);
+    if (r && r.ok) toast('依赖安装完成：' + id + '，正在重新检测引擎状态', { kind: 'ok' });
+    else if (r && r.canceled) toast('已取消依赖安装');
+    else toast('依赖安装失败：' + ((r && r.reason) || '未知原因'));
+  } catch (e) { toast('依赖安装失败：' + ((e && e.message) || e)); }
+  window._asrInstalling = null;
+  window._asrInstallTail = '';
+  loadAsrEngines(true);
+}
+async function cancelAsrDeps() {
+  try { const r = await window.keepsake.asrInstallCancel(); if (r && r.ok) toast('正在取消安装…'); } catch (e) {}
 }
 async function switchAsrEngine(id) {
   const r = await window.keepsake.asrSetEngine(id);
