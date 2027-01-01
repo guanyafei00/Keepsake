@@ -1134,6 +1134,7 @@ riskMod.configure({   // V07-08：状态落 risk-state.json（派生数据）；
   onSaveError: (r) => { if (win && !win.isDestroyed()) win.webContents.send('toast:event', { msg: r.reason || '风控状态保存失败' }); },
 });
 const recycleMod = require('./lib/recycle');   // V07-09 应用回收站：清理候选移入 userData/recycle/，可恢复，到期 purge 走系统回收站兜底
+const podcastKeep = require('./lib/podcastkeep');   // V09-04：播客「只保留最新 N 期」清理编排（整期进回收站，不 rm）
 const delmemoMod = require('./lib/delmemo');   // V08-E1 删除记忆（不再下载）：记住用户选「不再下载」的内容来源链接，订阅检查/回溯命中即跳过
 delmemoMod.configure({ file: path.join(app.getPath('userData'), 'deleted-memory.json'), log });
 recycleMod.configure({
@@ -1412,6 +1413,34 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
     if (it._subId && Array.isArray(it._knownIds) && it._knownIds.length) { try { subs.markKnown(it._subId, it._knownIds); } catch (e) {} }
     if (Array.isArray(it._knownExtra)) for (const ex of it._knownExtra) { try { subs.markKnown(ex.subId, ex.ids); } catch (e) {} }
   };
+  // V09-04 播客「只保留最新 N 期」：订阅设了 keepLatestN 时，每期下载完成后把超出的旧期
+  // 整期移入应用回收站（可恢复），绝不直接 rm 用户文件。
+  // 铁律：只动该订阅自己产出、且落在下载目录 podcast/ 段下的音频；其他媒体一律不碰。
+  function prunePodcastKeepLatest(subId) {
+    try {
+      const sub = subs.get(subId);
+      if (!sub) return { ok: false, reason: '订阅不存在' };
+      const n = Math.floor(Number(sub.keepLatestN) || 0);
+      if (!(n >= 1)) return { ok: true, skipped: true, keepLatestN: 0 };   // 0=不限制，不做任何清理
+      const files = podcastKeep.listSubPodcastFiles((id) => source.listBySub(id), subId, { outDir });
+      if (!files.length) return { ok: true, skipped: true, keepLatestN: n, kept: 0 };
+      const prot = new Set((settings.get().storageProtected || []).map(storageGovernance.normKey));
+      const r = podcastKeep.pruneKeepLatest({
+        files, keepLatestN: n,
+        moveToRecycle: (cands) => recycleMod.moveInto(outDir, cands, prot),   // 回收站可恢复，不 rm
+      });
+      if (r.removed) {
+        log.info('subs', `播客保留期清理 ${sub.name}：移入回收站 ${r.removed} 个文件（保留最新 ${r.keepLatestN} 期）`);
+        try { storageGovernance.refreshUsage(); } catch (e2) {}
+      }
+      if (r.failed && r.failed.length) log.warn('subs', `播客保留期清理有 ${r.failed.length} 个文件未移入回收站：${r.failed.map(f => f.reason).join('；').slice(0, 200)}`);
+      return r;
+    } catch (e) {
+      log.warn('subs', '播客保留期清理失败（不影响主流程）: ' + String((e && e.message) || e));
+      return { ok: false, reason: String((e && e.message) || e) };
+    }
+  }
+
   queue.onDone = it => {
     // 复审第二批 P2：partial/error/held（部分失败）也落账，但只记对账命中的
     // 已产出条目——旧实现只认 done，range 一条 404 全批 error、已产出条目
@@ -1437,6 +1466,11 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
     } catch (e) { log.warn('source', '归档清单落账失败（不影响主流程）: ' + (e.message || e)); }
     log.info('source', `来源记录 ${files.length} 个文件 ← ${it.url}`);
     buildSnap(it, files).catch(() => {});   // §7 快照异步补存（§ 规格唯一授权后端改动）
+    // V09-04 播客保留期清理：新一期落盘后立刻按订阅配置裁掉超出的旧期（进回收站，可恢复）。
+    // 放在 record 之后：来源索引先记上新文件，本轮清理才认得它（否则会把刚下的这期当旧期清掉）。
+    if (it._podcast && it._subId) {
+      try { prunePodcastKeepLatest(it._subId); } catch (e) {}
+    }
   };
 
   // P2（第三批⑦）：终态失败记尝试账——error 未记账条目、partial 唯一未
@@ -3385,6 +3419,34 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
               if (it.type === 'feed') {
                 const url2 = subs.itemUrl(s, it);
                 if (!url2) return 'skip';   // 无链接条目记 known 跳过（P2：返回 undefined 不记 known，每轮重复报新）
+                // V09-04 播客：条目自带音频 enclosure（audioUrl）时直接下音频（direct 引擎），
+                // 不去抓页面（播客页面往往只是播放器壳，抓页面拿不到音频）。
+                // 非播客 feed 行为完全不变。
+                if (it.podcast && it.audioUrl) {
+                  const audioOk = netguard.normalizeMediaUrl(it.audioUrl);
+                  if (!audioOk) return 'skip';   // 音频直链不合法（http 公网/内网等）：记 known 跳过，不硬下
+                  // 落盘文件名的稳定标识：episode id 短且安全时直接用，否则取哈希。
+                  // 不能用任务 id（每次入队都变）——同一期重下会落成另一个文件名、旧文件变孤儿，
+                  // 「只保留最新 N 期」按期分组也会被拆散。
+                  const epKey = (() => {
+                    const raw = String(it.id || '').trim();
+                    if (raw && raw.length <= 40 && /^[A-Za-z0-9._-]+$/.test(raw)) return raw;
+                    try { return require('crypto').createHash('sha1').update(raw || String(audioOk)).digest('hex').slice(0, 10); }
+                    catch (e) { return String(raw || 'ep').slice(0, 10).replace(/[^A-Za-z0-9._-]/g, '') || 'ep'; }
+                  })();
+                  const tPod = queue.add(audioOk, {
+                    engine: 'direct',
+                    title: `[播客] ${s.name} · ${(it.text || '新一期').slice(0, 40)}`,
+                    uploader: s.name || null,
+                    _subId: s.id, _knownIds: [it.id],
+                    _podcast: true,   // V09-04：播客标记（下载完成后触发「只保留最新 N 期」清理）
+                    _transcribe: !!real.autoTranscribe, _subs: !!real.autoSubs || !!settings.get().autoSubtitle,
+                    _directPayload: { site: 'podcast', kind: 'audio', directUrl: audioOk, title: it.text || '', uploader: s.name || null, vid: epKey },
+                    _pageUrl: it.url || null,
+                  });
+                  if (tPod && tPod.duplicate) return false;   // 同音频已在队列：不记 known，下轮重查防吞
+                  return true;
+                }
                 const t2 = queue.add(url2, { engine: engineForFeedItem(url2), title: `[订阅] ${s.name} · ${(it.text || '新文章').slice(0, 40)}`, _subId: s.id, _knownIds: [it.id], _transcribe: !!real.autoTranscribe, _audio: !!real.autoAudio, _subs: !!real.autoSubs || !!settings.get().autoSubtitle });
                 if (t2 && t2.duplicate) return false;   // 同 URL 已在队列：不记 known，下轮重查防吞
                 return true;

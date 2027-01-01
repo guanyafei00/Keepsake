@@ -96,7 +96,8 @@ async function runExport(kind) {
     return { ok: true, path: r.filePath, count: items.length, kind };
   }
   if (kind === 'opml') {
-    const list = (subs.list() || []).map(s => ({ name: s.name, url: s.url, kind: s.kind }));
+    // V09-04：带上 group，否则 opmlBuild 的分组嵌套分支拿不到分组名，导出仍是扁平一层。
+    const list = (subs.list() || []).map(s => ({ name: s.name, url: s.url, kind: s.kind, group: s.group }));
     if (!list.length) return { ok: false, reason: '暂无订阅可导出' };
     try { fs.writeFileSync(r.filePath, exporter.opmlBuild(list), 'utf8'); } catch (e) { return { ok: false, reason: '写文件失败: ' + e.message }; }
     return { ok: true, path: r.filePath, count: list.length, kind };
@@ -117,22 +118,44 @@ async function runImport(kind) {
   if (!r.canceled && r.filePaths && r.filePaths[0]) {
     let text = '';
     try { text = fs.readFileSync(r.filePaths[0], 'utf8'); } catch (e) { return { ok: false, reason: '读文件失败: ' + e.message }; }
-    const items = isOpml ? importer.parseOpml(text) : importer.parseBookmarksHtml(text);
-    if (!items.length) return { ok: false, reason: '未解析到任何条目（请确认是浏览器导出的书签 HTML 或 OPML 文件）' };
+    const items0 = isOpml ? importer.parseOpmlDetailed(text) : { items: importer.parseBookmarksHtml(text), skipped: [] };
+    const items = items0.items;
+    if (!items.length) {
+      const hint = (items0.skipped && items0.skipped.length)
+        ? `文件里只有 ${items0.skipped.length} 个网页条目、没有 RSS/Atom 订阅源（xmlUrl）：Keepsake 的 OPML 导入只接受带 xmlUrl 的订阅项`
+        : '未解析到任何条目（请确认是浏览器导出的书签 HTML 或 OPML 文件）';
+      return { ok: false, reason: hint };
+    }
     // 逐条 subs.add：自带 classify（不认识的 URL → skippedUnsupported）+ findByUrl 去重（已存在 → skippedExisting）
-    let added = 0, skippedExisting = 0, skippedUnsupported = 0, ambiguous = 0;
+    let added = 0, skippedExisting = 0, skippedUnsupported = 0, skippedDup = 0, ambiguous = 0;
     const errors = [];
+    // V09-04：批内重复单列（同一文件里同一 URL 出现两次）——旧实现把它并进「已存在」，统计失真。
+    const seenInBatch = new Set();
     for (const it of items) {
+      const key = importer.normUrl(it.url || '');
+      if (key && seenInBatch.has(key)) { skippedDup++; continue; }
+      if (key) seenInBatch.add(key);
       let res;
       try { res = subs.add(it.url, it.name || it.title || ''); } catch (e) { skippedUnsupported++; if (errors.length < 5) errors.push((it.url || '').slice(0, 80) + ': ' + e.message); continue; }
-      if (res && res.ok) { added++; continue; }
+      if (res && res.ok) {
+        added++;
+        // V09-04：还原分组——OPML 的层级信息此前整段丢失，导入后订阅全挤在「未分组」。
+        const g = String((it && it.group) || '').trim();
+        if (g && res.sub && res.sub.id) { try { subs.update(res.sub.id, { group: g.slice(0, 20) }); } catch (e) {} }
+        continue;
+      }
       if (res && res.needChoice) { ambiguous++; continue; }
       const reason = (res && res.reason) || '';
       if (/已在订阅中/.test(reason)) skippedExisting++;
       else { skippedUnsupported++; if (errors.length < 5) errors.push((it.url || '').slice(0, 80) + ': ' + reason); }
     }
-    if (log) log.info('export', `导入 ${kind}：解析 ${items.length} 条，加订阅 ${added}，已存在 ${skippedExisting}，歧义 ${ambiguous}，不支持 ${skippedUnsupported}`);
-    return { ok: true, total: items.length, added, skippedExisting, skippedUnsupported, ambiguous, errors, kind };
+    // V09-04：非订阅条目（只有 htmlUrl 的网页订阅）单列给可行动原因，不静默吞掉。
+    const skippedNonFeed = items0.skipped || [];
+    for (const s of skippedNonFeed) {
+      if (errors.length < 5) errors.push(String(s.name || s.url || '').slice(0, 80) + ': ' + s.reason);
+    }
+    if (log) log.info('export', `导入 ${kind}：解析 ${items.length} 条，加订阅 ${added}，已存在 ${skippedExisting}，批内重复 ${skippedDup}，歧义 ${ambiguous}，不支持 ${skippedUnsupported}，非订阅条目 ${skippedNonFeed.length}`);
+    return { ok: true, total: items.length, added, skippedExisting, skippedDup, skippedUnsupported, ambiguous, skippedNonFeed: skippedNonFeed.length, errors, kind };
   }
   return { ok: false, reason: '已取消' };
 }

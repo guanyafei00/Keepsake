@@ -302,6 +302,19 @@ function record(files, meta) {
   return dirty;
 }
 function get(p) { return map[p] || null; }
+// V09-04：按订阅列出已归档文件（播客「只保留最新 N 期」清理需要知道该订阅产出过哪些文件）。
+// 只回路径与时间戳，不回完整条目（含 URL/凭据衍生信息，避免外泄面扩大）。
+function listBySub(subId) {
+  const id = String(subId || '');
+  if (!id) return [];
+  const out = [];
+  for (const [p, r] of Object.entries(map)) {
+    if (!r || typeof r !== 'object') continue;
+    if (String(r.subId || '') !== id) continue;
+    out.push({ path: p, at: Number(r.at) || 0 });
+  }
+  return out;
+}
 function size() { return Object.keys(map).length; }
 
 function updateSnap(files, snap) {
@@ -543,5 +556,5 @@ function restoreManifests(obj) {
   return n;
 }
 
-module.exports = { configure, record, get, size, updateSnap, restoreAll, recordArchive, archiveGet, archiveByPath, archiveCount, restoreManifests,
+module.exports = { configure, record, get, listBySub, size, updateSnap, restoreAll, recordArchive, archiveGet, archiveByPath, archiveCount, restoreManifests,
   save, saveManifests, flush, flushJsonSnapshot, stats, verifyArchive, remapOutDir, normalizeArchiveUrl, cleanStoredUrl, archiveIdOf, expandFiles, onSaveError, lastSaveError, isSafeRp };

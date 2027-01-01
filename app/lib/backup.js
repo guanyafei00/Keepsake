@@ -138,6 +138,8 @@ function cleanSubsForBundle(subs) {
     if (typeof sub.gdlForm === 'string' && /^[a-z0-9-]{1,60}$/i.test(sub.gdlForm)) rec.gdlForm = sub.gdlForm;
     if (sub.listSemantics === 'collection' || sub.listSemantics === 'author') rec.listSemantics = sub.listSemantics;
     for (const k of ['latestN', 'maxBackfill']) { const n = cleanInt(sub[k], 0, 100000); if (n !== undefined) rec[k] = n; }
+    // V09-04：播客只保留最新 N 期随包迁移（换机后仍保留「只留最新 N 期」的清理口径）
+    { const n = cleanInt(sub.keepLatestN, 0, 100); if (n !== undefined) rec.keepLatestN = n; }
     // P1 manual 间隔丢失：intervalMin=-1（仅手动）旧 cleanInt 下限 0 把它
     // 剔掉，换机后手动清单变自动轮询（X 书签/IG 已保存保号门控失效）。
     { const n = cleanInt(sub.intervalMin, -1, 100000); if (n !== undefined) rec.intervalMin = n; }
@@ -702,6 +704,8 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
     if (sub.observe !== undefined) extra.observe = !!sub.observe;
     if (sub.latestN !== undefined) { const n = cleanInt(sub.latestN, 0, 100); if (n !== undefined) extra.latestN = n; }
     if (sub.maxBackfill !== undefined && [0, 10, 20, 50, 100].includes(Number(sub.maxBackfill))) extra.maxBackfill = Number(sub.maxBackfill);
+    // V09-04：播客「只保留最新 N 期」随包恢复（0=不限）
+    if (sub.keepLatestN !== undefined) { const n = cleanInt(sub.keepLatestN, 0, 100); if (n !== undefined) extra.keepLatestN = n; }
     if (typeof sub.group === 'string') extra.group = sub.group.slice(0, 20);
     // P1 manual 间隔：-1 曾被 [0,10,30,60] 白名单剔除。按订阅形态给合法
     // 档位（与 subs.update 同口径），非法档不下发（避免 update 整批拒绝

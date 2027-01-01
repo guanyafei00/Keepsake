@@ -354,11 +354,21 @@ async function probe(pageUrl, { timeoutMs = 25000, site = 'direct', electron = n
 //   视频：{outDir}/{site}/{uploader}/{title} [{vid}].mp4
 //   图文：{outDir}/{site}/{uploader}/{title} [{vid}]/（目录，图片由下载侧编号写入）
 // uploader 空 → 「未分类作者」（媒体库 {站点}/{作者} 二级归拢不散落）
-function directOutPath({ outDir, site, uploader, title, vid, kind = 'video' }) {
+// 直连落盘路径。kind：video（.mp4）/ images（图组，无扩展名）/ audio（播客音频，按 URL 扩展名）
+// V09-04：播客音频直链走 direct 引擎，扩展名不能一律 .mp4——按 URL 实际扩展名落盘
+// （.mp3/.m4a/.ogg/.opus…），未知扩展名才回落 .mp3。
+function audioExtOf(url) {
+  const s = String(url || '').split(/[?#]/)[0].toLowerCase();
+  const m = /\.(mp3|m4a|mp4a|aac|ogg|oga|opus|wav|flac)$/.exec(s);
+  return m ? '.' + m[1] : '.mp3';
+}
+function directOutPath({ outDir, site, uploader, title, vid, kind = 'video', url }) {
   const up = sanitizeName(uploader, '未分类作者');
   const tt = sanitizeName(title || vid || 'video', 'video');
   const suffix = vid ? ' [' + sanitizeName(String(vid), 'video') + ']' : '';
-  return path.join(String(outDir), sanitizeName(site, 'other'), up, tt + suffix + (kind === 'images' ? '' : '.mp4'));
+  if (kind === 'images') return path.join(String(outDir), sanitizeName(site, 'other'), up, tt + suffix);
+  if (kind === 'audio') return path.join(String(outDir), sanitizeName(site, 'other'), up, tt + suffix + audioExtOf(url));
+  return path.join(String(outDir), sanitizeName(site, 'other'), up, tt + suffix + '.mp4');
 }
 
-module.exports = { probe, sanitizeName, siteOf, vidOf, parseXhsState, pickXhsImage, pickXhsShownImage, xhsOriginalImageUrl, pickXhsLiveUrl, xhsImageItem, directOutPath, okResult, MEDIA_URL_RE, IMG_RE, UA_MOBILE, UA_XHS , isAllowedProbeUrl };
+module.exports = { probe, sanitizeName, siteOf, vidOf, parseXhsState, pickXhsImage, pickXhsShownImage, xhsOriginalImageUrl, pickXhsLiveUrl, xhsImageItem, directOutPath, audioExtOf, okResult, MEDIA_URL_RE, IMG_RE, UA_MOBILE, UA_XHS , isAllowedProbeUrl };

@@ -4136,6 +4136,17 @@ function editSubOpts(id) {
           <option value="100" ${s.maxBackfill === 100 ? 'selected' : ''}>最新 100 条</option>
         </select>
       </div>
+      <div>
+        <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:5px">只保留最新 N 期（播客订阅用：新一期下完，超出的旧期音频移入回收站，可随时恢复；不影响文章类订阅）</div>
+        <select id="soKeepLatestN" style="width:100%;padding:8px 11px;font:inherit;background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:var(--r-md);outline:none">
+          <option value="0" ${!s.keepLatestN ? 'selected' : ''}>不限制（全部保留）</option>
+          <option value="1" ${s.keepLatestN === 1 ? 'selected' : ''}>只保留最新 1 期</option>
+          <option value="3" ${s.keepLatestN === 3 ? 'selected' : ''}>只保留最新 3 期</option>
+          <option value="5" ${s.keepLatestN === 5 ? 'selected' : ''}>只保留最新 5 期</option>
+          <option value="10" ${s.keepLatestN === 10 ? 'selected' : ''}>只保留最新 10 期</option>
+          <option value="20" ${s.keepLatestN === 20 ? 'selected' : ''}>只保留最新 20 期</option>
+        </select>
+      </div>
     </div>
     <div style="text-align:right;margin-top:14px"><button class="btn-mini" style="color:var(--acc2)" onclick="saveSubOpts('${escAttr(id)}')">保存</button></div>`);
   refreshSubTranscribeHint();
@@ -4173,6 +4184,7 @@ async function saveSubOpts(id) {
     intervalMin: Number($('soInterval').value),
     latestN: Number($('soLatestN').value),
     maxBackfill: Number($('soMaxBackfill').value),
+    keepLatestN: Number($('soKeepLatestN').value),
   });
   if (!r.ok) return toast(r.reason || '保存失败');
   closeModal(); toast(r.renamed ? '已改名：' + r.renamed + ' ✓' : '订阅设置已保存 ✓'); loadSubs();

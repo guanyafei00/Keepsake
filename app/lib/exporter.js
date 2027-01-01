@@ -121,13 +121,34 @@ function readlistHtml(title, items) {
 }
 
 // 订阅 OPML 2.0：outline text/name + xmlUrl（RSS 阅读器通用导入格式）
+// V09-04：按 group 分层嵌套（分组作父 outline，订阅项作子 outline）——
+// 旧实现扁平导出，导入端的分组信息整段丢失，跨阅读器迁移后订阅全挤在一层。
 function xmlEscape(s) { return escapeHtml(s).replace(/&apos;/g, '&#39;'); }
 function opmlBuild(subs) {
   const esc = xmlEscape;
-  const outlines = (subs || []).map(s =>
-    '    <outline text="' + esc(s.name || s.title || '') + '" type="rss" xmlUrl="' + esc(s.url || '') + '" kind="' + esc(s.kind || '') + '"/>'
-  ).join('\n');
-  return '<?xml version="1.0" encoding="UTF-8"?>\n<opml version="2.0">\n  <head><title>Keepsake 订阅</title></head>\n  <body>\n' + outlines + '\n  </body>\n</opml>\n';
+  const list = (subs || []).filter(Boolean);
+  const itemLine = (s, indent) =>
+    indent + '<outline text="' + esc(s.name || s.title || '') + '" type="rss" xmlUrl="' + esc(s.url || '') + '" kind="' + esc(s.kind || '') + '"/>';
+  // 分组聚合：保持分组首次出现顺序，其余订阅排在对应分组下
+  const groupOrder = [];
+  const byGroup = new Map();
+  for (const s of list) {
+    const g = String((s && s.group) || '').trim();
+    if (!g) continue;
+    if (!byGroup.has(g)) { byGroup.set(g, []); groupOrder.push(g); }
+    byGroup.get(g).push(s);
+  }
+  const out = [];
+  for (const s of list) {
+    const g = String((s && s.group) || '').trim();
+    if (!g) out.push(itemLine(s, '    '));       // 无分组：顶层
+  }
+  for (const g of groupOrder) {
+    out.push('    <outline text="' + esc(g) + '" title="' + esc(g) + '">');
+    for (const s of byGroup.get(g)) out.push(itemLine(s, '      '));
+    out.push('    </outline>');
+  }
+  return '<?xml version="1.0" encoding="UTF-8"?>\n<opml version="2.0">\n  <head><title>Keepsake 订阅</title></head>\n  <body>\n' + out.join('\n') + '\n  </body>\n</opml>\n';
 }
 
 module.exports = { csvEscape, escapeHtml, fmtSize, fmtTime, exportCsv, exportJson, exportMd, groupMd, readlistHtml, opmlBuild };

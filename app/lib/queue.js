@@ -788,8 +788,10 @@ class DownloadQueue {
         _playlistItems: meta._playlistItems || null,
         _subs: !!meta._subs, _audio: !!meta._audio, _transcribe: !!meta._transcribe,
         _subId: meta._subId || null, _knownIds: Array.isArray(meta._knownIds) ? meta._knownIds : null, _pageUrl: meta._pageUrl || null,
-        _knownExtra: Array.isArray(meta._knownExtra) ? meta._knownExtra : null,
-        _backfill: !!meta._backfill, _backfillAuto: !!meta._backfillAuto,
+        _podcast: !!meta._podcast,   // V09-04：播客音频直链任务标记（下载完成后触发「只保留最新 N 期」清理）
+      _knownExtra: Array.isArray(meta._knownExtra) ? meta._knownExtra : null,
+      _backfill: !!meta._backfill, _backfillAuto: !!meta._backfillAuto,
+      _podcast: !!meta._podcast,   // V09-04：播客标记随快照落盘（重启恢复后仍能触发保留期清理）
         _guestDownload: !!meta._guestDownload, _guestFallbackUsed: !!meta._guestFallbackUsed, _forceAuthRetry: !!meta._forceAuthRetry,
         _directPayload: meta._directPayload || null,
         _directPayloadAt: meta._directPayload ? (meta._directPayloadAt || Date.now()) : null,
@@ -868,6 +870,7 @@ class DownloadQueue {
       _range: meta._range || null,
       _playlistItems: meta._playlistItems || null,   // 功能⑨：分P挑选（yt-dlp --playlist-items 表达式，如 '1-3,5'）
       _subs: !!meta._subs, _audio: !!meta._audio, _transcribe: !!meta._transcribe,
+      _podcast: !!meta._podcast,   // V09-04：播客音频直链任务标记（下载完成后触发「只保留最新 N 期」清理）
       _subId: meta._subId || null,   // 订阅来源任务：改名后标题同步用
       _knownIds: Array.isArray(meta._knownIds) ? meta._knownIds : null,   // 下载成功后回写订阅 known
       _knownExtra: Array.isArray(meta._knownExtra) ? meta._knownExtra : null,   // duplicate 合并的其他订阅记账
@@ -1704,7 +1707,8 @@ class DownloadQueue {
       const r = {
         ok: true,
         site: p.site || dp.siteOf(it._pageUrl || it.url),
-        kind: p.kind === 'images' ? 'images' : 'video',
+        // kind：images（图组）/ audio（V09-04 播客音频直链）/ video（默认）
+        kind: p.kind === 'images' ? 'images' : (p.kind === 'audio' ? 'audio' : 'video'),
         url: p.directUrl || (Array.isArray(p.directUrls) ? p.directUrls[0] : null),
         urls: Array.isArray(p.directUrls) ? p.directUrls : null,
         imageItems: Array.isArray(p.imageItems) ? p.imageItems : null,
@@ -1875,7 +1879,7 @@ class DownloadQueue {
     it.title = title;                       // 探测/载荷拿到真实标题后回填任务卡
     if (r.uploader) it.uploader = r.uploader;
     if (site) it._site = site;              // 站点名（任务卡平台徽标展示用，随快照外发）
-    const dest = dp.directOutPath({ outDir: OUTDIR, site, uploader: r.uploader, title, vid, kind: r.kind });
+    const dest = dp.directOutPath({ outDir: OUTDIR, site, uploader: r.uploader, title, vid, kind: r.kind, url: r.url });
     // 归档文本化 T1：小红书文案落 note.md（在媒体下载前写，文案现成无需网络；失败不影响下载）
     this._writeNoteMd(it, dest, r, it._directPayload);
     // 请求头：默认与探测窗口同环境（CDN 防盗链对齐），载荷/探测结果显式带的 headers 优先

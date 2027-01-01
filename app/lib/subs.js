@@ -8,6 +8,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const netguard = require('./netguard');   // 第二批 SSRF：RSS feed 每跳过闸
+const podcastMod = require('./podcast');   // V09-04：JSON Feed 解析 + 播客 enclosure 识别 + 保留 N 期
 
 // ---- 站点检查错峰闸（2026-11-27 X 封号实证）----
 // 手动挨个点「追更/恢复追更」走 onlyId 单查，绕过自动轮询的 10 分钟兕底；
@@ -1444,6 +1445,7 @@ function add(url, name, maxBackfill) {
     autoAudio: false,      // 2026-12-13 用户规格：新下载仅音频（转存 mp3），与订阅添加处三选项对应
     latestN: 0,            // ★★#7：增量检查只入队最新 N 条（0=不限制；追更连载只留最新话的场景）
     maxBackfill: normMaxBackfill(maxBackfill),   // #42：回溯条数上限（0=不限；从最新往回数，超出部分跳过）
+    keepLatestN: 0,        // V09-04：播客只保留最新 N 期（0=不限；超出的旧期音频进回收站）
   };
   subs.push(sub);
   const sv0 = save(); if (!sv0.ok) { subs.pop(); return { ok: false, reason: '保存失败: ' + sv0.reason }; }
@@ -1587,6 +1589,11 @@ function normMediaTypes(v) {
 }
 function itemMediaCat(it, feedEngine) {
   const t = it && it.type;
+  // V09-04 播客条目（带音频 enclosure）：既不是 video 也不是 image/text——
+  // 它下载的是音频。返回 null 表示「不属于任何显式档位」，调用方按此处理：
+  // 未设媒体类型过滤 → 全收（照旧）；显式设了过滤 → 不收（用户只要了别的类型）。
+  // 不能按 feed 文章链接归类，否则「只收文本」的订阅会错收播客音频。
+  if (it && it.podcast && it.audioUrl) return null;
   if (t === 'video') return 'video';
   if (t === 'article' || t === 'text') return 'text';
   if (t === 'gdl') return 'image';
@@ -1596,11 +1603,13 @@ function itemMediaCat(it, feedEngine) {
 function mediaAllowed(sub, it, feedEngine) {
   const mt = sub && sub.mediaTypes;
   if (!Array.isArray(mt) || !mt.length) return true;   // 未设置 = 全部允许
-  return mt.includes(itemMediaCat(it, feedEngine));
+  const cat = itemMediaCat(it, feedEngine);
+  if (!cat) return false;                            // 播客音频：显式过滤时不匹配任一档
+  return mt.includes(cat);
 }
 
 // #70② 订阅属性更新（白名单字段，防注入未知键）
-const UPDATABLE = ['name', 'userPaused', 'group', 'intervalMin', 'autoTranscribe', 'autoSubs', 'autoAudio', 'latestN', 'maxBackfill', 'observe', 'acceptSwap', 'mediaTypes'];   // observe=R4 观察档（全日冷却自动转/用户批准执行解除）；mediaTypes=V08-E2 媒体类型过滤
+const UPDATABLE = ['name', 'userPaused', 'group', 'intervalMin', 'autoTranscribe', 'autoSubs', 'autoAudio', 'latestN', 'maxBackfill', 'observe', 'acceptSwap', 'mediaTypes', 'keepLatestN'];   // observe=R4 观察档（全日冷却自动转/用户批准执行解除）；mediaTypes=V08-E2 媒体类型过滤；keepLatestN=V09-04 播客只保留最新 N 期（0=不限）
 function update(id, patch) {
   const s = get(id);
   if (!s) return { ok: false, reason: '订阅不存在' };
@@ -1676,6 +1685,10 @@ function update(id, patch) {
     }
     else if (k === 'maxBackfill') {   // #42：回溯条数上限（0=不限；档位枚举外归 0）
       s[k] = normMaxBackfill(patch[k]);
+    }
+    else if (k === 'keepLatestN') {   // V09-04：播客只保留最新 N 期（0=不限；1-100 有效，越界归 0）
+      const n = Math.floor(Number(patch[k]));
+      s[k] = Number.isFinite(n) && n >= 1 && n <= 100 ? n : 0;
     }
     else if (k === 'mediaTypes') {   // V08-E2：媒体类型过滤（非法整批拒绝保旧值；[]=清除=全收）
       const mv = normMediaTypes(patch[k]);
@@ -1881,6 +1894,9 @@ function atomLink(block) {
 
 // feed XML → 条目数组 [{ id, type:'feed', text: 标题, url: 文章链接 }]，附带 feedTitle（频道标题，订阅命名用）
 // RSS 2.0（<item><link><guid>）与 Atom（<entry><link href><id>）两种都支持；解析失败抛错走 failStreak 链路
+// V09-04：enclosure（播客音频直链）按块解析——与条目同块同源，杜绝「整份 feed 一次性
+// 解析再按下标合并」的下标错位（无文章链接的条目被跳过后两数组长度不同，
+// 播客标记会挂到别的条目上）。
 function parseFeed(xml) {
   const text = String(xml || '').replace(/^\uFEFF/, '');
   const rssItems = text.match(/<item[\s>][\s\S]*?<\/item>/gi) || [];
@@ -1896,9 +1912,16 @@ function parseFeed(xml) {
     let link = useAtom ? atomLink(b) : xmlTagText(b, 'link');
     // RSS 的 guid 若是 permalink 形态（无独立 link 时）可直接当链接用
     if (!link && /^[a-z][a-z0-9+.-]*:\/\//i.test(id)) link = id;
+    // enclosure（播客音频）先取：有些播客 RSS 条目只有音频没有文章链接，
+    // 这种条目此前整条被跳过 → 那一期永远下不到。
+    const enc = podcastMod.enclosureOfBlock(b, useAtom);
+    if (!link && enc) link = enc.audioUrl;   // 无文章链接但有音频：以音频直链为条目链接
     if (!id) id = link;
     if (!link) continue;   // 没有文章链接的条目（纯聚合摘要等）无法下载，诚实跳过
-    items.push({ id, type: 'feed', text: xmlTagText(b, 'title') || '未命名文章', url: link });
+    const item = { id, type: 'feed', text: xmlTagText(b, 'title') || '未命名文章', url: link };
+    // 播客条目：带音频 enclosure 的直接给音频直链（上层走 direct 引擎下音频）
+    if (enc) { item.podcast = true; item.audioUrl = enc.audioUrl; item.audioMime = enc.audioMime; }
+    items.push(item);
   }
   // 同一篇文章在 feed 里重复出现（同 guid 多分类等）：按 id 去重，防止一次检查重复入队
   const seen = new Set();
@@ -1910,9 +1933,13 @@ function parseFeed(xml) {
   return uniq;
 }
 
+// feed 原文 → 统一条目数组。V09-04：先判 JSON Feed（jsonfeed.org，纯 JSON 无 XML 块），
+// 再走 RSS/Atom 解析（enclosure 已在 parseFeed 内逐块合并，无需再按下标合并）。
+// 两条路径产出同构条目，上层（订阅检查/入队）无需分支。
 async function fetchFeedItems(url) {
-  const xml = await fetchFeed(url);
-  return parseFeed(xml);
+  const raw = await fetchFeed(url);
+  if (podcastMod.looksLikeJsonFeed(raw)) return podcastMod.parseJsonFeed(raw);
+  return parseFeed(raw);
 }
 
 // yt-dlp 条目归一：无 id 条目旧实现拼出 watch?v=undefined / /video/undefined。

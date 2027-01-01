@@ -40,23 +40,52 @@ function parseBookmarksHtml(html) {
   return items;
 }
 
-// OPML：收所有带 xmlUrl 的 outline（含嵌套）
-function parseOpml(xml) {
+// OPML 详细解析：收所有带 xmlUrl 的 outline（含嵌套），并把「只有 htmlUrl 的网页条目」单列出来。
+// V09-04：
+//   - 还原分组层级——旧实现用扁平正则匹配所有 outline，完全丢掉父子关系，
+//     导入后订阅全挤在一层、group 字段为空。改为按标签栈跟踪嵌套深度：
+//     带 xmlUrl 的 outline 是订阅项，其外层最近的「无 xmlUrl 的 outline」是所属分组。
+//   - htmlUrl-only 的条目（网页订阅）不再静默丢弃：单列 skipped 并给可行动原因。
+// 返回 { items, skipped }：items 为订阅项（name/url/kind/group），skipped 为非订阅条目及原因。
+function parseOpmlDetailed(xml) {
   const items = [];
-  const re = /<outline\b([^>]*)>/gi;
+  const skipped = [];
+  const src = String(xml || '');
+  // 逐标签扫描（outline 开/闭标签 + 自闭合），维护分组栈
+  const tagRe = /<(\/?)outline\b([^>]*?)(\/?)>/gi;
   let m;
-  while ((m = re.exec(String(xml || ''))) !== null) {
-    const attrs = m[1];
+  const stack = [];   // 分组名栈（无 xmlUrl 的 outline 为分组容器）
+  while ((m = tagRe.exec(src)) !== null) {
+    const closing = m[1] === '/';
+    const attrs = m[2] || '';
+    const selfClose = m[3] === '/';
+    if (closing) { stack.pop(); continue; }
     const attr = name => {
       // \b 词边界：防止 context="x" 被误匹配成 text（复审修复：无边界时订阅真名被丢弃）
       const mm = attrs.match(new RegExp('\\b' + name + '="([^"]*)"', 'i'));
       return mm ? decodeXmlEntities(mm[1]).trim() : '';
     };
     const url = attr('xmlUrl');
-    if (!url) continue;
-    items.push({ name: attr('text') || attr('title') || url, url, kind: attr('kind') });
+    const htmlUrl = attr('htmlUrl');
+    const label = attr('text') || attr('title');
+    if (!url) {
+      // 网页订阅条目（只有 htmlUrl）：不是订阅源，显式记原因而非静默吞掉
+      if (htmlUrl) skipped.push({ name: label || htmlUrl, url: htmlUrl, reason: '这是网页订阅（只有 htmlUrl、没有 xmlUrl 订阅源），Keepsake 只导入 RSS/Atom 源' });
+      // 分组容器：无 xmlUrl 的 outline（有子项时）→ 入栈
+      else if (!selfClose) stack.push(label || '');
+      continue;
+    }
+    // 订阅项：所属分组 = 栈顶最近的非空分组名
+    const group = [...stack].reverse().find(g => g) || '';
+    items.push({ name: label || url, url, kind: attr('kind'), group });
+    if (!selfClose) stack.push('');   // 订阅项若带子项：子项的分组不继承本订阅（栈顶空串挡住）
   }
-  return items;
+  return { items, skipped };
+}
+
+// OPML：收所有带 xmlUrl 的 outline（含嵌套）。兼容入口——只返回订阅项。
+function parseOpml(xml) {
+  return parseOpmlDetailed(xml).items;
 }
 
 // 去重计划：existingSet = 已存在 URL 的规范化集合（调用方由订阅/队列/库记录构建）。
@@ -75,4 +104,4 @@ function dedupePlan(items, existingSet) {
   return { add, skippedExisting, skippedDup };
 }
 
-module.exports = { normUrl, parseBookmarksHtml, parseOpml, dedupePlan };
+module.exports = { normUrl, parseBookmarksHtml, parseOpml, parseOpmlDetailed, dedupePlan };

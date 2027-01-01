@@ -88,6 +88,13 @@ const FEED_PATTERNS = [
   /[?&](rss|atom)=/i,                         // ?rss=1 / ?atom=1
   /feedburner\.com\/[a-z]/i,                 // FeedBurner 托管 feed
   /\/feeds\/posts\/default/i,                // Blogger
+  // V09-04 JSON Feed（jsonfeed.org）：形如 /feed.json、/rss.json、/jsonfeed、
+  // /feed/index.json。只认路径里带 feed/rss/atom 字样的 .json——不把所有
+  // .json 都当 feed（普通站的 index.json / api.json 多是数据接口，误伤代价大）。
+  /\.(?:jsonfeed)([?#]|$)/i,                 // xxx.jsonfeed
+  /\/(?:feed|rss|atom|feeds?|jsonfeeds?)\.json([?#]|$)/i,   // /feed.json /rss.json /feeds.json
+  /\/(?:feed|rss|atom|feeds?|json)\/[^?#]*\.json([?#]|$)/i,   // /feed/index.json
+  /\/(?:jsonfeed|json-feed)([?#]|$)/i,        // /jsonfeed /json-feed（无扩展名形态）
 ];
 function isFeedUrl(u) { return FEED_PATTERNS.some(re => re.test(String(u || ''))); }
 
