@@ -4,7 +4,7 @@
 [GitHub Releases](https://github.com/guanyafei00/Keepsake/releases)，
 始终下最新版（Latest）即可，旧版本仅供查阅记录。
 
-## v0.8（未发布）
+## v0.8.1
 
 ### 转写引擎适配器（V08-01a）
 
@@ -130,9 +130,17 @@
 
 - 扫描上限：媒体库递归扫描默认上限 5 万 → 20 万（`MAX_SCAN_FILES=200000`），10 万条库不再静默截断；`scan({maxFiles})` 支持显式收紧（门禁测试截断路径回归用）。
 - 10 万条基准（`_tools/bench_100x.js`，Electron 内置 Node 实测）：10 万文件 / 1000 分组（≈1TB 逻辑容量，1 字节占位——元数据/扫描/搜索路径与文件字节数无关）冷扫描 2.68s、热扫描（目录缓存命中）中位 465ms，UI 同口径搜索 20 查询 P50 23.5ms / P95 29.6ms / Max 30.9ms，全部优于排期目标（搜索 P95 <500ms）；产物落 `docs/bench-100k.json`。
-- UI 真机 Trace（`_tools/verify_v08_perf_realwin.js`，CDP 真窗 10/10）：8000 条真窗冷启动 1.26s / 热启动 0.80s（目标 <2s ✓）、热扫描 113ms（缓存命中，冷扫 416ms）、400 卡网格渲染 31ms、搜索 P95 35ms、滚动实测 20fps（本机为软件渲染 Basic Render Driver，rAF 基线仅 30.9fps；60fps 为硬件 GPU 目标，验收下限按实测修正为 15fps 仅防回归，不对外宣称 60fps）、进程树私有内存合计 421.6MB（目标 <500MB ✓）、Chrome Tracing 采集 5226 事件 / 时长 4.6s、全程 0 JS 异常、进度条渐变真窗确认；产物落 `docs/bench-realwin.json`（KS_TRACE_OUT 可另存 Trace JSON）。
+- UI 真机 Trace（`_tools/verify_v08_perf_realwin.js`，CDP 真窗 10/10，发版前复核值）：8000 条真窗冷启动 1.08s / 热启动 0.74s（目标 <2s ✓）、热扫描 105ms（缓存命中，冷扫 387ms）、400 卡网格渲染 22ms、搜索 P95 18.7ms、滚动实测 21fps（本机为软件渲染 Basic Render Driver，rAF 基线仅 28fps；60fps 为硬件 GPU 目标，验收下限按实测修正为 15fps 仅防回归，不对外宣称 60fps）、进程树私有内存合计 372MB（目标 <500MB ✓）、Chrome Tracing 采集 4787 事件 / 时长 4.3s、全程 0 JS 异常、进度条渐变真窗确认；产物落 `docs/bench-realwin.json`（KS_TRACE_OUT 可另存 Trace JSON）。
 - 性能门禁进 CI（`_tools/test_v08_perf_gate.js`，unit 阻断 5/5）：断言扫描上限 ≥10 万、`maxFiles` 截断路径、10 万条搜索缩放 P95 <500ms（门禁内自建轻量 fixture，不依赖 1TB 数据）、`bench-100k.json` / `bench-realwin.json` 产物结构齐全且各项 pass 为真（真机产物由手动基准脚本产出，缺失时门禁提示先跑对应脚本）。
 - 启动期性能顺带修复：热启动后后台文稿索引重建在 SQLite 驱动下从逐条事务改为批量事务（`BEGIN…COMMIT` 分片提交），并确认二次重建按 mtime/size 跳过已索引文档；`scheduleTextReindex` 为 `prune:false` 增量不阻塞 IPC；扫描 handler 无同步重活（实测 IPC 内仅 ~2ms）。
+
+### 发版前四心法自查修复（v0.8.1，5 处）
+
+- 自动标签 `entry_key` 与媒体库原始路径 `f.path` 统一口径：原先用 `insideOutDir` 的 canonical 路径写 `tags.db`，当下载目录为 junction/符号链接或大小写与 realpath 不一致时标签写进库却在媒体库标签栏不可见；现安全闸仍走 canonical，标签键改用原始路径 resolve。
+- 引用串解析支持方括号锚点与裸时间戳/段落号混排（如 `00:05, [00:12]`）并按原文出现顺序输出，连接词不再误计丢弃。
+- 索引 sidecar 判定补 `isFile()` 校验，同名目录不再被当文稿加入全文索引；用量区文案不再把累计失败误称「最近失败」。
+- `applyRuleTags` 写入失败时在状态 `note` 与 `tagsOk` 如实反映，不再静默报纯成功。
+- 新增 `_tools/test_v08_four_minds.js`（unit 阻断，5/5，符号链接/junction 与 `node:sqlite` 跨平台上显式 skip）；hermetic 134/134、smoke 233/233、contract 7/7、backup_ui 145、p2 42、lint 111、registry 187（unit 阻断 134）、deps 11/11、design 36、asar PASS；真窗 `verify_v08_autotag_realwin` 10/10、`verify_v08_perf_realwin` 10/10（热启 0.74s、搜索 P95 18.7ms、私有内存 372MB、滚动 21fps）。
 
 ## v0.7.1
 

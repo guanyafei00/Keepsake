@@ -186,7 +186,11 @@ function normRefList(refs, validSet) {
     const raw = String(r0 == null ? '' : r0).trim();
     if (!raw) continue;
     // 2027-01-01 自查修复：一个字符串里可能塞多个锚点（[00:05][00:12] / [00:05], [00:12] / 00:05,00:12）
-    const parts = raw.includes('[') ? (raw.match(/\[[^\[\]]{1,24}\]/g) || []) : raw.split(/[,，;；\s]+/).filter(Boolean);
+    // 2027-01-01 四心法修：单次扫描同时识别方括号锚点与裸时间戳/段落号，保持原文出现顺序，
+    // 且连接词不计为丢弃引用（如 '00:05, [00:12]' / '[00:05] 和 00:20'）
+    const parts = raw.includes('[')
+      ? (raw.match(/\[[^\[\]]{1,24}\]|\b\d{1,2}:\d{2}(?::\d{2})?\b|¶\s*\d{1,4}/g) || [])
+      : raw.split(/[,，;；\s]+/).filter(Boolean);
     if (!parts.length) { dropped++; continue; }
     for (const p of parts) push(p);
   }

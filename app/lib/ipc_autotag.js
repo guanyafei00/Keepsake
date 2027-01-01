@@ -71,7 +71,12 @@ async function runOne(item, st) {
   if (!stt) return { path: resolved, ok: false, reason: '文件不存在（可能已被删除）' };
   const isDir = stt.isDirectory();
   const base = noteBaseOf(resolved, isDir);
-  const key = resolved;
+  const key = resolved;   // 状态与笔记落盘键：insideOutDir canonical 路径
+  // 2027-01-01 四心法修：自动标签 entry_key 必须与媒体库 f.path（原始拼接路径）同口径。
+  // resolved 已经过 insideOutDir 安全闸（同一文件、在下载目录内），这里将原始路径 resolve
+  // 作为标签键；旧版直接用 canonical 导致 outDir 为 junction/符号链接或大小写不一时，
+  // 标签写进 tags.db 却在媒体库/标签栏不可见。
+  const tagKey = path.resolve(String(rawPath || resolved));
   const title = autotag.cleanStr(it.title, 120) || path.basename(isDir ? resolved : base);
   const site = autotag.cleanStr(it.site, 40);
   const uploader = autotag.cleanStr(it.uploader, 60);
@@ -101,16 +106,17 @@ async function runOne(item, st) {
     } catch (e) { cues = null; }
   }
   const rules = autotag.ruleTags({ site, kind, name: path.basename(resolved), title, text: hasSrc ? text : '' });
+  const tagNote = ok => (ok === false ? ' · 自动标签写入失败（详见日志）' : '');
   if (!hasSrc) {
-    applyRuleTags(key, rules, c);
-    const rec = { status: 'ok', at: Date.now(), error: '', tags: rules, ai: false, model: '', refs: 0, droppedRefs: 0, note: '无文本源：仅生成规则标签' };
+    const tagOk = applyRuleTags(tagKey, rules, c);
+    const rec = { status: 'ok', at: Date.now(), error: '', tags: rules, ai: false, model: '', refs: 0, droppedRefs: 0, tagsOk: tagOk !== false, note: '无文本源：仅生成规则标签' + tagNote(tagOk) };
     commit(rec);
     return { path: resolved, ok: true, ...rec };
   }
   const cfg = c.settings.get();
   if (!ai.ready()) {
-    applyRuleTags(key, rules, c);
-    const rec = { status: 'ok', at: Date.now(), error: '', tags: rules, ai: false, model: '', refs: 0, droppedRefs: 0, note: '未配置 AI 接口：仅生成规则标签' };
+    const tagOk = applyRuleTags(tagKey, rules, c);
+    const rec = { status: 'ok', at: Date.now(), error: '', tags: rules, ai: false, model: '', refs: 0, droppedRefs: 0, tagsOk: tagOk !== false, note: '未配置 AI 接口：仅生成规则标签' + tagNote(tagOk) };
     commit(rec);
     return { path: resolved, ok: true, ...rec };
   }
@@ -118,8 +124,8 @@ async function runOne(item, st) {
     const payload = autotag.buildPayload({ title, site, uploader, cues, text, customPrompt: cfg.autoTagPrompt || '' });
     // 2027-01-01 自查修复：文件存在但正文全空白时不要白发一次 AI 调用（无原文无法给引用），回退规则标签
     if (!payload.hasSource) {
-      applyRuleTags(key, rules, c);
-      const rec = { status: 'ok', at: Date.now(), error: '', tags: rules, ai: false, model: '', refs: 0, droppedRefs: 0, note: '文本源为空：仅生成规则标签' };
+      const tagOk = applyRuleTags(tagKey, rules, c);
+      const rec = { status: 'ok', at: Date.now(), error: '', tags: rules, ai: false, model: '', refs: 0, droppedRefs: 0, tagsOk: tagOk !== false, note: '文本源为空：仅生成规则标签' + tagNote(tagOk) };
       commit(rec);
       return { path: resolved, ok: true, ...rec };
     }
@@ -137,7 +143,7 @@ async function runOne(item, st) {
     outline.writeAtomic(base + '.struct.json', JSON.stringify(note, null, 2));
     const md = autotag.toMarkdown(note, { title, uploader, site });
     outline.writeAtomic(base + '.struct.md', md);
-    applyRuleTags(key, merged, c);
+    const tagOk = applyRuleTags(tagKey, merged, c);   // 2027-01-01 四心法修：标签写入失败不再静默报纯成功
     // 全文索引同步（prune:false，绝不触发全量摘除）；失败不影响笔记与标签
     try {
       if (c.textindex && typeof c.textindex.reindex === 'function') {
@@ -147,8 +153,8 @@ async function runOne(item, st) {
     } catch (e) { if (c.log) c.log.warn('autotag', '结构化笔记进全文索引失败: ' + e.message); }
     const rec = {
       status: 'ok', at: Date.now(), error: '', tags: merged, ai: true, model: note.model,
-      refs: parsed.stats.refs, droppedRefs: parsed.droppedRefs,
-      note: payload.truncated ? '原文较长已截断，引用仅覆盖前 ' + payload.keptLines + '/' + payload.totalLines + ' 行' : '',
+      refs: parsed.stats.refs, droppedRefs: parsed.droppedRefs, tagsOk: tagOk !== false,
+      note: (payload.truncated ? '原文较长已截断，引用仅覆盖前 ' + payload.keptLines + '/' + payload.totalLines + ' 行' : '') + tagNote(tagOk),
     };
     commit(rec);
     return { path: resolved, ok: true, ...rec, summary: note.summary, points: note.points.length, entities: note.entities.length };
@@ -159,7 +165,7 @@ async function runOne(item, st) {
     if (prev && prev.status === 'ok') {
       recTags = prev.tags || rules;
     } else {
-      applyRuleTags(key, rules, c);
+      applyRuleTags(tagKey, rules, c);
     }
     const rec = { status: 'error', at: Date.now(), error: reason, tags: recTags, ai: !!(prev && prev.ai), model: (typeof ai.getModel === 'function' ? ai.getModel() : String(cfg.aiModel || '')).slice(0, 80), refs: (prev && prev.refs) || 0, droppedRefs: (prev && prev.droppedRefs) || 0, note: '生成失败，可点「重试」' };
     commit(rec);

@@ -4565,7 +4565,7 @@ async function refreshAiUsage() {
     const u = r.usage || {}; const t = u.totals || {}; const td = u.today || {};
     const costTxt = u.priced ? (' · 估算费用 ¥' + Number(t.cost || 0).toFixed(4)) : ' · 未配置单价（只统计 token）';
     el.textContent = '累计调用 ' + (t.calls || 0) + ' 次（成功 ' + (t.ok || 0) + ' / 失败 ' + (t.fail || 0) + '）· 输入 ' + (t.promptTokens || 0) + ' / 输出 ' + (t.completionTokens || 0) + ' tokens' + costTxt
-      + '；今日 ' + (td.calls || 0) + ' 次' + (u.priced ? '（¥' + Number(td.cost || 0).toFixed(4) + '）' : '') + '；最近失败 ' + (t.fail || 0) + ' 次';
+      + '；今日 ' + (td.calls || 0) + ' 次' + (u.priced ? '（¥' + Number(td.cost || 0).toFixed(4) + '）' : '');
   } catch (e) { el.textContent = '统计读取失败'; }
 }
 async function saveAiPricing() {

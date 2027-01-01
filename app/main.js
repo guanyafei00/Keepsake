@@ -2611,7 +2611,9 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
         const dir = path.dirname(full), name = path.basename(full);
         let s = _sideDirNames.get(dir);
         if (!s) { try { s = new Set(fs.readdirSync(dir)); } catch (e) { s = new Set(); } _sideDirNames.set(dir, s); }
-        return s.has(name);
+        if (!s.has(name)) return false;
+        // 四心法修：同名目录不能当文稿进全文索引（旧版只判文件名存在，缺 isFile 校验）
+        try { return fs.statSync(full).isFile(); } catch (e) { return false; }
       };
       {
         const _hlSeen = new Set();
