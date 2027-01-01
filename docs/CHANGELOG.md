@@ -110,6 +110,17 @@
 - 文章阅读视图：无播放器、仅「正文 / 高亮批注 / Side 问答」三标签；正文按段落带「高亮」按钮，高亮锚定段落号（`para`）而非时间戳，落盘 `<目录>/article.notes.json`，自动同步 `<目录>/article.highlights.md` 到全文索引（导出用「第 N 段」而非 `00:00`）；Side 问答走 `reader_article.buildArticleAskPrompt`（问题在前 + 文章正文按词命中裁剪），回答中时间戳不转跳播按钮；时间戳大纲与截图对文章禁用并给出明确提示。档案抽屉「阅读」与 `openArticle` 统一走阅读页（保留 `article:open` 通道兼容）。
 - 新增纯逻辑模块 `app/lib/reader_article.js`（零 electron/网络）；不新增 IPC 通道（基线维持 230）。单测 `test_v08_reader.js` 9/9（新增 ⑨ 文章解析/图片白名单/问答 prompt/列表/打开/高亮/导出/禁用大纲截图/UI 契约）；真窗 `verify_v08_reader_realwin.js` 10/10（列表点开文章、本地图片渲染、段落号高亮与批注落盘、导出段落号、文章问答、档案抽屉入口、0 JS 错）；全量 hermetic 130/130、smoke 230/230、contract 7/7、backup_ui 145、design 36、lint 108、registry 180、deps 11/11、asar PASS。
 
+### 自动标签 / 结构化笔记 / AI 用量（V08-06）
+
+- 新增自动标签与结构化笔记：设置页「自动标签与结构化笔记」卡片可随时开启/关闭（默认关，`autoTagOn`；用 AI 会产生费用），支持自定义 Prompt（≤2000 字，`autoTagPrompt`）；开启后下载完成或转写完成时自动触发（已有笔记/失败记录不重复自动跑，手动失败后可重试）。
+- 规则标签离线生成 + LLM 结构化笔记：先按来源站点（B站/小红书/抖音/YouTube/X/公众号/知乎/微信读书）、类型（视频/音频/图片/文章/文稿）与标题/正文关键词（教程/播客/编程/AI 等 ≤2 个）产出规则标签兜底；配置了 AI 或本地 Ollama 时调用 `ai.TASKS.autoStruct` 生成摘要、要点（3–8 条）与实体（人物/产品/事件/其他），合并 AI 标签（≤8 个，去 `#`、≤12 字）与规则标签成自动标签（≤12 个）写入 `tags.db`。
+- 引用可溯源：转写稿按 `[mm:ss]` 锚点、正文按 `[¶n]` 段落锚点装入提示词（新增自定义要求置顶，超预算按行截断且只保留实际装入行的锚点）；AI 返回的引用逐条校验，只保留真实存在的锚点，无法定位的丢弃并计数（`refs` / `droppedRefs`）；档案抽屉里每条引用是可点击按钮——`[mm:ss]` 打开独立阅读页并跳播到对应时间，`[¶n]` 打开阅读页并提示按段落号对照。
+- 产物落盘与可重建：结构化笔记原子写为 `<基础名>.struct.json` 与 `<基础名>.struct.md`（文章目录为 `article.struct.*`），Markdown 同步进全文索引（`prune:false`，不触发全量摘除；全量重扫时纳入防误摘）；档案抽屉显示笔记摘要/要点/实体/标签与「生成 / 重建 / 重试」按钮，「重建全部（有文本源的前 50 条）」可批量重跑；生成失败保留旧笔记与旧自动标签、状态记 error 可重试，从未成功过则先落规则标签兜底。
+- 不覆盖手动标签：`tags.db` 的 `tags` 与 `entry_tags` 新增 `source` 列（旧库 `ALTER TABLE` 无损迁移）；自动标签只替换/清理 `source='auto'` 的指派与无引用的自动标签，手动标签、手动指派以及手动改派过的标签（`manual`）永不被自动覆盖或清理。
+- 本地 Ollama 免 Key：AI 接口为 `localhost / 127.0.0.1 / ::1` 的 http 地址时无需 API Key 即视为就绪，请求不带 `Authorization` 头；设置页新增「本地模型」按钮一键填入 `http://127.0.0.1:11434/v1` 并提示去拉取模型。
+- 成本 / 调用次数可见：新增独立用量账本 `userData/ai-usage.json`（只记任务名/模型/耗时/token/成败/错误摘要，不记提示词与 Key；文件损坏按空账本重计），每次 AI 调用成功/失败均记账；token 优先取接口 `usage`（OpenAI 兼容 `prompt_tokens/completion_tokens`，Ollama `prompt_eval_count/eval_count`），缺省按字符数÷4 粗估并标记 `est`；设置页可填输入/输出单价（元/百万 tokens，`aiPriceIn/aiPriceOut`），用量区显示累计/今日调用次数、成功失败、token 与估算费用。
+- 新增 IPC 3 条（`settings:setAutoTagCfg`、`autotag:status`、`autotag:run`），基线 230→233 并同步 9 个测试断言；设置键 `autoTagOn/autoTagPrompt/aiPriceIn/aiPriceOut` 进 `PUBLIC_KEYS` 与备份白名单（导入钳制类型与范围）。单测 10/10（`test_v08_autotag.js`：规则标签/锚点化/提示词截断/JSON 解析与引用校验/用量账本/ai usage 回报与本地免 Key/tags 自动标签与旧库迁移/`ipc_autotag` 全流程与失败重试/设置与接线契约）；真窗端到端 10/10（`verify_v08_autotag_realwin.js`：本地 mock OpenAI，设置开关/自定义 Prompt/单价/本地按钮→抽屉生成→引用跳播→500 失败保留旧笔记可重试→重建全部→用量可见→重启后无 Key 本地模型生成不带 Authorization→0 JS 错）；hermetic 131/131、smoke 233/233、contract 7/7、backup_ui 145、design 36、lint 111、registry 182、deps 11/11、asar PASS。
+
 ## v0.7.1
 
 知识库修复与对接版：修复知识库「生成笔记」按钮点击无反应，补齐知识库对接（Obsidian 目录直连 / IMA / Notion / 导出 zip），并并入删除记忆（不再下载）与订阅级媒体类型过滤。

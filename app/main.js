@@ -712,6 +712,7 @@ app.whenReady().then(() => {
         const aiMd = stripFileExt(mediaPath) + '.ai.md';
         if (aiTextSource(mediaPath) && !fs.existsSync(aiMd)) enqueueSummary(mediaPath);
       }
+      try { maybeAutoTag(mediaPath, { title: path.basename(mediaPath) }); } catch (e) {}
       return r;
     }
     try {
@@ -728,6 +729,7 @@ app.whenReady().then(() => {
         const aiMd = stripFileExt(mediaPath) + '.ai.md';
         if (aiTextSource(mediaPath) && !fs.existsSync(aiMd)) enqueueSummary(mediaPath);
       }
+      try { maybeAutoTag(mediaPath, { title: path.basename(mediaPath) }); } catch (e) {}
       if (win && !win.isDestroyed() && (!win.isVisible() || win.isMinimized()) && Notification.isSupported()) {
         const n = new Notification({ title: '转写完成 ✓', body: path.basename(mediaPath), silent: false });
         n.on('click', () => { if (win && !win.isDestroyed()) { win.show(); win.focus(); } });
@@ -823,6 +825,40 @@ app.whenReady().then(() => {
     return aiChain;
   }
 
+  // ===== V08-06 自动标签 / 结构化笔记（默认关：settings.autoTagOn）=====
+  // 规则标签离线必出；AI 就绪且有文本源时生成带引用的结构化笔记。串行队列防重复扣费；
+  // 失败只落 error 状态（UI 可重试），绝不影响下载/转写主链。
+  const _autoTagQueued = new Set();
+  let autoTagChain = Promise.resolve();
+  function enqueueAutoTag(mediaPath, meta) {
+    const k = stripFileExt(mediaPath);
+    if (_autoTagQueued.has(k)) return autoTagChain;
+    _autoTagQueued.add(k);
+    autoTagChain = autoTagChain.then(async () => {
+      try {
+        const r = await autotagMod.autoRun(mediaPath, meta || {});
+        if (r && r.ok && win && !win.isDestroyed()) win.webContents.send('library:changed');
+        return r;
+      } catch (e) {
+        log.warn('autotag', '自动标签失败 ' + mediaPath + ': ' + ((e && e.message) || e));
+        return null;
+      } finally { _autoTagQueued.delete(k); }
+    });
+    return autoTagChain;
+  }
+  function maybeAutoTag(mediaPath, meta) {
+    if (!mediaPath || !settings.get().autoTagOn) return;
+    let isDir = false;
+    try { isDir = fs.statSync(mediaPath).isDirectory(); } catch (e) { return; }   // 不存在的产物不跑
+    const base = isDir ? path.join(mediaPath, 'article') : stripFileExt(mediaPath);
+    if (fs.existsSync(base + '.struct.json')) return;   // 已有结构化笔记不重复扣费（重生成走「重建」）
+    const st = autotagMod.loadState();
+    const rec = st.entries[mediaPath];
+    if (rec && rec.status === 'error') return;   // 失败不自动死循环重试；用户可手动「重试」（失败可重试）
+    if (rec && rec.status === 'ok' && (rec.ai || !ai.ready())) return;   // 已处理且无需因 AI 补跑
+    enqueueAutoTag(mediaPath, meta);
+  }
+
   // ===== 阶段一：双语字幕 / 烧字幕（媒体库 🌐 🎬）=====
   function jobState(p, state, note) {   // 媒体库通用任务状态（翻译/烧字幕），渲染层 jobStates 消费
     if (win && !win.isDestroyed()) win.webContents.send('lib:job', { filePath: p, state, note });
@@ -913,6 +949,7 @@ app.whenReady().then(() => {
   // （随 tasks.json 落盘，重启后 restored done 带标记不重跑）。恢复的存量 done 在恢复段播种。
   const _transcribeQueued = new Set();
   const _summaryQueued = new Set();
+  const _autoTagItemQueued = new Set();   // V08-06：自动标签按任务键去重（与 _summaryQueued 同口径）
   const _postKey = t => t.id + '|' + (t._doneAt || '') + '|' + (t.filePath || '');
   let _batchDone = [];   // batch 通知模式：累积本轮下载周期完成的任务标题，队列全部空闲时统一弹一条
 
@@ -929,6 +966,12 @@ const subworkMod = require('./lib/ipc_subwork');   // V08-02 字幕工作台：�
 subworkMod.configure(() => ({ win, userData, insideOutDir, toastMsg, _engineFetchImpl }));
 const readerMod = require('./lib/ipc_reader');   // V08-05 阅读器：时间戳大纲/高亮批注/Side 问答/截图/高亮导出
 readerMod.configure(() => ({ userData, insideOutDir, outDir: () => settings.get().outDir || '', toastMsg, _engineFetchImpl, enginePick, textindex, settings, aiRun: (ai.ready && ai.ready()) ? ((task, prompt) => ai.run(task, prompt, { fetchImpl: _engineFetchImpl || undefined })) : undefined }));
+// V08-06：AI 调用/成本账本（userData/ai-usage.json；只记元数据不记内容）+ 自动标签/结构化笔记（规则 + LLM）
+const aiUsage = require('./lib/ai_usage');
+aiUsage.configure({ file: path.join(userData, 'ai-usage.json') });
+ai.configure({ onUsage: rec => aiUsage.record(rec) });
+const autotagMod = require('./lib/ipc_autotag');
+autotagMod.configure(() => ({ userData, insideOutDir, stripFileExt, aiTextSource, settings, textindex, _engineFetchImpl, log, ensureTags: () => { try { tagsMod.ensure(); } catch (e) {} } }));
 const subsMod = require('./lib/ipc_subs');
 subsMod.configure(() => ({ win, shell, dialog, queue, checkAllSubs, insideOutDir, CHECK_INTERVAL_MS, CHECK_ROUND_HOST_QUOTA, stripFileExt, settings }));   // 找bug轮：补漏 settings
 const queueMod = require('./lib/ipc_queue');
@@ -1088,6 +1131,13 @@ async function buildDiagSnapshot() {
             t._summarized = true;
             enqueueSummary(t.filePath);
           }
+        }
+        // V08-06：归档完成自动标签/结构化笔记（默认关；无文本源先落规则标签，转写完成链尾再补 AI 笔记）
+        if (autoSc.autoTagOn && !t._autoTagged) {
+          _autoTagItemQueued.add(_postKey(t));
+          if (body) body._autoTagged = true;
+          t._autoTagged = true;
+          try { maybeAutoTag(t.filePath, { title: t.title || '', uploader: t.uploader || '', site: t.site || '' }); } catch (e) {}
         }
       }
     }
@@ -1449,6 +1499,7 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
         // 把历史任务的转写/摘要全部重跑一遍；重试完成 _doneAt 变化会生成新键正常触发
         _transcribeQueued.add(_postKey(raw));
         _summaryQueued.add(_postKey(raw));
+        _autoTagItemQueued.add(_postKey(raw));
       }
     }
   }
@@ -2470,6 +2521,7 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
   }, 30 * 1000);
 
   aiMod.registerIpc(ipcMain);
+  autotagMod.registerIpc(ipcMain);   // V08-06：自动标签/结构化笔记（autotag:status / autotag:run）
 
   // ===== 媒体库（只读索引，永不删除文件）=====
   // 启动卡顿修复：文稿索引增量与 scan IPC 解耦——旧实现 scan 返回前同步
@@ -2555,6 +2607,26 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
             if (_hlSeen.has(hlMd)) continue;
             _hlSeen.add(hlMd);
             try { if (fs.statSync(hlMd).isFile()) entries.push({ path: hlMd, src: hlMd, key: hlMd, title: f.name + ' · 高亮与批注', up: g.uploader }); } catch (e) {}
+          }
+        }
+      }
+      // V08-06：自动标签/结构化笔记产物 <base>.struct.md 同样进本轮 entries（否则完整扫描 prune 会摘除，
+      // 结构化笔记搜索失效）；存档文章为目录内 article.struct.md
+      {
+        const _stSeen = new Set();
+        for (const g of r.groups) for (const f of g.files) {
+          const b1 = String(f.path || '').replace(/\.[^.\\/]+$/, '');
+          const cands = [];
+          if (b1 && b1 !== f.path) {
+            cands.push(b1 + '.struct.md');
+            const b2 = b1.replace(/\.(zh|zh-only|zh-cn|zh-tw|en|ja|ko|ru|fr|de|es)(-[A-Za-z0-9]{2,8})?$/i, '');
+            if (b2 !== b1) cands.push(b2 + '.struct.md');
+          }
+          if (f.kind === 'article') cands.push(path.join(f.path, 'article.struct.md'));
+          for (const stMd of cands) {
+            if (_stSeen.has(stMd)) continue;
+            _stSeen.add(stMd);
+            try { if (fs.statSync(stMd).isFile()) entries.push({ path: stMd, src: stMd, key: stMd, title: f.name + ' · AI 结构化笔记', up: g.uploader }); } catch (e) {}
           }
         }
       }

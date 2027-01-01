@@ -44,6 +44,12 @@ const TASKS = {
     sys: '你是知识整理助理。把给定文字稿整理成一篇知识笔记，简体中文 Markdown，结构固定：一级标题为主题；「要点」列表（3-8 条，每条一句话，保留具体数字/人名/结论）；「关键实体」列表（人物/产品/事件，如有）；「时间线」列表（如有明确时间信息）；「原文出处」一行（引用正文时标注）。忠实原文，不添加推测。只输出笔记内容，不要解释。',
     user: t => t,
   },
+  // V08-06 自动标签 + 结构化笔记：一次调用同时产出标签与带引用的结构化笔记。
+  // 引用只能使用输入里真实出现的时间戳 [mm:ss] 或段落号 [¶n]（调用方解析时逐条校验，无效引用丢弃）。
+  autoStruct: {
+    sys: '你是归档整理助理。输入含标题、来源与带引用锚点的原文（转写稿每行以 [mm:ss] 开头，或正文每段以 [¶n] 开头）。请输出严格 JSON（不要 markdown 代码块、不要任何解释）：{"tags":["…"],"summary":"…","points":[{"text":"…","refs":["[mm:ss]"]}],"entities":[{"name":"…","kind":"人物|产品|事件|其他","refs":["[mm:ss]"]}]}。要求：tags 3-8 个简短标签（每个≤12字，不含 #，概括主题便于检索）；summary ≤120 字概括全篇；points 3-8 条关键要点，每条一句话（≤100字）且必须给出至少一个引用；entities 列出关键人物/产品/事件（如有）；refs 只能使用输入中真实出现的锚点（转写稿用 [mm:ss]，正文用 [¶n]），禁止编造引用；只依据给定原文，不推测未提及的内容；全部用简体中文。',
+    user: t => t,
+  },
 };
 
 // 3.4 AI 接口 https-only（http 仅 localhost 本地模型如 Ollama/LM Studio）
@@ -58,7 +64,14 @@ function validateAiUrl(u) {
 }
 let CFG = { url: '', key: '', model: '' };
 function configure(c) { CFG = { ...CFG, ...c }; }
-function ready() { return !!(CFG.url && CFG.key && CFG.model && validateAiUrl(CFG.url).ok); }
+// V08-06：本地 Ollama/LM Studio（localhost http）无需 API Key——key 为空也视为就绪；云端接口仍要求 key。
+function ready() {
+  const vu = validateAiUrl(CFG.url);
+  return !!(CFG.url && CFG.model && vu.ok && (CFG.key || vu.localHttp));
+}
+function _reportUsage(info) {
+  try { const h = CFG && CFG.onUsage; if (typeof h === 'function') h(info); } catch (e) {}
+}
 
 // P3 AI 请求无超时：接口挂死时 fetch 永不返回，摘要/翻译任务无限期悬挂。
 // run 默认 120s（长文稿生成慢）、fetchModels 每候选 15s。opts 注入点供单测。
@@ -102,31 +115,53 @@ async function run(taskId, text, opts = {}) {
   const vu = validateAiUrl(CFG.url);
   if (!vu.ok) throw new Error(vu.reason);
   if (!ready()) throw new Error('请先在设置里填 AI 接口地址 / API Key / 模型名');
+  const sysText = typeof task.sys === 'function' ? task.sys() : task.sys;
+  const userText = task.user(String(text).slice(0, 24000));   // 防超长：截 24k 字符
   const body = JSON.stringify({
     model: CFG.model,
     messages: [
-      { role: 'system', content: task.sys },
-      { role: 'user', content: task.user(String(text).slice(0, 24000)) },   // 防超长：截 24k 字符
+      { role: 'system', content: sysText },
+      { role: 'user', content: userText },
     ],
     temperature: 0.4,
   });
-  // 正文（错误 text / 成功 json）都在同一 deadline 内读完，半挂不堵链
-  const j = await fetchWithTimeout(CFG.url.replace(/\/+$/, '') + '/chat/completions', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + CFG.key },
-    body,
-  }, opts.timeoutMs || 120000, opts.fetchImpl, async res => {
-    // P3 响应上限：错误体 64KB、成功体 8MB 限读（旧 res.text()/json() 无上限）
-    if (!res.ok) {
-      const { text } = await netguard.readBodyCapped(res, 64 * 1024).catch(() => ({ text: '' }));
-      throw new Error('AI 接口 ' + res.status + ': ' + text.slice(0, 200));
-    }
-    const { text, truncated } = await netguard.readBodyCapped(res, 8 * 1024 * 1024);
-    if (truncated) throw new Error('AI 接口响应过大（>8MB），已中止');
-    return JSON.parse(text);
-  });
+  const started = Date.now();
+  const model = String(CFG.model || '');
+  let j;
+  try {
+    // 正文（错误 text / 成功 json）都在同一 deadline 内读完，半挂不堵链
+    j = await fetchWithTimeout(CFG.url.replace(/\/+$/, '') + '/chat/completions', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...(CFG.key ? { Authorization: 'Bearer ' + CFG.key } : {}) },
+      body,
+    }, opts.timeoutMs || 120000, opts.fetchImpl, async res => {
+      // P3 响应上限：错误体 64KB、成功体 8MB 限读（旧 res.text()/json() 无上限）
+      if (!res.ok) {
+        const { text } = await netguard.readBodyCapped(res, 64 * 1024).catch(() => ({ text: '' }));
+        throw new Error('AI 接口 ' + res.status + ': ' + text.slice(0, 200));
+      }
+      const { text, truncated } = await netguard.readBodyCapped(res, 8 * 1024 * 1024);
+      if (truncated) throw new Error('AI 接口响应过大（>8MB），已中止');
+      return JSON.parse(text);
+    });
+  } catch (e) {
+    _reportUsage({ task: taskId, model, ok: false, ms: Date.now() - started, error: String((e && e.message) || e).slice(0, 200) });
+    throw e;
+  }
   const out = j.choices && j.choices[0] && j.choices[0].message && j.choices[0].message.content;
-  if (!out) throw new Error('AI 返回为空');
+  if (!out) {
+    _reportUsage({ task: taskId, model, ok: false, ms: Date.now() - started, error: 'AI 返回为空' });
+    throw new Error('AI 返回为空');
+  }
+  // V08-06：成本/调用次数可见——优先接口返回的 usage（OpenAI 兼容 prompt_tokens/completion_tokens；
+  // 本地 Ollama 用 prompt_eval_count/eval_count），缺省按字符数粗估（est: true）。
+  const u = (j && j.usage) || {};
+  let pt = Number(u.prompt_tokens !== undefined ? u.prompt_tokens : u.prompt_eval_count);
+  let ct = Number(u.completion_tokens !== undefined ? u.completion_tokens : u.eval_count);
+  let est = false;
+  if (!Number.isFinite(pt) || pt < 0) { pt = Math.ceil((sysText.length + userText.length) / 4); est = true; }
+  if (!Number.isFinite(ct) || ct < 0) { ct = Math.ceil(String(out).length / 4); est = true; }
+  _reportUsage({ task: taskId, model, ok: true, ms: Date.now() - started, promptTokens: pt, completionTokens: ct, est });
   return out;
 }
 
@@ -190,4 +225,4 @@ async function fetchModels(baseUrl, apiKey, opts = {}) {
   throw lastErr || new Error('拉取失败：未知错误');
 }
 
-module.exports = { configure, ready, run, TASKS, fetchModels, validateAiUrl, fetchWithTimeout };
+module.exports = { configure, ready, run, TASKS, fetchModels, validateAiUrl, fetchWithTimeout, getModel: () => String(CFG.model || '') };

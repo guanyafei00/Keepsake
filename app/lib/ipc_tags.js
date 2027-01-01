@@ -54,4 +54,4 @@ function registerIpc(ipcMain) {
   });
 }
 
-module.exports = { configure, registerIpc, pruneAfterScan, entryTagNames };
+module.exports = { configure, registerIpc, pruneAfterScan, entryTagNames, ensure };

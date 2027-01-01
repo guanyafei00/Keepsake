@@ -2503,6 +2503,11 @@ async function loadSettings(opts) {
   if ($('srtKeepSel')) _setVal('srtKeepSel', ['all','bilingual','zh','original'].includes(s.srtKeep) ? s.srtKeep : 'all');
   _setChk('autoSummaryChk', !!s.autoSummary);
   _setChk('readerAiOutlineChk', !!s.readerAiOutline);
+  _setChk('autoTagChk', !!s.autoTagOn);
+  _setVal('autoTagPromptBox', s.autoTagPrompt || '');
+  _setVal('aiPriceIn', s.aiPriceIn ? String(s.aiPriceIn) : '');
+  _setVal('aiPriceOut', s.aiPriceOut ? String(s.aiPriceOut) : '');
+  refreshAiUsage();
   _setChk('ocrChk', s.ocrOn !== false);
   _setChk('diarizeChk', !!s.diarizeOn);
   _setChk('clipChk', !!s.clipboardWatch);
@@ -4544,6 +4549,70 @@ async function aiRun(p, task) {
   const st = $('aiSavedTo'); if (st) st.textContent = r.file ? '已保存到 ' + r.file : '已保存为同名 .ai.md';
 }
 
+// ===== V08-06 本地 Ollama / AI 用量与单价 / 自动标签与结构化笔记设置 =====
+function useLocalOllama() {
+  const u = $('aiUrl'), k = $('aiKey');
+  if (u) { u.value = 'http://127.0.0.1:11434/v1'; u.dataset.dirty = '1'; }
+  if (k) { k.placeholder = '本地 Ollama 无需 Key（留空即可）'; k.dataset.dirty = '1'; }
+  const hint = $('aiModelHint'); if (hint) hint.textContent = '已填入本地 Ollama 地址（无需 API Key）：点「拉取模型」会列出本机已安装模型，选一个再点「保存 AI 配置」。';
+  toast('已填入本地 Ollama 地址：点「拉取模型」选择本机模型');
+}
+async function refreshAiUsage() {
+  const el = $('aiUsageStat'); if (!el || !window.keepsake.autotagStatus) return;
+  try {
+    const r = await window.keepsake.autotagStatus();
+    if (!r || !r.ok) { el.textContent = '统计读取失败'; return; }
+    const u = r.usage || {}; const t = u.totals || {}; const td = u.today || {};
+    const costTxt = u.priced ? (' · 估算费用 ¥' + Number(t.cost || 0).toFixed(4)) : ' · 未配置单价（只统计 token）';
+    el.textContent = '累计调用 ' + (t.calls || 0) + ' 次（成功 ' + (t.ok || 0) + ' / 失败 ' + (t.fail || 0) + '）· 输入 ' + (t.promptTokens || 0) + ' / 输出 ' + (t.completionTokens || 0) + ' tokens' + costTxt
+      + '；今日 ' + (td.calls || 0) + ' 次' + (u.priced ? '（¥' + Number(td.cost || 0).toFixed(4) + '）' : '') + '；最近失败 ' + (t.fail || 0) + ' 次';
+  } catch (e) { el.textContent = '统计读取失败'; }
+}
+async function saveAiPricing() {
+  const pin = Number($('aiPriceIn').value || 0), pout = Number($('aiPriceOut').value || 0);
+  if (!Number.isFinite(pin) || pin < 0 || !Number.isFinite(pout) || pout < 0) { toast('单价须为非负数字（元/百万 tokens）'); return; }
+  const r = await saveCall(() => window.keepsake.settingsSetAutoTagCfg({ priceIn: pin, priceOut: pout }));
+  if (saveFailed(r)) return;
+  const e1 = $('aiPriceIn'), e2 = $('aiPriceOut');
+  if (e1) e1.value = r.aiPriceIn ? String(r.aiPriceIn) : '';
+  if (e2) e2.value = r.aiPriceOut ? String(r.aiPriceOut) : '';
+  toast('AI 单价已保存 ✓'); refreshAiUsage();
+}
+async function saveAutoTagCfg(fromBtn) {
+  const on = !!($('autoTagChk') && $('autoTagChk').checked);
+  const prompt = $('autoTagPromptBox') ? $('autoTagPromptBox').value : '';
+  const r = await saveCall(() => window.keepsake.settingsSetAutoTagCfg({ on, prompt }));
+  if (saveFailed(r)) return r;
+  const st = $('autoTagCfgState'); if (st) st.textContent = on ? '已开启（会用 AI 产生费用）' : '已关闭';
+  if (fromBtn) toast(on ? '自动标签与结构化笔记已开启 ✓' : '自动标签与结构化笔记已关闭');
+  return r;
+}
+async function rebuildAllAutoTags() {
+  if (typeof libData === 'undefined' || !libData || !Array.isArray(libData.groups)) return toast('先到媒体库刷新列表再重建');
+  const items = [];
+  for (const g of libData.groups) {
+    for (const f of (g.files || [])) {
+      if (!f || !f.path || !f.hasText) continue;
+      const ext = /\.([^.]+)$/.exec(f.name || '');
+      items.push({ path: f.path, title: String(f.name || '').replace(/\.[^.]+$/, ''), uploader: g.uploader || '', site: g.site || '', kind: f.kind || (ext ? '' : 'article') });
+      if (items.length >= 50) break;
+    }
+    if (items.length >= 50) break;
+  }
+  if (!items.length) return toast('媒体库里还没有带文本源的条目（先转写或归档正文）');
+  const btn = $('autoTagRebuildAllBtn');
+  if (btn) { btn.disabled = true; btn.textContent = '重建中…'; }
+  try {
+    const r = await window.keepsake.autotagRun(items, {});
+    if (!r || r.ok === false) { toast((r && r.reason) || '重建失败', { kind: 'warn' }); return; }
+    try { await loadTagData(); } catch (e) {}
+    refreshAiUsage();
+    try { renderLibrary(); } catch (e) {}
+    toast('重建完成：成功 ' + r.okCount + ' 条' + (r.errorCount ? ('，失败 ' + r.errorCount + ' 条（可在档案抽屉逐条重试）') : ''), { kind: r.errorCount ? 'warn' : 'ok' });
+  } catch (e) { toast('重建异常：' + ((e && e.message) || e)); }
+  finally { if (btn) { btn.disabled = false; btn.textContent = '重建全部（有文本源的前 50 条）'; } }
+}
+
 async function openSubFolder(id) {
   let r;
   try { r = await window.keepsake.subsOpenFolder(id); } catch (e) { return toast('打开文件夹失败：' + translateError(e && e.message)); }
@@ -6050,6 +6119,95 @@ async function drawerNoteSave(gKey, p) {
   const ok = await tagMutate('note', { key: p, text: v }, v.trim() ? '备注已保存 ✓' : '备注已清空');
   if (ok) { const m = $('dNoteMeta'); if (m) m.textContent = v.trim() ? '已保存备注' : '尚无备注'; }
 }
+// ===== V08-06 自动标签与结构化笔记（档案抽屉：状态 / 标签 / 结构化笔记 + 引用可点击定位 / 生成·重建·重试）=====
+let _drawerMeta = null;
+let _drawerATSeq = 0;
+let _drawerATBusy = false;
+let _drawerATNote = null;
+async function drawerAutoTagLoad() {
+  const m = _drawerMeta; const box = $('dAutoTagBox'); if (!m || !box) return;
+  const seq = ++_drawerATSeq;
+  box.innerHTML = '<span class="meta">加载中…</span>';
+  let r = null;
+  try { r = await window.keepsake.autotagStatus(m.path); } catch (e) { r = null; }
+  if (seq !== _drawerATSeq || !_drawerMeta || _drawerMeta.path !== m.path) return;
+  if (!r || r.ok === false) { box.innerHTML = '<span class="meta">状态读取失败：' + esc((r && r.reason) || '未知错误') + '</span>'; return; }
+  _drawerATNote = r.note || null;
+  drawerAutoTagPaint(r);
+}
+function autoTagRefBtn(label) {
+  return '<button type="button" class="at-ref" onclick="openAutoTagRef(this.dataset.ref)" data-ref="' + escAttr(label) + '" title="打开阅读页对照原文">' + esc(label) + '</button>';
+}
+function drawerAutoTagPaint(r) {
+  const m = _drawerMeta; const box = $('dAutoTagBox'); if (!m || !box) return;
+  const rec = (Array.isArray(r.entries) && r.entries[0]) || null;
+  const note = _drawerATNote;
+  let html = '';
+  let stText = '', stCls = 'meta';
+  if (rec && rec.status === 'error') {
+    stText = '✗ 生成失败：' + (rec.error || '未知原因') + (rec.attempts ? '（第 ' + rec.attempts + ' 次）' : '') + ' · 旧笔记与手动标签保留，可重试';
+    stCls = 'at-err';
+  } else if (rec && rec.status === 'ok' && rec.ai) {
+    stText = '✓ 已生成结构化笔记' + (rec.model ? '（模型 ' + rec.model + '）' : '') + ' · 引用 ' + (rec.refs || 0) + ' 条'
+      + (rec.droppedRefs ? ' · 丢弃无法定位引用 ' + rec.droppedRefs + ' 条' : '') + (rec.note ? ' · ' + rec.note : '');
+    stCls = 'at-ok';
+  } else if (rec && rec.status === 'ok') {
+    stText = '✓ 已生成规则标签' + (rec.note ? ' · ' + rec.note : '') + (((rec.tags || []).length) ? ' · 标签：' + rec.tags.join('、') : '');
+    stCls = 'at-ok';
+  } else {
+    stText = '尚未生成（' + (r.enabled ? '自动开关已开：新入库 / 转写完成会自动生成' : '自动开关未开：可点下方按钮手动生成') + '）';
+  }
+  html += '<div class="at-stat ' + stCls + '" id="dAutoTagStat">' + esc(stText) + '</div>';
+  if (rec && rec.tags && rec.tags.length) html += '<div class="at-tags">' + rec.tags.map(t => '<span class="at-tag">' + esc(t) + '</span>').join('') + '</div>';
+  html += '<div class="at-ops"><button type="button" class="ks-btn sm" id="dAutoTagRunBtn" onclick="drawerAutoTagRun()"' + (_drawerATBusy ? ' disabled' : '') + '>' + (rec ? '重建' : '生成') + '</button>'
+    + (rec && rec.status === 'error' ? '<button type="button" class="ks-btn sm at-retry" id="dAutoTagRetryBtn" onclick="drawerAutoTagRun()"' + (_drawerATBusy ? ' disabled' : '') + '>重试</button>' : '')
+    + '<span class="meta">' + (r.aiReady ? 'AI 已就绪：摘要 / 要点 / 实体 + 可点击引用' : '未配置 AI 接口：只生成规则标签') + '</span></div>';
+  if (note) {
+    html += '<div class="at-note" id="dStructNote">';
+    if (note.summary) html += '<div class="at-summary">' + esc(note.summary) + '</div>';
+    if (Array.isArray(note.points) && note.points.length) {
+      html += '<ul class="at-points">' + note.points.map(p => '<li>' + esc(p.text || '') + ((p.refs || []).length ? ' ' + p.refs.map(rf => autoTagRefBtn(rf)).join(' ') : ' <span class="meta">（无引用）</span>') + '</li>').join('') + '</ul>';
+    }
+    if (Array.isArray(note.entities) && note.entities.length) {
+      html += '<div class="at-ents">' + note.entities.map(e => '<span class="at-ent">' + esc(e.name || '') + '<span class="meta">（' + esc(e.kind || '其他') + '）</span>' + ((e.refs || []).length ? ' ' + e.refs.map(rf => autoTagRefBtn(rf)).join(' ') : '') + '</span>').join('') + '</div>';
+    }
+    if (note.truncated) html += '<div class="meta">原文较长已截断，引用仅覆盖前半部分；点「重建」可重新生成。</div>';
+    html += '</div>';
+  } else if (r.aiReady) {
+    html += '<div class="meta" style="margin-top:4px">还没有结构化笔记——点「' + (rec ? '重建' : '生成') + '」生成摘要、要点与实体（每条带 [mm:ss] / [¶n] 引用，点击引用可打开阅读页定位）。</div>';
+  }
+  box.innerHTML = html;
+}
+async function drawerAutoTagRun() {
+  const m = _drawerMeta; if (!m || _drawerATBusy) return;
+  _drawerATBusy = true;
+  const box = $('dAutoTagBox'); if (box) box.innerHTML = '<span class="meta">生成中…（规则标签立即出，AI 结构化笔记需几秒到几十秒）</span>';
+  try {
+    const r = await window.keepsake.autotagRun([{ path: m.path, title: m.title, uploader: m.uploader, site: m.site, kind: m.kind }], {});
+    const res = r && Array.isArray(r.results) ? r.results[0] : null;
+    if (!r || r.ok === false) toast((r && r.reason) || '生成失败', { kind: 'warn' });
+    else if (!res || res.ok === false) toast('生成失败：' + ((res && res.reason) || '未知原因') + '（已保留旧笔记，可重试）', { kind: 'warn' });
+    else toast(res.ai ? '结构化笔记已生成 ✓' : '规则标签已生成 ✓');
+    try { await loadTagData(); } catch (e) {}
+    try { renderLibrary(); } catch (e) {}
+    refreshAiUsage();
+  } catch (e) { toast('生成异常：' + ((e && e.message) || e)); }
+  finally { _drawerATBusy = false; }
+  await drawerAutoTagLoad();
+}
+async function openAutoTagRef(label) {
+  const m = _drawerMeta; if (!m) return;
+  let r = null;
+  try { r = await rdrOpenDoc(m.path); } catch (e) { r = null; }
+  if (!r || !r.ok) return;
+  const tm = /^\[(\d{1,2}):(\d{2})(?::(\d{2}))?\]$/.exec(String(label || ''));
+  if (tm) {
+    const ms = (tm[3] !== undefined ? (Number(tm[1]) * 3600 + Number(tm[2]) * 60 + Number(tm[3])) : (Number(tm[1]) * 60 + Number(tm[2]))) * 1000;
+    setTimeout(() => { try { rdrSeekMs(ms); } catch (e) {} }, 80);
+  } else if (/^\[¶\d+\]$/.test(String(label || ''))) {
+    toast('已打开正文，可按段落号 ' + label + ' 对照查看');
+  }
+}
 function renderLibraryLegacy() {
   const el = $('libList');
   if (!libData) return;
@@ -7226,6 +7384,7 @@ function closeLibDrawer() {
   clearTimeout(_drawerRetryTimer); _drawerRetryTimer = null; _drawerRetryN = 0;   // P3：关闭即取消待重试，防抽屉稍后自行弹开
   const wasOpen=isLibDrawerOpen();$('libDrawer').classList.remove('open');$('libDrawerScrim').classList.remove('show');
   if(wasOpen&&_drawerReturnFocus&&document.contains(_drawerReturnFocus))try{_drawerReturnFocus.focus();}catch(e){}
+  if (wasOpen) { try { _drawerATSeq++; _drawerMeta = null; _drawerATNote = null; } catch (e) {} }
 }
 function setDrawerTab(tab) {
   document.querySelectorAll('#libDrawerBody [data-drawer-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.drawerTab===tab)));
@@ -7277,6 +7436,8 @@ function openFileDrawer(gKey, p) {
   const durTxt = dur ? Math.floor(dur / 60) + ':' + String(Math.round(dur % 60)).padStart(2, '0') : '';
   const grpFiles = (g.files || []).slice(0, 60);
   const noteVal = (typeof tagData !== 'undefined' && tagData && tagData.notes && tagData.notes[f.path]) ? tagData.notes[f.path] : '';   // W8② 备注回填
+  _drawerMeta = { path: f.path, title: stem, uploader: g.uploader || '', site: g.site || '', kind: f.kind || '' };
+  _drawerATNote = null;
   $('libDrawerBody').innerHTML = `
     <div class="drawer-top">
       <span class="drawer-cover a${_h % 6 + 1}">${cover ? `<img alt="" src="${localImgUrl(cover)}" onerror="this.remove()">` : ''}${durTxt ? `<span class="work-dur">${durTxt}</span>` : ''}</span>
@@ -7303,6 +7464,8 @@ function openFileDrawer(gKey, p) {
       <div class="drawer-sec" style="margin-top:14px">备注</div>
       <textarea id="dNoteBox" rows="3" placeholder="给这条档案写点备注（剪辑思路、来源说明、待办…）" style="width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;font-size:13px;background:var(--panel2);color:var(--txt);resize:vertical">${esc(noteVal)}</textarea>
       <div style="display:flex;align-items:center;gap:8px;margin-top:8px"><button type="button" class="ks-btn sm" onclick="drawerNoteSave('${escAttr(g.key)}','${escAttr(f.path)}')">保存备注</button><span class="meta" id="dNoteMeta">${noteVal ? '已保存备注' : '尚无备注（保存空内容=清空）'}</span></div>
+      <div class="drawer-sec">自动标签与结构化笔记</div>
+      <div id="dAutoTagBox" class="at-box"><span class="meta">加载中…</span></div>
       <div class="archive-card" id="dRowArchive"><span class="meta">归档清单 …</span></div>
       <div class="d-actions">
         <button type="button" class="ks-btn drawer-primary" onclick="openMediaFile('${escAttr(f.path)}','${escAttr(f.kind)}')">打开文件</button>
@@ -7329,6 +7492,7 @@ function openFileDrawer(gKey, p) {
   setTimeout(()=>$('libDrawerClose')?.focus(),60);
   // A2 第二步：归档清单五问（源头/何时抓/应有几件/现有几件/最后验证）。异步补行，无清单显形「未记录」不伪造
   fillArchiveRow(f.path);
+  drawerAutoTagLoad();
   if (f.hasText && window.keepsake.archiveReadText) {
     const _tp = f.path;
     window.keepsake.archiveReadText(_tp).then(r => {

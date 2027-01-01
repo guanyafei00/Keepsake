@@ -7,7 +7,7 @@
 //   ⑤ Side 问答上下文：问题在前、超预算截断按词命中+邻句、无命中取前 40 句、大纲片段、parseCitations、appendQa FIFO
 //   ⑥ ipc_reader：9 条通道 handler（open/list/genOutline/hlSave/hlDel/ask/exportHl/saveNotes/shot）
 //      + 越界拒绝 + AI 未配提示 + 注入 ffmpegRun + 注入 textindex（高亮自动同步全文索引）
-//   ⑦ 接线契约：IPC 基线 230、preload、main 注册、ai.TASKS.readerAsk/readerOutline、独立阅读页 UI 函数/容器、CSS 类、textindex.removeDoc 导出、outline 零 electron
+//   ⑦ 接线契约：IPC 基线 233、preload、main 注册、ai.TASKS.readerAsk/readerOutline、独立阅读页 UI 函数/容器、CSS 类、textindex.removeDoc 导出、outline 零 electron
 //   ⑧ V08-05 续：AI 写大纲标题摘要（开关/回退/解析）+ reader:list 文档列表 + 带点文件名 notes 路径不串号 + 草稿同步
 // 离线确定性：临时目录，不碰真实用户目录与网络。
 'use strict';
@@ -508,9 +508,9 @@ function makeCues(n, stepMs = 6000, durMs = 5000) {
   });
 
   // ⑦ 接线契约
-  await t('⑦ 接线契约：IPC 基线 230（+8 reader:*）；ipc_reader 无 electron 顶层依赖；main require/configure/register；preload 8 接口；ai.readerAsk；UI 函数/onclick/容器；CSS 类；outline 零 electron', async () => {
+  await t('⑦ 接线契约：IPC 基线 233（+8 reader:*）；ipc_reader 无 electron 顶层依赖；main require/configure/register；preload 8 接口；ai.readerAsk；UI 函数/onclick/容器；CSS 类；outline 零 electron', async () => {
     const base = src('_tools/ipc_channels_baseline.txt').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-    assert.strictEqual(base.length, 230, '基线 220 + V08-05 阅读器 8 通道');
+    assert.strictEqual(base.length, 233, '基线 220 + V08-05 阅读器 8 通道');
     for (const c of ['reader:open', 'reader:saveNotes', 'reader:genOutline', 'reader:hlSave', 'reader:hlDel', 'reader:ask', 'reader:shot', 'reader:exportHl', 'reader:list', 'settings:setReaderAiOutline'])
       assert.ok(base.includes(c + "'"), '基线含 ' + c);
     const ipc = src('app/lib/ipc_reader.js');

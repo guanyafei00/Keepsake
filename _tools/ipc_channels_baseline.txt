@@ -228,3 +228,6 @@
  reader:exportHl'
  reader:list'
  settings:setReaderAiOutline'
+ settings:setAutoTagCfg'
+ autotag:status'
+ autotag:run'

@@ -6,7 +6,7 @@
 //   ⑤ cleanupTempFiles 修 bug：插件带字母戳 tmp-<ts>-<rand>.wav、tmp-diar-*.wav/.speakers.json 也能清；模型/杂文件不动
 //   ⑥ 收口 bug 修复：SenseVoice 插件英文句点分句（真实 python 跑 split_sentences/clean_segments）；安装完成清 diarize 探测缓存
 //   ⑦ settings:pickModelsDir 处理器真实执行（假 ipcMain + 假对话框）：搬迁切换/仅切换/取消/恢复默认/busy 拒绝/相对路径拒绝
-//   ⑧ 接线契约：IPC 基线 230（settings:pickModelsDir）、preload / HTML / ui.js / main 钩子
+//   ⑧ 接线契约：IPC 基线 233（settings:pickModelsDir）、preload / HTML / ui.js / main 钩子
 'use strict';
 const fs = require('fs'), os = require('os'), path = require('path'), assert = require('assert');
 const { spawnSync } = require('child_process');
@@ -307,9 +307,9 @@ const lines = f => fs.readFileSync(path.join(ROOT, f), 'utf8').split(/\r?\n/).fi
   });
 
   // ⑧ 接线契约
-  await t('⑧ 接线契约：IPC 基线 230（settings:pickModelsDir）、preload / HTML / ui.js / main / ipc_asr 钩子', async () => {
+  await t('⑧ 接线契约：IPC 基线 233（settings:pickModelsDir）、preload / HTML / ui.js / main / ipc_asr 钩子', async () => {
     const base = lines('_tools/ipc_channels_baseline.txt');
-    assert.strictEqual(base.length, 230, '基线 219 + 模型目录 1 通道 + 阅读器 8 通道');
+    assert.strictEqual(base.length, 233, '基线 219 + 模型目录 1 通道 + 阅读器 8 通道');
     assert.ok(base.includes(" settings:pickModelsDir'"), '基线含 settings:pickModelsDir');
     const pre = src('app/preload.js');
     assert.ok(/pickModelsDir:\s*\(opts\)\s*=>\s*ipcRenderer\.invoke\('settings:pickModelsDir'/.test(pre), 'preload 暴露 pickModelsDir');

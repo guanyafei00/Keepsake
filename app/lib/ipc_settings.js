@@ -197,6 +197,17 @@ function registerIpc(ipcMain) {
     const r = settings.set({ readerAiOutline: !!on });
     return settingsSaveResult(r, { readerAiOutline: r.readerAiOutline });
   });
+  // V08-06：自动标签与结构化笔记配置（开关/自定义 Prompt/AI 单价），一次保存
+  ipcMain.handle('settings:setAutoTagCfg', (e, cfg = {}) => {
+    const c = (cfg && typeof cfg === 'object') ? cfg : {};
+    const p = {};
+    if (c.on !== undefined) p.autoTagOn = !!c.on;
+    if (c.prompt !== undefined) p.autoTagPrompt = String(c.prompt == null ? '' : c.prompt);
+    if (c.priceIn !== undefined) p.aiPriceIn = c.priceIn;
+    if (c.priceOut !== undefined) p.aiPriceOut = c.priceOut;
+    const r = settings.set(p);
+    return settingsSaveResult(r, { autoTagOn: r.autoTagOn, autoTagPrompt: r.autoTagPrompt, aiPriceIn: r.aiPriceIn, aiPriceOut: r.aiPriceOut });
+  });
   // U6 外观设置（theme/accent；layout 留给 U6.2）。渲染层负责即时生效，主进程只持久化
   ipcMain.handle('settings:setUi', (e, ui) => {
     const r = settings.set({ ui: ui || {} });

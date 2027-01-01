@@ -2182,6 +2182,23 @@
 .rdr-qa-a{font-size:13px;line-height:1.6;color:var(--txt,#1f2328);word-break:break-word}
 .rdr-cite{display:inline-block;margin:0 2px;padding:0 5px;border:1px solid var(--line,rgba(0,0,0,.14));border-radius:var(--r-xs);background:var(--accbg,rgba(37,99,235,.1));color:var(--acc2,#2563eb);font:12px/1.5 Consolas,monospace;cursor:pointer}
 .rdr-cite:hover{border-color:var(--acc2,#2563eb)}
+/* V08-06 自动标签与结构化笔记（档案抽屉） */
+.at-box{margin-top:6px;font-size:12px;line-height:1.65}
+.at-stat{font-size:12px;line-height:1.6}
+.at-ok{color:var(--txt2)}
+.at-err{color:var(--sem-err)}
+.at-tags{display:flex;flex-wrap:wrap;gap:6px;margin:6px 0}
+.at-tag{display:inline-block;padding:1px 8px;border-radius:var(--r-xs);background:var(--accbg);color:var(--acc2);font-size:12px}
+.at-ops{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0}
+.at-retry{border-color:var(--acc2);color:var(--acc2)}
+.at-note{margin-top:8px;padding:10px 12px;border-radius:var(--r-sm);background:var(--bg-recessed,rgba(127,127,127,.06));font-size:13px;line-height:1.7}
+.at-summary{margin-bottom:4px;color:var(--txt)}
+.at-points{margin:4px 0 4px 18px;padding:0}
+.at-points li{margin:3px 0}
+.at-ents{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.at-ent{font-size:12px;color:var(--txt2)}
+.at-ref{display:inline-block;padding:0 5px;border:1px solid var(--line);border-radius:var(--r-xs);background:var(--panel2);color:var(--acc2);font:inherit;font-size:11px;cursor:pointer;line-height:1.6}
+.at-ref:hover{border-color:var(--acc2)}
 /* V08-05 续：存档文章正文 */
 .rdr-art-head{padding:6px 0 14px;border-bottom:1px solid var(--line,rgba(0,0,0,.08));margin-bottom:12px}
 .rdr-art-head h1{font-size:22px;line-height:1.4;margin:0 0 6px;color:var(--txt,#1f2328)}

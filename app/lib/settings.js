@@ -171,6 +171,18 @@ function normKbOutDir(v) {
   if (!path.isAbsolute(s)) return '';
   return s;
 }
+// V08-06：自定义 Prompt 归一化（字符串、去控制字符、≤2000 字；坏值洗空=用内置提示）
+function normAutoTagPrompt(v) {
+  if (typeof v !== 'string') return '';
+  const s = v.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/g, ' ').trim();
+  return s.length > 2000 ? s.slice(0, 2000) : s;
+}
+// V08-06：AI 单价（元 / 百万 tokens）归一化：非负、≤100000、最多 3 位小数；坏值归 0（仅统计 token）
+function normPrice(v) {
+  const n = Number(v);
+  if (!Number.isFinite(n) || n < 0) return 0;
+  return Math.min(100000, Math.round(n * 1000) / 1000);
+}
 
 function configure({ file, defaultOutDir }) {
   FILE = file;
@@ -282,6 +294,13 @@ function configure({ file, defaultOutDir }) {
   if (data.diarizeOn === undefined) data.diarizeOn = false; else data.diarizeOn = !!data.diarizeOn;
   // V08-05：AI 写大纲标题与摘要开关（默认关——关时大纲标题/摘要走规则式，开启后需已配 AI 接口）
   if (data.readerAiOutline === undefined) data.readerAiOutline = false; else data.readerAiOutline = !!data.readerAiOutline;
+  // V08-06：自动标签与结构化笔记开关（默认关——LLM 调用产生费用；关时不自动触发，手动重建仍可用）
+  if (data.autoTagOn === undefined) data.autoTagOn = false; else data.autoTagOn = !!data.autoTagOn;
+  // V08-06：自定义 Prompt（附加到自动标签/结构化笔记生成要求，≤2000 字；空=用内置提示）
+  data.autoTagPrompt = normAutoTagPrompt(data.autoTagPrompt);
+  // V08-06：AI 单价（元/百万 tokens；0=未配置，只统计调用次数与 token）
+  data.aiPriceIn = normPrice(data.aiPriceIn);
+  data.aiPriceOut = normPrice(data.aiPriceOut);
   // U6 外观设置（主题 light/dark/auto；强调色 brand/purple/green）
   // 2026-11-21 主人拍板：界面风格只保留默认 grid，方案 X(stream)/Y(dash) 已移除；
   // 老用户 settings.json 里若存了 stream/dash，这里统一洗回 grid，避免卡在无法切回的风格。
@@ -334,6 +353,10 @@ function set(patch) {
   if (p.ocrOn !== undefined) p.ocrOn = !!p.ocrOn;
   if (p.diarizeOn !== undefined) p.diarizeOn = !!p.diarizeOn;
   if (p.readerAiOutline !== undefined) p.readerAiOutline = !!p.readerAiOutline;
+  if (p.autoTagOn !== undefined) p.autoTagOn = !!p.autoTagOn;
+  if (p.autoTagPrompt !== undefined) p.autoTagPrompt = normAutoTagPrompt(p.autoTagPrompt);
+  if (p.aiPriceIn !== undefined) p.aiPriceIn = normPrice(p.aiPriceIn);
+  if (p.aiPriceOut !== undefined) p.aiPriceOut = normPrice(p.aiPriceOut);
   // 备份设置写入归一化（与 configure 同规则，双保险）
   if (p.backupDir !== undefined) p.backupDir = normBackupDir(p.backupDir);
   if (p.backupRetentionCount !== undefined) p.backupRetentionCount = normBackupKeep(p.backupRetentionCount);
@@ -428,7 +451,7 @@ function validateDir(dir) {
 }
 
 // 3.1 渲染层 DTO：字段白名单，永不返回 bridgeDeviceKey/bridgeDevices/bridgePairToken/aiKey/notifyRemote.token
-const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ocrOn', 'diarizeOn', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'downloadSource', 'aiUrl', 'aiModel', 'updateUrl', 'proxy', 'autoStart', 'autoSummary', 'appUpdateLastCheckAt', 'appUpdateLastResult', 'backupDir', 'backupRetentionCount', 'backupIncludeMedia', 'backupIncludeAsr', 'backupIncludeThumbs', 'storageQuotaMB', 'storageProtected', 'rkNightFrom', 'rkNightTo', 'rkHourCap', 'recycleRetainDays', 'kbOutDir', 'asrModelsDir', 'readerAiOutline'];
+const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ocrOn', 'diarizeOn', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'downloadSource', 'aiUrl', 'aiModel', 'updateUrl', 'proxy', 'autoStart', 'autoSummary', 'appUpdateLastCheckAt', 'appUpdateLastResult', 'backupDir', 'backupRetentionCount', 'backupIncludeMedia', 'backupIncludeAsr', 'backupIncludeThumbs', 'storageQuotaMB', 'storageProtected', 'rkNightFrom', 'rkNightTo', 'rkHourCap', 'recycleRetainDays', 'kbOutDir', 'asrModelsDir', 'readerAiOutline', 'autoTagOn', 'autoTagPrompt', 'aiPriceIn', 'aiPriceOut'];
 function publicGet() {
   const out = {};
   for (const k of PUBLIC_KEYS) if (data[k] !== undefined) out[k] = data[k];

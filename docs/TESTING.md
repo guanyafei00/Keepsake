@@ -151,6 +151,8 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/verify_v08_modelsdir_realwin.js` | manual | 是 | 否 | 隔离 userData + 隔离命名目录（CDP 9409；设置页改模型目录→搬迁旧模型→重启保持→恢复默认搬回；启动清理插件/分离临时件；不碰真实库） | Win | 分钟级 | 否 |
 | `_tools/test_v08_reader.js` | unit | 否 | 否 | 临时目录（outline 归一化/时间戳大纲段数/notes.json 原子读写/高亮批注 CRUD·搜索·导出/Side 问答 prompt 裁剪与引用解析/`ipc_reader` 8 通道 handler 注入 aiRun·ffmpegRun·textindex；不启 electron/不联网） | 全平台 | 秒级 | 是 |
 | `_tools/verify_v08_reader_realwin.js` | manual | 是 | 否 | 隔离 userData + 隔离 outDir（CDP 9410；30 分钟素材真窗打开字幕工作台→生成 8–15 段大纲→点大纲跳播 currentTime 变化→高亮+批注落 .notes.json/.highlights.md→搜索→导出→Side 问答 mock AI 引用跳播→真 ffmpeg 截图→0 JS 错） | Win | 分钟级 | 否 |
+| `_tools/test_v08_autotag.js` | unit | 否 | 否 | 临时目录（autotag 纯逻辑：规则标签/锚点化/提示词截断/JSON 解析与引用校验/toMarkdown；ai_usage 账本与成本；ai.js autoStruct 与 usage 回报/本地免 Key；tags 自动标签不覆盖手动与旧库 ALTER 迁移；ipc_autotag 处理器假 fetch 全流程；settings/backup 键与接线契约；不启 electron/不联网） | 全平台 | 秒级 | 是 |
+| `_tools/verify_v08_autotag_realwin.js` | manual | 是 | 否 | 隔离 userData + 隔离 outDir（CDP 9411；本地 mock OpenAI HTTP；设置页开自动标签/自定义 Prompt/保存单价/用量可见；抽屉生成结构化笔记→引用跳阅读页→失败保留旧笔记可重试→重建不覆盖手动标签→本地 Ollama 免 Key 就绪→0 JS 错） | Win | 分钟级 | 否 |
 | `_tools/verify_v08_asr_engines_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9396，真实 userData 拷贝 + PYTHONPATH stub 模块模拟 python 依赖） | Win | 分钟级 | 否 |
 | `_tools/verify_v08_inapp_downloads_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9398，真实 userData 拷贝） | Win | 分钟级 | 否 |
 | `_tools/verify_v08_packaged_resources.js` | manual | 是 | 否 | 打包态 win-unpacked（先 `electron-builder --win nsis` 出包；隔离 userData + CDP 9402；PATH 前置基准 venv 模拟 python 依赖） | Win | 分钟级 | 否 |

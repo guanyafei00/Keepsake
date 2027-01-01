@@ -794,6 +794,11 @@
         <input id="aiUrl" type="text" placeholder="https://api.deepseek.com/v1（Ollama: http://127.0.0.1:11434/v1）" style="flex:1">
       </div>
       <div class="row">
+        <label>本地模型</label>
+        <button class="btn-mini" type="button" id="useOllamaBtn" onclick="useLocalOllama()">使用本地 Ollama</button>
+        <span class="note">一键填入 <code style="font-family:Consolas,monospace">http://127.0.0.1:11434/v1</code>（本地运行、无需 API Key、零调用费）；再点「拉取模型」选择已安装模型</span>
+      </div>
+      <div class="row">
         <label>API Key</label>
         <input id="aiKey" type="password" placeholder="sk-..." style="flex:1">
       </div>
@@ -814,6 +819,42 @@
         <span id="aiCfgState" style="font-size:12px;line-height:1.6;color:var(--txt2)"></span><span id="aiCfgBadge"></span>
       </div>
       <div style="margin-top:12px;padding:8px 12px;border-radius:var(--r-sm);background:var(--accbg,#F0F9FF);font-size:12px;color:var(--txt2,#525b66)">Key 经系统加密后只存本机，调用时发往你配置的接口；结果存为同名 <code style="font-family:Consolas,monospace">.ai.md</code>。</div>
+      <div class="row" style="margin-top:12px">
+        <label>调用统计</label>
+        <span id="aiUsageStat" class="note" data-testid="ai-usage-stat">加载中…</span>
+        <button class="btn-mini" type="button" id="aiUsageRefreshBtn" onclick="refreshAiUsage()">刷新</button>
+      </div>
+      <div class="row">
+        <label>单价（元/百万 tokens）</label>
+        <input id="aiPriceIn" type="number" min="0" step="0.01" placeholder="输入单价" aria-label="输入单价" style="width:110px">
+        <span class="meta">输入</span>
+        <input id="aiPriceOut" type="number" min="0" step="0.01" placeholder="输出单价" aria-label="输出单价" style="width:110px">
+        <span class="meta">输出</span>
+        <button class="btn-mini" type="button" id="aiPriceSaveBtn" onclick="saveAiPricing()">保存单价</button>
+        <span class="note">留空/0 只统计调用次数与 token；填了单价才估算费用（仅本机估算，以供应商账单为准）</span>
+      </div>
+    </div>
+
+    <div class="card" id="setAutoTagCard">
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-spark"></use></svg> 自动标签与结构化笔记 <span class="rec">V08-06</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc-solid);color:var(--acc-solid-text);margin-left:6px">规则 + AI</span></h3>
+      <div class="desc">开启后，新归档 / 新转写完成的内容自动生成<b>标签</b>（规则必出：站点 / 类型 / 关键词；配了 AI 再补语义标签）与<b>结构化笔记</b>（摘要 / 要点 / 实体，每条带 [mm:ss] 或 [¶n] 引用，可点击回到原文；存为 <code>&lt;文件名&gt;.struct.md</code> 并进全文搜索）。<b>自动标签只增改自动来源，绝不覆盖手动标签</b>；AI 调用失败会记录原因并可一键重试（保留旧笔记）。</div>
+      <div class="row">
+        <label>自动标签 / 结构化笔记</label>
+        <input type="checkbox" id="autoTagChk" data-testid="setting-auto-tag" onchange="saveAutoTagCfg()">
+        <span class="note">默认关闭（会调用 AI 产生费用）；关闭后不再自动触发，档案抽屉里仍可手动「生成 / 重建」</span>
+      </div>
+      <div class="row" style="align-items:flex-start">
+        <label>自定义 Prompt</label>
+        <div style="flex:1;display:flex;flex-direction:column;gap:6px">
+          <textarea id="autoTagPromptBox" rows="3" maxlength="2000" placeholder="可选：追加给 AI 的额外要求，例如「标签优先用英文技术名词」「要点只保留可执行步骤」" style="width:100%;box-sizing:border-box;padding:8px 10px;border:1px solid var(--line);border-radius:var(--r-md);font:inherit;font-size:13px;background:var(--panel2);color:var(--txt);resize:vertical"></textarea>
+          <div style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+            <button class="ks-btn pri" type="button" id="autoTagSaveBtn" onclick="saveAutoTagCfg(true)">保存自动标签设置</button>
+            <button class="btn-mini" type="button" id="autoTagRebuildAllBtn" onclick="rebuildAllAutoTags()">重建全部（有文本源的前 50 条）</button>
+            <span class="meta" id="autoTagCfgState"></span>
+          </div>
+          <div class="note" style="margin:0">自定义 Prompt 会附加到内置结构化提示词前；「重建全部」只替换自动标签，手动标签与手动指派保持不变；失败条目可在档案抽屉逐条重试。</div>
+        </div>
+      </div>
     </div>
 
     <div class="card">

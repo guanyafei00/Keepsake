@@ -63,6 +63,14 @@ function open() {
       created INTEGER NOT NULL
     );
   `);
+  // V08-06：自动标签来源隔离——tags/entry_tags 加 source 列（'manual' 手动 / 'auto' 自动）。
+  // 旧库（已存在）原地 ALTER 补列，存量行默认 'manual'，零迁移零丢数据。
+  // 自动重建只删 source='auto' 的指派行，绝不动手动标签与手动指派。
+  try {
+    const hasCol = (tbl, col) => _db.prepare('PRAGMA table_info(' + tbl + ')').all().some(c => c.name === col);
+    if (!hasCol('tags', 'source')) _db.exec("ALTER TABLE tags ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'");
+    if (!hasCol('entry_tags', 'source')) _db.exec("ALTER TABLE entry_tags ADD COLUMN source TEXT NOT NULL DEFAULT 'manual'");
+  } catch (e) { if (_log) _log.warn('tags', 'source 列迁移失败（旧库继续可用）: ' + e.message); }
   return _db;
 }
 
@@ -118,8 +126,11 @@ function assign(tagId, keys, on) {
   db.exec('BEGIN');
   try {
     if (on) {
-      const ins = db.prepare('INSERT OR IGNORE INTO entry_tags (tag_id, entry_key) VALUES (?, ?)');
+      // V08-06：手动指派显式升级为 source='manual'——同一标签先被自动打上、用户再手动指派时，
+      // 后续自动重建不会把这条手动指派当自动标签删掉（不覆盖手动标签）。
+      const ins = db.prepare("INSERT INTO entry_tags (tag_id, entry_key, source) VALUES (?, ?, 'manual') ON CONFLICT(tag_id, entry_key) DO UPDATE SET source = 'manual'");
       for (const k of arr) if (k) ins.run(Number(tagId), String(k));
+      if (arr.some(k => k)) db.prepare("UPDATE tags SET source = 'manual' WHERE id = ?").run(Number(tagId));
     } else {
       const del = db.prepare('DELETE FROM entry_tags WHERE tag_id = ? AND entry_key = ?');
       for (const k of arr) if (k) del.run(Number(tagId), String(k));
@@ -130,10 +141,62 @@ function assign(tagId, keys, on) {
 }
 function listTags() {
   return open().prepare(`
-    SELECT t.id, t.name, t.color, t.created, COUNT(et.entry_key) AS count
+    SELECT t.id, t.name, t.color, t.source, t.created, COUNT(et.entry_key) AS count
     FROM tags t LEFT JOIN entry_tags et ON et.tag_id = t.id
     GROUP BY t.id ORDER BY t.created, t.id
-  `).all().map(r => ({ id: r.id, name: r.name, color: r.color, created: r.created, count: r.count }));
+  `).all().map(r => ({ id: r.id, name: r.name, color: r.color, source: r.source || 'manual', created: r.created, count: r.count }));
+}
+// ---- V08-06 自动标签（只替换 source='auto' 的指派；同名手动标签复用、不修改其颜色/来源）----
+function _ensureTagRow(db, name, source) {
+  const row = db.prepare('SELECT id FROM tags WHERE name = ?').get(name);
+  if (row) return row.id;
+  const r = db.prepare('INSERT INTO tags (name, color, source, created) VALUES (?, ?, ?, ?)').run(name, '', source, Date.now());
+  return Number(r.lastInsertRowid);
+}
+function _cleanupAutoTags(db) {
+  db.prepare("DELETE FROM tags WHERE source = 'auto' AND id NOT IN (SELECT DISTINCT tag_id FROM entry_tags)").run();
+}
+function _normAutoNames(names) {
+  const out = [];
+  for (const raw of (Array.isArray(names) ? names : [])) {
+    const n = String(raw == null ? '' : raw).trim().replace(/^#+/, '').trim();
+    if (!n || n.length > 40) continue;
+    if (!out.includes(n)) out.push(n);
+    if (out.length >= 24) break;
+  }
+  return out;
+}
+// 全量替换某条目的自动标签（事务）：手动指派行原样保留（同 tag_id+entry_key 已存在时 INSERT OR IGNORE
+// 保留原行，手动指派行此前已被 assign 标为 manual；即使自动先建，手动 assign 也会升级为 manual）。
+function setAutoTags(entryKey, names) {
+  const key = String(entryKey || '');
+  if (!key) return { ok: false, reason: 'entryKey 不能为空' };
+  const list = _normAutoNames(names);
+  const db = open();
+  db.exec('BEGIN');
+  try {
+    db.prepare("DELETE FROM entry_tags WHERE entry_key = ? AND source = 'auto'").run(key);
+    const ins = db.prepare("INSERT OR IGNORE INTO entry_tags (tag_id, entry_key, source) VALUES (?, ?, 'auto')");
+    const ids = [];
+    for (const n of list) {
+      const id = _ensureTagRow(db, n, 'auto');
+      ids.push(id);
+      ins.run(id, key);
+    }
+    _cleanupAutoTags(db);
+    db.exec('COMMIT');
+    return { ok: true, tags: list, tagIds: ids };
+  } catch (e) { try { db.exec('ROLLBACK'); } catch (e2) {} throw e; }
+}
+function clearAutoTags(entryKey) {
+  const db = open();
+  db.exec('BEGIN');
+  try {
+    db.prepare("DELETE FROM entry_tags WHERE entry_key = ? AND source = 'auto'").run(String(entryKey || ''));
+    _cleanupAutoTags(db);
+    db.exec('COMMIT');
+    return { ok: true };
+  } catch (e) { try { db.exec('ROLLBACK'); } catch (e2) {} throw e; }
 }
 function tagsOf(entryKey) {
   return open().prepare('SELECT tag_id FROM entry_tags WHERE entry_key = ? ORDER BY tag_id').all(String(entryKey || '')).map(r => r.tag_id);
@@ -312,6 +375,7 @@ function prune(validKeys) {
         if (!valid.has(r.entry_key)) { del.run(r.entry_key); removed++; }
       }
     }
+    _cleanupAutoTags(db);
     db.exec('COMMIT');
     return { ok: true, removed };
   } catch (e) { try { db.exec('ROLLBACK'); } catch (e2) {} throw e; }
@@ -353,6 +417,8 @@ function applyMutation(mod, op, args) {
     case 'searchSave': r = mod.searchSave(a.name, a.filter); break;
     case 'searchDelete': r = mod.searchDelete(a.id); break;
     case 'prune': r = mod.prune(a.validKeys); break;
+    case 'setAutoTags': r = mod.setAutoTags(a.key, a.names); break;
+    case 'clearAutoTags': r = mod.clearAutoTags(a.key); break;
     default: return { ok: false, reason: '未知操作: ' + op };
   }
   if (r && r.ok === false) return r;
@@ -364,4 +430,5 @@ module.exports = {
   star, starKeys, noteSet, noteGet, allNotes,
   collCreate, collRename, collDelete, collAdd, collRemove, collList,
   searchSave, searchList, searchDelete, query, prune, data, applyMutation,
+  setAutoTags, clearAutoTags,
 };
