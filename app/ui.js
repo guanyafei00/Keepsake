@@ -5143,9 +5143,11 @@ function setLibKw(v) {
   }, 400);
 }
 
-// 本地图片 file:// 直链（sandbox 下 <img> 子资源允许 file://，主进程零改动）
+// 本地图片/媒体直链（V09-08）：file:// 页面在 sandbox+webSecurity 下引用 file:// 子资源被
+// 按跨源拦截（CSP 加 file: 也救不了，实测 onerror 静默移除）——改走主进程注册的
+// ksimg:// 内部协议（main.js installKsimgProtocol：仅放行 outDir 内路径，按扩展名回 MIME）
 function localImgUrl(p) {
-  try { return 'file:///' + String(p).replace(/\\/g, '/').replace(/^\//, '').split('/').map(seg => /^[A-Za-z]:$/.test(seg) ? seg : encodeURIComponent(seg)).join('/'); } catch (e) { return ''; }
+  try { return 'ksimg://local/' + encodeURIComponent(String(p).replace(/\\/g, '/')); } catch (e) { return ''; }
 }
 // 来源视图筛选：all / manual（手动添加视图 = 缺口①，入口在侧栏；页内另有 libKind 类型分段）
 let libView = 'subs';          // 侧栏视图：subs（订阅主页，默认）/ only（仅文件名）/ manual（手动添加）；「所有归档」入口已于 2026-11-25 撤除
@@ -7389,7 +7391,9 @@ function closeLibDrawer() {
 }
 function setDrawerTab(tab) {
   document.querySelectorAll('#libDrawerBody [data-drawer-tab]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.drawerTab===tab)));
-  const file=$('rvDrawerFile'),text=$('rvDrawerText');if(file)file.hidden=tab!=='file';if(text)text.hidden=tab!=='text';
+  const file=$('rvDrawerFile'),text=$('rvDrawerText'),cm=$('rvDrawerComments');
+  if(file)file.hidden=tab!=='file';if(text)text.hidden=tab!=='text';if(cm)cm.hidden=tab!=='comments';
+  if(tab==='comments')drawerCommentsOpen();   // V09-08：懒加载，首次点开才渲染
 }
 // 抽屉文件行操作挂点（与旧展开行一致：阅读/检查原文/AI/转写/双语/烧字幕/成册/来源/文件夹/删除）
 function dFileOps(f) {
@@ -7439,6 +7443,9 @@ function openFileDrawer(gKey, p) {
   const noteVal = (typeof tagData !== 'undefined' && tagData && tagData.notes && tagData.notes[f.path]) ? tagData.notes[f.path] : '';   // W8② 备注回填
   _drawerMeta = { path: f.path, title: stem, uploader: g.uploader || '', site: g.site || '', kind: f.kind || '' };
   _drawerATNote = null;
+  _drawerCm = null;   // V09-08：抽屉重开时评论区状态复位（懒加载，点页签才渲染）
+  // V09-08：评论区页签仅 B站/YouTube 且文件名带来源 ID（yt-dlp「标题 [ID].ext」口径）时显示
+  const cmTab = (g.site === 'bilibili' || g.site === 'youtube') && /\[[A-Za-z0-9_-]{1,20}\]\s*$/.test(stem);
   $('libDrawerBody').innerHTML = `
     <div class="drawer-top">
       <span class="drawer-cover a${_h % 6 + 1}">${cover ? `<img alt="" src="${localImgUrl(cover)}" onerror="this.remove()">` : ''}${durTxt ? `<span class="work-dur">${durTxt}</span>` : ''}</span>
@@ -7452,6 +7459,7 @@ function openFileDrawer(gKey, p) {
     <div class="rv-drawer__tabs" role="tablist" aria-label="详情类型">
       <button type="button" class="rv-drawer__tab" role="tab" data-drawer-tab="file" aria-selected="true" onclick="setDrawerTab('file')">文件</button>
       <button type="button" class="rv-drawer__tab" role="tab" data-drawer-tab="text" aria-selected="false" onclick="setDrawerTab('text')">文稿 ${f.hasText ? '<span class="tag ok">已生成</span>' : '· 无'}</button>
+      ${cmTab ? `<button type="button" class="rv-drawer__tab" role="tab" data-drawer-tab="comments" aria-selected="false" onclick="setDrawerTab('comments')">评论</button>` : ''}
       <span class="sp"></span><span class="meta">Esc 关闭 · 焦点归还</span>
     </div>
     <div id="rvDrawerFile" role="tabpanel">
@@ -7488,7 +7496,8 @@ function openFileDrawer(gKey, p) {
       <div class="drawer-sec">组内文件（前 60 条）</div>
       <div>${grpFiles.map(x => `<div class="drawer-file" role="button" tabindex="0" onclick="openFileDrawer('${escAttr(g.key)}','${escAttr(x.path)}')" onkeydown="if(event.key==='Enter'){this.click()}"><span class="file-thumb a${coverHash(x.name)}" style="width:44px;height:28px">${fileCover(x) ? `<img loading="lazy" alt="" src="${localImgUrl(fileCover(x))}" onerror="this.remove()">` : ''}</span><span class="tt">${esc(x.name)}</span><span class="meta">${x.src && x.src.snap && x.src.snap.dur ? Math.floor(x.src.snap.dur / 60) + ':' + String(Math.round(x.src.snap.dur % 60)).padStart(2, '0') + ' · ' : ''}${esc(x.sizeText || '')}</span></div>`).join('')}</div>
     </div>
-    <div id="rvDrawerText" role="tabpanel" hidden><p class="rv-drawer__text" id="rvDrawerTextBody">${f.hasText ? '文稿正文加载中…' : '这条内容还没有文稿。音视频可用文件操作里的「转写」在本地生成字幕与文字稿。'}</p></div>`;
+    <div id="rvDrawerText" role="tabpanel" hidden><p class="rv-drawer__text" id="rvDrawerTextBody">${f.hasText ? '文稿正文加载中…' : '这条内容还没有文稿。音视频可用文件操作里的「转写」在本地生成字幕与文字稿。'}</p></div>
+    ${cmTab ? '<div id="rvDrawerComments" role="tabpanel" hidden><div id="rvDrawerCommentsBody" class="cm-body"></div></div>' : ''}`;
   $('libDrawer').classList.add('open');$('libDrawerScrim').classList.add('show');
   setTimeout(()=>$('libDrawerClose')?.focus(),60);
   // A2 第二步：归档清单五问（源头/何时抓/应有几件/现有几件/最后验证）。异步补行，无清单显形「未记录」不伪造
@@ -7501,6 +7510,72 @@ function openFileDrawer(gKey, p) {
       el.textContent = r && r.ok ? r.text + (r.truncated ? '\n\n…（正文过长，仅显示前 200KB，完整文稿在同目录文件中）' : '') : '文稿正文读取失败：' + ((r && r.reason) || '未知原因');
     }).catch(() => { const el = $('rvDrawerTextBody'); if (el && _lastLibClick === _tp) el.textContent = '文稿正文读取失败'; });
   }
+}
+
+// V09-08 评论区归档：抽屉「评论」页签（B站/YouTube）。抓取→UP主回复筛选→评论图片落盘
+// （comments-img/{stem}/，媒体库刷新后可见）；归档 Markdown 自动写媒体同目录供全文检索。
+let _drawerCm = null;
+function drawerCommentsOpen() {
+  const box = $('rvDrawerCommentsBody'); if (!box || !_drawerMeta) return;
+  if (_drawerCm && _drawerCm.path === _drawerMeta.path) { drawerCommentsPaint(); return; }
+  _drawerCm = { path: _drawerMeta.path, loading: false, res: null, err: '', onlyUp: false };
+  drawerCommentsPaint();
+}
+function drawerCommentsFetch() {
+  if (!_drawerCm || _drawerCm.loading) return;
+  const imgsEl = $('dCmImgs');
+  _drawerCm.loading = true; _drawerCm.err = ''; _drawerCm.res = null;
+  const imgsOn = !!(imgsEl && imgsEl.checked);
+  drawerCommentsPaint();
+  window.keepsake.commentsFetch(_drawerCm.path, { downloadImages: imgsOn }).then(r => {
+    if (!_drawerCm || _drawerCm.path !== _lastLibClick) return;   // 抽屉已切到别的文件：丢弃旧结果
+    _drawerCm.loading = false;
+    if (r && r.ok) {
+      _drawerCm.res = r;
+      if ((r.imageCount || 0) > 0) { try { loadLibrary(true); } catch (e) {} }   // 图片入库后刷新媒体库
+    } else {
+      _drawerCm.err = (r && r.reason) || '抓取失败';
+    }
+    drawerCommentsPaint();
+  }).catch(e => {
+    if (!_drawerCm) return;
+    _drawerCm.loading = false; _drawerCm.err = String((e && e.message) || e);
+    drawerCommentsPaint();
+  });
+}
+function drawerCommentsOnlyUp(on) { if (_drawerCm) { _drawerCm.onlyUp = !!on; drawerCommentsPaint(); } }
+function drawerCommentsPaint() {
+  const box = $('rvDrawerCommentsBody'); if (!box || !_drawerCm) return;
+  const s = _drawerCm;
+  const ctrl = `<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px">
+    <button type="button" class="ks-btn sm" id="dCmFetchBtn" onclick="drawerCommentsFetch()" ${s.loading ? 'disabled' : ''}>${s.loading ? '抓取中…' : (s.res ? '重新抓取' : '抓取评论')}</button>
+    <label class="meta" style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="dCmImgs" checked>同时下载评论图片</label>
+    ${s.res ? `<label class="meta" style="display:flex;align-items:center;gap:4px"><input type="checkbox" id="dCmOnlyUp" ${s.onlyUp ? 'checked' : ''} onchange="drawerCommentsOnlyUp(this.checked)">只看UP主回复</label>` : ''}
+  </div>`;
+  if (s.loading) { box.innerHTML = ctrl + '<div class="meta">正在拉取评论（页间有限流防风控，评论多时约十几秒；评论区已关闭的视频会失败）…</div>'; return; }
+  if (s.err && !s.res) { box.innerHTML = ctrl + `<div class="meta" style="color:var(--sem-err)">抓取失败：${esc(s.err)}</div><div class="meta">常见原因：评论区已关闭 / 视频已失效 / 风控限频（稍后再试）。</div>`; return; }
+  if (!s.res) {
+    box.innerHTML = ctrl + `<div class="meta">还没抓取过这条内容的评论。抓取后会在媒体同目录生成「${esc((s.path || '').split(/[\\/]/).pop().replace(/\.[^.]+$/, ''))}.comments.md」归档（可全文搜索），评论图片存入 comments-img/ 子目录。</div><div class="meta">B站支持：评论、楼中楼、UP主回复标记、评论图片下载。YouTube：仅评论文本（评论图片多为外链，本期不下载）。</div>`;
+    return;
+  }
+  const r = s.res;
+  const list = (r.comments || []).filter(c => !s.onlyUp || c.isUp || (c.replies || []).some(x => x.isUp));
+  const imgMap = new Map();
+  for (const fp of r.imageFiles || []) { const m = String(fp).match(/(\d\d)_([^.]+)\./); if (m) imgMap.set(m[2], (imgMap.get(m[2]) || []).concat(fp)); }
+  const card = (c, depth) => {
+    const imgs = depth === 0 ? (imgMap.get(c.id) || []).map(fp => `<span class="cm-imgs"><img loading="lazy" alt="" title="评论图片（已存档）" src="${localImgUrl(fp)}" onerror="this.remove()"></span>`).join('') : '';
+    return `<div class="cm-item${depth ? ' cm-reply' : ''}">
+      <span class="cm-head"><b>${esc(c.author || '匿名')}</b>${c.isUp ? '<span class="tag ok">UP主</span>' : ''}<span class="meta">${esc(c.time || '')}${c.likes ? ' · 赞 ' + c.likes : ''}</span></span>
+      <div class="cm-text">${esc(c.content || '')}</div>
+      ${imgs}
+      ${(c.replies || []).map(x => card(x, depth + 1)).join('')}
+    </div>`;
+  };
+  const listHtml = list.length ? list.map(c => card(c, 0)).join('') : '<div class="meta">该筛选下没有评论。</div>';
+  box.innerHTML = ctrl
+    + `<div class="meta" style="margin-bottom:6px">${esc(r.title || '')} · 共 ${r.commentCount || 0} 条（UP主回复 ${r.upCount || 0} 条）${r.imageCount ? ' · 图片已存 ' + r.imageCount + ' 张' : ''}${r.archivePath ? ' · 归档已写入' : ''}</div>`
+    + listHtml
+    + (r.imageCount ? '<div class="meta" style="margin-top:8px">评论图片已存入 comments-img/ 子目录并入库，媒体库已刷新。</div>' : '');
 }
 
 async function fillArchiveRow(p) {

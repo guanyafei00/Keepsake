@@ -231,3 +231,4 @@
  settings:setAutoTagCfg'
  autotag:status'
  autotag:run'
+ comments:fetch'

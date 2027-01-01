@@ -158,6 +158,8 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/test_v08_perf_gate.js` | unit | 否 | 否 | 临时目录（library 上限 10 万与 `scan({maxFiles})` 截断/热缓存；10 万合成条目×20 查询搜索缩放 P95；校验 docs/bench-100k.json 与 docs/bench-realwin.json 产物达标；不启 electron/不联网） | 全平台 | 秒级 | 是 |
 | `_tools/verify_v08_perf_realwin.js` | manual | 是 | 否 | 隔离 userData + 隔离 outDir（CDP 9412，默认 sqlite 缓存；8000 条 fixture；冷/热启动耗时、缓存扫描、400 卡渲染、20 查询搜索 P95、rAF 滚动 60fps、进程树 RSS、真机 Chrome Tracing、进度条渐变计算样式；写 docs/bench-realwin.json） | Win | 分钟级 | 否 |
 | `_tools/test_v08_four_minds.js` | unit | 否 | 否 | 临时目录（符号链接/junction 复现 realpath 规范化下自动标签 entry_key 与媒体库原始路径同口径；混合锚点引用解析；sidecar 只认文件；用量文案；标签写入失败不静默报成功；node:sqlite 与符号链接失败显式 skip） | 全平台 | 秒级 | 是 |
+| `_tools/test_v09_comments.js` | unit | 否 | 否 | 临时目录（comments.js 纯逻辑：B站 view/回复归一化、reply/main 分页解析与楼中楼、UP主判定、图片 URL 清洗与提取、YouTube InnerTube payload 解析与 creator 标记、markdown 格式与统计行、图片落盘 comments-img（真实 io）、BV/视频 ID 归一化；不启 electron/不联网） | 全平台 | 秒级 | 是 |
+| `_tools/verify_v09_comments_realwin.js` | manual | 是 | 否 | 隔离 userData + 隔离 outDir（CDP 9413，本地 mock B站/YouTube HTTP 9472；媒体库抽屉「评论」页签懒加载→抓取评论/楼中楼渲染/UP主徽标/统计行→勾选图片落盘 comments-img 并入媒体库→缩略图 ksimg:// 直链渲染→只看UP主开关→YouTube creator 标记→无 ID 负例与 outDir 外安全闸→0 JS 错） | Win | 分钟级 | 否 |
 | `_tools/verify_v08_asr_engines_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9396，真实 userData 拷贝 + PYTHONPATH stub 模块模拟 python 依赖） | Win | 分钟级 | 否 |
 | `_tools/verify_v08_inapp_downloads_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9398，真实 userData 拷贝） | Win | 分钟级 | 否 |
 | `_tools/verify_v08_packaged_resources.js` | manual | 是 | 否 | 打包态 win-unpacked（先 `electron-builder --win nsis` 出包；隔离 userData + CDP 9402；PATH 前置基准 venv 模拟 python 依赖） | Win | 分钟级 | 否 |

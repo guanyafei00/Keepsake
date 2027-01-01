@@ -300,6 +300,7 @@ async function walk(dir, base, out, ctx) {
           const stemLower = ent.name.replace(/\.[^.]+$/, '').toLowerCase();
           // 官方字幕带语言后缀（.zh-Hans.srt/.en.srt）同样算文本源，与 subtitles 统一判定（预计算集合 O(1) 判定）
           return textNames.has('note.md') || textNames.has(stemLower + '.txt') || textNames.has(stemLower + '.md')
+            || textNames.has(stemLower + '.comments.md')   // V09-08 评论区归档也算文本源
             || subStems.has(stemLower);
         })()
       };

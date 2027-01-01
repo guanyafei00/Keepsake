@@ -916,7 +916,16 @@
   .tag.gone[role="button"]:active { filter:brightness(.85); }
   .go:hover { text-decoration:underline; text-underline-offset:2px; }   /* 「去完成」文字按钮的 hover 意符 */
   .rv-drawer__actions { position:sticky; bottom:-32px; display:flex; flex-wrap:wrap; gap:8px; padding:12px 0; border-top:1px solid var(--line); background:var(--panel); }
-  .rv-drawer__text { margin:0; padding:10px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel2); color:var(--txt2); white-space:pre-wrap; overflow-wrap:anywhere; font:11px/1.7 ui-monospace,Consolas,monospace; }
+  /* V09-08 评论区归档（详情抽屉「评论」页签） */
+.cm-body { padding-top: 4px; }
+.cm-item { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.cm-item:last-child { border-bottom: none; }
+.cm-head { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.cm-text { margin-top: 3px; font-size: 13px; line-height: 1.55; white-space: pre-wrap; word-break: break-word; color: var(--txt); }
+.cm-reply { margin: 6px 0 0 14px; padding: 6px 8px; border-left: 2px solid var(--line); border-radius: 0 var(--r-sm) var(--r-sm) 0; background: var(--panel2); }
+.cm-imgs { display: inline-flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
+.cm-imgs img { max-height: 80px; border-radius: var(--r-sm); border: 1px solid var(--line); }
+.rv-drawer__text { margin:0; padding:10px; border:1px solid var(--line); border-radius:var(--r); background:var(--panel2); color:var(--txt2); white-space:pre-wrap; overflow-wrap:anywhere; font:11px/1.7 ui-monospace,Consolas,monospace; }
   .rv-tbl--queue { min-width:1040px; }
   .rv-tbl--files { min-width:780px; }
   .rv-tbl--trans { min-width:800px; }

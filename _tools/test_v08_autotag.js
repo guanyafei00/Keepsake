@@ -644,7 +644,7 @@ const mkResp = payload => ({ ok: true, status: 200, text: async () => JSON.strin
   // ---------- ⑧ 接线契约 ----------
   await t('⑧ 接线契约：IPC 基线 233、preload、main 钩子/自动触发/索引、HTML/UI/CSS、ai/backup/ipc_settings、零 electron', async () => {
     const base = src('_tools/ipc_channels_baseline.txt').split(/\r?\n/).filter(Boolean);
-    assert.strictEqual(base.length, 233, '基线 233（230 + V08-06 3 通道）');
+    assert.strictEqual(base.length, 234, '基线 233（230 + V08-06 3 通道）+ 评论 1）');
     for (const ch of ['settings:setAutoTagCfg', 'autotag:status', 'autotag:run']) assert.ok(base.includes(" " + ch + "'"), '基线含 ' + ch);
     const pre = src('app/preload.js');
     assert.ok(/settingsSetAutoTagCfg:\s*\(cfg\)\s*=>\s*ipcRenderer\.invoke\('settings:setAutoTagCfg'/.test(pre), 'preload settingsSetAutoTagCfg');

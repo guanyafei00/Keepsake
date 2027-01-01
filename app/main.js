@@ -14,7 +14,14 @@ const { app, BrowserWindow, ipcMain, shell, Tray, Menu, Notification, dialog, cl
 // 页面 location 跳 pixiv:// 才会路由进 protocol.handle（pixivauth.installPixivProtocol），
 // 否则 Chromium 交给 OS「外部协议启动」→ 没装 Pixiv App 弹「获取打开此链接的应用」，
 // 授权 code 直接丢失（实测）
-protocol.registerSchemesAsPrivileged([{ scheme: 'pixiv', privileges: { standard: true, secure: true } }]);
+protocol.registerSchemesAsPrivileged([
+  { scheme: 'pixiv', privileges: { standard: true, secure: true } },
+  // V09-08 ksimg:// 本地媒体直链：渲染进程（file:// origin + sandbox）引用 file:// 子资源
+  // 会被 webSecurity 判跨源拦截（CSP 加 file: 也救不了，实测）——媒体库封面图长期
+  // onerror 静默消失、评论区缩略图同理。改走内部协议由主进程读盘回传。
+  // corsEnabled 必须开（实测 file:// origin 为 opaque，缺它请求报 CorsDisabledScheme）。
+  { scheme: 'ksimg', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, corsEnabled: true, bypassCSP: false } }
+]);
 // README 截图模式需在 app ready 前禁硬件加速（无 GPU/沙箱环境下 GPU 进程会崩）
 if (process.env.KEEPSAKE_CAPTURE) app.disableHardwareAcceleration();
 const path = require('path');
@@ -299,6 +306,64 @@ function notifyTray(title, body) {
 // （Server酱/PushPlus=微信服务号、webhook=POST JSON 通用；事件级开关+60s 节流在 lib/notify.js）
 const pushEvent = (event, title, body) => notify.pushEvent(event, title, body, { settings, secure, log });
 
+// ===== V09-08 ksimg:// 本地媒体直链 =====
+// 背景（实测）：主窗口 loadFile 后渲染 origin 为 file://，sandbox + webSecurity 下
+// <img>/<video> 引用 file:// 子资源一律按跨源拦截（加 CSP img-src file: 也无效，
+// onerror 静默移除）——媒体库封面图长期不显示、评论区缩略图同理的真正根因。
+// 修法：注册内部协议 ksimg://，渲染层把本地绝对路径编码进 URL，由主进程读盘回传；
+// 路径必须落在下载目录（outDir）内，防任意文件读。
+const KSIMG_MIME = {
+  '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp',
+  '.gif': 'image/gif', '.bmp': 'image/bmp', '.svg': 'image/svg+xml',
+  '.mp4': 'video/mp4', '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.m4a': 'audio/mp4', '.mp3': 'audio/mpeg'
+};
+// 按魔数嗅探真实图片类型优先（扩展名可能不可信，如 .jpg 名存 PNG 内容）
+function ksimgSniffMime(head) {
+  if (!head || head.length < 12) return '';
+  if (head[0] === 0xFF && head[1] === 0xD8) return 'image/jpeg';
+  if (head[0] === 0x89 && head[1] === 0x50 && head[2] === 0x4E && head[3] === 0x47) return 'image/png';
+  if (head[8] === 0x57 && head[9] === 0x45 && head[10] === 0x42 && head[11] === 0x50) return 'image/webp';
+  if (head[0] === 0x47 && head[1] === 0x49 && head[2] === 0x46) return 'image/gif';
+  if (head[0] === 0x42 && head[1] === 0x4D) return 'image/bmp';
+  return '';
+}
+function installKsimgProtocol() {
+  const { protocol: proto } = require('electron');
+  const fsx = require('fs');
+  const handler = async (req) => {
+    try {
+      const u = new URL(req.url);
+      const fp = decodeURIComponent(u.pathname.replace(/^\//, '')).replace(/\//g, path.sep);
+      const outDir = path.resolve(settings.get().outDir);
+      const real = path.resolve(fp);
+      if (!real.toLowerCase().startsWith(outDir.toLowerCase() + path.sep)) {
+        return new Response('ksimg: path outside outDir', { status: 403 });
+      }
+      const st = await fsx.promises.stat(real);
+      if (!st.isFile()) return new Response('ksimg: not a file', { status: 404 });
+      const head = Buffer.alloc(16);
+      const fh = await fsx.promises.open(real, 'r');
+      await fh.read(head, 0, 16, 0).finally(() => fh.close());
+      const ct = ksimgSniffMime(head) || KSIMG_MIME[path.extname(real).toLowerCase()] || 'application/octet-stream';
+      const buf = await fsx.promises.readFile(real);
+      return new Response(buf, {
+        status: 200,
+        headers: {
+          'content-type': ct,
+          'content-length': String(st.size),
+          'accept-ranges': 'none',
+          'cache-control': 'no-cache',
+          'access-control-allow-origin': '*'   // file:// 页面 origin 为 null，无此头 CORS 判失败
+        }
+      });
+    } catch (e) {
+      return new Response('ksimg error: ' + String(e && e.message).slice(0, 120), { status: 400 });
+    }
+  };
+  try { proto.handle('ksimg', handler); }
+  catch (e) { log.warn('ksimg', '协议注册失败: ' + String(e && e.message).slice(0, 100)); }
+}
+
 function createWindow() {
   const capture = !!process.env.KEEPSAKE_CAPTURE && !process.env.KEEPSAKE_E2E_DIR;   // 带 E2E_DIR 的评审截图不跑 README 自动流程
   win = new BrowserWindow({
@@ -500,6 +565,7 @@ app.whenReady().then(() => {
   // 各窗口创建点另有 denySessionPermissions 双保险（新 partition 漏登记时仍有闸）
   try { guardAllRemoteSessions(require('electron').session); } catch (e) {}
   pixivauth.installPixivProtocol();   // pixiv:// 内部协议 handler（注册privileged见文件顶部注释）
+  installKsimgProtocol();             // ksimg:// 本地媒体直链（封面图/评论区缩略图，见文件顶部 privileged 注释）
 
   // 改名迁移 v2：DGO → Keepsake（2026-10-20 品牌改名）。除配置文件外连 asr-models/engines
   // （同盘 rename 瞬间完成，引擎免重新下载）与 Local Storage（下载选项偏好）一并迁移
@@ -972,6 +1038,9 @@ aiUsage.configure({ file: path.join(userData, 'ai-usage.json') });
 ai.configure({ onUsage: rec => aiUsage.record(rec) });
 const autotagMod = require('./lib/ipc_autotag');
 autotagMod.configure(() => ({ userData, insideOutDir, stripFileExt, aiTextSource, settings, textindex, _engineFetchImpl, log, ensureTags: () => { try { tagsMod.ensure(); } catch (e) {} } }));
+// V09-08：评论区归档（comments:fetch；site/uploader 从 outDir 相对路径推导；cookie 复用弹幕同源）
+const commentsMod = require('./lib/ipc_comments');
+commentsMod.configure(() => ({ userData, outDir, insideOutDir }));
 const subsMod = require('./lib/ipc_subs');
 subsMod.configure(() => ({ win, shell, dialog, queue, checkAllSubs, insideOutDir, CHECK_INTERVAL_MS, CHECK_ROUND_HOST_QUOTA, stripFileExt, settings }));   // 找bug轮：补漏 settings
 const queueMod = require('./lib/ipc_queue');
@@ -2522,6 +2591,7 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
 
   aiMod.registerIpc(ipcMain);
   autotagMod.registerIpc(ipcMain);   // V08-06：自动标签/结构化笔记（autotag:status / autotag:run）
+  commentsMod.registerIpc(ipcMain);   // V09-08：评论区归档（comments:fetch）
 
   // ===== 媒体库（只读索引，永不删除文件）=====
   // 启动卡顿修复：文稿索引增量与 scan IPC 解耦——旧实现 scan 返回前同步
@@ -2640,6 +2710,7 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
             cands.push(b1 + '.struct.md');
             const b2 = b1.replace(/\.(zh|zh-only|zh-cn|zh-tw|en|ja|ko|ru|fr|de|es)(-[A-Za-z0-9]{2,8})?$/i, '');
             if (b2 !== b1) cands.push(b2 + '.struct.md');
+            cands.push(b1 + '.comments.md');   // V09-08：评论区归档也进全文索引（否则完整扫描 prune 会摘除）
           }
           if (f.kind === 'article') cands.push(path.join(f.path, 'article.struct.md'));
           for (const stMd of cands) {

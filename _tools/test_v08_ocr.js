@@ -160,7 +160,7 @@ const t = async (name, fn) => {
     assert.ok(/_setChk\('ocrChk', s\.ocrOn !== false\)/.test(ui), 'UI 回填开关状态');
     const base = src('_tools/ipc_channels_baseline.txt').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
     assert.ok(base.includes("settings:setOcr'"), '基线含 settings:setOcr');
-    assert.strictEqual(base.length, 233, '基线总数 220 + 阅读器 8 通道');
+    assert.strictEqual(base.length, 234, '基线总数 220 + 阅读器 8 通道 + 评论 1）');
     // OCR 模块不联网、不引 electron
     const oc = src('app/lib/ocr.js');
     assert.ok(!/require\('electron'\)|https?:\/\//.test(oc), 'ocr.js 零网络零 electron');

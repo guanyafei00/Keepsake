@@ -41,6 +41,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   settingsSetAutoTagCfg: (cfg) => ipcRenderer.invoke('settings:setAutoTagCfg', cfg || {}),   // V08-06 自动标签/结构化笔记配置（开关/Prompt/单价）
   autotagStatus: (p) => ipcRenderer.invoke('autotag:status', p ? { path: p } : {}),   // V08-06 自动标签状态 + AI 用量
   autotagRun: (items, opts) => ipcRenderer.invoke('autotag:run', { ...(opts || {}), items }),   // V08-06 生成/重建（失败可重试）
+  commentsFetch: (p, opts) => ipcRenderer.invoke('comments:fetch', { path: p, opts: opts || {} }),   // V09-08 抓取评论区（B站/YouTube）
   settingsSetOcr: (on) => ipcRenderer.invoke('settings:setOcr', { on }),   // V08-03a 截图/封面 OCR 开关   // 归档后自动 AI 总结（默认关）
   settingsSetDiarize: (on) => ipcRenderer.invoke('settings:setDiarize', { on }),   // V08-03b 说话人分离开关（默认关）
   bridgeState: () => ipcRenderer.invoke('bridge:state'),           // 功能① D1 浏览器插件桥
