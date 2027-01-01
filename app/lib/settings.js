@@ -7,6 +7,22 @@ const crypto = require('crypto');
 const path = require('path');
 const { atomicWrite, readJson, stripBom, degradedFiles, recoveryEvents } = require('./jsonfile');
 const secure = require('./secure');
+const asrEngines = require('./asr_engines');   // V09-06：转写引擎白名单与模型清单以注册表为准（新增引擎自动可落盘）
+
+// V09-06：引擎级模型选择（engineId -> modelId）归一化。
+// 只保留注册表里存在、且该引擎真的声明了的模型 id；未知引擎/未知模型一律丢弃
+// （坏值宁可回落推荐模型，也不落一个转写时找不到模型的死选择）。
+function normAsrEngineModels(raw) {
+  const out = {};
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
+  for (const [engId, modelId] of Object.entries(raw)) {
+    const eng = asrEngines.engineById(String(engId || ''));
+    if (!eng || eng.kind === 'bundled') continue;
+    const id = String(modelId || '').trim();
+    if (id && (eng.models || []).some(m => m.id === id)) out[eng.id] = id;
+  }
+  return out;
+}
 
 function isHttpsOrLocalhost(u) {
   if (!u) return false;
@@ -265,6 +281,9 @@ function configure({ file, defaultOutDir }) {
   data.kbOutDir = normKbOutDir(data.kbOutDir);
   // V08-01 遗留：模型下载目录（空=默认 userData/asr-models；自定义须为干净绝对路径，坏值洗空回默认）
   data.asrModelsDir = normKbOutDir(data.asrModelsDir);
+  // V09-06：转写引擎名 + 引擎级模型选择（坏值归一化，丢弃未知引擎/未知模型）
+  if (data.asrEngine !== undefined && !asrEngines.isEngineId(data.asrEngine)) data.asrEngine = 'whisper-cpp';
+  data.asrEngineModels = normAsrEngineModels(data.asrEngineModels);
   // V07.1 知识库对接配置：ima{enable,clientId,apiKey(密),kbId,folderId} / notion{enable,token(密),parentId}
   if (!data.kbSync || typeof data.kbSync !== 'object' || Array.isArray(data.kbSync)) data.kbSync = {};
   {
@@ -366,7 +385,10 @@ function set(patch) {
   if (p.autoSubtitle !== undefined) p.autoSubtitle = !!p.autoSubtitle;
   if (p.srtKeep !== undefined && !['all', 'bilingual', 'zh', 'original'].includes(p.srtKeep)) p.srtKeep = 'all';
   // V08-01：转写引擎名白名单（非法/未知不落盘，保持原值；默认 whisper-cpp）
-  if (p.asrEngine !== undefined && !['whisper-cpp', 'faster-whisper', 'sensevoice'].includes(p.asrEngine)) delete p.asrEngine;
+  // V09-06：白名单以引擎注册表为准——新上架的原生引擎（sherpa-onnx / sherpa-sensevoice）自动可落盘
+  if (p.asrEngine !== undefined && !asrEngines.isEngineId(p.asrEngine)) delete p.asrEngine;
+  // V09-06：引擎级模型选择（引擎 id -> 模型 id）归一化后落盘
+  if (p.asrEngineModels !== undefined) p.asrEngineModels = normAsrEngineModels(p.asrEngineModels);
   if (p.clipboardWatch !== undefined) p.clipboardWatch = !!p.clipboardWatch;
   // P2：updateUrl 写入校验——非 https（localhost 例外）拒绝并保留旧值，不落盘坏源
   if (p.updateUrl !== undefined && p.updateUrl !== '' && !isHttpsOrLocalhost(p.updateUrl)) p.updateUrl = data.updateUrl || '';

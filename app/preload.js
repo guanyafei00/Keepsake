@@ -220,9 +220,10 @@ contextBridge.exposeInMainWorld('keepsake', {
   asrSetMirror: (id) => ipcRenderer.invoke('asr:setMirror', { id }),
   // V08-01 遗留：模型下载目录选择/重置（opts.reset / opts.dir / opts.move 供测试直连；正常只传空对象弹系统目录框）
   pickModelsDir: (opts) => ipcRenderer.invoke('settings:pickModelsDir', opts || {}),
-  asrDownload: (id) => ipcRenderer.invoke('asr:download', { id }),
+  // V09-06：engine 非空＝按引擎下载/选择该引擎的模型（引擎级二级选框）；runtimeEngine 非空＝下载该原生引擎的运行时；不传＝旧口径（内置 ggml 模型）
+  asrDownload: (id, engine, runtimeEngine) => ipcRenderer.invoke('asr:download', { id, engine: engine || '', runtimeEngine: runtimeEngine || '' }),
   asrCancelDownload: (id) => ipcRenderer.invoke('asr:cancelDownload', { id }),
-  asrSetModel: (id) => ipcRenderer.invoke('asr:setModel', { id }),
+  asrSetModel: (id, engine) => ipcRenderer.invoke('asr:setModel', { id, engine: engine || '' }),
   asrDeleteModel: (id) => ipcRenderer.invoke('asr:deleteModel', { id }),
   asrTranscribe: (filePath) => ipcRenderer.invoke('asr:transcribe', { filePath }),
   asrBatch: (paths) => ipcRenderer.invoke('asr:batch', { paths }),

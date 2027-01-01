@@ -48,6 +48,31 @@ bili-probe.exe 与 whisper/ 全集由 CI（`_tools/gen_win_engine_manifests.js`�
 | ffmpeg-macos-x64/arm64 | 6.1.1（tag b6.1.1） | https://github.com/eugeneware/ffmpeg-static | 上游静态构建原样转发 | `binary-manifest.json` | GPL-3.0 |
 | bili-probe-macos-x64/arm64 | 构建日期版 | 本仓库 `app/tools/bili_probe.py` | Keepsake CI PyInstaller（锁定工具链） | `binary-manifest.json` | MIT（Keepsake） |
 
+## 原生转写引擎运行时与模型（V09-06 首启下载，不随包）
+
+原生引擎（Sherpa-ONNX 系）**不需要用户装 Python**，但需要一个运行时本体与模型文件。
+两者都**不进安装包**，由软件按可信 SHA-256 下载到 `userData/engines/<runtimeId>/`
+与 `userData/asr-models/<engineId>/<modelId>/`；缺哈希即拒绝下载（fail-closed）。
+
+### 运行时（npm 官方包，纯 WASM 实现，无 Node ABI 绑定）
+
+| 名称 | 版本 | 来源 | 构建方式 | SHA-256 | 许可证 |
+|---|---|---|---|---|---|
+| sherpa-onnx-2.0.4.tgz（解包到 `engines/sherpa-onnx/`） | 2.0.4 | npm 官方包 `sherpa-onnx@2.0.4`（源：https://registry.npmjs.org/sherpa-onnx/-/sherpa-onnx-2.0.4.tgz ；镜像：https://registry.npmmirror.com/sherpa-onnx/-/sherpa-onnx-2.0.4.tgz ） | 上游原样分发（Emscripten WASM，win/mac × x64/arm64 通吃） | `93ce683c7464732dc245a7a75574d4195da429b5229015364b91b34da8fcc879` | Apache-2.0 |
+
+### 模型文件（按引擎分组的「一组文件」，逐文件校验）
+
+| 名称 | 版本 | 来源 | 构建方式 | SHA-256 | 许可证 |
+|---|---|---|---|---|---|
+| paraformer-zh / model.int8.onnx | 2023-09-14 | https://huggingface.co/csukuangfj/sherpa-onnx-paraformer-zh-2023-09-14 | 上游发布原样下载 | `f36a0433bcf096bd6d6f11b80a3ac8bed110bdca632fe0d731df8d1a84475945` | Apache-2.0（模型另见模型卡） |
+| paraformer-zh / tokens.txt | 2023-09-14 | 同上 | 同上 | `59aba8873a2ed1e122c25fee421e25f283b63290efbde85c1f01a853d83cb6e6` | 同上 |
+| whisper-base / base-encoder.int8.onnx | 以 HF 仓库为准 | https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base | 上游发布原样下载 | `0b8fb1304b6109976038efff5ace81720e00386f3ff6b54ee8c75291ca0a1e11` | Apache-2.0（模型另见模型卡） |
+| whisper-base / base-decoder.int8.onnx | 以 HF 仓库为准 | 同上 | 同上 | `9759d217388a01b3a4c7c15533201067b48ae819c4daafc8624e64b9409dc02d` | 同上 |
+| whisper-base / base-tokens.txt | 以 HF 仓库为准 | 同上 | 同上 | `b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126` | 同上 |
+| sensevoice-small-int8 / model.int8.onnx | 2024-07-17 | https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 | 上游发布原样下载 | `c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51` | FunASR 模型协议（允许商用，要求署名） |
+| sensevoice-small-int8 / tokens.txt | 2024-07-17 | 同上 | 同上 | `f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc` | 同上 |
+| sensevoice-small-int8 / silero_vad.onnx（Silero VAD v4） | 以发布为准 | https://huggingface.co/csukuangfj/vad ；同源另见 GitHub Release `k2-fsa/sherpa-onnx` 资产 `asr-models/silero_vad.onnx` | 上游发布原样下载 | `9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6` | MIT |
+
 ## 引擎清单 pin（防镜像投毒，P1 v0.4.5 审查②）
 
 引擎清单（`*-mac.json` / `*-win.json` / `engine-stable.json` / `engine-dev.json`）

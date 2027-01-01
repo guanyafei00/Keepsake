@@ -59,9 +59,11 @@ fs.writeFileSync(outBase + '.txt', '测试字幕\\n');
   const mediaPath = path.join(tmp, 'talk.mp4');
   fs.writeFileSync(mediaPath, 'fake media');
 
-  // ① 注册表默认形态：仍是三个内置引擎（V09-05 不引入真实新引擎）
-  await t('① 注册表默认仍是三个内置引擎；kind 白名单含 native', async () => {
-    assert.deepStrictEqual(E.ENGINES.map(e => e.id), ['whisper-cpp', 'faster-whisper', 'sensevoice']);
+  // ① 注册表默认形态：三个原有内置引擎不变（V09-06 又上架了两个原生引擎，但内置三个必须原样在前）
+  await t('① 原有三个内置引擎不变且在前；kind 白名单含 native', async () => {
+    const ids = E.ENGINES.map(e => e.id);
+    assert.deepStrictEqual(ids.slice(0, 3), ['whisper-cpp', 'faster-whisper', 'sensevoice'],
+      '原有三个内置引擎应原样保留（V09-06 新增的原生引擎只能追加在其后）');
     assert.ok(Array.isArray(E.KINDS) && E.KINDS.includes('native'), 'KINDS 白名单必须含 native');
     assert.ok(E.KINDS.includes('bundled') && E.KINDS.includes('python'));
   });

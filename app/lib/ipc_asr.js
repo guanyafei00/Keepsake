@@ -29,7 +29,8 @@ function registerIpc(ipcMain) {
   const { win, settingsSaveResult, asrQueue, toastMsg, dialog, app } = ctx();
   // V09-05：byEngine 按引擎分组给模型清单（内置引擎的模型由 asr.js 管；其余引擎的模型由引擎
   // 自己在 --models-dir 内管理，框架只给描述）。只是加字段，不新增 IPC 通道（基线 241 不变）。
-  ipcMain.handle('asr:models', () => ({ models: asr.listModels(), byEngine: asr.modelsByEngine(), mirrors: asr.MIRRORS, mirror: asr.getMirror(), activeModel: asr.anyModel(), engineReady: asr.engineReady(), modelsDir: asr.modelsDir() || '', defaultModelsDir: path.join(app.getPath('userData'), 'asr-models') }));
+  // V09-06：byEngineView 是「引擎级模型二级选框」的数据源——每引擎带清单 + 当前选中模型 id。
+  ipcMain.handle('asr:models', () => ({ models: asr.listModels(), byEngine: asr.modelsByEngine(), byEngineView: asr.engineModelsView(), mirrors: asr.MIRRORS, mirror: asr.getMirror(), activeModel: asr.anyModel(), engineReady: asr.engineReady(), modelsDir: asr.modelsDir() || '', defaultModelsDir: path.join(app.getPath('userData'), 'asr-models') }));
   // V08-01：转写引擎适配器（多引擎探测/切换；设备回退说明在 enginesStatus 内）
   // opts.fresh=true：跳过 python 探测缓存重新检测（「重新检测」按钮 / pip 安装完成后用）
   ipcMain.handle('asr:engines', (e, opts) => asr.enginesStatus({ fresh: !!(opts && opts.fresh) }));
@@ -75,18 +76,37 @@ function registerIpc(ipcMain) {
   });
   ipcMain.handle('asr:setMirror', (e, { id }) => { const _prev = asr.getMirror(); asr.setMirror(id); const _sr = settings.set({ asrMirror: asr.getMirror() }); if (_sr._saveOk === false) { asr.setMirror(_prev); return settingsSaveResult(_sr); } return { ok: true, mirror: asr.getMirror() }; });   // 镜像选择持久化，重启不再退回默认；落盘失败回滚运行时不谎报
   // 设默认转写模型（已下载的模型可互相切换）
-  ipcMain.handle('asr:setModel', (e, { id }) => {
+  // V09-06：带 engine 参数时＝设置「该引擎当前用哪个模型」（引擎级二级选框），落盘 asrEngineModels；
+  // 不带 engine 时是旧口径（内置 whisper-cpp 的 ggml 默认模型）。同一通道复用，不新增 IPC。
+  ipcMain.handle('asr:setModel', (e, { id, engine } = {}) => {
+    if (engine) {
+      const r = asr.setEngineModel(engine, id);
+      if (!r || !r.ok) return { ok: false, reason: (r && r.reason) || '设置失败' };
+      return { ok: true, engine: r.engine, model: r.model, byEngineView: asr.engineModelsView() };
+    }
     const ok = asr.setActive(id);
     return ok ? { ok: true, activeModel: asr.anyModel() } : { ok: false, reason: '该模型尚未下载或不存在' };
   });
   ipcMain.handle('asr:deleteModel', (e, { id }) => asr.deleteModel(id));
-  ipcMain.handle('asr:download', (e, { id }) => {
+  ipcMain.handle('asr:download', (e, { id, engine, runtimeEngine } = {}) => {
     // 防双击并发下载（同一模型同时只允许一个下载任务
-    if (_asrDownloading.has(id) || _asrCanceling.has(id)) return { ok: false, reason: '该模型正在下载或取消中' };
-    _asrDownloading.add(id);
-    return asr.downloadModel(id, pct => {
-      if (win && !win.isDestroyed()) win.webContents.send('asr:downloadProgress', { id, pct });
-    }).finally(() => _asrDownloading.delete(id));
+    // V09-06：带 engine 参数时＝按引擎下载该引擎的模型（多文件，逐文件 sha256 校验）
+    //         带 runtimeEngine 参数时＝下载该原生引擎的运行时（sherpa-onnx npm 包，按可信哈希校验）
+    const key = runtimeEngine ? ('rt:' + runtimeEngine) : (engine ? (engine + ':' + id) : id);
+    if (_asrDownloading.has(key) || _asrCanceling.has(key)) return { ok: false, reason: '该模型正在下载或取消中' };
+    _asrDownloading.add(key);
+    const p = runtimeEngine
+      ? asr.installNativeRuntime(runtimeEngine, { onProgress: pct => {
+          if (win && !win.isDestroyed()) win.webContents.send('asr:downloadProgress', { id: runtimeEngine, engine: runtimeEngine, runtime: true, pct });
+        } })
+      : engine
+        ? asr.downloadEngineModel(engine, id, { onProgress: pct => {
+            if (win && !win.isDestroyed()) win.webContents.send('asr:downloadProgress', { id, engine, pct });
+          } })
+        : asr.downloadModel(id, pct => {
+            if (win && !win.isDestroyed()) win.webContents.send('asr:downloadProgress', { id, pct });
+          });
+    return p.finally(() => _asrDownloading.delete(key));
   });
   ipcMain.handle('asr:cancelDownload', async (e, { id }) => {
     if (_asrCanceling.has(id)) return { ok: false };

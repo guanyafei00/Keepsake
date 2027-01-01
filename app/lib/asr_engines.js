@@ -65,6 +65,128 @@ const ENGINES = [
       { id: 'sensevoice-small', label: 'SenseVoiceSmall · 约 900MB', sizeMB: 900, rec: true },
     ],
   },
+  // V09-06：两个原生（native）引擎真正上架。native = 无 Python 依赖，
+  // 由随包引擎脚本驱动 sherpa-onnx 运行时（npm 官方预编译包，N-API/WASM）。
+  {
+    id: 'sherpa-onnx',
+    label: 'Sherpa-ONNX（原生运行时，无需 Python）',
+    kind: 'native',
+    module: '',
+    pipHint: '',
+    plugin: 'asr_sherpa_onnx.js',
+    runtime: { id: 'sherpa-onnx', rel: ['sherpa-onnx'], bin: 'index.js' },
+    desc: 'k2-fsa 的 Sherpa-ONNX 端侧运行时：纯本地推理，无需 Python/PyTorch；一个运行时可选多种模型（Paraformer 中文、Whisper 多语）。',
+    device: { cpu: true, cuda: false, metal: false },
+    models: [
+      {
+        id: 'paraformer-zh',
+        label: 'Paraformer 中文 · 约 240MB · 中文快，推荐',
+        sizeMB: 240, rec: true,
+        files: [
+          {
+            name: 'model.int8.onnx',
+            size: 243371218,
+            sha256: 'f36a0433bcf096bd6d6f11b80a3ac8bed110bdca632fe0d731df8d1a84475945',
+            sources: [
+              'https://huggingface.co/csukuangfj/sherpa-onnx-paraformer-zh-2023-09-14/resolve/main/model.int8.onnx',
+              'https://hf-mirror.com/csukuangfj/sherpa-onnx-paraformer-zh-2023-09-14/resolve/main/model.int8.onnx',
+            ],
+          },
+          {
+            name: 'tokens.txt',
+            size: 75756,
+            sha256: '59aba8873a2ed1e122c25fee421e25f283b63290efbde85c1f01a853d83cb6e6',
+            sources: [
+              'https://huggingface.co/csukuangfj/sherpa-onnx-paraformer-zh-2023-09-14/resolve/main/tokens.txt',
+              'https://hf-mirror.com/csukuangfj/sherpa-onnx-paraformer-zh-2023-09-14/resolve/main/tokens.txt',
+            ],
+          },
+        ],
+      },
+      {
+        id: 'whisper-base',
+        label: 'Whisper Base · 约 330MB · 多语种',
+        sizeMB: 330, rec: false,
+        files: [
+          {
+            name: 'base-encoder.int8.onnx',
+            size: 29120534,
+            sha256: '0b8fb1304b6109976038efff5ace81720e00386f3ff6b54ee8c75291ca0a1e11',
+            sources: [
+              'https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/main/base-encoder.int8.onnx',
+              'https://hf-mirror.com/csukuangfj/sherpa-onnx-whisper-base/resolve/main/base-encoder.int8.onnx',
+            ],
+          },
+          {
+            name: 'base-decoder.int8.onnx',
+            size: 130672026,
+            sha256: '9759d217388a01b3a4c7c15533201067b48ae819c4daafc8624e64b9409dc02d',
+            sources: [
+              'https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/main/base-decoder.int8.onnx',
+              'https://hf-mirror.com/csukuangfj/sherpa-onnx-whisper-base/resolve/main/base-decoder.int8.onnx',
+            ],
+          },
+          {
+            name: 'base-tokens.txt',
+            size: 816730,
+            sha256: 'b34b360dbb493e781e479794586d661700670d65564001f23024971d1f2fa126',
+            sources: [
+              'https://huggingface.co/csukuangfj/sherpa-onnx-whisper-base/resolve/main/base-tokens.txt',
+              'https://hf-mirror.com/csukuangfj/sherpa-onnx-whisper-base/resolve/main/base-tokens.txt',
+            ],
+          },
+        ],
+      },
+    ],
+  },
+  {
+    id: 'sherpa-sensevoice',
+    label: 'SenseVoiceSmall + Silero VAD（原生运行时，免 Python）',
+    kind: 'native',
+    module: '',
+    pipHint: '',
+    plugin: 'asr_sherpa_onnx.js',
+    runtime: { id: 'sherpa-onnx', rel: ['sherpa-onnx'], bin: 'index.js' },
+    desc: '阿里 FunASR 的 SenseVoiceSmall（自带标点 + 中/粤/英/日/韩识别）配 Silero VAD 先切出有效语音段；原生运行时，无需安装 Python 与 PyTorch。',
+    device: { cpu: true, cuda: false, metal: false },
+    models: [
+      {
+        id: 'sensevoice-small-int8',
+        label: 'SenseVoiceSmall int8 · 约 240MB · 中文最优，推荐',
+        sizeMB: 240, rec: true,
+        files: [
+          {
+            name: 'model.int8.onnx',
+            size: 239233841,
+            sha256: 'c71f0ce00bec95b07744e116345e33d8cbbe08cef896382cf907bf4b51a2cd51',
+            sources: [
+              'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx',
+              'https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/model.int8.onnx',
+            ],
+          },
+          {
+            name: 'tokens.txt',
+            size: 315894,
+            sha256: 'f449eb28dc567533d7fa59be34e2abca8784f771850c78a47fb731a31429a1dc',
+            sources: [
+              'https://huggingface.co/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt',
+              'https://hf-mirror.com/csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17/resolve/main/tokens.txt',
+            ],
+          },
+          {
+            name: 'silero_vad.onnx',
+            size: 643854,
+            sha256: '9e2449e1087496d8d4caba907f23e0bd3f78d91fa552479bb9c23ac09cbb1fd6',
+            sources: [
+              'https://huggingface.co/csukuangfj/vad/resolve/main/silero_vad.onnx',
+              'https://hf-mirror.com/csukuangfj/vad/resolve/main/silero_vad.onnx',
+              'https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/silero_vad.onnx',
+            ],
+          },
+        ],
+      },
+    ],
+  },
 ];
 
 function isEngineId(id) { return ENGINES.some(e => e.id === id); }
@@ -88,6 +210,23 @@ function normalizeModels(models) {
     label: String(m.label || m.id),
     sizeMB: Number(m.sizeMB) > 0 ? Number(m.sizeMB) : 0,
     rec: !!m.rec,
+    // V09-06：原生引擎的模型是一组文件（model/decoder/tokens…），带各自的
+    // 下载源与 sha256（供应链 fail-closed）。缺 files 的模型按「无下载信息」处理。
+    files: normalizeModelFiles(m.files),
+  }));
+}
+
+// 模型文件项归一化：只保留有 name 的项；sources 必须是 https 数组；
+// sha256 必须是 64 位十六进制（缺失则留空串，由下载器在下载前拒绝，不假装可信）
+function normalizeModelFiles(files) {
+  if (!Array.isArray(files)) return [];
+  return files.filter(f => f && f.name).map(f => ({
+    name: String(f.name),
+    size: Number(f.size) > 0 ? Number(f.size) : 0,
+    sha256: /^[0-9a-f]{64}$/i.test(String(f.sha256 || '')) ? String(f.sha256).toLowerCase() : '',
+    sources: (Array.isArray(f.sources) ? f.sources : [])
+      .filter(s => /^https:\/\//i.test(String(s || '')))
+      .map(s => String(s)),
   }));
 }
 
@@ -232,6 +371,8 @@ function buildNativeRun(o = {}) {
     '--device', String(o.device || 'cpu'),
     '--models-dir', String(o.modelsDir || ''),
   ];
+  // V09-06：运行时目录（引擎目录下的运行时本体）——引擎脚本据此 require 运行时
+  if (o.runtimePath) args.push('--runtime', String(o.runtimePath));
   return { cmd: o.nodeBin || process.execPath, args, env: { ELECTRON_RUN_AS_NODE: '1' } };
 }
 

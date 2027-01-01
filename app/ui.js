@@ -1058,9 +1058,24 @@ function renderAsrEngines(st) {
     const canInstall = !e.ready && e.kind === 'python' && /缺少/.test(e.reason || '') && /pip install/.test(e.pipHint || '');
     // V09-05：模型按引擎分组——内置引擎的模型在下方「模型目录」区完整管理（可下载/删除/设默认），
     // 不在此重复；其余引擎（python 插件 / 原生引擎）由引擎自身管模型，卡片上给出清单。
+    // V09-06：模型清单升级为真正的「二级选框」——此前只是一行死文字（「可用模型：A / B」），
+    // 用户无从选择，转写永远用写死的推荐模型。现在每个引擎一个 <select>，选中即落盘生效。
     const engModels = e.kind === 'bundled' ? [] : (Array.isArray(e.models) ? e.models : []);
+    const selId = e.selectedModelId || ((engModels.find(m => m.rec) || engModels[0] || {}).id || '');
+    const selModel = engModels.find(m => m.id === selId) || null;
+    const engProgKey = e.id + ':' + selId;
+    const engProg = (window._asrEngProg && window._asrEngProg[engProgKey] !== undefined) ? window._asrEngProg[engProgKey] : null;
     const modelLine = engModels.length
-      ? '<div class="d">可用模型：' + esc(engModels.map(m => m.label).join(' / ')) + '</div>'
+      ? `<div class="d" style="margin-top:5px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
+          <span style="white-space:nowrap">模型</span>
+          <select class="asr-model-sel" title="该引擎转写时使用的模型" onchange="setAsrEngineModel('${escAttr(e.id)}', this.value)" style="flex:1;min-width:170px;padding:6px 10px;font:inherit;background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:var(--r-md);outline:none">
+            ${engModels.map(m => `<option value="${escAttr(m.id)}"${m.id === selId ? ' selected' : ''}>${esc(m.label)}${m.downloaded ? ' · 已下载' : ''}</option>`).join('')}
+          </select>
+          ${engProg !== null && engProg < 100 ? `<span class="meta">下载中 ${engProg}%</span>` : ''}
+          ${selModel && selModel.managedBy === 'app' && !selModel.downloaded && engProg === null
+            ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="dlAsrEngineModel('${escAttr(e.id)}','${escAttr(selModel.id)}')">下载模型</button>` : ''}
+          ${selModel && selModel.downloaded ? '<span class="dl-state ok">已下载</span>' : ''}
+        </div>`
       : '';
     const right = isAct
       ? '<span class="dl-state ok">使用中</span>'
@@ -1071,7 +1086,9 @@ function renderAsrEngines(st) {
           : canInstall
             ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="installAsrDeps('${escAttr(e.id)}')">一键安装依赖</button><span class="meta">${esc(e.pipHint || '')}</span>`
             : e.kind === 'native'
-              ? `<span class="meta">原生运行时引擎（无需 Python）</span>`
+              ? (e.runtimeReady
+                  ? '<span class="meta">原生运行时引擎（无需 Python）</span>'
+                  : `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="dlAsrRuntime('${escAttr(e.id)}')">下载运行时</button><span class="meta">原生运行时引擎（无需 Python）</span>`)
               : `<span class="meta">${esc(e.pipHint || '')}</span>`;
     return `<div class="model">
       <div class="mt"><b>${esc(e.label)}</b>${isAct ? '<span class="rec">当前引擎</span>' : ''}<div class="d">${esc(e.desc || '')}</div><div class="d">${esc(stTxt)}${esc(devNote)}</div>${modelLine}</div>
@@ -1115,6 +1132,59 @@ async function switchAsrEngine(id) {
   const eng = (r.status && (r.status.engines || []).find(e => e.id === r.active)) || null;
   toast('已切换转写引擎：' + ((eng && eng.label) || r.active));
   loadAsr();
+}
+// V09-06：引擎级模型二级选框——设置「该引擎转写时用哪个模型」（落盘 asrEngineModels，重启保留）
+async function setAsrEngineModel(engineId, modelId) {
+  try {
+    const r = await window.keepsake.asrSetModel(modelId, engineId);
+    if (!r || r.ok === false) { toast('切换失败：' + ((r && r.reason) || '未知原因')); loadAsrEngines(); return; }
+    const label = ((window._asrEngines && (window._asrEngines.engines || []).find(e => e.id === engineId)) || {}).label || engineId;
+    toast('已切换「' + label + '」的模型 ✓');
+    loadAsrEngines();
+  } catch (e) { toast('切换失败：' + ((e && e.message) || e)); loadAsrEngines(); }
+}
+// V09-06：下载原生引擎运行时（sherpa-onnx 官方 npm 包，按可信 sha256 校验后落引擎目录）
+async function dlAsrRuntime(engineId) {
+  const key = 'rt:' + engineId;
+  window._asrEngProg = window._asrEngProg || {};
+  window._asrEngProg[key] = 0;
+  toast('开始下载转写运行时…（约 5MB，完成后即可使用该引擎）');
+  renderAsrEngines(window._asrEngines || { engines: [] });
+  try {
+    const r = await window.keepsake.asrDownload(engineId, '', engineId);
+    if (r && r.ok === false) { delete window._asrEngProg[key]; toast('下载未开始：' + (r.reason || '正在下载中')); loadAsrEngines(); return; }
+    delete window._asrEngProg[key];
+    if (typeof dlChipClear === 'function') dlChipClear('转写模型下载');
+    toast('运行时安装完成 ✓');
+    loadAsrEngines(true);
+  } catch (e) {
+    delete window._asrEngProg[key];
+    if (typeof dlChipClear === 'function') dlChipClear('转写模型下载');
+    toast('运行时下载失败：' + ((e && e.message) || e) + '——检查网络或代理后重试');
+    loadAsrEngines();
+  }
+}
+// V09-06：按引擎下载模型（原生引擎的模型是一组文件，逐文件 sha256 校验后才落位）
+async function dlAsrEngineModel(engineId, modelId) {
+  const key = engineId + ':' + modelId;
+  window._asrEngProg = window._asrEngProg || {};
+  window._asrEngProg[key] = 0;
+  toast('开始下载模型…（完成后自动可用）');
+  renderAsrEngines(window._asrEngines || { engines: [] });
+  try {
+    const r = await window.keepsake.asrDownload(modelId, engineId);
+    // P2 同款：主进程并发/取消中返回 {ok:false} 不抛错——曾被忽略，toast 谎报「下载完成」
+    if (r && r.ok === false) { delete window._asrEngProg[key]; toast('下载未开始：' + (r.reason || '该模型正在下载或取消中')); loadAsrEngines(); return; }
+    window._asrEngProg[key] = 100;
+    if (typeof dlChipClear === 'function') dlChipClear('转写模型下载');
+    toast('模型下载完成 ✓');
+    loadAsrEngines();
+  } catch (e) {
+    delete window._asrEngProg[key];
+    if (typeof dlChipClear === 'function') dlChipClear('转写模型下载');
+    toast('下载失败：' + ((e && e.message) || e) + '——检查网络或代理后重试');
+    loadAsrEngines();
+  }
 }
 // V08：软件内导出两个 Python 插件脚本（faster-whisper / SenseVoice），不用去 GitHub 取
 async function exportAsrPlugins() {
@@ -1208,6 +1278,13 @@ async function cancelDlModel(id) {
 window.keepsake.onAsrDownloadProgress(d => {
   window._asrProg = window._asrProg || {};
   window._asrProg[d.id] = d.pct;
+  // V09-06：按引擎下载的模型进度（引擎 id + 模型 id），驱动引擎卡片上的下载进度
+  if (d.engine) {
+    window._asrEngProg = window._asrEngProg || {};
+    window._asrEngProg[d.engine + ':' + d.id] = d.pct;
+    if (d.runtime) window._asrEngProg['rt:' + d.id] = d.pct;
+    if (window._asrEngines) renderAsrEngines(window._asrEngines);
+  }
   if (typeof dlChipSet === 'function') dlChipSet('转写模型下载', d.pct, '下载中，完成后自动可用');   // 与引擎下载同款右下角状态卡
   // P3：page-adv 页已删（转写卡并回设置页），旧解引用每次进度事件都抛 TypeError；可选链防同类残留
   if (document.getElementById('page-settings')?.classList.contains('on') && d.pct % 5 === 0) loadAsr();

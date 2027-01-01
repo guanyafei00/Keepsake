@@ -804,12 +804,20 @@ app.whenReady().then(() => {
     binDir: binDir(), enginesDir, modelsDir: asrModelsDirNow(),
     onPersist: patch => settings.set(patch),   // 默认模型持久化到 settings.json
     userPluginsDir: path.join(userData, 'asr-plugins'),   // V08-01：用户可覆盖的插件脚本目录
-    bundledPluginsDir: app.isPackaged ? path.join(process.resourcesPath, 'asr_plugins') : path.join(__dirname, 'resources', 'asr_plugins')
+    bundledPluginsDir: app.isPackaged ? path.join(process.resourcesPath, 'asr_plugins') : path.join(__dirname, 'resources', 'asr_plugins'),
+    // V09-06：原生引擎（Sherpa-ONNX）走 utilityProcess.fork——
+    // 打包版 electronFuses.runAsNode=false，ELECTRON_RUN_AS_NODE 失效，
+    // spawn(process.execPath) 跑不了引擎脚本；utilityProcess 是独立 Node 环境，不受该 fuse 影响。
+    nativeRunner: ({ script, args }) => {
+      const { utilityProcess } = require('electron');
+      return utilityProcess.fork(script, args, { stdio: 'pipe', serviceName: 'keepsake-asr' });
+    },
   });
   asr.restoreActive(settings.get().asrModel);   // 恢复上次选的默认模型
   // 启动兜底：清掉上次被强杀/崩溃残留的 tmp-*.wav / tmp-asr-*（实测真实用户目录残留 7 个 wav 约 165MB）
   try { const ct = asr.cleanupTempFiles(); if (ct.removed) log.info('asr', `启动清理临时转写文件 ${ct.removed} 个（${Math.round(ct.bytes / 1048576)}MB）`); } catch (e) {}
   asr.restoreActiveEngine(settings.get().asrEngine);   // V08-01：恢复上次选的转写引擎（默认 whisper-cpp）
+  asr.restoreEngineModels(settings.get().asrEngineModels);   // V09-06：恢复各引擎上次选的模型（引擎级二级选框）
   if (settings.get().asrMirror) asr.setMirror(settings.get().asrMirror);   // 恢复持久化的模型下载源
   require('./lib/download_source').setMode(settings.get().downloadSource);   // 恢复引擎/更新下载源选择
 

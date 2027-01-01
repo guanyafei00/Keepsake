@@ -15,10 +15,10 @@ const t = async (name, fn) => {
   const E = require('../app/lib/asr_engines');
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-asr-eng-'));
 
-  // ① 引擎注册表
-  await t('① 引擎注册表：三引擎，内置 whisper-cpp 默认，python 引擎带模块/pip 提示/模型目录', async () => {
-    assert.ok(Array.isArray(E.ENGINES) && E.ENGINES.length === 3);
-    assert.deepStrictEqual(E.ENGINES.map(e => e.id), ['whisper-cpp', 'faster-whisper', 'sensevoice']);
+  // ① 引擎注册表（V09-06 起另有两个原生引擎追加在后面，原三个内置引擎不变）
+  await t('① 引擎注册表：原三引擎不变（V09-06 追加两个原生引擎），内置 whisper-cpp 默认，python 引擎带模块/pip 提示/模型目录', async () => {
+    assert.ok(Array.isArray(E.ENGINES) && E.ENGINES.length >= 3);
+    assert.deepStrictEqual(E.ENGINES.slice(0, 3).map(e => e.id), ['whisper-cpp', 'faster-whisper', 'sensevoice']);
     assert.strictEqual(E.DEFAULT_ENGINE, 'whisper-cpp');
     assert.strictEqual(E.isEngineId('faster-whisper'), true);
     assert.strictEqual(E.isEngineId('sensevoice'), true);
@@ -210,11 +210,12 @@ for i in (10, 55, 100):
     E.clearProbeCache();
   });
 
-  // ⑧ enginesStatus：三引擎状态、激活引擎、GPU 信息、设备回退说明
-  await t('⑧ enginesStatus：三引擎（内置就绪 / python 就绪）+ active 默认 whisper-cpp + 设备字段齐备', async () => {
+  // ⑧ enginesStatus：原三引擎状态、激活引擎、GPU 信息、设备回退说明
+  //    （V09-06 起另有两个原生引擎，总数 ≥5）
+  await t('⑧ enginesStatus：原三引擎（内置就绪 / python 就绪）+ active 默认 whisper-cpp + 设备字段齐备', async () => {
     const st = asr.enginesStatus();
     assert.strictEqual(st.active, 'whisper-cpp');
-    assert.strictEqual(st.engines.length, 3);
+    assert.ok(st.engines.length >= 3);
     const w = st.engines.find(e => e.id === 'whisper-cpp');
     assert.strictEqual(w.ready, true); assert.strictEqual(w.device, 'cpu'); assert.ok(w.models.length >= 5);
     const fw = st.engines.find(e => e.id === 'faster-whisper');
