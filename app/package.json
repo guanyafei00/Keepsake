@@ -18,7 +18,7 @@
     "test:static": "node ../_tools/lint_no_undef.js"
   },
   "devDependencies": {
-    "electron": "^45.7.0",
+    "electron": "^45.8.2",
     "electron-builder": "^26.18.0",
     "eslint": "^8.57.0"
   },
