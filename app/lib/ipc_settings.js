@@ -16,6 +16,7 @@ const source = require('./source');
 const subs = require('./subs');
 const backfillMod = require('./ipc_backfill');
 const modelsDirLib = require('./models_dir');   // V08-01 遗留：模型下载目录可配置（搬迁/列条目纯逻辑）
+const installPaths = require('./install_paths');   // 2027-01-02：模型目录落在安装目录内 → 卸载会连模型一起删，需告警
 const { app } = require('electron');
 const fs = require('fs');
 const path = require('path');
@@ -242,6 +243,16 @@ function registerIpc(ipcMain) {
   // V08-01 遗留：模型下载目录选择（默认 userData/asr-models，可改到其它盘）。
   // opts.reset=true 回默认目录；opts.dir 直传目标目录（脚本/测试用，不走系统对话框）；
   // opts.move=true/false 跳过原生确认框（测试用）。旧目录有模型时默认弹框问「搬迁并切换 / 仅切换 / 取消」。
+  // 2027-01-02：目标落在安装目录内时返回 warn——卸载/覆盖安装会连模型一起删（模型动辄 1~2GB）。
+  const modelsDirInstallWarn = target => {
+    try {
+      const installDir = app.isPackaged ? path.dirname(process.execPath) : '';
+      if (installDir && installPaths.isInsideDir(installDir, target)) {
+        return '模型目录位于安装目录内（' + installDir + '）——卸载或覆盖安装会把模型一起删掉，建议改到安装目录之外，如 D:\\Keepsake-Models';
+      }
+    } catch (e) {}
+    return '';
+  };
   ipcMain.handle('settings:pickModelsDir', async (e, opts = {}) => {
     const { asr, asrModelsDirNow } = ctx();
     const defDir = path.resolve(path.join(userData, 'asr-models'));
@@ -265,7 +276,7 @@ function registerIpc(ipcMain) {
         const sr = settings.set({ asrModelsDir: '' });
         if (sr._saveOk === false) return { ok: false, reason: '保存失败：' + (sr._saveError || '磁盘写入失败') };
       }
-      return { ok: true, dir: curDir, unchanged: true, move: false, moved: [], skipped: [], failed: [], count: 0, bytes: 0 };
+      return { ok: true, dir: curDir, unchanged: true, move: false, moved: [], skipped: [], failed: [], count: 0, bytes: 0, warn: modelsDirInstallWarn(curDir) };
     }
     const busy = typeof asr.busyReason === 'function' ? asr.busyReason() : '';
     if (busy) return { ok: false, reason: busy + '，请等当前任务结束后再切换模型目录' };
@@ -296,7 +307,7 @@ function registerIpc(ipcMain) {
     if (sr._saveOk === false) return { ok: false, reason: '保存失败：' + (sr._saveError || '磁盘写入失败') };
     // 热生效：只切 asr 的模型目录（不重跑 asr.configure，避免清掉已选默认模型/引擎状态）
     asr.setModelsDir(target);
-    return { ok: true, dir: target, isDefault, move, moved: mv.moved, skipped: mv.skipped, failed: mv.failed, count: entries.length, bytes };
+    return { ok: true, dir: target, isDefault, move, moved: mv.moved, skipped: mv.skipped, failed: mv.failed, count: entries.length, bytes, warn: modelsDirInstallWarn(target) };
   });
   ipcMain.handle('settings:get', () => settingsDto());
   // P2 degraded 处置入口：逐个尝试恢复只读保护的数据文件（主文件可读/恢复 .bak，

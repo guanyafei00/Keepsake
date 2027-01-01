@@ -28,6 +28,7 @@
 到 [Releases](https://github.com/guanyafei00/Keepsake/releases/latest) 下载最新版。页面里文件很多，**你只需要下载下面 3 个安装包中的 1 个**，其余文件是软件首启时自己下载的组件，不用手动下（用途见下一节）：
 
 - **Windows**：`Keepsake-Setup-x.y.z.exe`，双击按提示安装，装完从桌面/开始菜单打开（旧版本可直接覆盖安装，数据保留）。若弹出 SmartScreen 提示，点「更多信息 → 仍要运行」（当前版本无代码签名证书，属正常提示）
+  - **升级时弹 `Failed to uninstall old application files ... : 2`**：说明旧版卸载器没能清理掉旧安装目录，绝大多数情况是当时旧版 Keepsake（或其后台子进程）还没完全退出、或杀毒软件正占用着安装目录里的文件。处理办法：① 完全退出 Keepsake（托盘图标右键 → 退出），等几秒再运行新安装包；仍不行就到 Windows「设置 → 应用 → 已安装的应用」里找到 Keepsake 手动卸载，再重新安装。你的设置、订阅、媒体库不受影响；模型若放在安装目录之外（如 `D:\Keepsake-Models`）也不会被删。**v0.10.0 起**：安装器会自动清掉残留进程并重试卸载，仍失败时弹中文指引（可点「重试」），不再直接甩英文报错
 - **macOS**（分架构包，按芯片选，选错装不上或跑不动）：
   - Apple Silicon（M1/M2/M3/M4 等 M 系列芯片）→ `Keepsake-x.y.z-arm64.dmg`
   - Intel 处理器 → `Keepsake-x.y.z-x64.dmg`

@@ -1285,6 +1285,10 @@ function renderAsrPathsNote(r) {
     parts.push('<div>· <b>原生引擎运行时</b>（Sherpa-ONNX 运行时本体，约 5MB）：<code style="word-break:break-all">' + esc(edir) + '</code></div>');
   }
   parts.push('<div>· <b>下载目录</b>里的媒体文件不受影响；以上目录可随时整体删除（删后需重新下载）。</div>');
+  // 2027-01-02：模型目录落在安装目录内 → 卸载/覆盖安装会连模型一起删
+  if (d.modelsDirWarn) {
+    parts.push('<div style="margin-top:4px;color:var(--sem-warn)">⚠ ' + esc(d.modelsDirWarn) + '</div>');
+  }
   el.innerHTML = parts.join('');
   el.style.display = '';
 }
@@ -1348,13 +1352,15 @@ async function pickModelsDir(opts) {
   if (!r || r.canceled) return r;
   if (!r.ok) { toast('模型目录切换失败：' + ((r && r.reason) || '未知原因')); return r; }
   await loadAsr().catch(() => {});
-  if (r.unchanged) { toast('模型目录未变化'); return r; }
+  if (r.unchanged) { toast('模型目录未变化'); if (r.warn) toast(r.warn, { kind: 'warn' }); return r; }
   const mv = (r.moved || []).length, sk = (r.skipped || []).length, fl = (r.failed || []).length;
   let msg = '模型目录已切换到：' + r.dir;
   if (mv) msg += '（已搬迁 ' + mv + ' 个模型条目）';
   if (sk) msg += '（' + sk + ' 个同名条目已存在，未覆盖）';
   if (fl) msg += '；有 ' + fl + ' 个条目未能搬迁（可能被占用），仍留在旧目录：' + (r.failed || []).map(x => x.name).join('、');
   toast(msg, fl ? { kind: 'warn' } : { kind: 'ok' });
+  // 2027-01-02：目标目录落在安装目录内 → 卸载/覆盖安装会把模型一起删
+  if (r.warn) toast(r.warn, { kind: 'warn' });
   return r;
 }
 async function resetModelsDir() { return pickModelsDir({ reset: true }); }
