@@ -7573,6 +7573,7 @@ function drawerCommentsPaint() {
   };
   const listHtml = list.length ? list.map(c => card(c, 0)).join('') : '<div class="meta">该筛选下没有评论。</div>';
   box.innerHTML = ctrl
+    + (r.anon ? '<div class="meta" style="color:var(--sem-warn);margin-bottom:6px">未导入 B站 cookie，本次为匿名抓取：部分评论（需登录可见）可能获取不全，风控限频也更敏感。</div>' : '')
     + `<div class="meta" style="margin-bottom:6px">${esc(r.title || '')} · 共 ${r.commentCount || 0} 条（UP主回复 ${r.upCount || 0} 条）${r.imageCount ? ' · 图片已存 ' + r.imageCount + ' 张' : ''}${r.archivePath ? ' · 归档已写入' : ''}</div>`
     + listHtml
     + (r.imageCount ? '<div class="meta" style="margin-top:8px">评论图片已存入 comments-img/ 子目录并入库，媒体库已刷新。</div>' : '');

@@ -330,14 +330,36 @@ function ksimgSniffMime(head) {
 function installKsimgProtocol() {
   const { protocol: proto } = require('electron');
   const fsx = require('fs');
+  // Range 解析（仅支持 Chromium video 实际会发的单区间形式）：
+  //   bytes=start-end / bytes=start- / bytes=-suffix（取末尾 N 字节）
+  // 返回 [start, end]（含端）或 null；非法/多区间一律 null → 全量 200
+  function ksimgRange(spec, size) {
+    if (!spec) return null;
+    const m = /^bytes=(\d*)-(\d*)$/.exec(String(spec).trim());
+    if (!m || (m[1] === '' && m[2] === '')) return null;
+    if (m[1] === '') {   // 后缀形式：取末尾 N 字节
+      const n = parseInt(m[2], 10);
+      if (!n) return null;
+      const start = Math.max(0, size - n);
+      return [start, size - 1];
+    }
+    const start = parseInt(m[1], 10);
+    if (start >= size) return null;
+    const end = m[2] === '' ? size - 1 : Math.min(parseInt(m[2], 10), size - 1);
+    return end < start ? null : [start, end];
+  }
+  const KSIMG_CORS = { 'access-control-allow-origin': '*' };   // file:// 页面 origin 为 null，无此头 CORS 判失败
   const handler = async (req) => {
     try {
+      if (req.method === 'OPTIONS') {   // CORS 预检（fetch 自定义 Range 头会触发；<img>/<video> 的 no-cors 请求不会）
+        return new Response(null, { status: 204, headers: { ...KSIMG_CORS, 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET, HEAD, OPTIONS', 'access-control-max-age': '86400' } });
+      }
       const u = new URL(req.url);
       const fp = decodeURIComponent(u.pathname.replace(/^\//, '')).replace(/\//g, path.sep);
       const outDir = path.resolve(settings.get().outDir);
       const real = path.resolve(fp);
       if (!real.toLowerCase().startsWith(outDir.toLowerCase() + path.sep)) {
-        return new Response('ksimg: path outside outDir', { status: 403 });
+        return new Response('ksimg: path outside outDir', { status: 403, headers: KSIMG_CORS });
       }
       const st = await fsx.promises.stat(real);
       if (!st.isFile()) return new Response('ksimg: not a file', { status: 404 });
@@ -345,15 +367,39 @@ function installKsimgProtocol() {
       const fh = await fsx.promises.open(real, 'r');
       await fh.read(head, 0, 16, 0).finally(() => fh.close());
       const ct = ksimgSniffMime(head) || KSIMG_MIME[path.extname(real).toLowerCase()] || 'application/octet-stream';
+      // Range 头兼容两种形态：Record<string,string>（键小写）或 Headers 实例（.get）
+      const hdrs = req.headers || {};
+      const rangeSpec = typeof hdrs.get === 'function' ? hdrs.get('range') : (hdrs.Range || hdrs.range || hdrs['Range']);
+      const range = ksimgRange(rangeSpec, st.size);
+      if (range) {
+        const [s, e] = range;
+        const len = e - s + 1;
+        const buf = Buffer.alloc(len);
+        const fh2 = await fsx.promises.open(real, 'r');
+        try { await fh2.read(buf, 0, len, s); } finally { await fh2.close(); }
+        return new Response(buf, {
+          status: 206,
+          headers: {
+            'content-type': ct,
+            'content-length': String(len),
+            'content-range': `bytes ${s}-${e}/${st.size}`,
+            'accept-ranges': 'bytes',
+            'cache-control': 'no-cache',
+            ...KSIMG_CORS,
+            'access-control-allow-headers': '*'
+          }
+        });
+      }
       const buf = await fsx.promises.readFile(real);
       return new Response(buf, {
         status: 200,
         headers: {
           'content-type': ct,
           'content-length': String(st.size),
-          'accept-ranges': 'none',
+          'accept-ranges': 'bytes',
           'cache-control': 'no-cache',
-          'access-control-allow-origin': '*'   // file:// 页面 origin 为 null，无此头 CORS 判失败
+          ...KSIMG_CORS,
+          'access-control-allow-headers': '*'
         }
       });
     } catch (e) {

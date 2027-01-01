@@ -32,10 +32,19 @@ function parseSourceId(name) {
 }
 
 // ---- B站 view 归一化 ----
+// B站业务码 → 可行动中文文案（未登录/风控是最常见失败原因）
+function biliReason(code, message) {
+  const hint = '（在设置页导入 B站 cookie 登录后可改善）';
+  if (code === -412) return 'B站风控拦截（-412）：请求被判定异常，稍等几分钟再试' + hint;
+  if (code === -352) return 'B站风控校验（-352）：需要登录态，请导入 cookie ' + hint;
+  if (code === -101) return 'B站要求登录（-101）' + hint;
+  if (code === -404 || code === 62002 || code === 62004) return 'B站接口无数据（' + code + '）：视频可能已删除或评论关闭';
+  return 'B站返回 code=' + code + (message ? '：' + message : '') + hint;
+}
 function normalizeBiliView(json) {
   try {
     const d = typeof json === 'string' ? JSON.parse(json) : json;
-    if (!d || Number(d.code) !== 0 || !d.data) return { ok: false, reason: d && d.message ? String(d.message) : 'view 接口返回异常' };
+    if (!d || Number(d.code) !== 0 || !d.data) return { ok: false, reason: d && Number(d.code) ? biliReason(Number(d.code), d.message) : (d && d.message ? String(d.message) : 'view 接口返回异常') };
     const data = d.data;
     const aid = Number(data.aid) || 0;
     const ownerMid = data.owner && data.owner.mid != null ? String(data.owner.mid) : '';
@@ -71,7 +80,7 @@ function normalizeBiliReply(r, ownerMid) {
 function normalizeBiliReplyMain(json, ownerMid) {
   try {
     const d = typeof json === 'string' ? JSON.parse(json) : json;
-    if (!d || Number(d.code) !== 0) return { ok: false, reason: d && d.message ? String(d.message) : 'code=' + (d && d.code) };
+    if (!d || Number(d.code) !== 0) return { ok: false, reason: biliReason(Number(d && d.code), d && d.message) };
     const data = d.data || {};
     const list = Array.isArray(data.replies) ? data.replies : [];
     const comments = list.map(r => normalizeBiliReply(r, ownerMid)).filter(Boolean);
@@ -223,7 +232,7 @@ async function archiveComments({ mediaPath, site, uploader, cookieText, opts, io
       const archivePath = path.join(dir, stem + '.comments.md');
       wantIo.writeFile(archivePath, md);
       const upCount = countUp(all);
-      return { ok: true, site: 'bili', id: src.id, title: v.title, upName: v.upName, comments: all, commentCount: all.length, upCount, imageCount, imageFiles, archivePath, imageDir: downloaded ? imgDirAbs : undefined };
+      return { ok: true, site: 'bili', id: src.id, title: v.title, upName: v.upName, comments: all, commentCount: all.length, upCount, imageCount, imageFiles, archivePath, imageDir: downloaded ? imgDirAbs : undefined, anon: !cookieText };
     }
     // YouTube：InnerTube next（评论图片本期不支持，归档留原文链接）
     if (!src || src.site !== 'youtube') return { ok: false, reason: '文件名未包含视频 ID（需「标题 [xxxxxxxxxxx].扩展名」命名）' };
@@ -236,7 +245,12 @@ async function archiveComments({ mediaPath, site, uploader, cookieText, opts, io
     wantIo.writeFile(archivePath, md);
     return { ok: true, site: 'youtube', id: src.id, title: stem, upName: '—', comments: r.comments, commentCount: r.comments.length, upCount: countUp(r.comments), imageCount: 0, archivePath };
   } catch (e) {
-    return { ok: false, reason: String((e && e.message) || e) };
+    const msg = String((e && e.message) || e);
+    // 网络层错误 → 中文可行动提示（ENOTFOUND=域名解析失败/ECONNREFUSED=连接被拒/ETIMEDOUT=超时）
+    if (/ENOTFOUND|getaddrinfo|ECONNREFUSED|EAI_AGAIN|ETIMEDOUT|ECONNRESET/i.test(msg)) {
+      return { ok: false, reason: '无法连接目标站点（' + msg.slice(0, 60) + '）：请检查网络连通性/代理；YouTube 需网络可达，B站请稍后重试' };
+    }
+    return { ok: false, reason: msg };
   }
 }
 
@@ -272,7 +286,12 @@ function realIO({ cookieText, timeoutMs } = {}) {
   return {
     getJson: async (url, headers) => {
       const buf = await httpReq(url, { headers: { ...jsonHeaders, ...(headers || {}) }, timeoutMs });
-      return JSON.parse(buf.toString('utf8'));
+      const txt = buf.toString('utf8');
+      try { return JSON.parse(txt); }
+      catch (e) {
+        // 接口被风控页/网关拦截时常返回 HTML，解析错误对用户不可读——给出可行动提示
+        throw new Error('接口响应非 JSON（HTTP ' + String(txt).slice(0, 40).replace(/\s+/g, ' ') + '…）：大概率被风控/网关拦截，稍后重试或导入 cookie');
+      }
     },
     postJson: async (url, headers, body) => {
       const buf = await httpReq(url, { headers: headers || {}, body: JSON.stringify(body), timeoutMs });
@@ -286,5 +305,5 @@ function realIO({ cookieText, timeoutMs } = {}) {
 
 module.exports = {
   parseSourceId, normalizeBiliView, normalizeBiliReply, normalizeBiliReplyMain, normalizeYtNext,
-  buildArchiveMd, imageDirFor, archiveComments, realIO, extOfImg,
+  buildArchiveMd, imageDirFor, archiveComments, realIO, extOfImg, biliReason,
 };

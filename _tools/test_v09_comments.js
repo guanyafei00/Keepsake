@@ -289,6 +289,62 @@ async function t(name, fn) {
     function mdOf(res) { return fs.readFileSync(res.archivePath, 'utf8'); }
   });
 
+  // ---------- ⑩ 遗留问题修复：B站风控文案 / 匿名抓取标记 / 网络错误中文化 ----------
+  await t('⑩ biliReason：风控/登录业务码映射为可行动中文文案', () => {
+    assert.ok(comments.biliReason(-412, '请求被拦截').includes('-412'), '-412 要带业务码');
+    assert.ok(comments.biliReason(-412).includes('cookie'), '-412 要给 cookie 行动建议');
+    assert.ok(comments.biliReason(-352).includes('登录'), '-352 要提示登录');
+    assert.ok(comments.biliReason(-101).includes('登录'), '-101 要提示登录');
+    assert.ok(comments.biliReason(-404).includes('评论关闭'), '-404 提示评论关闭/视频删除');
+    assert.ok(comments.biliReason(-799, '自定义').includes('自定义'), '未知业务码透传 message');
+  });
+
+  await t('⑩b archiveComments：匿名抓取标记（无 cookie → anon=true；有 cookie → false）', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-comments-anon-'));
+    const mediaDir = path.join(tmp, 'bilibili', 'up1');
+    fs.mkdirSync(mediaDir, { recursive: true });
+    const mediaPath = path.join(mediaDir, 'v [BV1abc12345x].mp4');
+    fs.writeFileSync(mediaPath, Buffer.alloc(4, 1));
+    const io = {
+      getJson: async url => url.includes('view') ? { code: 0, data: { aid: 1, title: 't', owner: { mid: 1, name: 'u' } } } : { code: 0, data: { replies: [], cursor: { next: 0, is_end: true } } },
+      writeFile: () => {}, mkdir: () => {},
+    };
+    const r1 = await comments.archiveComments({ mediaPath, site: 'bilibili', uploader: 'up1', opts: { downloadImages: false }, io });
+    assert.strictEqual(r1.ok, true);
+    assert.strictEqual(r1.anon, true, '无 cookie 应标记 anon=true');
+    const r2 = await comments.archiveComments({ mediaPath, site: 'bilibili', uploader: 'up1', opts: { downloadImages: false }, io, cookieText: 'SESSDATA=abc' });
+    assert.strictEqual(r2.ok, true);
+    assert.strictEqual(r2.anon, false, '有 cookie 应标记 anon=false');
+  });
+
+  await t('⑩c archiveComments：网络层错误映射中文可行动提示', async () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-comments-net-'));
+    const mediaDir = path.join(tmp, 'bilibili', 'up1');
+    fs.mkdirSync(mediaDir, { recursive: true });
+    const mediaPath = path.join(mediaDir, 'v [BV1abc12345x].mp4');
+    fs.writeFileSync(mediaPath, Buffer.alloc(4, 1));
+    const r1 = await comments.archiveComments({ mediaPath, site: 'bilibili', uploader: 'up1', opts: { downloadImages: false }, io: { getJson: async () => { throw new Error('getaddrinfo ENOTFOUND api.bilibili.com'); } } });
+    assert.strictEqual(r1.ok, false);
+    assert.ok(r1.reason.includes('无法连接'), 'ENOTFOUND → 无法连接提示: ' + r1.reason);
+    assert.ok(r1.reason.includes('网络'), '提示要包含检查网络');
+    const r2 = await comments.archiveComments({ mediaPath, site: 'bilibili', uploader: 'up1', opts: { downloadImages: false }, io: { getJson: async () => { throw new Error('boom'); } } });
+    assert.ok(!r2.reason.includes('无法连接'), '非网络错误不套壳');
+  });
+
+
+  await t('⑩d realIO.getJson：非 JSON 响应（风控 HTML）给中文可读错误', async () => {
+    const http = require('http');
+    const srv = http.createServer((req, res) => { res.writeHead(200, { 'Content-Type': 'text/html' }); res.end('<html>anteater 风控页</html>'); });
+    await new Promise(r => srv.listen(0, '127.0.0.1', r));
+    try {
+      const io = comments.realIO({});
+      await io.getJson('http://127.0.0.1:' + srv.address().port + '/blocked').then(() => { throw new Error('应抛错'); }, e => {
+        assert.ok(String(e.message).includes('非 JSON'), '错误要可读: ' + e.message);
+        assert.ok(String(e.message).includes('风控'), '错误要含风控提示');
+      });
+    } finally { srv.close(); }
+  });
+
   for (const line of results) console.log(line);
   console.log(nFail === 0 ? `\nPASS | test_v09_comments ${results.length}/${results.length}` : `\nFAIL | ${nFail} 项失败`);
   process.exitCode = nFail === 0 ? 0 : 1;

@@ -247,6 +247,41 @@ async function startMock() {
     const imgCalls = mockReqs.filter(u => u.startsWith('/img/')).length;
     checks.push(['⑧b mock 侧核验：reply/main 分页 2 次、图片请求 2 次', replyCalls === 2 && imgCalls === 2, 'replyCalls=' + replyCalls + ' imgCalls=' + imgCalls]);
 
+    // ⑪ 遗留修复核验：ksimg Range 206 分段 + 全量 200 accept-ranges + 匿名抓取提示
+    const r11 = await cdpEval(Ws, `(async () => {
+      const out = {};
+      // 用媒体库索引里的 comments-img 绝对路径测 Range（不依赖抽屉状态，YouTube 抓取后仍稳定）
+      const imgF = (libData.groups || []).flatMap(g => g.files || []).find(f => f.path.includes('comments-img') && f.path.endsWith('.jpg'));
+      const fp = (imgF && imgF.path) || '';
+      try {
+        const fr = await fetch(localImgUrl(fp), { headers: { Range: 'bytes=0-9' } });
+        out.rangeStatus = fr.status;
+        out.contentRange = fr.headers.get('content-range');
+        out.len = Number(fr.headers.get('content-length'));
+        out.bytes = (await fr.arrayBuffer()).byteLength;
+      } catch (e) { out.rangeErr = String(e && e.message).slice(0, 80); }
+      try {
+        const fr2 = await fetch(localImgUrl(fp));
+        out.fullStatus = fr2.status;
+        out.acceptRanges = fr2.headers.get('accept-ranges');
+      } catch (e) { out.fullErr = String(e && e.message).slice(0, 80); }
+      // 匿名抓取提示：重新打开 B站 抽屉并抓取（当前抽屉停在 YouTube 结果，anon 无提示属预期）
+      const gg = (libData.groups || []).find(x => (x.files || []).some(f => f.path.includes('BV1MOCKBV012')));
+      const ff = gg && (gg.files || []).find(f2 => f2.path.includes('BV1MOCKBV012') && f2.path.toLowerCase().endsWith('.mp4'));
+      if (!ff) { out.miss = 'file'; return out; }
+      openFileDrawer(gg.key, ff.path);
+      await new Promise(r => setTimeout(r, 300));
+      setDrawerTab('comments');
+      const btn = document.getElementById('dCmFetchBtn');
+      if (btn) { btn.click(); for (let i = 0; i < 60; i++) { await new Promise(r => setTimeout(r, 250)); if (document.getElementById('rvDrawerCommentsBody').textContent.includes('共 ')) break; } await new Promise(r => setTimeout(r, 600)); }
+      out.anonHint = document.getElementById('rvDrawerCommentsBody').textContent.includes('匿名抓取');
+      return out;
+    })()`, 60000);
+    checks.push(['⑪ 遗留修复：ksimg Range 分段 206/content-range、全量 200 带 accept-ranges、匿名抓取 UI 提示',
+      r11 && r11.rangeStatus === 206 && /^bytes 0-9\//.test(r11.contentRange || '') && r11.len === 10 && r11.bytes === 10
+      && r11.fullStatus === 200 && r11.acceptRanges === 'bytes' && r11.anonHint === true,
+      JSON.stringify(r11).slice(0, 400)]);
+
   } catch (e) {
     checks.push(['FATAL', false, String((e && e.stack) || e).slice(0, 500)]);
   } finally {
