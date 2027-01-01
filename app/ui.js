@@ -1054,29 +1054,27 @@ function renderAsrEngines(st) {
   const gpuTxt = gpu.backend === 'cuda' ? `NVIDIA GPU：${gpu.name || 'CUDA'}（${gpu.vramMB || 0}MB 显存）`
     : gpu.backend === 'metal' ? 'Apple Silicon GPU（Metal）'
     : '未检测到可用 GPU · CPU 运行';
-  const rows = (st.engines || []).map(e => {
+  // 2027-01-02 主人反馈「守护页本地转写模型（Whisper）设置卡太竖长、占屏过多」：引擎卡改紧凑行式——
+  // 当前引擎展开显示详情，其余引擎收进「其他转写引擎」折叠区。DOM 仍全部渲染在宿主里
+  //（.model / select.asr-model-sel / 按钮 onclick 契约不变，校验脚本照旧命中）。
+  const rowOf = e => {
     const isAct = e.id === st.active;
     const stTxt = e.ready ? ('可用 · ' + (e.device === 'cpu' ? 'CPU' : String(e.device).toUpperCase())) : ('未就绪：' + (e.reason || '不可用'));
     const devNote = e.ready && e.deviceReason ? ' · ' + e.deviceReason : '';
     const installing = window._asrInstalling === e.id;
-    // 有 Python 但缺依赖（不是缺 Python 本身）才可一键 pip 安装
     const canInstall = !e.ready && e.kind === 'python' && /缺少/.test(e.reason || '') && /pip install/.test(e.pipHint || '');
     // V09-05：模型按引擎分组——内置引擎的模型在下方「模型目录」区完整管理（可下载/删除/设默认），
-    // 不在此重复；其余引擎（python 插件 / 原生引擎）由引擎自身管模型，卡片上给出清单。
-    // V09-06：模型清单升级为真正的「二级选框」——此前只是一行死文字（「可用模型：A / B」），
-    // 用户无从选择，转写永远用写死的推荐模型。现在每个引擎一个 <select>，选中即落盘生效。
+    // 不在此重复；其余引擎（python 插件 / 原生引擎）由引擎自身管模型，卡片上给出下拉选框。
     const engModels = e.kind === 'bundled' ? [] : (Array.isArray(e.models) ? e.models : []);
     const selId = e.selectedModelId || ((engModels.find(m => m.rec) || engModels[0] || {}).id || '');
     const selModel = engModels.find(m => m.id === selId) || null;
     const engProgKey = e.id + ':' + selId;
     const engProg = (window._asrEngProg && window._asrEngProg[engProgKey] !== undefined) ? window._asrEngProg[engProgKey] : null;
-    // V09-07：运行时下载进度用独立键 'rt:<engineId>'（此前只写不读 → 运行时下载时卡片上毫无反应）
     const rtProgKey = 'rt:' + e.id;
     const rtProg = (window._asrEngProg && window._asrEngProg[rtProgKey] !== undefined) ? window._asrEngProg[rtProgKey] : null;
     const modelLine = engModels.length
-      ? `<div class="d" style="margin-top:5px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
-          <span style="white-space:nowrap">模型</span>
-          <select class="asr-model-sel" title="该引擎转写时使用的模型" onchange="setAsrEngineModel('${escAttr(e.id)}', this.value)" style="flex:1;min-width:170px;padding:6px 10px;font:inherit;background:var(--panel2);color:var(--txt);border:1px solid var(--line);border-radius:var(--r-md);outline:none">
+      ? `<div class="asr-eng-line"><span class="asr-eng-k">模型</span>
+          <select class="asr-model-sel" title="该引擎转写时使用的模型" onchange="setAsrEngineModel('${escAttr(e.id)}', this.value)">
             ${engModels.map(m => `<option value="${escAttr(m.id)}"${m.id === selId ? ' selected' : ''}>${esc(m.label)}${m.downloaded ? ' · 已下载' : ''}</option>`).join('')}
           </select>
           ${engProg !== null && engProg < 100 ? `<span class="meta">下载中 ${engProg}%</span>` : ''}
@@ -1092,7 +1090,7 @@ function renderAsrEngines(st) {
           ? (() => {
               const mdir = ((window._asrData || {}).modelsDir || '');
               const sep = mdir.indexOf('\\') >= 0 ? '\\' : '/';
-              return `<div class="d" style="margin-top:2px;font-size:12px;color:var(--text-tertiary,#8a929c)">模型保存到：${esc(mdir) || '（模型下载目录）'}${sep}${esc(e.id)}${sep}${esc(selModel.id)}</div>`;
+              return `<div class="asr-eng-line" style="font-size:11px;color:var(--txt3)">模型保存到：${esc(mdir) || '（模型下载目录）'}${sep}${esc(e.id)}${sep}${esc(selModel.id)}</div>`;
             })()
           : ''}`
       : '';
@@ -1101,34 +1099,40 @@ function renderAsrEngines(st) {
       : e.ready
         ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="switchAsrEngine('${escAttr(e.id)}')">切换</button>`
         : installing
-          ? `<span class="meta">安装中…</span><button type="button" class="btn-mini" onclick="cancelAsrDeps()">取消</button>`
+          ? '<span class="meta">安装中…</span><button type="button" class="btn-mini" onclick="cancelAsrDeps()">取消</button>'
           : canInstall
-            ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="installAsrDeps('${escAttr(e.id)}')">一键安装依赖</button><span class="meta">${esc(e.pipHint || '')}</span>`
+            ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="installAsrDeps('${escAttr(e.id)}')">一键安装依赖</button>`
             : e.kind === 'native'
               ? (e.runtimeReady
-                  ? '<span class="meta">原生运行时引擎（无需 Python）</span><button type="button" class="btn-mini" style="color:var(--sem-err)" onclick="delAsrRuntime(\'' + escAttr(e.id) + '\')" title="删除已安装的运行时本体，释放磁盘空间（需要时可重新下载）">删除运行时</button>'
+                  ? `<button type="button" class="btn-mini" style="color:var(--sem-err)" onclick="delAsrRuntime('${escAttr(e.id)}')" title="删除已安装的运行时本体，释放磁盘空间（需要时可重新下载）">删除运行时</button>`
                   : (rtProg !== null && rtProg < 100
                       ? `<span class="meta">运行时下载中 ${rtProg}%</span><button type="button" class="btn-mini" style="color:var(--sem-err)" onclick="cancelDlAsrRuntime('${escAttr(e.id)}')">取消</button>`
-                      : `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="dlAsrRuntime('${escAttr(e.id)}')">下载运行时</button><span class="meta">原生运行时引擎（无需 Python）</span>`))
-              : `<span class="meta">${esc(e.pipHint || '')}</span>`;
-    // V09-07：许可与来源（下载前可见）——SenseVoice 权重走 FunASR 模型协议（可商用但要求署名），
-    // 此前界面上完全没提，用户下完也不知道自己用了什么、有什么义务。
+                      : `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="dlAsrRuntime('${escAttr(e.id)}')">下载运行时</button>`))
+              : '';
+    // V09-07：许可与来源（下载前可见）——合并成一行小字（原先逐条换行，4 行太占高）
     const licLines = [];
     if (e.license) licLines.push('许可：' + e.license);
     if (e.runtimeLicense) licLines.push('运行时许可：' + e.runtimeLicense);
     if (e.source) licLines.push('来源：' + e.source);
     if (selModel && selModel.license && selModel.license !== e.license) licLines.push('该模型许可：' + selModel.license);
     if (selModel && selModel.source && selModel.source !== e.source) licLines.push('该模型来源：' + selModel.source);
-    const licLine = licLines.length
-      ? '<div class="d" style="margin-top:3px;font-size:12px;color:var(--text-tertiary,#8a929c);line-height:1.6">' + licLines.map(esc).join('<br>') + '</div>'
-      : '';
-    return `<div class="model">
-      <div class="mt"><b>${esc(e.label)}</b>${isAct ? '<span class="rec">当前引擎</span>' : ''}<div class="d">${esc(e.desc || '')}</div><div class="d">${esc(stTxt)}${esc(devNote)}</div>${modelLine}${licLine}</div>
-      ${right}
+    const licLine = licLines.length ? `<div class="asr-eng-lic">${licLines.map(esc).join(' · ')}</div>` : '';
+    return `<div class="model asr-eng${isAct ? ' on' : ''}">
+      <div class="asr-eng-head"><span class="asr-eng-name"><b>${esc(e.label)}</b>${isAct ? '<span class="tag run">当前引擎</span>' : ''}<span class="asr-eng-st"${e.pipHint ? ` title="${escHtmlAttr(e.pipHint)}"` : ''}>${esc(stTxt)}${esc(devNote)}</span></span><span class="asr-eng-act">${right}</span></div>
+      ${e.desc ? `<div class="asr-eng-desc">${esc(e.desc)}</div>` : ''}
+      ${modelLine}${licLine}
     </div>`;
-  }).join('');
+  };
+  const list = Array.isArray(st.engines) ? st.engines : [];
+  const active = list.find(e => e.id === st.active);
+  const rest = active ? list.filter(e => e.id !== active.id) : [];
+  const gpuShort = gpu.backend === 'cuda' ? 'NVIDIA GPU' : gpu.backend === 'metal' ? 'Apple GPU' : 'CPU 运行';
+  const bar = `<div class="asr-engbar" title="${escHtmlAttr(gpuTxt)}"><span>转写引擎（适配器）· ${esc(gpuShort)}</span><span class="sp"></span><button type="button" class="btn-mini" style="color:var(--acc2)" onclick="exportAsrPlugins()">导出插件脚本（.py）</button><button type="button" class="btn-mini" onclick="loadAsrEngines(true)">重新检测</button></div>`;
   const tail = window._asrInstalling && window._asrInstallTail ? `<div class="meta" style="margin-bottom:4px">${esc(window._asrInstallTail)}</div>` : '';
-  const html = `${tail}<div class="meta" style="margin-bottom:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">转写引擎（适配器）：${esc(gpuTxt)}<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="exportAsrPlugins()">导出插件脚本（.py）</button><button type="button" class="btn-mini" onclick="loadAsrEngines(true)">重新检测</button></div>${rows}`;
+  const body = active
+    ? rowOf(active) + (rest.length ? `<details class="asr-more"><summary>其他转写引擎（${rest.length}）：${rest.map(e => esc(String(e.label || e.id).replace(/（[^）]*）/g, ''))).join(' · ')}</summary><div class="asr-more-body">${rest.map(rowOf).join('')}</div></details>` : '')
+    : list.map(rowOf).join('');
+  const html = tail + bar + body;
   hosts.forEach(h => { h.innerHTML = html; });
 }
 async function loadAsrEngines(fresh) {
@@ -1277,17 +1281,15 @@ function renderAsrPathsNote(r) {
   const d = r || window._asrData || {};
   const mdir = d.modelsDir || d.defaultModelsDir || '';
   const edir = d.enginesDir || '';
+  // 2027-01-02 紧凑化：由 4 行块压成一段小字（保存路径 + 可删提示），告警仍单独一行
   const parts = [];
-  parts.push('<b>下载的东西存在哪</b>');
-  parts.push('<div>· <b>转写模型</b>（内置 Whisper、Sherpa-ONNX、SenseVoice 等全部引擎的模型）：<code style="word-break:break-all">' + esc(mdir) + '</code>'
-    + (d.modelsDir && d.defaultModelsDir && d.modelsDir !== d.defaultModelsDir ? '（你改过的自定义目录）' : '（默认目录，可在下方「模型下载目录」改到 D 盘等其它盘）') + '</div>');
-  if (edir) {
-    parts.push('<div>· <b>原生引擎运行时</b>（Sherpa-ONNX 运行时本体，约 5MB）：<code style="word-break:break-all">' + esc(edir) + '</code></div>');
-  }
-  parts.push('<div>· <b>下载目录</b>里的媒体文件不受影响；以上目录可随时整体删除（删后需重新下载）。</div>');
+  parts.push('<b>保存位置</b>：模型 <code>' + esc(mdir) + '</code>'
+    + (d.modelsDir && d.defaultModelsDir && d.modelsDir !== d.defaultModelsDir ? '（自定义目录）' : '')
+    + (edir ? ' · 运行时 <code>' + esc(edir) + '</code>' : '')
+    + '（可整体删除，删后重新下载）');
   // 2027-01-02：模型目录落在安装目录内 → 卸载/覆盖安装会连模型一起删
   if (d.modelsDirWarn) {
-    parts.push('<div style="margin-top:4px;color:var(--sem-warn)">⚠ ' + esc(d.modelsDirWarn) + '</div>');
+    parts.push('<div style="margin-top:2px;color:var(--sem-warn)">⚠ ' + esc(d.modelsDirWarn) + '</div>');
   }
   el.innerHTML = parts.join('');
   el.style.display = '';
@@ -1301,21 +1303,21 @@ async function loadAsr() {
   const mdIn = $('asrModelsDirInput');
   if (mdIn) { mdIn.value = r.modelsDir || ''; mdIn.title = r.modelsDir ? ('模型保存在：' + r.modelsDir + (r.modelsDir !== r.defaultModelsDir ? '（自定义目录）' : '（默认目录）')) : ''; }
   const engineNote = r.engineReady === false ? '<div class="empty">转写引擎尚未就绪（首次运行自动下载中，或下载失败——重启软件可重试）。模型可先下载，引擎就绪后即可转写。</div>' : '';
-  $('asrModelList').innerHTML = engineNote + r.models.map(m => {
+  $('asrModelList').innerHTML = engineNote + '<div class="asr-cap">内置 Whisper 模型</div>' + r.models.map(m => {
     const prog = window._asrProg && window._asrProg[m.id] !== undefined && window._asrProg[m.id] < 100;
     const isActive = m.downloaded && active === m.id;
-    return `
-    <div class="model">
-      <div class="mi">${isActive ? '<span style="color:var(--sem-ok)">' + ico('check',16) + '</span>' : m.downloaded ? '<span style="color:var(--sem-ok)">' + ico('check',16) + '</span>' : '<span style="color:var(--text-tertiary)">' + ico('box',16) + '</span>'}</div>
-      <div class="mt">
-        <b>${esc(m.label)}</b>${m.rec ? '<span class="rec">推荐</span>' : ''}
-        <div class="d">${prog ? '下载中 ' + window._asrProg[m.id] + '%' : (m.downloaded ? (isActive ? '使用中 · 转写将用此模型' : '已下载 · 完全离线可用') : '未下载 · 下载后即离线可用')}</div>
-        ${prog ? '<div class="bar"><i style="width:' + window._asrProg[m.id] + '%"></i></div>' : ''}
-      </div>
-      ${isActive ? '<span class="dl-state ok">使用中</span>'
-        : m.downloaded ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="setActiveModel('${escAttr(m.id)}')">设为默认</button>
-        <button type="button" class="btn-mini" style="color:var(--sem-err)" onclick="delModel('${escAttr(m.id)}','${escAttr(m.label)}')" title="删除模型文件，释放磁盘空间">删除</button>`
-        : prog ? `<button type="button" class="btn-mini" style="color:var(--sem-err)" onclick="cancelDlModel('${escAttr(m.id)}')">取消</button>` : `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="dlModel('${escAttr(m.id)}')">下载</button>`}
+    // 2027-01-02 紧凑化：一行一个模型（图标 + 名称/推荐/状态 + 按钮），原两行大卡减半高度
+    const stTag = prog ? `<span class="meta">下载中 ${window._asrProg[m.id]}%</span>`
+      : isActive ? '<span class="tag ok">使用中</span>'
+      : m.downloaded ? '<span class="tag neutral">已下载</span>' : '<span class="tag neutral">未下载</span>';
+    const act = isActive ? ''
+      : m.downloaded ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="setActiveModel('${escAttr(m.id)}')">设为默认</button><button type="button" class="btn-mini" style="color:var(--sem-err)" onclick="delModel('${escAttr(m.id)}','${escAttr(m.label)}')" title="删除模型文件，释放磁盘空间">删除</button>`
+      : prog ? `<button type="button" class="btn-mini" style="color:var(--sem-err)" onclick="cancelDlModel('${escAttr(m.id)}')">取消</button>`
+      : `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="dlModel('${escAttr(m.id)}')">下载</button>`;
+    return `<div class="asr-mrow">
+      <span class="asr-mico">${m.downloaded ? '<span style="color:var(--sem-ok)">' + ico('check', 14) + '</span>' : '<span style="color:var(--text-tertiary)">' + ico('box', 14) + '</span>'}</span>
+      <span class="asr-mt"><b>${esc(m.label)}</b>${m.rec ? '<span class="tag ok">推荐</span>' : ''}${stTag}${prog ? '<span class="asr-mbar"><i style="width:' + window._asrProg[m.id] + '%"></i></span>' : ''}</span>
+      <span class="asr-mact">${act}</span>
     </div>`;
   }).join('');
 }
