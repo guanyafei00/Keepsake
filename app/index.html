@@ -214,6 +214,8 @@
     <div id="dashBlocking"></div>
     <div class="sec-head" id="dashEngineHead" style="display:none"><span class="sec-title">引擎状态</span></div>
     <div class="banner-strip" id="dashEngineBar" style="display:none"></div>
+    <div class="sec-head" id="dashAsrHead" style="display:none"><span class="sec-title">转写进行中</span><button type="button" class="ks-btn" onclick="go('trans')">转写页</button></div>
+    <div class="inset-group" id="dashAsr" style="display:none"></div>
     <div class="sec-head">
       <span class="sec-title" id="dashTodoTitle">待处置事项</span>
       <button type="button" class="ks-btn" onclick="go('subs')">全部订阅</button>
@@ -521,6 +523,7 @@
       <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-text"></use></svg> 本地转写（Whisper）<span class="rec">推荐 Turbo</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc-solid);color:var(--acc-solid-text);margin-left:6px">本地 AI</span></h3>
       <div class="desc">下载转写模型到本机，<b>音频不会上传任何服务器</b>，模型下载后完全离线可用 · 下载任务勾「转写」或媒体库文件操作里点转写图标即可生成带时间戳的字幕（SRT）和文字稿（TXT）</div>
       <div id="asrEngineList"><div class="empty">引擎状态加载中…</div></div>
+      <div id="asrPathsNote" style="margin:10px 0 0;padding:8px 12px;border-radius:var(--r-sm);background:var(--panel2,#F5F7FA);font-size:12px;color:var(--txt2,#525b66);line-height:1.7"></div>
       <div id="asrModelList"><div class="empty">加载中…</div></div>
       <div class="row" style="margin:12px 0 0">
         <label>模型下载源</label>

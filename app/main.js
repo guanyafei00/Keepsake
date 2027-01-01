@@ -3169,6 +3169,11 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
     // V08-01 遗留：自定义模型下载目录同样放行（打开模型目录/定位证据等）
     const mhit = insideDir(p, asrModelsDirNow());
     if (mhit) return mhit;
+    // V09-07：知识库目录（笔记产物所在处）放行——「打开笔记」「打开知识库文件夹」
+    // 此前被白名单误拦（提示「只允许打开下载目录或引擎/模型目录内的路径」）。
+    // kbOutDir 可自定义（直连 Obsidian 仓库），故按实际生效目录放行，不写死 userData 路径。
+    const khit = insideDir(p, kbDir());
+    if (khit) return khit;
     return null;
   }
   // ===== #37 媒体库一键成册：散图目录 → 平级 <目录名>.cbz（与任务自动联动共用 lib/cbz 打包核心）=====

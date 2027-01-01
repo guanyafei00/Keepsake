@@ -77,11 +77,16 @@ const ENGINES = [
     runtime: { id: 'sherpa-onnx', rel: ['sherpa-onnx'], bin: 'index.js' },
     desc: 'k2-fsa 的 Sherpa-ONNX 端侧运行时：纯本地推理，无需 Python/PyTorch；一个运行时可选多种模型（Paraformer 中文、Whisper 多语）。',
     device: { cpu: true, cuda: false, metal: false },
+    // V09-07：许可与来源（用户下载前可见；SenseVoice 权重要求署名，必须显式告知）
+    license: 'Apache-2.0（运行时与 Whisper/Paraformer 模型）',
+    source: 'k2-fsa/sherpa-onnx · 模型托管于 HuggingFace csukuangfj',
     models: [
       {
         id: 'paraformer-zh',
         label: 'Paraformer 中文 · 约 240MB · 中文快，推荐',
         sizeMB: 240, rec: true,
+        license: 'Apache-2.0',
+        source: 'csukuangfj/sherpa-onnx-paraformer-zh-2023-09-14（达摩院 Paraformer 学术模型）',
         files: [
           {
             name: 'model.int8.onnx',
@@ -107,6 +112,8 @@ const ENGINES = [
         id: 'whisper-base',
         label: 'Whisper Base · 约 330MB · 多语种',
         sizeMB: 330, rec: false,
+        license: 'Apache-2.0（OpenAI Whisper 权重）',
+        source: 'csukuangfj/sherpa-onnx-whisper-base（OpenAI Whisper base，int8 量化）',
         files: [
           {
             name: 'base-encoder.int8.onnx',
@@ -149,11 +156,15 @@ const ENGINES = [
     runtime: { id: 'sherpa-onnx', rel: ['sherpa-onnx'], bin: 'index.js' },
     desc: '阿里 FunASR 的 SenseVoiceSmall（自带标点 + 中/粤/英/日/韩识别）配 Silero VAD 先切出有效语音段；原生运行时，无需安装 Python 与 PyTorch。',
     device: { cpu: true, cuda: false, metal: false },
+    license: 'FunASR 模型协议（可商用，要求署名）；Silero VAD 为 MIT',
+    source: 'csukuangfj/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-2024-07-17 + csukuangfj/vad（Silero VAD）',
     models: [
       {
         id: 'sensevoice-small-int8',
         label: 'SenseVoiceSmall int8 · 约 240MB · 中文最优，推荐',
         sizeMB: 240, rec: true,
+        license: 'FunASR 模型协议（可商用，要求署名）；Silero VAD 为 MIT',
+        source: 'SenseVoiceSmall（阿里 FunASR）+ Silero VAD（MIT）',
         files: [
           {
             name: 'model.int8.onnx',

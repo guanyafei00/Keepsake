@@ -60,6 +60,10 @@ bili-probe.exe 与 whisper/ 全集由 CI（`_tools/gen_win_engine_manifests.js`�
 |---|---|---|---|---|---|
 | sherpa-onnx-2.0.4.tgz（解包到 `engines/sherpa-onnx/`） | 2.0.4 | npm 官方包 `sherpa-onnx@2.0.4`（源：https://registry.npmjs.org/sherpa-onnx/-/sherpa-onnx-2.0.4.tgz ；镜像：https://registry.npmmirror.com/sherpa-onnx/-/sherpa-onnx-2.0.4.tgz ） | 上游原样分发（Emscripten WASM，win/mac × x64/arm64 通吃） | `93ce683c7464732dc245a7a75574d4195da429b5229015364b91b34da8fcc879` | Apache-2.0 |
 
+> **V09-07**：运行时与按引擎下载的模型现在都可在设置页删除（引擎卡片上的「删除运行时」/「删除」按钮），
+> 删后引擎回落推荐模型、需要时可重新下载。SenseVoice 权重走 **FunASR 模型协议：允许商用但要求署名**
+> （署名义务由使用者履行；软件在引擎卡片上明示该许可与来源，便于合规标注）。
+
 ### 模型文件（按引擎分组的「一组文件」，逐文件校验）
 
 | 名称 | 版本 | 来源 | 构建方式 | SHA-256 | 许可证 |

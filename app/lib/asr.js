@@ -46,6 +46,8 @@ const activeDownloads = {};   // id -> { tmp, req, out, ctrl, cancelled, done }�
 // 待转/在转计数。deleteModel 旧检查只认 activeModelId，未显式设默认
 // 时 anyModel() 回退的实际在用模型可被删，转写跑一半模型文件消失。
 const _modelInUse = new Map();   // modelId -> 在途 transcribe 数
+const _engineInUse = new Map();   // engineId -> 在途转写数（V09-07：删模型/运行时前要挡在途转写）
+const _engineDownloads = new Map();   // 'engine:model' -> AbortController（V09-07：引擎模型下载可取消）
 let _queueBusy = 0;              // 全部转写队列 pending+current 数
 
 function configure(cfg = {}) {
@@ -137,6 +139,9 @@ function modelListOf(eng) {
     downloaded: engineModelDownloaded(eng.id, m.id),
     managedBy: (m.files && m.files.length) ? 'app' : 'engine',   // 有下载信息的由软件下；没有的由引擎自己管
     fileCount: (m.files && m.files.length) || 0,
+    // V09-07：许可与来源（下载前可见；SenseVoice 权重要求署名）
+    license: m.license || eng.license || '',
+    source: m.source || eng.source || '',
   }));
 }
 
@@ -194,6 +199,79 @@ function restoreEngineModels(map) {
 }
 function engineModelsMap() { return Object.assign({}, engineModelMap); }
 
+// ===== V09-07：按引擎下载的模型 / 原生运行时可删除（释放磁盘）=====
+// 此前 V09-06 只做「下载与选择」，没有删除入口——模型下了就删不掉，只能手动去磁盘翻。
+// 口径与内置 ggml 模型删除一致：未下载拒删、转写中拒删、当前选中且队列非空时拒删。
+// 删除后清掉该引擎的模型选择（回落推荐模型），并让引擎探测缓存失效。
+
+// 该引擎是否有正在进行的转写（用于拒绝删除在途模型）
+function engineTranscribing(engineId) {
+  return (_engineInUse.get(engineId) || 0) > 0;
+}
+
+// 删除按引擎下载的模型（目录整体删除，含 .part 残件）
+function deleteEngineModel(engineId, modelId) {
+  const eng = engines.engineById(engineId);
+  if (!eng) return { ok: false, reason: '未知转写引擎：' + String(engineId || '') };
+  const m = (eng.models || []).find(x => x.id === modelId);
+  if (!m) return { ok: false, reason: '未知模型：' + String(modelId || '') };
+  if (!(m.files || []).length) return { ok: false, reason: '该模型的模型由引擎自行管理，软件不负责删除' };
+  if (!engineModelDownloaded(engineId, modelId)) return { ok: false, reason: '该模型未下载' };
+  if (engineTranscribing(engineId)) return { ok: false, reason: '该引擎正在转写中，转写完成后再删除' };
+  if (engineSelectedModel(engineId) === modelId && _queueBusy > 0) {
+    return { ok: false, reason: '转写队列还有待转文件且该模型是当前使用的模型，队列清空或改选其他模型后再删除' };
+  }
+  const dir = nativeModelPath(eng, modelId);
+  let bytes = 0;
+  try {
+    for (const f of fs.readdirSync(dir)) {
+      try { const st = fs.statSync(path.join(dir, f)); if (st.isFile()) bytes += st.size; } catch (e) {}
+    }
+  } catch (e) {}
+  try {
+    fs.rmSync(dir, { recursive: true, force: true });
+  } catch (e) {
+    return { ok: false, reason: '删除失败：' + (e && e.message || e) };
+  }
+  // 该引擎当前选中的就是这个模型 → 清掉选择（回落推荐模型），并落盘
+  if (engineModelMap[eng.id] === modelId) {
+    const merged = Object.assign({}, engineModelMap);
+    delete merged[eng.id];
+    engineModelMap = merged;
+    if (PERSIST) { try { PERSIST({ asrEngineModels: merged }); } catch (e) {} }
+  }
+  return { ok: true, freedMB: Math.round(bytes / 1048576), dir };
+}
+
+// 删除原生引擎运行时（运行时本体目录）
+function deleteNativeRuntime(engineId) {
+  const eng = engines.engineById(engineId);
+  if (!eng) return { ok: false, reason: '未知转写引擎：' + String(engineId || '') };
+  if (eng.kind !== 'native') return { ok: false, reason: '该引擎不需要运行时' };
+  const rid = nativeRuntimeId(eng);
+  const spec = asrRuntime.runtimeSpec(rid);
+  if (!spec) return { ok: false, reason: '该引擎的运行时未登记：' + rid };
+  const dir = enginesDir();
+  if (!dir) return { ok: false, reason: '引擎目录未就绪' };
+  // 就绪判定与 nativeRuntimeReady 同口径（否则「装到一半」的运行时删不掉）
+  if (!nativeRuntimeReady(engineId)) return { ok: false, reason: '运行时未安装' };
+  if (engineTranscribing(engineId)) return { ok: false, reason: '该引擎正在转写中，转写完成后再删除' };
+  const target = path.join(dir, spec.dir);
+  let bytes = 0;
+  try {
+    for (const f of fs.readdirSync(target)) {
+      try { const st = fs.statSync(path.join(target, f)); if (st.isFile()) bytes += st.size; } catch (e) {}
+    }
+  } catch (e) {}
+  try {
+    fs.rmSync(target, { recursive: true, force: true });
+  } catch (e) {
+    return { ok: false, reason: '删除失败：' + (e && e.message || e) };
+  }
+  engines.clearProbeCache();
+  return { ok: true, freedMB: Math.round(bytes / 1048576), dir: target };
+}
+
 // 某引擎的某个模型是否已完整落盘（所有 files[] 都在且非空）
 function engineModelDownloaded(engineId, modelId) {
   const eng = engines.engineById(engineId);
@@ -245,14 +323,30 @@ async function downloadEngineModel(engineId, modelId, opts = {}) {
   const onProgress = typeof opts.onProgress === 'function' ? opts.onProgress : null;
   const totalBytes = files.reduce((s, f) => s + (Number(f.size) || 0), 0) || 1;
   let doneBytes = 0;
-  for (const f of files) {
-    const dest = path.join(dir, f.name);
-    await downloadEngineModelFile(f, dest, opts);
-    doneBytes += Number(f.size) || 0;
-    if (onProgress) { try { onProgress(Math.min(99, Math.round(doneBytes / totalBytes * 100))); } catch (e) {} }
+  // V09-07：支持取消（此前引擎模型下载无法取消——UI 无取消按钮、取消通道键也不匹配）
+  const ctrl = new AbortController();
+  const dlKey = eng.id + ':' + modelId;
+  _engineDownloads.set(dlKey, ctrl);
+  try {
+    for (const f of files) {
+      const dest = path.join(dir, f.name);
+      await downloadEngineModelFile(f, dest, Object.assign({}, opts, { signal: ctrl.signal }));
+      doneBytes += Number(f.size) || 0;
+      if (onProgress) { try { onProgress(Math.min(99, Math.round(doneBytes / totalBytes * 100))); } catch (e) {} }
+    }
+  } finally {
+    _engineDownloads.delete(dlKey);
   }
   if (onProgress) { try { onProgress(100); } catch (e) {} }
   return dir;
+}
+
+// 取消按引擎下载的模型（V09-07）。返回是否确实取消了一个进行中的下载。
+function cancelEngineModelDownload(engineId, modelId) {
+  const ctrl = _engineDownloads.get(engineId + ':' + modelId);
+  if (!ctrl) return false;
+  try { ctrl.abort(); } catch (e) {}
+  return true;
 }
 
 // 单个模型文件下载：多源依次尝试（首选源失败自动切下一源）；sha256 不符即换源，
@@ -264,8 +358,11 @@ async function downloadEngineModelFile(f, dest, opts = {}) {
   const sources = f.sources.filter(s => /^https:\/\//i.test(String(s || '')));
   const failures = [];
   for (const src of sources) {
+    // V09-07：已取消则立即停止（不换下一个源继续下）
+    if (opts.signal && opts.signal.aborted) throw new Error('已取消');
     try {
       const buf = await fetchEngineModelBytes(src, fetchImpl, timeoutMs, opts);
+      if (opts.signal && opts.signal.aborted) { try { fs.unlinkSync(tmp); } catch (e) {} throw new Error('已取消'); }
       const hash = crypto.createHash('sha256').update(buf).digest('hex');
       if (hash !== String(f.sha256).toLowerCase()) {
         try { fs.unlinkSync(tmp); } catch (e) {}
@@ -277,6 +374,7 @@ async function downloadEngineModelFile(f, dest, opts = {}) {
       return dest;
     } catch (e) {
       try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch (e2) {}
+      if (opts.signal && opts.signal.aborted) throw new Error('已取消');
       failures.push({ src, err: e });
     }
   }
@@ -1023,8 +1121,11 @@ function probeEngine(id, opts = {}) {
   }
   if (eng.kind === 'native') {
     // 运行时在引擎目录（enginesDir 优先、随包回退，与其它引擎同一解析口径）
+    // V09-07：与 nativeRuntimeReady 统一——此前这里只判「目录在不在」，
+    // 而 UI 的 runtimeReady 判「入口文件在不在」，两套口径会同时给出矛盾结论。
     return engines.nativeProbe(id, {
       resolveRuntime: e => {
+        if (!nativeRuntimeReady(e && e.id)) return null;   // 入口文件不齐 → 视为未装（UI 会给下载按钮）
         const rel = (e && e.runtime && e.runtime.rel) || [];
         return rel.length ? _resolver.pickRel(rel) : null;
       },
@@ -1083,12 +1184,28 @@ function startEngineProcess(run) {
 // 由 asr_runtime 按可信 sha256 从官方源下载安装（安装包本体不带任何引擎二进制）。
 function enginesDir() { return _resolver.dirs().enginesDir || ''; }
 function nativeRuntimeId(eng) { return (eng && eng.runtime && eng.runtime.id) || ''; }
+// 运行时是否真正可用。口径与 probeEngine 统一（同一份解析结果），并按 runtime 声明校验入口：
+//   · rel 直接指向文件（rel 末段 == runtime.bin）→ 该文件存在即可；
+//   · rel 指向目录（生产形态：rel=[运行时目录]，bin=目录内入口文件）→ 目录与入口文件都要在。
+// V09-07 修：此前 nativeRuntimeReady 走「enginesDir + 运行时清单（index.js+package.json）」
+// 而 probeEngine 走「pickRel(rel)」，两套口径可能同时给出相反结论——界面会同时出现
+// 「引擎可用」与「下载运行时」按钮，用户无所适从。现统一到同一份解析。
 function nativeRuntimeReady(engineId) {
   const eng = engines.engineById(engineId);
   if (!eng || eng.kind !== 'native') return false;
   const rid = nativeRuntimeId(eng);
   if (!rid) return false;
-  return asrRuntime.runtimeInstalled(enginesDir(), rid);
+  const rel = (eng.runtime && eng.runtime.rel) || [];
+  if (!rel.length) return false;
+  const bin = (eng.runtime && eng.runtime.bin) || '';
+  const p = _resolver.pickRel(rel);
+  try {
+    if (!p || !fs.existsSync(p)) return false;
+    const st = fs.statSync(p);
+    if (st.isFile()) return true;                       // rel 指向文件本体（测试用假运行时形态）
+    if (!bin) return st.isDirectory();
+    return fs.existsSync(path.join(p, bin));            // rel 指向目录：入口文件也要在
+  } catch (e) { return false; }
 }
 async function installNativeRuntime(engineId, opts = {}) {
   const eng = engines.engineById(engineId);
@@ -1097,12 +1214,28 @@ async function installNativeRuntime(engineId, opts = {}) {
   if (!asrRuntime.runtimeSpec(rid)) throw new Error('该引擎的运行时未登记：' + rid);
   const dir = enginesDir();
   if (!dir) throw new Error('引擎目录未就绪');
-  const out = await asrRuntime.installRuntime(rid, {
-    enginesDir: dir, fetchImpl: opts.fetchImpl || _fetchImpl,
-    onProgress: opts.onProgress, timeoutMs: opts.timeoutMs,
-  });
+  // V09-07：支持取消（与引擎模型下载同一口径）
+  const ctrl = new AbortController();
+  _engineDownloads.set('rt:' + engineId, ctrl);
+  let out;
+  try {
+    out = await asrRuntime.installRuntime(rid, {
+      enginesDir: dir, fetchImpl: opts.fetchImpl || _fetchImpl,
+      onProgress: opts.onProgress, timeoutMs: opts.timeoutMs, signal: ctrl.signal,
+    });
+  } finally {
+    _engineDownloads.delete('rt:' + engineId);
+  }
   engines.clearProbeCache();   // 运行时装好后旧探测结论作废
   return out;
+}
+
+// 取消原生运行时下载（V09-07）
+function cancelNativeRuntimeDownload(engineId) {
+  const ctrl = _engineDownloads.get('rt:' + engineId);
+  if (!ctrl) return false;
+  try { ctrl.abort(); } catch (e) {}
+  return true;
 }
 
 function setActiveEngine(id) {
@@ -1132,6 +1265,11 @@ function enginesStatus(opts = {}) {
       ready: !!pr.ready, reason: pr.reason || '',
       // V09-06：原生引擎的运行时是否已装（未装时 UI 给「下载运行时」按钮）
       runtimeReady: eng.kind === 'native' ? nativeRuntimeReady(eng.id) : undefined,
+      // V09-07：许可与来源（运行时本体 + 引擎整体）
+      license: eng.license || '',
+      source: eng.source || '',
+      runtimeLicense: eng.kind === 'native' ? ((asrRuntime.runtimeSpec(nativeRuntimeId(eng)) || {}).license || '') : '',
+      runtimeSource: eng.kind === 'native' ? ((asrRuntime.runtimeSpec(nativeRuntimeId(eng)) || {}).source || '') : '',
       device: dv.device, deviceReason: dv.reason || '',
       // V09-06：每引擎带模型清单 + 当前选中的模型 id（UI 二级选框直接渲染）
       models: modelListOf(eng),
@@ -1176,6 +1314,15 @@ async function transcribeWithPlugin(engineId, mediaPath, opts = {}) {
   if (!eng || (eng.kind !== 'python' && eng.kind !== 'native')) throw new Error('该引擎不支持插件式转写');
   const pr = probeEngine(engineId);
   if (!pr.ready) throw new Error(pr.reason || '转写引擎未就绪');
+  // V09-07：在途计数（删除模型/运行时前要挡住正在跑的转写）
+  _engineInUse.set(engineId, (_engineInUse.get(engineId) || 0) + 1);
+  try {
+    return await _transcribeWithPluginInner(engineId, mediaPath, opts, eng, pr);
+  } finally {
+    _engineInUse.set(engineId, Math.max(0, (_engineInUse.get(engineId) || 1) - 1));
+  }
+}
+async function _transcribeWithPluginInner(engineId, mediaPath, opts, eng, pr) {
   // V09-06：模型取「当前引擎选中的模型」（引擎级二级选框），不再是写死的推荐模型。
   // 显式 opts.modelId 优先（批量任务可指定）；否则用引擎当前选择；再否则回落推荐模型。
   const modelId = opts.modelId || engineSelectedModel(engineId) || engines.defaultModelOf(eng) || '';
@@ -1383,4 +1530,4 @@ function transcribe(mediaPath, opts = {}) {
   }).finally(_unpin);
 }
 
-module.exports = { configure, setFetchImpl, setNativeRunner, MODELS, _modelMaxBytes: modelMaxBytes, verifyModelFile, MIRRORS, setMirror, getMirror, listModels, modelsByEngine, engineModelsView, nativeModelPath, downloadModel, downloadEngineModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, cleanupTempFiles, validateTranscribeOutputs, validateWordsFile, extractWavForPlugin, getActiveEngine, restoreActiveEngine, setActiveEngine, enginesStatus, probeEngine, setModelsDir, modelsDir, busyReason, engineSelectedModel, setEngineModel, restoreEngineModels, engineModelsMap, engineModelDownloaded, enginesDir, nativeRuntimeReady, installNativeRuntime };
+module.exports = { configure, setFetchImpl, setNativeRunner, MODELS, _modelMaxBytes: modelMaxBytes, verifyModelFile, MIRRORS, setMirror, getMirror, listModels, modelsByEngine, engineModelsView, nativeModelPath, downloadModel, downloadEngineModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, cleanupTempFiles, validateTranscribeOutputs, validateWordsFile, extractWavForPlugin, getActiveEngine, restoreActiveEngine, setActiveEngine, enginesStatus, probeEngine, setModelsDir, modelsDir, busyReason, engineSelectedModel, setEngineModel, restoreEngineModels, engineModelsMap, engineModelDownloaded, enginesDir, nativeRuntimeReady, installNativeRuntime, deleteEngineModel, deleteNativeRuntime, cancelEngineModelDownload, cancelNativeRuntimeDownload };

@@ -1009,6 +1009,11 @@ function renderTaskBanner() {
 function renderAsrQueue(st) {
   window._asrQueueState = st;
   if (window._aiVariant !== '10' && document.getElementById('aiBottomStrip') && typeof applyAiVariant === 'function') applyAiVariant('13');
+  // V09-07：转写状态变化时同步刷新巡检页（转写进行中/待转数要能在巡检页看到）
+  try {
+    const dash = document.getElementById('page-dash');
+    if (dash && dash.classList.contains('on') && typeof renderDash === 'function') renderDash();
+  } catch (e) {}
   const bar = $('asrQueueBar'); if (!bar || !st) return;
   const cur = st.current, pend = st.pending || [];
   if (!cur && !pend.length && !st.paused) { bar.style.display = 'none'; bar.innerHTML = ''; return; }
@@ -1065,6 +1070,9 @@ function renderAsrEngines(st) {
     const selModel = engModels.find(m => m.id === selId) || null;
     const engProgKey = e.id + ':' + selId;
     const engProg = (window._asrEngProg && window._asrEngProg[engProgKey] !== undefined) ? window._asrEngProg[engProgKey] : null;
+    // V09-07：运行时下载进度用独立键 'rt:<engineId>'（此前只写不读 → 运行时下载时卡片上毫无反应）
+    const rtProgKey = 'rt:' + e.id;
+    const rtProg = (window._asrEngProg && window._asrEngProg[rtProgKey] !== undefined) ? window._asrEngProg[rtProgKey] : null;
     const modelLine = engModels.length
       ? `<div class="d" style="margin-top:5px;display:flex;align-items:center;gap:8px;flex-wrap:wrap">
           <span style="white-space:nowrap">模型</span>
@@ -1074,8 +1082,15 @@ function renderAsrEngines(st) {
           ${engProg !== null && engProg < 100 ? `<span class="meta">下载中 ${engProg}%</span>` : ''}
           ${selModel && selModel.managedBy === 'app' && !selModel.downloaded && engProg === null
             ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="dlAsrEngineModel('${escAttr(e.id)}','${escAttr(selModel.id)}')">下载模型</button>` : ''}
+          ${selModel && selModel.managedBy === 'app' && !selModel.downloaded && engProg !== null && engProg < 100
+            ? `<button type="button" class="btn-mini" style="color:var(--sem-err)" onclick="cancelDlAsrEngineModel('${escAttr(e.id)}','${escAttr(selModel.id)}')">取消下载</button>` : ''}
           ${selModel && selModel.downloaded ? '<span class="dl-state ok">已下载</span>' : ''}
-        </div>`
+          ${selModel && selModel.managedBy === 'app' && selModel.downloaded
+            ? `<button type="button" class="btn-mini" style="color:var(--sem-err)" onclick="delAsrEngineModel('${escAttr(e.id)}','${escAttr(selModel.id)}','${escAttr(selModel.label)}')" title="删除该引擎的模型文件，释放磁盘空间">删除</button>` : ''}
+        </div>
+        ${selModel && selModel.managedBy === 'app'
+          ? `<div class="d" style="margin-top:2px;font-size:12px;color:var(--text-tertiary,#8a929c)">模型保存到：${esc(((window._asrData || {}).modelsDir || '')) || '（模型下载目录）'}\\${esc(e.id)}\\${esc(selModel.id)}</div>`
+          : ''}`
       : '';
     const right = isAct
       ? '<span class="dl-state ok">使用中</span>'
@@ -1087,11 +1102,24 @@ function renderAsrEngines(st) {
             ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="installAsrDeps('${escAttr(e.id)}')">一键安装依赖</button><span class="meta">${esc(e.pipHint || '')}</span>`
             : e.kind === 'native'
               ? (e.runtimeReady
-                  ? '<span class="meta">原生运行时引擎（无需 Python）</span>'
-                  : `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="dlAsrRuntime('${escAttr(e.id)}')">下载运行时</button><span class="meta">原生运行时引擎（无需 Python）</span>`)
+                  ? '<span class="meta">原生运行时引擎（无需 Python）</span><button type="button" class="btn-mini" style="color:var(--sem-err)" onclick="delAsrRuntime(\'' + escAttr(e.id) + '\')" title="删除已安装的运行时本体，释放磁盘空间（需要时可重新下载）">删除运行时</button>'
+                  : (rtProg !== null && rtProg < 100
+                      ? `<span class="meta">运行时下载中 ${rtProg}%</span><button type="button" class="btn-mini" style="color:var(--sem-err)" onclick="cancelDlAsrRuntime('${escAttr(e.id)}')">取消</button>`
+                      : `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="dlAsrRuntime('${escAttr(e.id)}')">下载运行时</button><span class="meta">原生运行时引擎（无需 Python）</span>`))
               : `<span class="meta">${esc(e.pipHint || '')}</span>`;
+    // V09-07：许可与来源（下载前可见）——SenseVoice 权重走 FunASR 模型协议（可商用但要求署名），
+    // 此前界面上完全没提，用户下完也不知道自己用了什么、有什么义务。
+    const licLines = [];
+    if (e.license) licLines.push('许可：' + e.license);
+    if (e.runtimeLicense) licLines.push('运行时许可：' + e.runtimeLicense);
+    if (e.source) licLines.push('来源：' + e.source);
+    if (selModel && selModel.license && selModel.license !== e.license) licLines.push('该模型许可：' + selModel.license);
+    if (selModel && selModel.source && selModel.source !== e.source) licLines.push('该模型来源：' + selModel.source);
+    const licLine = licLines.length
+      ? '<div class="d" style="margin-top:3px;font-size:12px;color:var(--text-tertiary,#8a929c);line-height:1.6">' + licLines.map(esc).join('<br>') + '</div>'
+      : '';
     return `<div class="model">
-      <div class="mt"><b>${esc(e.label)}</b>${isAct ? '<span class="rec">当前引擎</span>' : ''}<div class="d">${esc(e.desc || '')}</div><div class="d">${esc(stTxt)}${esc(devNote)}</div>${modelLine}</div>
+      <div class="mt"><b>${esc(e.label)}</b>${isAct ? '<span class="rec">当前引擎</span>' : ''}<div class="d">${esc(e.desc || '')}</div><div class="d">${esc(stTxt)}${esc(devNote)}</div>${modelLine}${licLine}</div>
       ${right}
     </div>`;
   }).join('');
@@ -1186,6 +1214,46 @@ async function dlAsrEngineModel(engineId, modelId) {
     loadAsrEngines();
   }
 }
+// V09-07：取消按引擎下载的模型（此前引擎模型下载无法取消——取消通道的并发键与下载侧不一致）
+async function cancelDlAsrEngineModel(engineId, modelId) {
+  try {
+    const r = await window.keepsake.asrCancelDownload(modelId, engineId);
+    if (!r || r.ok === false) { toast('取消失败：该模型已不在下载中'); loadAsrEngines(); return; }
+    delete window._asrEngProg[engineId + ':' + modelId];
+    toast('已取消模型下载');
+    loadAsrEngines();
+  } catch (e) { toast('取消失败：' + ((e && e.message) || e)); loadAsrEngines(); }
+}
+// V09-07：取消原生运行时下载
+async function cancelDlAsrRuntime(engineId) {
+  try {
+    const r = await window.keepsake.asrCancelDownload(engineId, '', engineId);
+    if (!r || r.ok === false) { toast('取消失败：运行时已不在下载中'); loadAsrEngines(); return; }
+    delete window._asrEngProg['rt:' + engineId];
+    toast('已取消运行时下载');
+    loadAsrEngines();
+  } catch (e) { toast('取消失败：' + ((e && e.message) || e)); loadAsrEngines(); }
+}
+// V09-07：删除按引擎下载的模型（释放磁盘；删后回落该引擎推荐模型）
+async function delAsrEngineModel(engineId, modelId, label) {
+  if (!confirm(`删除「${label}」的模型文件？\n（会释放磁盘空间；删除后该引擎将回落到推荐模型，需要时可重新下载）`)) return;
+  try {
+    const r = await window.keepsake.asrDeleteModel(modelId, engineId);
+    if (!r || r.ok === false) { toast('删除失败：' + ((r && r.reason) || '未知原因')); return; }
+    toast('已删除模型，释放约 ' + (r.freedMB || 0) + 'MB');
+    loadAsr();
+  } catch (e) { toast('删除失败：' + ((e && e.message) || e)); }
+}
+// V09-07：删除原生引擎运行时本体（约 5MB；需要时可一键重下）
+async function delAsrRuntime(engineId) {
+  if (!confirm('删除该引擎的运行时本体？\n（会释放磁盘空间；该引擎将暂不可用，需要时可重新下载运行时）')) return;
+  try {
+    const r = await window.keepsake.asrDeleteModel('', engineId, true);
+    if (!r || r.ok === false) { toast('删除失败：' + ((r && r.reason) || '未知原因')); return; }
+    toast('已删除运行时，释放约 ' + (r.freedMB || 0) + 'MB');
+    loadAsr();
+  } catch (e) { toast('删除失败：' + ((e && e.message) || e)); }
+}
 // V08：软件内导出两个 Python 插件脚本（faster-whisper / SenseVoice），不用去 GitHub 取
 async function exportAsrPlugins() {
   try {
@@ -1195,10 +1263,30 @@ async function exportAsrPlugins() {
   } catch (e) { toast('插件脚本导出失败：' + ((e && e.message) || e)); }
 }
 // ===== 模型目录 =====
+// V09-07：模型与运行时的保存位置（明写给新用户）——此前只在输入框 title 里藏着
+// （要悬停才看得到），且完全没提两个新原生引擎的模型也落在同一目录，
+// 用户下载后不知道东西存到哪了、能不能改、能不能删。
+function renderAsrPathsNote(r) {
+  const el = $('asrPathsNote'); if (!el) return;
+  const d = r || window._asrData || {};
+  const mdir = d.modelsDir || d.defaultModelsDir || '';
+  const edir = d.enginesDir || '';
+  const parts = [];
+  parts.push('<b>下载的东西存在哪</b>');
+  parts.push('<div>· <b>转写模型</b>（内置 Whisper、Sherpa-ONNX、SenseVoice 等全部引擎的模型）：<code style="word-break:break-all">' + esc(mdir) + '</code>'
+    + (d.modelsDir && d.defaultModelsDir && d.modelsDir !== d.defaultModelsDir ? '（你改过的自定义目录）' : '（默认目录，可在下方「模型下载目录」改到 D 盘等其它盘）') + '</div>');
+  if (edir) {
+    parts.push('<div>· <b>原生引擎运行时</b>（Sherpa-ONNX 运行时本体，约 5MB）：<code style="word-break:break-all">' + esc(edir) + '</code></div>');
+  }
+  parts.push('<div>· <b>下载目录</b>里的媒体文件不受影响；以上目录可随时整体删除（删后需重新下载）。</div>');
+  el.innerHTML = parts.join('');
+  el.style.display = '';
+}
 async function loadAsr() {
   const r = await window.keepsake.asrModels();
   window._asrData = r;
   loadAsrEngines();
+  renderAsrPathsNote(r);
   const active = r.activeModel;
   const mdIn = $('asrModelsDirInput');
   if (mdIn) { mdIn.value = r.modelsDir || ''; mdIn.title = r.modelsDir ? ('模型保存在：' + r.modelsDir + (r.modelsDir !== r.defaultModelsDir ? '（自定义目录）' : '（默认目录）')) : ''; }
@@ -1784,6 +1872,17 @@ function renderDash() {
   const heldN = tasks.filter(t => t.status === 'held').length;
   const failedTasks = tasks.filter(t => t.status === 'error' && (t.endTs || t.ts || t.doneAt || 0) > weekAgo);
   const failN = failedTasks.length;
+  // V09-07：转写队列是独立于下载任务的一条管道（本地转写不占下载队列），
+  // 此前巡检页只统计 status==='downloading' 的下载任务，转写进行中在巡检页完全不可见——
+  // 用户看不到「正在转写哪个文件、到百分之几、还剩几个」，只能切到转写页看。
+  const asrSt = window._asrQueueState || null;
+  const asrCur = asrSt && asrSt.current ? asrSt.current : null;
+  const asrPendN = asrSt && Array.isArray(asrSt.pending) ? asrSt.pending.length : 0;
+  const asrBusy = !!asrCur || asrPendN > 0 || !!(asrSt && asrSt.paused);
+  const pipeN = runningN + (asrCur ? 1 : 0);
+  const pipeSub = (asrCur || asrPendN)
+    ? (asrCur ? '转写 ' + asrCur.pct + '% · ' : '') + '待转 ' + asrPendN + ' · ' + (heldN || failN ? heldN + ' 挂起 · ' + failN + ' 失败' : '无挂起 · 无失败')
+    : ((heldN || failN) ? heldN + ' 挂起 · ' + failN + ' 失败' : '无挂起 · 无失败');
   // KPI：4 等分无洞指标带（1:1 preview metric-cell：k/v/sub 三行，点击跳对应视图）
   const kp = $('dashKpis');
   if (kp) {
@@ -1796,7 +1895,7 @@ function renderDash() {
       '<button type="button" class="metric-cell" onclick="go(\'library\')"><span class="metric-k">累计归档 / 本周新增</span><span class="metric-v">' + dashFmtN(totalArc) + (weekNew ? ' <span style="font-size:13px;color:var(--sem-ok)">+' + weekNew + '</span>' : '') + '</span><span class="metric-sub">总占用 ' + esc(fmtBytes((libData && libData.totalSize) || 0)) + (weekNew ? '' : ' · 近 7 天无新增') + '</span></button>' +
       '<button type="button" class="metric-cell" onclick="_gotoSettingsCard(\'set-downloads\')"><span class="metric-k">磁盘余量</span><span class="metric-v">' + freeTxt + '</span><span class="metric-sub">' + capSub + '</span></button>' +
       '<button type="button" class="metric-cell" onclick="go(\'subs\')"><span class="metric-k">订阅健康度</span><span class="metric-v">' + dashFmtN(healthy) + ' / ' + dashFmtN(subs.length) + '</span><span class="metric-sub">' + (needN ? '<span style="color:var(--sem-warn)">' + goneSubs.length + ' 删帖 · ' + failN + ' 失败</span>' : (subs.length ? (paused.length ? paused.length + ' 个已暂停' : '全部正常') : '还没有订阅')) + '</span></button>' +
-      '<button type="button" class="metric-cell" onclick="go(\'tasks\')"><span class="metric-k">后台管道</span><span class="metric-v">' + (runningN ? runningN + ' 运行' : '空闲') + '</span><span class="metric-sub">' + ((heldN || failN) ? heldN + ' 挂起 · ' + failN + ' 失败' : '无挂起 · 无失败') + '</span></button>';
+      '<button type="button" class="metric-cell" onclick="go(\'tasks\')"><span class="metric-k">后台管道</span><span class="metric-v">' + (pipeN ? pipeN + ' 运行' : '空闲') + '</span><span class="metric-sub">' + esc(pipeSub) + '</span></button>';
   }
   // 待处置事项（1:1 preview：ks-row 列表——删帖对照 / 登录态修复 / 失败任务重试；空态一行）
   const todo = $('dashTodo');
@@ -1884,6 +1983,33 @@ function renderDash() {
         : `<span style="color:var(--sem-warn);font-weight:600" role="button" tabindex="0" onclick="_gotoSettingsCard('set-engines')" title="点击去引擎设置">引擎缺失：${esc((_engState.missing || []).join(' / '))}</span>`;
       eng.innerHTML = '<div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">' + engBadge2 + '<button type="button" class="ks-btn" onclick="_gotoSettingsCard(\'set-engines\')">引擎与策略</button></div>' +
         '<div style="display:flex;align-items:center;gap:8px;"><span class="set-desc">近 7 日归档趋势</span><svg width="96" height="22" viewBox="0 0 96 22" aria-hidden="true"><polyline fill="none" stroke="var(--accent)" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" points="' + poly + '"/></svg></div>';
+    }
+  }
+  // V09-07：转写进行中（巡检页可见）——本地转写走独立队列，不占下载任务管道，
+  // 此前巡检页看不到任何转写迹象（用户反馈「转写时在巡检中看不到进程」）。
+  // 这里如实展示：正在转写哪个文件、百分比、待转几条、是否已暂停；空闲时不占版面。
+  {
+    const head = $('dashAsrHead'), box = $('dashAsr');
+    if (head && box) {
+      if (!asrBusy) { head.style.display = 'none'; box.style.display = 'none'; box.innerHTML = ''; }
+      else {
+        head.style.display = ''; box.style.display = '';
+        const curName = asrCur ? esc(asrCur.name) : '';
+        const pct = asrCur && asrCur.pct != null ? asrCur.pct : null;
+        const phase = asrCur && asrCur.phase ? esc(asrCur.phase) : '';
+        const eta = asrCur && asrCur.etaSec != null ? ' · 预计还需 ' + Math.max(1, Math.round(asrCur.etaSec / 60)) + ' 分钟' : '';
+        const pendList = (asrSt && Array.isArray(asrSt.pending) ? asrSt.pending : []).slice(0, 3)
+          .map(p => '<div class="ks-row"><span class="row-title">' + esc(p.name) + '</span><span class="row-meta">等待转写</span></div>').join('');
+        box.innerHTML =
+          (asrCur
+            ? '<div class="ks-row"><span class="row-title">正在转写：' + curName + '</span>'
+              + '<span class="row-meta">' + (pct != null ? pct + '%' : '准备中') + (phase ? ' · ' + phase : '') + eta + '</span>'
+              + '<span class="row-status"><span class="tag run">转写中</span></span></div>'
+              + (pct != null ? '<div class="task-prog"><i style="width:' + pct + '%"></i></div>' : '')
+            : '<div class="ks-row"><span class="row-title">转写队列' + (asrSt && asrSt.paused ? '已暂停' : '空闲') + '</span><span class="row-meta">' + asrPendN + ' 个待转</span></div>')
+          + pendList
+          + '<div class="ks-row"><span class="row-meta" style="grid-column:2/6">转写在本机进行，不占用下载管道；进度随引擎回报实时刷新。</span></div>';
+      }
     }
   }
   // 近期入库成果（1:1 preview：media-row——站点徽章 + 形态图标 + 文稿/删帖角标 + 打开按钮）

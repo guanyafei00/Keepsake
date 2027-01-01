@@ -30,7 +30,7 @@ function registerIpc(ipcMain) {
   // V09-05：byEngine 按引擎分组给模型清单（内置引擎的模型由 asr.js 管；其余引擎的模型由引擎
   // 自己在 --models-dir 内管理，框架只给描述）。只是加字段，不新增 IPC 通道（基线 241 不变）。
   // V09-06：byEngineView 是「引擎级模型二级选框」的数据源——每引擎带清单 + 当前选中模型 id。
-  ipcMain.handle('asr:models', () => ({ models: asr.listModels(), byEngine: asr.modelsByEngine(), byEngineView: asr.engineModelsView(), mirrors: asr.MIRRORS, mirror: asr.getMirror(), activeModel: asr.anyModel(), engineReady: asr.engineReady(), modelsDir: asr.modelsDir() || '', defaultModelsDir: path.join(app.getPath('userData'), 'asr-models') }));
+  ipcMain.handle('asr:models', () => ({ models: asr.listModels(), byEngine: asr.modelsByEngine(), byEngineView: asr.engineModelsView(), mirrors: asr.MIRRORS, mirror: asr.getMirror(), activeModel: asr.anyModel(), engineReady: asr.engineReady(), modelsDir: asr.modelsDir() || '', defaultModelsDir: path.join(app.getPath('userData'), 'asr-models'), enginesDir: asr.enginesDir() || '' }));
   // V08-01：转写引擎适配器（多引擎探测/切换；设备回退说明在 enginesStatus 内）
   // opts.fresh=true：跳过 python 探测缓存重新检测（「重新检测」按钮 / pip 安装完成后用）
   ipcMain.handle('asr:engines', (e, opts) => asr.enginesStatus({ fresh: !!(opts && opts.fresh) }));
@@ -87,7 +87,13 @@ function registerIpc(ipcMain) {
     const ok = asr.setActive(id);
     return ok ? { ok: true, activeModel: asr.anyModel() } : { ok: false, reason: '该模型尚未下载或不存在' };
   });
-  ipcMain.handle('asr:deleteModel', (e, { id }) => asr.deleteModel(id));
+  ipcMain.handle('asr:deleteModel', (e, { id, engine, runtime } = {}) => {
+    // V09-07：带 engine 时＝删除「按引擎下载的模型」目录；带 runtime 时＝删除该原生引擎的运行时。
+    // 复用同一通道（不新增 IPC，基线仍 241）。
+    if (runtime && engine) return asr.deleteNativeRuntime(engine);
+    if (engine) return asr.deleteEngineModel(engine, id);
+    return asr.deleteModel(id);
+  });
   ipcMain.handle('asr:download', (e, { id, engine, runtimeEngine } = {}) => {
     // 防双击并发下载（同一模型同时只允许一个下载任务
     // V09-06：带 engine 参数时＝按引擎下载该引擎的模型（多文件，逐文件 sha256 校验）
@@ -108,15 +114,22 @@ function registerIpc(ipcMain) {
           });
     return p.finally(() => _asrDownloading.delete(key));
   });
-  ipcMain.handle('asr:cancelDownload', async (e, { id }) => {
-    if (_asrCanceling.has(id)) return { ok: false };
-    _asrCanceling.add(id);   // 必须先锁住同 id；downloadModel 的 Promise rejection 会先触发 finally 删除 downloading
+  ipcMain.handle('asr:cancelDownload', async (e, { id, engine, runtimeEngine } = {}) => {
+    // V09-07：取消的并发键必须与 asr:download 完全一致（此前下载用 'engine:id'/'rt:engine'
+    // 而取消只用裸 id → 键对不上：取消无效，且 _asrDownloading 的键永不释放，
+    // 该模型从此再也下不了，直到重启）。
+    const key = runtimeEngine ? ('rt:' + runtimeEngine) : (engine ? (engine + ':' + id) : id);
+    if (_asrCanceling.has(key)) return { ok: false };
+    _asrCanceling.add(key);   // 必须先锁住同键；下载 Promise rejection 会先触发 finally 删除 downloading
     try {
-      const ok = await asr.cancelDownload(id);
-      _asrDownloading.delete(id);
+      let ok = false;
+      if (runtimeEngine) ok = asr.cancelNativeRuntimeDownload(runtimeEngine);
+      else if (engine) ok = asr.cancelEngineModelDownload(engine, id);
+      else ok = await asr.cancelDownload(id);
+      _asrDownloading.delete(key);
       return { ok };
     } finally {
-      _asrCanceling.delete(id);   // 文件流已 close 且 .part 已清理后，才允许重新下载
+      _asrCanceling.delete(key);   // 文件流已 close 且 .part 已清理后，才允许重新下载
     }
   });
   ipcMain.handle('asr:transcribe', (e, { filePath }) => {
