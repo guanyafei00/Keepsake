@@ -89,6 +89,7 @@ let SrvPort = 0;
     // ① 设置页入口卡 + 卡主体
     const r1 = await cdpEval(Ws, `(async () => {
       let spErr = '';
+      for (let i = 0; i < 80 && typeof switchPage !== 'function'; i++) await new Promise(r => setTimeout(r, 100));   // 等 ui.js 就绪（启动早期 eval 会撞上脚本未执行完）
       try { switchPage('settings'); } catch (e) { spErr = String(e && e.message); }
       await new Promise(r => setTimeout(r, 600));
       const entry = document.body.textContent.includes('手机访问（只读）');

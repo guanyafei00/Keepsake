@@ -70,6 +70,7 @@ function get(url, headers) {
   Object.assign(settings, { mobileServerOn: true });
   const tr = mob.renewToken();
   assert.strictEqual(tr.ok, true, 'renewToken 应成功');
+  let curToken = tr.token;   // ④ 会 renew——此后用例一律用 curToken（令牌明文只返回一次）
 
   await t('② token 认证：无 token 401 / 错 token 401 / 对 token 200（health 匿名例外）', async () => {
     const r0 = await mob.start();
@@ -146,6 +147,7 @@ function get(url, headers) {
     assert.strictEqual(old1.status, 401, '旧 token 应 401');
     const new1 = await get(base + '/api/library', { Authorization: 'Bearer ' + r2.token });
     assert.strictEqual(new1.status, 200, '新 token 200');
+    curToken = r2.token;
   });
 
   await t('⑤ stop：关闭后 running=false，再 stop 幂等', async () => {
@@ -157,15 +159,94 @@ function get(url, headers) {
     assert.strictEqual(s2.ok, true, '幂等');
   });
 
-  await t('⑥ tokenOk / resolveInside / sniffMime 纯函数', () => {
+  await t('⑥ tokenOk / resolveInside / sniffMime 纯函数', async () => {
     const stored = { hash: require('crypto').createHash('sha256').update('abc').digest('hex') };
     assert.strictEqual(mob.tokenOk('abc', stored), true);
     assert.strictEqual(mob.tokenOk('abd', stored), false);
     assert.strictEqual(mob.tokenOk('', stored), false);
-    assert.strictEqual(mob.resolveInside(''), null);
+    assert.strictEqual(await mob.resolveInside(''), null);
     assert.ok(mob.sniffMime(Buffer.from([0xFF, 0xD8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0])) === 'image/jpeg');
     assert.ok(mob.sniffMime(Buffer.alloc(12)) === '');
   });
+
+  await t('⑦ HEAD /api/health 放行（探活惯例；其余端点 HEAD 仍 405）', async () => {
+    const base = 'http://127.0.0.1:' + mob.state().port;
+    if (!mob.state().running) await mob.start();
+    const h7 = await new Promise((resolve, reject) => {
+      const req = http.request(base + '/api/health', { method: 'HEAD' }, res => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+      req.on('error', reject); req.end();
+    });
+    assert.strictEqual(h7, 200, 'HEAD health 应 200，实际 ' + h7);
+    const h7b = await new Promise((resolve, reject) => {
+      const req = http.request(base + '/api/library', { method: 'HEAD' }, res => { res.resume(); res.on('end', () => resolve(res.statusCode)); });
+      req.on('error', reject); req.end();
+    });
+    assert.strictEqual(h7b, 405, 'HEAD 非 health 端点仍 405');
+  });
+
+  await t('⑧ 符号链接/junction 逃逸：outDir 内链接指向外部 → 403', async () => {
+    const base = 'http://127.0.0.1:' + mob.state().port;
+    const tok = { Authorization: 'Bearer ' + curToken };
+    // 造 outDir 外的秘密文件 + outDir 内指向它的链接
+    const outsideDir = path.join(tmp, 'outside');
+    fs.mkdirSync(outsideDir, { recursive: true });
+    const secretFile = path.join(outsideDir, 'secret.txt');
+    fs.writeFileSync(secretFile, 'TOP-SECRET-OUTSIDE');
+    const linkPath = path.join(outDir, 'esc');
+    let linked = false;
+    try {
+      if (process.platform === 'win32') fs.symlinkSync(outsideDir, linkPath, 'junction');
+      else fs.symlinkSync(outsideDir, linkPath, 'dir');
+      linked = true;
+    } catch (e) { /* 无权限造链接：跳过（不判失败） */ }
+    if (!linked) { results.push('SKIP | ⑧ 无法创建链接（权限受限）'); return; }
+    const r8 = await get(base + '/api/text?path=' + encodeURIComponent(path.join(linkPath, 'secret.txt')), tok);
+    assert.strictEqual(r8.status, 403, '链接逃逸应 403，实际 ' + r8.status + ' body=' + r8.body.slice(0, 80));
+    const r8b = await get(base + '/api/meta?path=' + encodeURIComponent(path.join(linkPath, 'secret.txt')), tok);
+    assert.strictEqual(r8b.status, 403, 'meta 同样 403');
+    // outDir 内真实文件不受影响
+    const r8c = await get(base + '/api/text?path=' + encodeURIComponent(path.join(outDir, 'bilibili', 'up1', 'v [BV1abc12345x].comments.md')), tok);
+    assert.strictEqual(r8c.status, 200, '库内正常文件仍可读');
+  });
+
+  await t('⑨ stop 与并发 start 竞态：快速开关后不得留下监听中的幽灵服务', async () => {
+    await mob.stop();
+    const p1 = mob.start();          // 故意不 await——模拟用户快速切换
+    const p2 = mob.stop();           // stop 须等 start 完成后再关闭
+    await Promise.all([p1, p2]);
+    await new Promise(r => setTimeout(r, 120));
+    assert.strictEqual(mob.state().running, false, '竞态后 running 必须 false');
+    // 端口必须真的没人监听（连接应被拒）
+    const closed = await new Promise(resolve => {
+      const s = require('net').connect(mob.state().port, '127.0.0.1');
+      s.on('connect', () => { s.destroy(); resolve(false); });
+      s.on('error', () => resolve(true));
+      setTimeout(() => { try { s.destroy(); } catch (e) {} resolve(true); }, 1500);
+    });
+    assert.strictEqual(closed, true, '端口仍在监听——幽灵服务');
+  });
+
+  await t('⑩ media Range 边界：bytes=5- / bytes=0- / suffix 越长截断', async () => {
+    const base = 'http://127.0.0.1:' + mob.state().port;
+    if (!mob.state().running) await mob.start();
+    const tok = { Authorization: 'Bearer ' + curToken };
+    const mp = encodeURIComponent(path.join(outDir, 'bilibili', 'up1', 'v [BV1abc12345x].mp4'));
+    const rA = await get(base + '/api/media?path=' + mp, { ...tok, Range: 'bytes=5-' });
+    assert.strictEqual(rA.status, 206);
+    assert.strictEqual(rA.headers['content-range'], 'bytes 5-15/16');
+    assert.strictEqual(rA.body, '56789ABCDEF');
+    const rB = await get(base + '/api/media?path=' + mp, { ...tok, Range: 'bytes=0-' });
+    assert.strictEqual(rB.status, 206);
+    assert.strictEqual(rB.headers['content-range'], 'bytes 0-15/16');
+    assert.strictEqual(rB.body.length, 16);
+    const rC = await get(base + '/api/media?path=' + mp, { ...tok, Range: 'bytes=-999' });
+    assert.strictEqual(rC.status, 206);
+    assert.strictEqual(rC.headers['content-range'], 'bytes 0-15/16');
+    assert.strictEqual(rC.body.length, 16, 'suffix 超长取全文件');
+  });
+
+  // 防挂保险丝：红态/异常态下幽灵监听句柄会吊住事件循环，10s 强制按结果退出
+  setTimeout(() => { console.log('FORCE-EXIT（幽灵句柄防挂）'); process.exit(nFail === 0 ? 0 : 1); }, 10000).unref();
 
   for (const line of results) console.log(line);
   console.log(nFail === 0 ? `\nPASS | test_v09_mobile_server ${results.length}/${results.length}` : `\nFAIL | ${nFail} 项失败`);

@@ -56,18 +56,27 @@ function extractToken(req, u) {
   return (u && u.searchParams.get('token')) || '';
 }
 
-function resolveInside(rawPath) {
+async function resolveInside(rawPath) {
   const outDir = path.resolve(String(_cfg.outDirOf() || ''));
   if (!rawPath) return null;
   const real = path.resolve(String(rawPath));
   if (!real.toLowerCase().startsWith(outDir.toLowerCase() + path.sep)) return null;
+  // 词法检查不够：outDir 内的符号链接/junction 可指向库外——realpath 后仍须落在 outDir 内
+  // （请求方是网络客户端，路径参数不可信；库内正常文件不受影响）
+  try {
+    const [rp, ro] = await Promise.all([fs.promises.realpath(real), fs.promises.realpath(outDir)]);
+    if (!rp.toLowerCase().startsWith(ro.toLowerCase() + path.sep)) return null;
+  } catch (e) { /* 不存在：留给上层 stat 404，词法路径照常返回 */ }
   return real;
 }
 
 async function handle(req, res) {
   const u = new URL(req.url, 'http://x');
+  // health 探活放行 GET/HEAD（惯例；Node 对 HEAD 自动丢弃响应体）
+  if (u.pathname === '/api/health' && (req.method === 'GET' || req.method === 'HEAD')) {
+    return reply(res, 200, { ok: true, service: 'keepsake-mobile' });
+  }
   if (req.method !== 'GET') return reply(res, 405, { ok: false, error: '只读服务仅支持 GET' });
-  if (u.pathname === '/api/health') return reply(res, 200, { ok: true, service: 'keepsake-mobile' });
   const s = _cfg.getSettings();
   if (!tokenOk(extractToken(req, u), s.mobileToken)) {
     return reply(res, 401, { ok: false, error: 'unauthorized（缺少或无效的访问令牌）' });
@@ -86,7 +95,7 @@ async function handle(req, res) {
       return reply(res, 200, { ok: true, version: String(_cfg.version || ''), groups });
     }
     const p = u.searchParams.get('path');
-    const inside = resolveInside(p);
+    const inside = await resolveInside(p);
     if (!inside) return reply(res, 403, { ok: false, error: 'path 不在媒体库内或缺失' });
     if (u.pathname === '/api/meta') {
       let st = null;
@@ -123,15 +132,17 @@ async function handle(req, res) {
         else { sPos = parseInt(m[1], 10); if (sPos >= st.size) return reply(res, 416, { ok: false, error: 'Range 起点越界' }); ePos = m[2] === '' ? st.size - 1 : Math.min(parseInt(m[2], 10), st.size - 1); }
         if (ePos < sPos) return reply(res, 416, { ok: false, error: 'Range 无效' });
         const len = ePos - sPos + 1;
-        const buf = Buffer.alloc(len);
-        const fh2 = await fs.promises.open(inside, 'r');
-        try { await fh2.read(buf, 0, len, sPos); } finally { await fh2.close(); }
+        // 流式回传（createReadStream start/end）：bytes=0- 的「整文件区间」不再整块进内存
         res.writeHead(206, { 'Content-Type': ct, 'Content-Length': len, 'Content-Range': `bytes ${sPos}-${ePos}/${st.size}`, ...CORS });
-        return void res.end(buf);
+        const rs = fs.createReadStream(inside, { start: sPos, end: ePos });
+        rs.on('error', () => { try { res.destroy(); } catch (e2) {} });
+        return void rs.pipe(res);
       }
-      const buf = await fs.promises.readFile(inside);
+      // 无 Range：全量流式（不 readFile——2GB 视频全量入内存会爆）
       res.writeHead(200, { 'Content-Type': ct, 'Content-Length': st.size, ...CORS });
-      return void res.end(buf);
+      const rs = fs.createReadStream(inside);
+      rs.on('error', () => { try { res.destroy(); } catch (e2) {} });
+      return void rs.pipe(res);
     }
   } catch (e) {
     return reply(res, 500, { ok: false, error: String((e && e.message) || e).slice(0, 160) });
@@ -181,7 +192,10 @@ function start() {
   return _starting;
 }
 
-function stop() {
+async function stop() {
+  // 竞态防护：start 还在监听途中就收到 stop（用户快速开关切换 / setBind 重启）——
+  // 必须等 start 落定后再关，否则 listen 回调稍后把 _srv 设回去，留下幽灵服务
+  if (_starting) { try { await _starting; } catch (e) {} }
   return new Promise((resolve) => {
     if (!_srv) return resolve({ ok: true });
     const srv = _srv; _srv = null; _port = 0;
