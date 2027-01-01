@@ -22,7 +22,7 @@
 
 ## 下载安装
 
-到 [Releases](https://github.com/guanyafei00/Keepsake/releases/latest) 下载。页面里文件很多（36 项），**你只需要下载下面 3 个安装包中的 1 个**，其余文件是软件首启时自己下载的组件，不用手动下（用途见下一节）：
+到 [Releases](https://github.com/guanyafei00/Keepsake/releases/latest) 下载最新版。页面里文件很多，**你只需要下载下面 3 个安装包中的 1 个**，其余文件是软件首启时自己下载的组件，不用手动下（用途见下一节）：
 
 - **Windows**：`Keepsake-Setup-x.y.z.exe`，双击按提示安装，装完从桌面/开始菜单打开（旧版本可直接覆盖安装，数据保留）。若弹出 SmartScreen 提示，点「更多信息 → 仍要运行」（当前版本无代码签名证书，属正常提示）
 - **macOS**（分架构包，按芯片选，选错装不上或跑不动）：
@@ -34,17 +34,18 @@
 
 ### Release 页面这么多文件是干什么的
 
-36 项资产分五类，只有第一类是给人下载的：
+Release 资产分六类，只有第一类是给人下载的（具体数量随版本变化，不必逐个核对）：
 
 | 类别 | 文件 | 用途 |
 |------|------|------|
-| 安装包（3 个，**只下 1 个**） | `Keepsake-Setup-x.y.z.exe`、`Keepsake-x.y.z-arm64.dmg`、`Keepsake-x.y.z-x64.dmg` | Windows / Mac 两个芯片架构的安装包，按上节选 |
-| 引擎组件（11 个） | `bili-probe-*`（B 站探针，Win/mac 双架构）、`whisper-*`（本地转写引擎）、`ffmpeg-macos-*`、`gallery-dl-macos-*` | 首启时软件按你的平台自动下载对应那一份，不用手动下。yt-dlp、Windows 版 gallery-dl/FFmpeg 直接取自各项目官方发布，所以不在此列表 |
-| whisper 动态库（11 个） | `ggml*.dll` | Windows 版 whisper 的计算库，含不同 CPU 指令集变体，软件自动选与你 CPU 匹配的，同样不用手动下 |
-| 校验清单（7 个） | `binary-manifest.json` 及各引擎的 `*-mac.json` / `*-win.json` | 记录每个引擎文件的 SHA-256 哈希，软件下载后逐个核对，防下载损坏或被篡改 |
-| 校验和与源码（4 个） | `SHA256SUMS.txt`、`SHA256SUMS-mac.txt`、`Source code (zip/tar.gz)` | 前两个供手动核对安装包哈希；源码包是 GitHub 自动生成的，不用下 |
+| 安装包（**只下 1 个**） | `Keepsake-Setup-x.y.z.exe`、`Keepsake-x.y.z-arm64.dmg`、`Keepsake-x.y.z-x64.dmg` | Windows / Mac 两个芯片架构的安装包，按上节选 |
+| 引擎组件 | `bili-probe-*`（B 站探针，Win/mac 双架构）、`whisper-*`（本地转写引擎）、`ffmpeg-macos-*`、`gallery-dl-macos-*` | 首启时软件按你的平台自动下载对应那一份，不用手动下。yt-dlp、Windows 版 gallery-dl/FFmpeg 直接取自各项目官方发布，所以不在此列表 |
+| whisper 动态库 | `ggml*.dll` | Windows 版 whisper 的计算库，含不同 CPU 指令集变体，软件自动选与你 CPU 匹配的，同样不用手动下 |
+| 校验清单 | `binary-manifest.json` 及各引擎的 `*-mac.json` / `*-win.json` | 记录每个引擎文件的 SHA-256 哈希，软件下载后逐个核对，防下载损坏或被篡改 |
+| 浏览器插件 | `Keepsake-Extension-*.zip` | 可选的收藏按钮插件；新版也可在软件内「设置 → AI 与集成 → 浏览器插件桥」直接下载，见下文「教程：浏览器插件」一节 |
+| 校验和与源码 | `SHA256SUMS.txt`、`SHA256SUMS-mac.txt`、`Source code (zip/tar.gz)` | 前两个供手动核对安装包哈希；源码包是 GitHub 自动生成的，不用下 |
 
-一句话：**普通用户只下安装包，其余 33 项不用手动下载**——引擎与校验清单由软件首启自动取，校验和与源码包只供手动核对或开发使用。
+一句话：**普通用户只下安装包，其余都不用手动下载**——引擎与校验清单由软件首启自动取，校验和与源码包只供手动核对或开发使用。
 
 ### 快速上手（5 分钟）
 
@@ -259,7 +260,7 @@ AI 能用的工具：`library_query`（搜标题/作者/字幕全文）、`expor
 
 ## 当前版本说明
 
-当前最新版 v0.6.0。功能还在持续打磨，可能有 Bug，重要资料请自行备份。
+当前最新版见 [Releases](https://github.com/guanyafei00/Keepsake/releases/latest) 的 Latest 标记（本文不再写死版本号，避免与实际发布脱节）。功能还在持续打磨，可能有 Bug，重要资料请自行备份。
 各版本更新记录见 [更新日志](docs/CHANGELOG.md)，旧版本仅供查阅，下载请始终用最新版。
 
 ## Roadmap
