@@ -18,6 +18,16 @@ const PORT_TRIES = 10;
 const TEXT_MAX_BYTES = 2 * 1024 * 1024;     // /api/text 单次响应上限
 const LIBRARY_MAX_FILES = 2000;             // /api/library 列表截断
 const TEXT_EXT_OK = new Set(['.md', '.txt', '.srt', '.vtt', '.ass', '.ssa', '.lrc', '.json', '.csv', '.comments.md']);
+// 只读端壳页（V09-02）：单文件自包含（无外部资源），匿名可取（壳内无任何数据，全部数据走鉴权 API）
+const SHELL_PATH = path.join(__dirname, '..', 'static', 'mobile.html');
+let _shellCache = null;
+function shellHtml() {
+  try {
+    const st = fs.statSync(SHELL_PATH);
+    if (!_shellCache || _shellCache.mtime !== st.mtimeMs) _shellCache = { buf: fs.readFileSync(SHELL_PATH), mtime: st.mtimeMs };
+    return _shellCache.buf;
+  } catch (e) { return null; }
+}
 const MEDIA_EXT = { '.mp4': 'video/mp4', '.webm': 'video/webm', '.mkv': 'video/x-matroska', '.m4a': 'audio/mp4', '.mp3': 'audio/mpeg', '.flac': 'audio/flac', '.wav': 'audio/wav', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.cbz': 'application/zip', '.epub': 'application/epub+zip' };
 // 魔数嗅探优先（扩展名可能不可信），与 main.js ksimg 口径一致
 function sniffMime(head) {
@@ -77,6 +87,13 @@ async function handle(req, res) {
     return reply(res, 200, { ok: true, service: 'keepsake-mobile' });
   }
   if (req.method !== 'GET') return reply(res, 405, { ok: false, error: '只读服务仅支持 GET' });
+  // 只读端壳页：匿名可取（壳内无数据；JS 全部走鉴权 API）
+  if (u.pathname === '/' || u.pathname === '/index.html') {
+    const sh = shellHtml();
+    if (!sh) return reply(res, 500, { ok: false, error: '壳页缺失（static/mobile.html）' });
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8', 'Content-Length': sh.length, 'Cache-Control': 'no-cache' });
+    return void res.end(sh);
+  }
   const s = _cfg.getSettings();
   if (!tokenOk(extractToken(req, u), s.mobileToken)) {
     return reply(res, 401, { ok: false, error: 'unauthorized（缺少或无效的访问令牌）' });

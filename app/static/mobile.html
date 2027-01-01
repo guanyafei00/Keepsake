@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Keepsake 只读端</title>
+<style>
+:root { --bg:#121417; --panel:#1b1e23; --panel2:#22262d; --line:#2e333c; --txt:#e8eaed; --txt2:#9aa3ad; --acc:#4f8cff; --ok:#3fb96f; --warn:#d9a13b; }
+* { box-sizing:border-box; margin:0; padding:0; }
+body { background:var(--bg); color:var(--txt); font:15px/1.6 -apple-system,'Segoe UI',Roboto,'PingFang SC','Microsoft YaHei',sans-serif; padding:12px; max-width:860px; margin:0 auto; }
+h1 { font-size:18px; margin:4px 0 10px; }
+.panel { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px; margin-bottom:12px; }
+input,button,select { font:inherit; background:var(--panel2); color:var(--txt); border:1px solid var(--line); border-radius:8px; padding:8px 10px; }
+button { cursor:pointer; } button:active { opacity:.7; }
+input[type=text],input[type=password] { width:100%; }
+.btn { background:var(--acc); border-color:var(--acc); color:#fff; }
+.muted { color:var(--txt2); font-size:13px; }
+.row { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+.search { margin-bottom:10px; }
+.grp { margin-bottom:8px; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+.grp-h { padding:8px 10px; background:var(--panel2); cursor:pointer; display:flex; justify-content:space-between; gap:8px; }
+.grp-b { padding:4px 0; }
+.file { padding:6px 12px; cursor:pointer; border-top:1px solid var(--line); display:flex; justify-content:space-between; gap:8px; }
+.file:hover { background:var(--panel2); }
+.fname { word-break:break-all; }
+.fsize { color:var(--txt2); font-size:12px; white-space:nowrap; }
+.tag { font-size:11px; border:1px solid var(--line); border-radius:4px; padding:0 5px; color:var(--txt2); }
+video,audio,img { max-width:100%; border-radius:8px; background:#000; }
+pre { white-space:pre-wrap; word-break:break-all; background:var(--panel2); border-radius:8px; padding:10px; font:13px/1.6 Consolas,monospace; max-height:60vh; overflow:auto; }
+.err { color:#ff8a8a; }
+#viewer:empty { display:none; }
+</style>
+</head>
+<body>
+<h1>📦 Keepsake 只读端</h1>
+
+<div class="panel" id="gatePanel">
+  <div class="muted" style="margin-bottom:8px">首次使用：在电脑端 设置 → 本地连接 → 手机访问（只读） 开启服务并生成令牌，把令牌填到这里。</div>
+  <div class="row">
+    <input type="password" id="tok" placeholder="访问令牌（只存本机浏览器）" autocomplete="off">
+    <button class="btn" onclick="saveTok()">进入</button>
+  </div>
+  <div class="muted" id="gateErr" style="margin-top:8px"></div>
+</div>
+
+<div id="main" hidden>
+  <div class="panel">
+    <div class="row">
+      <button onclick="loadLib()">刷新媒体库</button>
+      <span class="muted" id="libStat"></span>
+      <button style="margin-left:auto" onclick="logout()">退出令牌</button>
+    </div>
+    <div style="margin-top:10px"><input type="text" class="search" id="q" placeholder="搜索文件名 / UP主 / 分组…" oninput="renderLib()"></div>
+  </div>
+  <div id="libList"></div>
+  <div id="viewer"></div>
+  <div class="muted" style="text-align:center;margin:16px 0">只读视图 · 数据来自本机 Keepsake</div>
+</div>
+
+<script>
+'use strict';
+var TOK = localStorage.getItem('ks_token') || '';
+var LIB = null;
+
+function api(path, opts) {
+  return fetch(path, Object.assign({ headers: { 'Authorization': 'Bearer ' + TOK } }, opts || {}));
+}
+function fmtSize(n) { if (!n && n !== 0) return ''; var u = ['B','KB','MB','GB'], i = 0; while (n >= 1024 && i < 3) { n /= 1024; i++; } return (i ? n.toFixed(1) : n) + ' ' + u[i]; }
+function esc(s) { var d = document.createElement('div'); d.textContent = String(s == null ? '' : s); return d.innerHTML; }
+
+async function saveTok() {
+  var t = document.getElementById('tok').value.trim();
+  if (!t) return;
+  TOK = t;
+  var r = await api('/api/library');
+  if (r.status === 200) { localStorage.setItem('ks_token', t); document.getElementById('gateErr').textContent = ''; enter(); }
+  else { document.getElementById('gateErr').textContent = '令牌无效（' + r.status + '）——请核对电脑端生成的令牌'; }
+}
+function logout() { localStorage.removeItem('ks_token'); TOK = ''; location.reload(); }
+
+async function enter() {
+  document.getElementById('gatePanel').hidden = true;
+  document.getElementById('main').hidden = false;
+  document.getElementById('tok').value = '';
+  await loadLib();
+}
+
+var TEXT_EXT = /\.(md|txt|srt|vtt|ass|ssa|lrc|json|csv|comments\.md)$/i;
+var MEDIA_KIND = { '.mp4':'video', '.webm':'video', '.mkv':'video', '.m4a':'audio', '.mp3':'audio', '.flac':'audio', '.wav':'audio', '.jpg':'img', '.jpeg':'img', '.png':'img', '.webp':'img', '.gif':'img' };
+
+async function loadLib() {
+  var stat = document.getElementById('libStat');
+  stat.textContent = '加载中…';
+  try {
+    var r = await api('/api/library');
+    if (r.status === 401) { logout(); return; }
+    var j = await r.json();
+    LIB = j.groups || [];
+    stat.textContent = LIB.length + ' 个分组';
+    renderLib();
+  } catch (e) { stat.textContent = ''; alert('加载失败：' + e.message); }
+}
+
+function renderLib() {
+  var q = (document.getElementById('q').value || '').trim().toLowerCase();
+  var box = document.getElementById('libList');
+  var html = '';
+  var total = 0;
+  for (var g of LIB) {
+    var files = (g.files || []).filter(function (f) {
+      if (!q) return true;
+      return (f.name || '').toLowerCase().includes(q) || (g.uploader || '').toLowerCase().includes(q) || (g.site || '').toLowerCase().includes(q);
+    });
+    if (!files.length) continue;
+    total += files.length;
+    var id = 'g' + Math.abs((g.site + g.uploader).split('').reduce(function (a, c) { return (a * 31 + c.charCodeAt(0)) | 0; }, 7));
+    html += '<div class="grp"><div class="grp-h" onclick="var b=this.nextElementSibling;b.hidden=!b.hidden">'
+      + '<span>' + esc(g.uploader || g.site || '未分组') + ' <span class="tag">' + esc(g.site || '') + '</span></span>'
+      + '<span class="muted">' + files.length + ' 个文件</span></div><div class="grp-b" hidden>';
+    for (var f of files) {
+      html += '<div class="file" onclick="openFile(this)" data-p="' + esc(f.path) + '" data-n="' + esc(f.name || '') + '">'
+        + '<span class="fname">' + esc(f.name || f.path) + '</span><span class="fsize">' + fmtSize(f.size) + '</span></div>';
+    }
+    html += '</div></div>';
+  }
+  box.innerHTML = html || '<div class="panel muted">' + (q ? '没有匹配「' + esc(q) + '」的文件' : '媒体库为空') + '</div>';
+}
+
+function openFile(el) {
+  var p = el.getAttribute('data-p'), name = el.getAttribute('data-n') || '';
+  var ext = (name.match(/\.[a-z0-9]+$/i) || [''])[0].toLowerCase();
+  var v = document.getElementById('viewer');
+  var kind = MEDIA_KIND[ext];
+  var url = '/api/media?path=' + encodeURIComponent(p) + '&token=' + encodeURIComponent(TOK);
+  if (kind === 'video') v.innerHTML = '<div class="panel"><div class="muted" style="margin-bottom:6px">' + esc(name) + '</div><video controls preload="metadata" src="' + esc(url) + '"></video></div>';
+  else if (kind === 'audio') v.innerHTML = '<div class="panel"><div class="muted" style="margin-bottom:6px">' + esc(name) + '</div><audio controls style="width:100%" src="' + esc(url) + '"></audio></div>';
+  else if (kind === 'img') v.innerHTML = '<div class="panel"><div class="muted" style="margin-bottom:6px">' + esc(name) + '</div><img alt="" src="' + esc(url) + '"></div>';
+  else if (TEXT_EXT.test(name)) loadText(p, name);
+  else v.innerHTML = '<div class="panel"><div class="muted">' + esc(name) + '（该类型暂不支持在线预览，可用播放器直接访问接口地址）</div></div>';
+  v.scrollIntoView({ behavior: 'smooth' });
+}
+
+async function loadText(p, name) {
+  var v = document.getElementById('viewer');
+  v.innerHTML = '<div class="panel"><div class="muted" style="margin-bottom:6px">' + esc(name) + '</div><pre id="txtPre">加载中…</pre></div>';
+  try {
+    var r = await api('/api/text?path=' + encodeURIComponent(p));
+    if (r.status !== 200) { document.getElementById('txtPre').textContent = '读取失败（' + r.status + '）'; return; }
+    document.getElementById('txtPre').textContent = await r.text();
+  } catch (e) { document.getElementById('txtPre').textContent = '读取失败：' + e.message; }
+}
+
+// 自动进入：已存令牌先验证
+(async function boot() {
+  if (!TOK) return;
+  try {
+    var r = await api('/api/health');
+    if (r.ok) { document.getElementById('tok').value = TOK; await saveTok(); }
+  } catch (e) { /* 服务未开：留在门禁页 */ }
+})();
+</script>
+</body>
+</html>

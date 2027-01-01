@@ -245,6 +245,18 @@ function get(url, headers) {
     assert.strictEqual(rC.body.length, 16, 'suffix 超长取全文件');
   });
 
+  await t('⑪ 只读端壳页：/ 匿名 200 HTML（无 token 无数据），/api 仍 401', async () => {
+    const base = 'http://127.0.0.1:' + mob.state().port;
+    if (!mob.state().running) await mob.start();
+    const sh = await get(base + '/');
+    assert.strictEqual(sh.status, 200, '壳页匿名 200，实际 ' + sh.status);
+    assert.ok(sh.headers['content-type'].includes('text/html'), 'text/html');
+    assert.ok(sh.body.includes('Keepsake 只读端'), '壳页标记存在');
+    assert.ok(!sh.body.includes('TOP-SECRET'), '壳页不含任何库数据');
+    const l401 = await get(base + '/api/library');
+    assert.strictEqual(l401.status, 401, 'API 仍需令牌');
+  });
+
   // 防挂保险丝：红态/异常态下幽灵监听句柄会吊住事件循环，10s 强制按结果退出
   setTimeout(() => { console.log('FORCE-EXIT（幽灵句柄防挂）'); process.exit(nFail === 0 ? 0 : 1); }, 10000).unref();
 

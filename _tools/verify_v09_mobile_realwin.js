@@ -9,6 +9,8 @@
 //   ⑤ 切局域网绑定：settings.mobileBind=lan 且监听自动重启（loopback 可连）
 //   ⑥ 关闭开关：端口断开
 //   ⑦ 全程 0 JS 异常
+//   ⑧⑨ 只读端壳页（V09-02）：node 侧模拟手机浏览器——GET / 匿名 200 壳页 + 带 Bearer 调 /api/library 拿分组
+//   ⑦ 全程 0 JS 异常
 'use strict';
 const { spawn } = require('child_process');
 const fs = require('fs');
@@ -148,6 +150,17 @@ let SrvPort = 0;
     // ⑦ 0 JS 异常
     const errs = await cdpEval(Ws, `window.__errs || []`, 15000);
     checks.push(['⑦ 全程 0 JS 异常', Array.isArray(errs) && errs.length === 0, JSON.stringify(errs).slice(0, 300)]);
+
+    // ⑧ 只读端壳页（V09-02）：node 侧模拟手机浏览器——GET / 匿名取壳（渲染进程 origin 是 file://，
+    // fetch 自身 origin 拿不到 http 服务，壳页流程必须在 node 侧验证）。⑥ 已关服务，先经 IPC 重新开启。
+    await cdpEval(Ws, `(async () => { const s0 = await window.keepsake.mobileState(); if (!s0.running) await window.keepsake.mobileSetOn(true); return 'ok'; })()` , 30000);
+    const sh = await reqRaw('GET', '/');
+    checks.push(['⑧ 壳页 200 且含门禁标记（匿名）', sh.status === 200 && sh.body.toString('utf8').includes('Keepsake 只读端') && sh.body.toString('utf8').includes('访问令牌'), 'status=' + sh.status + ' len=' + sh.body.length]);
+
+    // ⑨ 手机端真实认证流程：壳页 JS 的行为 = 带 Bearer 调 /api/library 拿分组渲染
+    const lib9 = await reqRaw('GET', '/api/library', tok);
+    const j9 = (() => { try { return JSON.parse(lib9.body.toString('utf8')); } catch (e) { return null; } })();
+    checks.push(['⑨ 壳页认证流程：/api/library 200 且有分组可渲染', lib9.status === 200 && !!(j9 && j9.ok) && (j9.groups || []).length >= 1, 'status=' + lib9.status + ' groups=' + (j9 && j9.groups ? j9.groups.length : 'N/A')]);
   } catch (e) {
     checks.push(['FATAL', false, String((e && e.stack) || e).slice(0, 500)]);
   } finally {
