@@ -3,8 +3,15 @@
 //   - whisper-cpp：随包内置（bin/whisper），CPU 运行，模型由 asr.js 管理；
 //   - faster-whisper：Python 插件（pip install faster-whisper），可选 CUDA；
 //   - sensevoice：FunASR SenseVoiceSmall Python 插件，中文优化，可选 CUDA。
-// 插件协议（plugins/asr_plugin_*.py）：stdout 行 `KS_PROGRESS <0-100>`；`KS_ERROR <原因>`；
-// 成功写 <output-base>.srt/.txt（由 asr.js 校验后原子安装，复用既有备份/回滚管线）。
+// V09-05 新增第四类 native（原生运行时，无 Python 依赖）：
+//   命令 = 解释器跑「引擎脚本」（随包 resources/asr_plugins 或用户目录，用户可覆盖），
+//   解释器生产用 Electron 自带 node（process.execPath + ELECTRON_RUN_AS_NODE=1），
+//   零外部依赖；运行时本体（原生库/可执行文件）落在引擎目录，由 runtime.rel 声明相对路径。
+// 插件协议（python 插件与 native 引擎脚本共用同一套）：
+//   stdout 行 `KS_PROGRESS <0-100>`；`KS_ERROR <原因>`；
+//   成功写 <output-base>.srt/.txt（由 asr.js 校验后原子安装，复用既有备份/回滚管线）。
+//   两类引擎的 --model 语义不同：python 插件收「模型 id」（插件自己在 --models-dir 里找/下载），
+//   native 收「模型文件路径」（原生运行时认文件不认 id）。
 'use strict';
 const fs = require('fs');
 const os = require('os');
@@ -13,7 +20,11 @@ const { spawnSync } = require('child_process');
 
 const DEFAULT_ENGINE = 'whisper-cpp';
 
-// 引擎描述（不可变语义：只读使用；模型列表用于 UI 展示/参数默认值）
+// 引擎类型白名单：注册时按此校验，未知 kind 一律拒绝（防止写错 kind 静默不可用）
+const KINDS = Object.freeze(['bundled', 'python', 'native']);
+
+// 引擎描述（默认只读使用；V09-05 起可经 registerEngine 运行期追加，追加项同样只读使用；
+// 模型列表用于 UI 展示/参数默认值）
 const ENGINES = [
   {
     id: 'whisper-cpp',
@@ -62,6 +73,51 @@ function defaultModelOf(eng) {
   if (!eng || !Array.isArray(eng.models) || !eng.models.length) return '';
   const rec = eng.models.find(m => m.rec);
   return (rec || eng.models[0]).id;
+}
+
+// ---- 运行期引擎注册（V09-05）----
+// 生产环境只注册内置三引擎；本组接口供按需扩展引擎（如 native 类型）与单测/真窗验证
+// 注入测试用引擎。注册即校验，非法描述一律拒绝且不污染注册表。
+const _builtinIds = new Set(ENGINES.map(e => e.id));
+const ENGINE_ID_RE = /^[a-z0-9][a-z0-9._-]{0,63}$/;
+
+function normalizeModels(models) {
+  if (!Array.isArray(models)) return [];
+  return models.filter(m => m && m.id).map(m => ({
+    id: String(m.id),
+    label: String(m.label || m.id),
+    sizeMB: Number(m.sizeMB) > 0 ? Number(m.sizeMB) : 0,
+    rec: !!m.rec,
+  }));
+}
+
+function registerEngine(eng) {
+  if (!eng || typeof eng !== 'object') return { ok: false, reason: '引擎描述不是对象' };
+  const id = String(eng.id || '').trim();
+  if (!ENGINE_ID_RE.test(id)) return { ok: false, reason: '引擎 id 非法（只允许小写字母、数字、点、下划线、连字符）' };
+  if (!KINDS.includes(eng.kind)) return { ok: false, reason: '未知引擎类型：' + String(eng.kind) };
+  if (!eng.label || !eng.desc) return { ok: false, reason: '引擎描述不完整（label 与 desc 必填）' };
+  if (eng.kind === 'python' && !eng.module) return { ok: false, reason: 'python 引擎必须声明 module' };
+  if (eng.kind === 'native') {
+    if (!eng.runtime || !Array.isArray(eng.runtime.rel) || !eng.runtime.rel.length) {
+      return { ok: false, reason: '原生引擎必须声明 runtime.rel（运行时在引擎目录下的相对路径）' };
+    }
+    if (!eng.plugin) return { ok: false, reason: '原生引擎必须声明 plugin（引擎脚本）' };
+  }
+  if (ENGINES.some(e => e.id === id)) return { ok: false, reason: '引擎 id 已存在：' + id };
+  const entry = Object.assign({}, eng, { id, models: normalizeModels(eng.models) });
+  ENGINES.push(entry);
+  clearProbeCache();   // 注册表变了，旧探测结论作废
+  return { ok: true, id, engine: entry };
+}
+
+function unregisterEngine(id) {
+  const i = ENGINES.findIndex(e => e.id === id);
+  if (i < 0) return false;
+  if (_builtinIds.has(id)) return false;   // 内置引擎不可移除
+  ENGINES.splice(i, 1);
+  clearProbeCache();
+  return true;
 }
 
 // ---- 运行期配置（由 asr.configure 透传）----
@@ -143,7 +199,7 @@ function resolveDevice(engineId, gpu, requested = 'auto') {
   return { device: 'cpu', fallback: false, reason: '未检测到 GPU，使用 CPU' };
 }
 
-// ---- python 插件命令拼装与协议解析 ----
+// ---- 插件/原生引擎命令拼装与协议解析 ----
 function buildPythonRun(o = {}) {
   const eng = engineById(o.engineId);
   if (!eng || eng.kind !== 'python') return null;
@@ -157,6 +213,41 @@ function buildPythonRun(o = {}) {
     '--models-dir', String(o.modelsDir || ''),
   ];
   return { cmd: o.python || 'python', args };
+}
+
+// 原生引擎命令：解释器跑「引擎脚本」，脚本其后参数与 python 插件同语义。
+// 生产用 Electron 自带 node（process.execPath + ELECTRON_RUN_AS_NODE=1）——用户机器
+// 不必装 Node。--model 传模型文件路径（原生运行时认文件不认模型 id，与 python 插件不同）。
+function buildNativeRun(o = {}) {
+  const eng = engineById(o.engineId);
+  if (!eng || eng.kind !== 'native') return null;
+  const script = o.scriptPath || eng.plugin;
+  if (!script) return null;
+  const args = [
+    String(script),
+    '--input', String(o.inputPath || ''),
+    '--output-base', String(o.outBase || ''),
+    '--model', String(o.modelPath || ''),
+    '--language', String(o.language || 'auto'),
+    '--device', String(o.device || 'cpu'),
+    '--models-dir', String(o.modelsDir || ''),
+  ];
+  return { cmd: o.nodeBin || process.execPath, args, env: { ELECTRON_RUN_AS_NODE: '1' } };
+}
+
+// 按引擎类型分派命令拼装（asr.js 统一入口，python 行为与旧接口完全一致）
+function buildRun(o = {}) {
+  const eng = engineById(o.engineId);
+  if (!eng) return null;
+  if (eng.kind === 'python') {
+    const r = buildPythonRun(o);
+    return r ? { cmd: r.cmd, args: r.args, kind: 'python' } : null;
+  }
+  if (eng.kind === 'native') {
+    const r = buildNativeRun(o);
+    return r ? { cmd: r.cmd, args: r.args, kind: 'native', env: r.env } : null;
+  }
+  return null;
 }
 
 function parsePluginLine(raw) {
@@ -221,8 +312,29 @@ function pythonProbe(engineId, opts = {}) {
   return done({ ready: true, reason: '', python });
 }
 
+// ---- 原生引擎探测 ----
+// 就绪 = 运行时文件在（引擎目录）+ 引擎脚本在（随包/用户目录）。两者缺一都给出可行动原因。
+// 运行时路径由调用方解析（asr.js 走 engine_paths 的 enginesDir 优先/随包回退口径），
+// 脚本路径由调用方给（复用 findPlugin 的用户目录优先规则）。
+function nativeProbe(engineId, opts = {}) {
+  const eng = engineById(engineId);
+  if (!eng || eng.kind !== 'native') return { ready: false, reason: '不是原生引擎' };
+  const resolveRuntime = typeof opts.resolveRuntime === 'function' ? opts.resolveRuntime : () => null;
+  const exists = typeof opts.exists === 'function' ? opts.exists : (p => { try { return !!p && fs.existsSync(p); } catch (e) { return false; } });
+  const rt = resolveRuntime(eng);
+  if (!rt || !exists(rt)) {
+    const rtName = (eng.runtime && eng.runtime.id) || 'native';
+    return { ready: false, reason: '转写运行时未就绪（' + rtName + ' 未下载或已被清理）' };
+  }
+  const script = typeof opts.findScript === 'function' ? opts.findScript(eng) : null;
+  if (!script) return { ready: false, reason: '引擎脚本缺失：' + (eng.plugin || '') };
+  return { ready: true, reason: '', runtimeBin: rt, script };
+}
+
 module.exports = {
-  ENGINES, DEFAULT_ENGINE, isEngineId, engineById, defaultModelOf,
+  ENGINES, KINDS, DEFAULT_ENGINE, isEngineId, engineById, defaultModelOf,
+  registerEngine, unregisterEngine,
   configure, defaultBundledDir, pythonCommand, pluginsDirs, clearProbeCache,
-  detectGpu, resolveDevice, buildPythonRun, parsePluginLine, findPlugin, pythonProbe,
+  detectGpu, resolveDevice, buildPythonRun, buildNativeRun, buildRun,
+  parsePluginLine, findPlugin, pythonProbe, nativeProbe,
 };

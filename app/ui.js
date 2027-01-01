@@ -1056,6 +1056,12 @@ function renderAsrEngines(st) {
     const installing = window._asrInstalling === e.id;
     // 有 Python 但缺依赖（不是缺 Python 本身）才可一键 pip 安装
     const canInstall = !e.ready && e.kind === 'python' && /缺少/.test(e.reason || '') && /pip install/.test(e.pipHint || '');
+    // V09-05：模型按引擎分组——内置引擎的模型在下方「模型目录」区完整管理（可下载/删除/设默认），
+    // 不在此重复；其余引擎（python 插件 / 原生引擎）由引擎自身管模型，卡片上给出清单。
+    const engModels = e.kind === 'bundled' ? [] : (Array.isArray(e.models) ? e.models : []);
+    const modelLine = engModels.length
+      ? '<div class="d">可用模型：' + esc(engModels.map(m => m.label).join(' / ')) + '</div>'
+      : '';
     const right = isAct
       ? '<span class="dl-state ok">使用中</span>'
       : e.ready
@@ -1064,9 +1070,11 @@ function renderAsrEngines(st) {
           ? `<span class="meta">安装中…</span><button type="button" class="btn-mini" onclick="cancelAsrDeps()">取消</button>`
           : canInstall
             ? `<button type="button" class="btn-mini" style="color:var(--acc2)" onclick="installAsrDeps('${escAttr(e.id)}')">一键安装依赖</button><span class="meta">${esc(e.pipHint || '')}</span>`
-            : `<span class="meta">${esc(e.pipHint || '')}</span>`;
+            : e.kind === 'native'
+              ? `<span class="meta">原生运行时引擎（无需 Python）</span>`
+              : `<span class="meta">${esc(e.pipHint || '')}</span>`;
     return `<div class="model">
-      <div class="mt"><b>${esc(e.label)}</b>${isAct ? '<span class="rec">当前引擎</span>' : ''}<div class="d">${esc(e.desc || '')}</div><div class="d">${esc(stTxt)}${esc(devNote)}</div></div>
+      <div class="mt"><b>${esc(e.label)}</b>${isAct ? '<span class="rec">当前引擎</span>' : ''}<div class="d">${esc(e.desc || '')}</div><div class="d">${esc(stTxt)}${esc(devNote)}</div>${modelLine}</div>
       ${right}
     </div>`;
   }).join('');

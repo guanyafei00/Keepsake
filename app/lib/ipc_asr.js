@@ -27,7 +27,9 @@ let _asrInstalling = null;   // V08-01b 一键安装依赖进行中：{ id, canc
 
 function registerIpc(ipcMain) {
   const { win, settingsSaveResult, asrQueue, toastMsg, dialog, app } = ctx();
-  ipcMain.handle('asr:models', () => ({ models: asr.listModels(), mirrors: asr.MIRRORS, mirror: asr.getMirror(), activeModel: asr.anyModel(), engineReady: asr.engineReady(), modelsDir: asr.modelsDir() || '', defaultModelsDir: path.join(app.getPath('userData'), 'asr-models') }));
+  // V09-05：byEngine 按引擎分组给模型清单（内置引擎的模型由 asr.js 管；其余引擎的模型由引擎
+  // 自己在 --models-dir 内管理，框架只给描述）。只是加字段，不新增 IPC 通道（基线 241 不变）。
+  ipcMain.handle('asr:models', () => ({ models: asr.listModels(), byEngine: asr.modelsByEngine(), mirrors: asr.MIRRORS, mirror: asr.getMirror(), activeModel: asr.anyModel(), engineReady: asr.engineReady(), modelsDir: asr.modelsDir() || '', defaultModelsDir: path.join(app.getPath('userData'), 'asr-models') }));
   // V08-01：转写引擎适配器（多引擎探测/切换；设备回退说明在 enginesStatus 内）
   // opts.fresh=true：跳过 python 探测缓存重新检测（「重新检测」按钮 / pip 安装完成后用）
   ipcMain.handle('asr:engines', (e, opts) => asr.enginesStatus({ fresh: !!(opts && opts.fresh) }));

@@ -90,6 +90,25 @@ function listModels() {
     path: modelPath(m.id)
   }));
 }
+// V09-05：模型清单按引擎分组。内置引擎的模型由 asr.js 管（带下载态/落盘路径）；
+// 其余引擎（python 插件 / 原生引擎）的模型由引擎自身在 --models-dir 内管理，
+// 框架只给清单描述（managedBy:'engine'），不谎报下载态。
+function modelsByEngine() {
+  const out = {};
+  for (const eng of engines.ENGINES) {
+    if (eng.kind === 'bundled') { out[eng.id] = listModels(); continue; }
+    out[eng.id] = (eng.models || []).map(m => ({
+      id: m.id, label: m.label, sizeMB: m.sizeMB, rec: !!m.rec,
+      downloaded: false, managedBy: 'engine',
+    }));
+  }
+  return out;
+}
+// V09-05：原生引擎的模型落点：modelsDir/<engineId>/<modelId>（原生运行时认文件不认 id）
+function nativeModelPath(eng, modelId) {
+  if (!eng || !modelId) return '';
+  return path.join(MODELS_DIR || '', eng.id, String(modelId));
+}
 function anyModel() {
   // 优先用户指定的默认模型；未指定（或指定的没下载）时按声明顺序取第一个已下载的
   if (activeModelId && downloaded(activeModelId)) return activeModelId;
@@ -807,7 +826,8 @@ function installTranscribeOutputs(tmpBase, base) {
 function getActiveEngine() { return activeEngineId; }
 function restoreActiveEngine(id) { if (engines.isEngineId(id)) activeEngineId = id; }
 
-// 探测单个引擎是否可用：内置看 whisper-cli 是否就绪；python 插件看 Python + 依赖模块 + 插件脚本
+// 探测单个引擎是否可用：内置看 whisper-cli 是否就绪；python 插件看 Python + 依赖模块 + 插件脚本；
+// 原生引擎（V09-05）看运行时文件（引擎目录）+ 引擎脚本是否都在。
 // opts.fresh=true：跳过 python 探测缓存并刷新（用户刚 pip 安装完/点「重新检测」/即将切换时用）
 function probeEngine(id, opts = {}) {
   const eng = engines.engineById(id);
@@ -818,6 +838,17 @@ function probeEngine(id, opts = {}) {
       : { ready: false, reason: process.platform === 'darwin'
           ? '转写引擎尚未就绪（首启下载中或下载失败，重启软件可重试）'
           : 'whisper-cli.exe 缺失' };
+  }
+  if (eng.kind === 'native') {
+    // 运行时在引擎目录（enginesDir 优先、随包回退，与其它引擎同一解析口径）
+    return engines.nativeProbe(id, {
+      resolveRuntime: e => {
+        const rel = (e && e.runtime && e.runtime.rel) || [];
+        return rel.length ? _resolver.pickRel(rel) : null;
+      },
+      exists: p => { try { return fs.existsSync(p); } catch (e) { return false; } },
+      findScript: e => engines.findPlugin(e.plugin, { userPluginsDir: _userPluginsDir, bundledPluginsDir: engines.defaultBundledDir() }),
+    });
   }
   const py = engines.pythonProbe(id, { pythonCmd: _pythonCmd, refresh: !!opts.fresh });
   if (!py.ready) return { ready: false, reason: py.reason };
@@ -886,10 +917,13 @@ function extractWavForPlugin(mediaPath, wav) {
   });
 }
 
-// Python 插件引擎转写：ffmpeg 提 wav → python 插件（KS_PROGRESS/KS_ERROR 协议）→ 既有校验+原子安装管线
+// 插件引擎转写（python 插件 / 原生引擎共用一条链路）：
+// ffmpeg 提 wav → 引擎进程（KS_PROGRESS/KS_ERROR 协议）→ 既有校验+原子安装管线
+// 两类引擎的模型语义不同：python 插件收模型 id（插件自己在 --models-dir 里找/下载）；
+// 原生引擎收模型文件路径（原生运行时认文件不认 id）。
 async function transcribeWithPlugin(engineId, mediaPath, opts = {}) {
   const eng = engines.engineById(engineId);
-  if (!eng || eng.kind !== 'python') throw new Error('该引擎不是插件引擎');
+  if (!eng || (eng.kind !== 'python' && eng.kind !== 'native')) throw new Error('该引擎不支持插件式转写');
   const pr = probeEngine(engineId);
   if (!pr.ready) throw new Error(pr.reason || '转写引擎未就绪');
   const modelId = opts.modelId || engines.defaultModelOf(eng) || '';
@@ -905,16 +939,34 @@ async function transcribeWithPlugin(engineId, mediaPath, opts = {}) {
   try { await extractWavForPlugin(mediaPath, wav); }
   catch (e) { if (opts.onPhase) { try { opts.onPhase('whisper'); } catch (e2) {} } throw e; }
   const timeoutMs = transcribeTimeoutMs(await durationP);
-  const run = engines.buildPythonRun({
-    engineId, python: pr.python || _pythonCmd, pluginPath: pr.plugin,
-    inputPath: wav, outBase: tmpBase, model: modelId, language: opts.language || 'auto',
-    device: dv.device, modelsDir: path.join(MODELS_DIR, engineId),
-  });
-  if (!run) { try { fs.unlinkSync(wav); } catch (e) {} throw new Error('无法构造插件命令'); }
+  const engineModelsDir = path.join(MODELS_DIR, engineId);
+  let run = null;
+  if (eng.kind === 'native') {
+    // 原生引擎：模型落点 modelsDir/<engineId>/<modelId>；找不到即如实报错，不拿空路径糊弄运行时
+    const modelPath = nativeModelPath(eng, modelId);
+    run = engines.buildRun({
+      engineId, nodeBin: process.execPath, scriptPath: pr.script,
+      inputPath: wav, outBase: tmpBase, modelPath, language: opts.language || 'auto',
+      device: dv.device, modelsDir: engineModelsDir,
+    });
+    if (run && modelId && !fs.existsSync(modelPath)) {
+      try { fs.unlinkSync(wav); } catch (e) {}
+      throw new Error('模型文件缺失：' + modelPath + '（该引擎的模型需另行下载）');
+    }
+  } else {
+    run = engines.buildPythonRun({
+      engineId, python: pr.python || _pythonCmd, pluginPath: pr.plugin,
+      inputPath: wav, outBase: tmpBase, model: modelId, language: opts.language || 'auto',
+      device: dv.device, modelsDir: engineModelsDir,
+    });
+  }
+  if (!run) { try { fs.unlinkSync(wav); } catch (e) {} throw new Error('无法构造引擎命令'); }
   if (opts.onPhase) { try { opts.onPhase('whisper'); } catch (e) {} }   // 与 UI 状态机同口径：转写阶段=有百分比进度
   return new Promise((resolve, reject) => {
     let child;
-    try { child = procreg.register(spawn(run.cmd, run.args, { windowsHide: true })); }
+    const spawnOpts = { windowsHide: true };
+    if (run.env) spawnOpts.env = Object.assign({}, process.env, run.env);   // 原生引擎：Electron 自带 node 模式
+    try { child = procreg.register(spawn(run.cmd, run.args, spawnOpts)); }
     catch (e) { try { fs.unlinkSync(wav); } catch (e2) {} return reject(new Error('转写引擎启动失败：' + e.message)); }
     applyLowPriority(child);
     let outTail = '', errTail = '', pluginErr = '', lastPct = 0, settled = false;
@@ -1081,4 +1133,4 @@ function transcribe(mediaPath, opts = {}) {
   }).finally(_unpin);
 }
 
-module.exports = { configure, setFetchImpl, MODELS, _modelMaxBytes: modelMaxBytes, verifyModelFile, MIRRORS, setMirror, getMirror, listModels, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, cleanupTempFiles, validateTranscribeOutputs, validateWordsFile, extractWavForPlugin, getActiveEngine, restoreActiveEngine, setActiveEngine, enginesStatus, probeEngine, setModelsDir, modelsDir, busyReason };
+module.exports = { configure, setFetchImpl, MODELS, _modelMaxBytes: modelMaxBytes, verifyModelFile, MIRRORS, setMirror, getMirror, listModels, modelsByEngine, nativeModelPath, downloadModel, cancelDownload, transcribe, anyModel, downloaded, getActive, setActive, restoreActive, deleteModel, subtitlePath, hasSubtitle, findSubtitle, shouldSkipAutoTranscribe, transcribeTimeoutMs, applyLowPriority, probeDurationSec, createTranscribeQueue, cliPath, engineReady, installTranscribeOutputs, cleanupPartialOutputs, cleanupTempFiles, validateTranscribeOutputs, validateWordsFile, extractWavForPlugin, getActiveEngine, restoreActiveEngine, setActiveEngine, enginesStatus, probeEngine, setModelsDir, modelsDir, busyReason };
