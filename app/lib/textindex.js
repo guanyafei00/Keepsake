@@ -47,8 +47,13 @@ function dbGetDoc(key) {
   if (r.name_key != null) rec.nameKey = r.name_key;
   return rec;
 }
+// V08-07 性能：reindexAsync 按分片（每 ~100 条）整片一个事务——旧实现每篇 doc 一次
+// BEGIN/COMMIT（8000 条文件名语料首次索引实测 ~8s，10 万条 ~100s 且分片间把主进程拖住）。
+// reindex()（同步版/单测）仍逐篇独立事务；事务由调用方控制时（_inTx）dbPutDoc 不再自开事务。
+let _inTx = false;
 function dbPutDoc(key, rec, tokens) {
-  _db.exec('BEGIN');
+  const own = !_inTx;
+  if (own) _db.exec('BEGIN');
   try {
     st('DELETE FROM postings WHERE key = ?').run(key);
     st('INSERT OR REPLACE INTO docs (key, mtime, size, title, up, tokens, src, kind, name_key) VALUES (?,?,?,?,?,?,?,?,?)')
@@ -58,9 +63,9 @@ function dbPutDoc(key, rec, tokens) {
         rec.nameKey != null ? String(rec.nameKey) : null);
     const ins = st('INSERT OR IGNORE INTO postings (token, key) VALUES (?,?)');
     for (const tk of tokens) ins.run(tk, key);
-    _db.exec('COMMIT');
+    if (own) _db.exec('COMMIT');
     _statsCache = null;
-  } catch (e) { try { _db.exec('ROLLBACK'); } catch (e2) {} throw e; }
+  } catch (e) { if (own) { try { _db.exec('ROLLBACK'); } catch (e2) {} } throw e; }
 }
 function dbDelDoc(key) {
   st('DELETE FROM postings WHERE key = ?').run(key);
@@ -403,12 +408,23 @@ function reindex(entries, opts = {}) {
 
 // 异步分片版：每片（100 条）让出事件循环，启动期后台增量索引用，
 // 主进程 IPC/窗口控制不再被索引冻结；结果与同步版一致。
+// V08-07：SQLite 下每片整片包一个事务（见 _inTx 注释）；异常时回滚本片并抛出。
 async function reindexAsync(entries, opts = {}) {
   const gen = reindexGen(entries, { ...opts, deferSave: true });
-  let step = gen.next();
-  while (!step.done) {
+  let step;
+  while (true) {
+    if (DRIVER === 'sqlite') {
+      _db.exec('BEGIN'); _inTx = true;
+      try { step = gen.next(); }
+      catch (e) { _inTx = false; try { _db.exec('ROLLBACK'); } catch (e2) {} throw e; }
+      _inTx = false;
+      try { _db.exec('COMMIT'); }
+      catch (e) { try { _db.exec('ROLLBACK'); } catch (e2) {} throw e; }
+    } else {
+      step = gen.next();
+    }
+    if (step.done) break;
     await new Promise(r => setImmediate(r));
-    step = gen.next();
   }
   const out = step.value;
   // 落盘也分片：整索引 JSON.stringify 万级 doc 时单片可达数百 ms

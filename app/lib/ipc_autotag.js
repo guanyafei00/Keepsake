@@ -116,6 +116,13 @@ async function runOne(item, st) {
   }
   try {
     const payload = autotag.buildPayload({ title, site, uploader, cues, text, customPrompt: cfg.autoTagPrompt || '' });
+    // 2027-01-01 自查修复：文件存在但正文全空白时不要白发一次 AI 调用（无原文无法给引用），回退规则标签
+    if (!payload.hasSource) {
+      applyRuleTags(key, rules, c);
+      const rec = { status: 'ok', at: Date.now(), error: '', tags: rules, ai: false, model: '', refs: 0, droppedRefs: 0, note: '文本源为空：仅生成规则标签' };
+      commit(rec);
+      return { path: resolved, ok: true, ...rec };
+    }
     const out = await ai.run('autoStruct', payload.user, { fetchImpl: c._engineFetchImpl || undefined, timeoutMs: 120000 });
     const parsed = autotag.parseStructOutput(out, payload.validRefs);
     if (!parsed.ok) throw new Error(parsed.reason || 'AI 返回无法解析');

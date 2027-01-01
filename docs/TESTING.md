@@ -153,6 +153,10 @@ live 测试单独手动/定时，永不阻断发布。未阻断的 unit 为存�
 | `_tools/verify_v08_reader_realwin.js` | manual | 是 | 否 | 隔离 userData + 隔离 outDir（CDP 9410；30 分钟素材真窗打开字幕工作台→生成 8–15 段大纲→点大纲跳播 currentTime 变化→高亮+批注落 .notes.json/.highlights.md→搜索→导出→Side 问答 mock AI 引用跳播→真 ffmpeg 截图→0 JS 错） | Win | 分钟级 | 否 |
 | `_tools/test_v08_autotag.js` | unit | 否 | 否 | 临时目录（autotag 纯逻辑：规则标签/锚点化/提示词截断/JSON 解析与引用校验/toMarkdown；ai_usage 账本与成本；ai.js autoStruct 与 usage 回报/本地免 Key；tags 自动标签不覆盖手动与旧库 ALTER 迁移；ipc_autotag 处理器假 fetch 全流程；settings/backup 键与接线契约；不启 electron/不联网） | 全平台 | 秒级 | 是 |
 | `_tools/verify_v08_autotag_realwin.js` | manual | 是 | 否 | 隔离 userData + 隔离 outDir（CDP 9411；本地 mock OpenAI HTTP；设置页开自动标签/自定义 Prompt/保存单价/用量可见；抽屉生成结构化笔记→引用跳阅读页→失败保留旧笔记可重试→重建不覆盖手动标签→本地 Ollama 免 Key 就绪→0 JS 错） | Win | 分钟级 | 否 |
+| `_tools/test_v08_progress_gradient.js` | unit | 否 | 否 | 无（静态断言 app/ui.css 的 `--prog-fill` 渐变令牌与 7 处进度条填充引用、ui.js 无内联告警实色、柱状图保留实色；不启 electron/不联网） | 全平台 | 秒级 | 是 |
+| `_tools/bench_100x.js` | manual | 否 | 否 | 临时目录（10 万文件/1000 分组 fixture，或 `--dir` 复用；测冷/热扫描、20 条搜索 P95、RSS；写 docs/bench-100k.json） | 全平台 | 分钟级 | 否 |
+| `_tools/test_v08_perf_gate.js` | unit | 否 | 否 | 临时目录（library 上限 10 万与 `scan({maxFiles})` 截断/热缓存；10 万合成条目×20 查询搜索缩放 P95；校验 docs/bench-100k.json 与 docs/bench-realwin.json 产物达标；不启 electron/不联网） | 全平台 | 秒级 | 是 |
+| `_tools/verify_v08_perf_realwin.js` | manual | 是 | 否 | 隔离 userData + 隔离 outDir（CDP 9412，默认 sqlite 缓存；8000 条 fixture；冷/热启动耗时、缓存扫描、400 卡渲染、20 查询搜索 P95、rAF 滚动 60fps、进程树 RSS、真机 Chrome Tracing、进度条渐变计算样式；写 docs/bench-realwin.json） | Win | 分钟级 | 否 |
 | `_tools/verify_v08_asr_engines_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9396，真实 userData 拷贝 + PYTHONPATH stub 模块模拟 python 依赖） | Win | 分钟级 | 否 |
 | `_tools/verify_v08_inapp_downloads_realwin.js` | manual | 是 | 否 | 隔离 userData（CDP 9398，真实 userData 拷贝） | Win | 分钟级 | 否 |
 | `_tools/verify_v08_packaged_resources.js` | manual | 是 | 否 | 打包态 win-unpacked（先 `electron-builder --win nsis` 出包；隔离 userData + CDP 9402；PATH 前置基准 venv 模拟 python 依赖） | Win | 分钟级 | 否 |

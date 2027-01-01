@@ -46,10 +46,16 @@ function ruleTags(meta) {
   if (SITE_LABEL[site]) add(SITE_LABEL[site]);
   if (KIND_LABEL[String(m.kind || '').toLowerCase()]) add(KIND_LABEL[String(m.kind || '').toLowerCase()]);
   const hay = (String(m.name || '') + ' ' + String(m.title || '') + ' ' + String(m.text || '').slice(0, 4000)).toLowerCase();
+  // 2027-01-01 自查修复：ASCII 关键词按词边界匹配（旧实现 'ai' 会命中 main/email/detail 等英文词）
+  const hitKw = k => {
+    const kl = k.toLowerCase();
+    if (/^[a-z0-9]+$/.test(kl)) return new RegExp('(?:^|[^a-z0-9])' + kl + '(?:$|[^a-z0-9])').test(hay);
+    return hay.includes(kl);
+  };
   let kw = 0;
   for (const k of RULE_KEYWORDS) {
     if (kw >= 2) break;
-    if (hay.includes(k.toLowerCase())) { add(k); kw++; }
+    if (hitKw(k)) { add(k); kw++; }
   }
   return out.slice(0, 4);
 }
@@ -151,28 +157,38 @@ function extractJson(raw) {
   return null;
 }
 
+function _oneRef(r0) {
+  const r = String(r0 == null ? '' : r0).trim().replace(/\s+/g, '');
+  if (!r) return null;
+  let m = /^\[?(\d{1,2}):(\d{2})(?::(\d{2}))?\]?$/.exec(r);
+  if (m) {
+    let ms;
+    if (m[3] !== undefined) ms = (Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])) * 1000;
+    else ms = (Number(m[1]) * 60 + Number(m[2])) * 1000;
+    return fmtRef(ms);
+  }
+  m = /^\[?¶\s*(\d{1,4})\]?$/.exec(r);
+  if (m) return '[¶' + Number(m[1]) + ']';
+  if (/^\[[^\[\]]{1,24}\]$/.test(r)) return r;
+  return null;
+}
 function normRefList(refs, validSet) {
   const arr = Array.isArray(refs) ? refs : (refs == null ? [] : [refs]);
   const out = [];
   let dropped = 0;
-  for (const r0 of arr) {
-    let r = String(r0 == null ? '' : r0).trim().replace(/\s+/g, '');
-    if (!r) continue;
-    let label = '';
-    let m = /^\[?(\d{1,2}):(\d{2})(?::(\d{2}))?\]?$/.exec(r);
-    if (m) {
-      let ms;
-      if (m[3] !== undefined) ms = (Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3])) * 1000;
-      else ms = (Number(m[1]) * 60 + Number(m[2])) * 1000;
-      label = fmtRef(ms);
-    } else {
-      m = /^\[?¶\s*(\d{1,4})\]?$/.exec(r);
-      if (m) label = '[¶' + Number(m[1]) + ']';
-      else if (/^\[[^\[\]]{1,24}\]$/.test(r)) label = r;
-    }
-    if (!label) { dropped++; continue; }
+  const push = raw => {
+    const label = _oneRef(raw);
+    if (!label) { dropped++; return; }
     if (validSet.has(label)) { if (!out.includes(label)) out.push(label); }
     else dropped++;
+  };
+  for (const r0 of arr) {
+    const raw = String(r0 == null ? '' : r0).trim();
+    if (!raw) continue;
+    // 2027-01-01 自查修复：一个字符串里可能塞多个锚点（[00:05][00:12] / [00:05], [00:12] / 00:05,00:12）
+    const parts = raw.includes('[') ? (raw.match(/\[[^\[\]]{1,24}\]/g) || []) : raw.split(/[,，;；\s]+/).filter(Boolean);
+    if (!parts.length) { dropped++; continue; }
+    for (const p of parts) push(p);
   }
   return { refs: out, dropped };
 }
@@ -182,6 +198,10 @@ function parseStructOutput(raw, validRefs) {
   const j = extractJson(raw);
   if (!j || typeof j !== 'object' || Array.isArray(j)) return { ok: false, reason: 'AI 返回的不是合法 JSON 对象' };
   const arrOf = v => (Array.isArray(v) ? v : (typeof v === 'string' && v.trim() ? v.split(/[,，、\s]+/) : []));
+  // 2027-01-01 自查修复：points 若给成字符串（多行/编号列表），按行拆而不是按空白切碎
+  const arrOfLines = v => (Array.isArray(v) ? v : (typeof v === 'string' && v.trim()
+    ? v.split(/\r?\n+/).map(s => s.replace(/^\s*(?:[-*•]|\d+[.)、])\s*/, '').trim()).filter(Boolean)
+    : []));
   const tagSrc = j.tags !== undefined ? j.tags : j.keywords;
   const tags = [];
   for (const t of arrOf(tagSrc)) {
@@ -203,7 +223,7 @@ function parseStructOutput(raw, validRefs) {
     return { text, refs: nr.refs };
   };
   const points = [];
-  for (const it of arrOf(j.points !== undefined ? j.points : j.keyPoints)) {
+  for (const it of arrOfLines(j.points !== undefined ? j.points : j.keyPoints)) {
     const p = normItem(it, MAX_POINT);
     if (p) points.push(p);
     if (points.length >= MAX_POINTS) break;
@@ -276,8 +296,9 @@ function normState(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return out;
   const src = (raw.entries && typeof raw.entries === 'object' && !Array.isArray(raw.entries)) ? raw.entries : {};
   for (const k of Object.keys(src)) {
+    if (!k || k === '__proto__' || k === 'constructor' || k === 'prototype') continue;   // 2027-01-01 自查：防状态文件原型键污染
     const r = src[k];
-    if (!k || !r || typeof r !== 'object') continue;
+    if (!r || typeof r !== 'object') continue;
     out.entries[k] = {
       status: r.status === 'error' ? 'error' : 'ok',
       at: Number(r.at) || 0,

@@ -11,6 +11,7 @@
     /* 品牌蓝（融合版系统蓝）写入 --acc 变量体系 */
     --acc:#007aff; --acc2:#0066d6; --accbg:rgba(0,122,255,.10);
     --acc-bright:#5aa9ff; --acc-soft:#a9d1ff; --acc-border:rgba(0,122,255,.32);
+    --prog-fill:linear-gradient(90deg,var(--acc-bright),var(--acc-soft));   /* 2027-01-01 所有进度条统一填充（与下载卡 .bar 同款品牌渐变） */
     --bg:#f7f7f7; --panel:#ffffff; --panel2:#f3f3f3;
     --line:rgba(0,0,0,.07); --line-strong:rgba(0,0,0,.12);
     --txt:#171717; --txt2:#525252; --txt3:#767676;   /* txt3 2026-12-09 对比度硬闸：8b8b8b=3.41:1 不达标，767676=4.54:1（WCAG 2.2 弱文本/placeholder 同管） */
@@ -351,7 +352,7 @@
   .t-info .name { font-size:14px; font-weight:600; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .t-info .meta { font-size:12px; color:var(--txt2); margin-top:4px; display:flex; gap:12px; flex-wrap:wrap; }
   .bar { height:6px; border-radius:var(--r-xs); background:var(--panel2); margin-top:10px; overflow:hidden; }
-  .bar i { display:block; height:100%; background:linear-gradient(90deg,var(--acc-bright),var(--acc-soft)); border-radius:var(--r-xs); transition:width .25s linear; }
+  .bar i { display:block; height:100%; background:var(--prog-fill); border-radius:var(--r-xs); transition:width .25s linear; }
   .bar.indet { position:relative; }
   .bar.indet i { width:40% !important; position:absolute; left:0; transition:none; animation:barindet 1.1s infinite ease-in-out; }
   @keyframes barindet { 0% { left:-40%; } 100% { left:100%; } }
@@ -700,8 +701,8 @@
   html[data-motion="reduce"] .status-card .status-bar { transition:none !important; }
   html[data-motion="reduce"] .dl-chip .bar.indet i { animation:none; }
   .rv-progress__track { width:84px; height:5px; border-radius:3px; overflow:hidden; background:var(--rv-track); }
-  .rv-progress__i { display:block; height:100%; background:var(--acc); border-radius:3px; }
-  .rv-progress--warn .rv-progress__i { background:var(--yellow); }
+  .rv-progress__i { display:block; height:100%; background:var(--prog-fill); border-radius:3px; }
+  .rv-progress--warn .rv-progress__i { background:var(--prog-fill); opacity:.72; }
   .rv-progress--indet .rv-progress__i { width:40% !important; animation:rvIndet 1.1s infinite ease-in-out; }
   @keyframes rvIndet { from { transform:translateX(-110%); } to { transform:translateX(260%); } }
   /* 2026-12-07 空态对齐 preview 三态规范：左对齐 inset-group 形态（粗标题 + 描述 + 主按钮），撤大图标/大数字居中式 */
@@ -1108,7 +1109,7 @@
   .badge-cool { display:inline-flex; align-items:center; gap:5px; font-size:var(--fs-badge,12px); font-weight:600; color:var(--yellow); background:var(--yellowbg); border-radius:999px; padding:3px 9px; font-variant-numeric:tabular-nums; }
   .badge-bf { font-size:var(--fs-badge,12px); font-weight:600; color:var(--acc2); }
   .sgc-bfbar { margin-top:9px; height:3px; border-radius:2px; background:var(--panel2); overflow:hidden; position:relative; }
-  .sgc-bfbar::after { content:""; position:absolute; top:0; bottom:0; width:40%; background:var(--acc); border-radius:2px; animation:bfSlide 1.4s var(--ease-out) infinite; }
+  .sgc-bfbar::after { content:""; position:absolute; top:0; bottom:0; width:40%; background:var(--prog-fill); border-radius:2px; animation:bfSlide 1.4s var(--ease-out) infinite; }
   .sgc-bfbar.real::after { display:none; }   /* v4 §5.1：真实进度模式（i 元素宽度=pct），关掉动画假条 */
   @keyframes bfSlide { from { left:-40%; } to { left:100%; } }
   .sgc-btns { display:flex; align-items:center; gap:8px; }
@@ -1286,7 +1287,7 @@
   .tb2 .chip { border-radius:999px; padding:4px 11px; font-size:11px; color:var(--txt2); }
   .tb2 .chip[aria-pressed="true"], .tb2 .chip.on { background:var(--acc-solid); border-color:var(--acc-solid); color:var(--acc-solid-text); }
   .track, .mini-prog { height:6px; background:var(--thbg); border-radius:3px; overflow:hidden; }
-  .track i, .mini-prog i { display:block; height:100%; background:var(--acc); border-radius:3px; }
+  .track i, .mini-prog i { display:block; height:100%; background:var(--prog-fill); border-radius:3px; }
   .empty { background:var(--panel); border:1px solid var(--line); border-radius:var(--r); padding:14px 16px; text-align:left; color:var(--txt2); font-size:12px; }
 
   /* ===== 守护台原型组件（2026-12-06 第三刀：组件级对齐）===== */
@@ -1504,7 +1505,7 @@
   .row-actions { display:flex; justify-content:flex-end; align-items:center; gap:4px; position:relative; }
   .row-actions .ks-btn { min-width:52px; }
   .row-progress { position:absolute; left:0; right:0; bottom:0; height:2px; }
-  .row-progress > i { display:block; height:100%; background:var(--accent); transform-origin:left; border-radius:2px; }
+  .row-progress > i { display:block; height:100%; background:var(--prog-fill); transform-origin:left; border-radius:2px; }
   .site-badge { width:22px; height:22px; border-radius:var(--r-sm); display:grid; place-items:center; font-size:10.5px; font-weight:700; flex:none; }
   .site-bili { background:rgba(10,132,255,.16); color:#38BDF8; }
   .site-pixiv { background:rgba(94,92,230,.18); color:#818CF8; }
@@ -1811,7 +1812,7 @@
   .task-title { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .task-main .meta { white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
   .task-prog { height:5px; background:var(--bg-recessed); border-radius:99px; overflow:hidden; margin-top:6px; max-width:520px; }
-  .task-prog i { display:block; height:100%; background:var(--accent); border-radius:99px; }
+  .task-prog i { display:block; height:100%; background:var(--prog-fill); border-radius:99px; }
   .taskrow .row-actions { display:flex; gap:4px; flex:none; }
   .rv-bulk { display:flex; align-items:center; gap:10px; background:var(--bg-surface); border:1px solid var(--border-hairline); border-radius:var(--r-lg); padding:10px 16px; margin-bottom:12px; }
   .rv-bulk[hidden] { display:none; }
@@ -2218,7 +2219,7 @@
 .dup-head__stat{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .dup-prog{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .dup-prog__bar{flex:0 0 220px;height:6px;border-radius:var(--r-xs);background:var(--line);overflow:hidden}
-.dup-prog__bar span{display:block;height:100%;background:var(--acc);transition:width 200ms var(--ease-out)}
+.dup-prog__bar span{display:block;height:100%;background:var(--prog-fill);transition:width 200ms var(--ease-out)}
 .dup-section-title{margin:6px 2px 8px;font-weight:600}
 .dup-group{margin-bottom:12px;border:1px solid var(--line);border-radius:var(--r-md);background:var(--panel);overflow:hidden}
 .dup-group__head{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line);background:var(--panel2);flex-wrap:wrap}

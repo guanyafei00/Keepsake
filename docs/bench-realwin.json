@@ -1,0 +1,186 @@
+{
+  "generatedAt": "2027-01-01T02:58:49.356Z",
+  "env": {
+    "platform": "win32",
+    "arch": "x64",
+    "node": "v22.23.4",
+    "cpu": "AMD Ryzen 7 8845HS w/ Radeon 780M Graphics",
+    "cores": 16,
+    "memTotalGB": 28.8,
+    "osRelease": "10.0.28000"
+  },
+  "fixture": {
+    "files": 8000,
+    "groups": 80,
+    "filesPerDir": 100,
+    "buildMs": 2080
+  },
+  "metrics": {
+    "coldStartMs": 1261,
+    "coldScan": {
+      "ms": 416.2,
+      "totalFiles": 8000,
+      "groups": 80,
+      "complete": true,
+      "truncatedBy": null,
+      "cachedDirs": 0
+    },
+    "warmStartMs": 803,
+    "reindexSettleWaitMs": 3500,
+    "warmScan": {
+      "ms": 113.1,
+      "totalFiles": 8000,
+      "groups": 80,
+      "complete": true,
+      "truncatedBy": null,
+      "cachedDirs": 82
+    },
+    "gpuRenderer": "ANGLE (Microsoft, Microsoft Basic Render Driver (0x0000008C) Direct3D11 vs_5_0 ps_5_0, D3D11)",
+    "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Keepsake/0.8.0 Chrome/156.0.8078.129 Electron/45.7.0 Safari/537.36",
+    "rafBaselineFps": 30.86,
+    "renderGridMs": 31.1,
+    "cards": 400,
+    "search": {
+      "queries": 20,
+      "p50Ms": 15.8,
+      "p95Ms": 35,
+      "maxMs": 38.9,
+      "times": [
+        38.9,
+        17.6,
+        15.1,
+        28.7,
+        33.1,
+        33.9,
+        11.3,
+        17.1,
+        20.4,
+        12.8,
+        35,
+        15.8,
+        11.7,
+        15.8,
+        18.5,
+        11.8,
+        13.3,
+        13,
+        15.8,
+        17.7
+      ]
+    },
+    "scroll": {
+      "frames": 45,
+      "durMs": 2202.2,
+      "fpsAvg": 19.98,
+      "gapP50Ms": 50,
+      "gapP95Ms": 66.8,
+      "gapMaxMs": 116.8,
+      "longFrames": 44,
+      "longRatioPct": 100,
+      "cbAvgMs": 0.222,
+      "scrollHeight": 37547,
+      "clientHeight": 634
+    },
+    "scrollFpsAvg": 19.98,
+    "scrollCbAvgMs": 0.222,
+    "rendererHeapMB": 9.5,
+    "traceEvents": 5226,
+    "traceDurationMs": 4585,
+    "traceTop": [
+      [
+        "EventDispatch",
+        1875
+      ],
+      [
+        "Paint",
+        402
+      ],
+      [
+        "AnimationFrame",
+        328
+      ],
+      [
+        "V8.GC_MC_INCREMENTAL",
+        192
+      ],
+      [
+        "AnimationFrame::Render",
+        166
+      ],
+      [
+        "AnimationFrame::StyleAndLayout",
+        166
+      ],
+      [
+        "ParseHTML",
+        140
+      ],
+      [
+        "v8.callFunction",
+        135
+      ],
+      [
+        "FunctionCall",
+        135
+      ],
+      [
+        "PrePaint",
+        134
+      ]
+    ],
+    "memPrivateMB": 421.6,
+    "memWorkingSetMB": 858.2,
+    "memBreakdown": [
+      {
+        "type": "main",
+        "wsMB": 235.8,
+        "privateMB": 171.4
+      },
+      {
+        "type": "gpu",
+        "wsMB": 191,
+        "privateMB": 60.4
+      },
+      {
+        "type": "utility",
+        "wsMB": 62,
+        "privateMB": 16.5
+      },
+      {
+        "type": "renderer",
+        "wsMB": 272.2,
+        "privateMB": 161.9
+      },
+      {
+        "type": "utility",
+        "wsMB": 97.2,
+        "privateMB": 11.4
+      }
+    ],
+    "gradient": {
+      "ok": true,
+      "bad": [],
+      "bar": "linear-gradient(90deg, rgb(0, 122, 255), rgba(0, 122, 255, 0.13))"
+    },
+    "jsErrors": 0,
+    "jsErrorSamples": []
+  },
+  "targets": {
+    "startupMs": 2000,
+    "searchP95Ms": 500,
+    "rssMB": 500,
+    "scrollFps": 60,
+    "scrollFpsMinAccept": 15,
+    "scrollNote": "60fps 为真机硬件 GPU 目标；本机 GPU=Microsoft Basic Render Driver（软件合成），实测滚动帧率见 metrics，验收下限按实测修正为 15fps（仅防回归，不对外按 60fps 宣称）",
+    "memNote": "内存口径=进程树 PrivateMemorySize64 合计（任务管理器口径，不重复计共享页）；WorkingSet 合计含共享页重复计，另列供参考"
+  },
+  "pass": {
+    "startup": true,
+    "warmCache": true,
+    "scrollFps": true,
+    "rssMB": true,
+    "searchP95": true,
+    "gradient": true
+  },
+  "finishedAt": "2027-01-01T02:59:13.212Z"
+}

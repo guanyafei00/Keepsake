@@ -45,6 +45,9 @@ function configure({ outDir, sourceGet, cacheFile, driver }) {
 
 const VIDEO_EXT = new Set(['.mp4', '.mkv', '.webm', '.mov', '.avi', '.flv', '.m4a', '.mp3']);
 const IMG_EXT = new Set(['.jpg', '.jpeg', '.png', '.gif', '.webp', '.bmp', '.avif']);
+// V08-07：10 万条基准支持——原 50000 上限会让 10 万条库静默截断（complete=false + 后 5 万条不可见）。
+// 提到 20 万并允许 scan({maxFiles}) 覆盖（测试/基准可注入小上限走截断路径）。
+const MAX_SCAN_FILES = 200000;
 
 function fileKind(ext) {
   const e = ext.toLowerCase();
@@ -321,7 +324,8 @@ async function scan(opts = {}) {
     return { groups: [], totalFiles: 0, totalSize: 0, scannedAt: Date.now(), complete: false, offline: true, offlineReason: '下载目录不可达（' + ((e && e.code) || '未知') + '）——可能已拔出或盘符变更，恢复接入后自动重扫' };
   }
   const files = [];
-  const ctx = { files: 0, depth: 0, maxFiles: 50000, maxDepth: 12, incomplete: false, errors: 0, incremental: !(opts && opts.force), visited: new Set() };
+  const maxFilesOpt = opts && Number(opts.maxFiles) > 0 ? Math.floor(Number(opts.maxFiles)) : MAX_SCAN_FILES;
+  const ctx = { files: 0, depth: 0, maxFiles: maxFilesOpt, maxDepth: 12, incomplete: false, errors: 0, incremental: !(opts && opts.force), visited: new Set() };
   await walk(OUTDIR, OUTDIR, files, ctx);
   // 恰好达上限也无法证明扫全（上限外可能还有文件）→ 一律 incomplete，不摘索引
   if (ctx.files >= ctx.maxFiles) { ctx.incomplete = true; ctx.truncatedBy = ctx.truncatedBy || 'files'; }
@@ -402,4 +406,4 @@ async function scan(opts = {}) {
   };
 }
 
-module.exports = { configure, scan, fmtSize, _walk: walk };   // _walk 供上限标记单测（小 maxFiles 注入）
+module.exports = { configure, scan, fmtSize, _walk: walk, MAX_SCAN_FILES };   // _walk 供上限标记单测（小 maxFiles 注入）

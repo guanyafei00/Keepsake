@@ -853,7 +853,7 @@ app.whenReady().then(() => {
     const base = isDir ? path.join(mediaPath, 'article') : stripFileExt(mediaPath);
     if (fs.existsSync(base + '.struct.json')) return;   // 已有结构化笔记不重复扣费（重生成走「重建」）
     const st = autotagMod.loadState();
-    const rec = st.entries[mediaPath];
+    const rec = st.entries[insideOutDir(mediaPath) || mediaPath];   // 与 runOne 落状态键同口径（insideOutDir 会 realpath/规范化路径）
     if (rec && rec.status === 'error') return;   // 失败不自动死循环重试；用户可手动「重试」（失败可重试）
     if (rec && rec.status === 'ok' && (rec.ai || !ai.ready())) return;   // 已处理且无需因 AI 补跑
     enqueueAutoTag(mediaPath, meta);
@@ -1133,7 +1133,7 @@ async function buildDiagSnapshot() {
           }
         }
         // V08-06：归档完成自动标签/结构化笔记（默认关；无文本源先落规则标签，转写完成链尾再补 AI 笔记）
-        if (autoSc.autoTagOn && !t._autoTagged) {
+        if (autoSc.autoTagOn && !t._autoTagged && !_autoTagItemQueued.has(_postKey(t))) {
           _autoTagItemQueued.add(_postKey(t));
           if (body) body._autoTagged = true;
           t._autoTagged = true;
@@ -2586,16 +2586,33 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
           entries.push({ path: f.path, src: noteMd, key: noteKey, title: f.name, up: g.uploader });
           continue;
         }
+        // V08-07 性能修复（万级库启动/扫描后主进程冻结）：扫描已判定无文本源（无同名 .txt/.md/字幕）
+        // 且非 OCR 图片、无文件名语料的条目，textindex 只会逐个 existsSync+字幕探测后丢弃——
+        // 10 万条纯视频库会做数十万次同步文件探测把主进程事件循环拖住数秒到数十秒（采样实测 8000 条 4.9s）。
+        // 直接不进 entries（旧索引残留由 prune 摘除，口径不变）。
+        const nc = NAME_CORPUS_SITES.has(g.site) ? cleanNameCorpus(f.name) : '';
+        const ocrMaybe = f.kind === 'image' && settings.get().ocrOn;
+        if (!f.hasText && !nc && !ocrMaybe) continue;
         // 元数据语料回填 S1：白名单站点带 nameCorpus 候选。textindex 仅在同名 .txt/.srt 等
         // 正文都不存在时才退用文件名建 doc——有正文的绝不退化；纯数字 ID 文件名清洗后为空，自动跳过。
         // key 统一用媒体真实路径（与 article/小红书同构，UI 的 txtHit 按媒体路径命中；
         //   reindex 清理循环按 key 判 existsSync，文件名 doc 不会被误摘）。
         const e = { path: f.path, key: f.path, title: f.name, up: g.uploader };
-        if (NAME_CORPUS_SITES.has(g.site)) e.nameCorpus = cleanNameCorpus(f.name);
+        if (nc) e.nameCorpus = nc;
         entries.push(e);
       }
       // V08-05 修：阅读器高亮批注同步的 <base>.highlights.md 也要进本轮 entries，
       // 否则完整扫描（prune=true）会把它当「媒体已删/移动的文稿」从索引里摘掉（高亮搜索失效）。
+      // V08-07 性能修复：高亮/结构化笔记 sidecar 存在性原对每个媒体做 2~4 次 statSync
+      // （8000 条=约 1.6 万次同步 stat，每次扫描后台重建索引时把主进程卡住 1s+，10 万条更久）。
+      // 改为按目录 readdirSync 一次建名集合 O(1) 判定（同目录文件共用）。
+      const _sideDirNames = new Map();
+      const sideInDir = (full) => {
+        const dir = path.dirname(full), name = path.basename(full);
+        let s = _sideDirNames.get(dir);
+        if (!s) { try { s = new Set(fs.readdirSync(dir)); } catch (e) { s = new Set(); } _sideDirNames.set(dir, s); }
+        return s.has(name);
+      };
       {
         const _hlSeen = new Set();
         for (const g of r.groups) for (const f of g.files) {
@@ -2606,7 +2623,7 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
             const hlMd = base + '.highlights.md';
             if (_hlSeen.has(hlMd)) continue;
             _hlSeen.add(hlMd);
-            try { if (fs.statSync(hlMd).isFile()) entries.push({ path: hlMd, src: hlMd, key: hlMd, title: f.name + ' · 高亮与批注', up: g.uploader }); } catch (e) {}
+            if (sideInDir(hlMd)) entries.push({ path: hlMd, src: hlMd, key: hlMd, title: f.name + ' · 高亮与批注', up: g.uploader });
           }
         }
       }
@@ -2626,7 +2643,7 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
           for (const stMd of cands) {
             if (_stSeen.has(stMd)) continue;
             _stSeen.add(stMd);
-            try { if (fs.statSync(stMd).isFile()) entries.push({ path: stMd, src: stMd, key: stMd, title: f.name + ' · AI 结构化笔记', up: g.uploader }); } catch (e) {}
+            if (sideInDir(stMd)) entries.push({ path: stMd, src: stMd, key: stMd, title: f.name + ' · AI 结构化笔记', up: g.uploader });
           }
         }
       }

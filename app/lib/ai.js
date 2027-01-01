@@ -67,7 +67,7 @@ function configure(c) { CFG = { ...CFG, ...c }; }
 // V08-06：本地 Ollama/LM Studio（localhost http）无需 API Key——key 为空也视为就绪；云端接口仍要求 key。
 function ready() {
   const vu = validateAiUrl(CFG.url);
-  return !!(CFG.url && CFG.model && vu.ok && (CFG.key || vu.localHttp));
+  return !!(CFG.url && CFG.model && vu.ok && (String(CFG.key || '').trim() || vu.localHttp));
 }
 function _reportUsage(info) {
   try { const h = CFG && CFG.onUsage; if (typeof h === 'function') h(info); } catch (e) {}
@@ -127,12 +127,13 @@ async function run(taskId, text, opts = {}) {
   });
   const started = Date.now();
   const model = String(CFG.model || '');
+  const apiKey = String(CFG.key || '').trim();
   let j;
   try {
     // 正文（错误 text / 成功 json）都在同一 deadline 内读完，半挂不堵链
     j = await fetchWithTimeout(CFG.url.replace(/\/+$/, '') + '/chat/completions', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', ...(CFG.key ? { Authorization: 'Bearer ' + CFG.key } : {}) },
+      headers: { 'Content-Type': 'application/json', ...(apiKey ? { Authorization: 'Bearer ' + apiKey } : {}) },
       body,
     }, opts.timeoutMs || 120000, opts.fetchImpl, async res => {
       // P3 响应上限：错误体 64KB、成功体 8MB 限读（旧 res.text()/json() 无上限）
@@ -182,7 +183,7 @@ async function fetchModels(baseUrl, apiKey, opts = {}) {
       // 直接 cancel 释放连接（不 await，cancel 本身也可能停滞）
       const got = await fetchWithTimeout(url, {
         method: 'GET',
-        headers: { Authorization: 'Bearer ' + (apiKey || '') },
+        headers: String(apiKey || '').trim() ? { Authorization: 'Bearer ' + String(apiKey || '').trim() } : {},
       }, opts.timeoutMs || 15000, opts.fetchImpl, async (res, signal) => {
         if (!res.ok) {
           try { if (res.body && res.body.cancel) res.body.cancel().catch(() => {}); } catch (e) {}

@@ -1,0 +1,71 @@
+{
+  "generatedAt": "2027-01-01T02:25:22.690Z",
+  "node": "v24.23.0",
+  "platform": "win32",
+  "arch": "x64",
+  "cpu": "AMD Ryzen 7 8845HS w/ Radeon 780M Graphics",
+  "cores": 16,
+  "memTotalGB": 28.8,
+  "fixture": {
+    "files": 100000,
+    "groups": 1000,
+    "filesPerDir": 100,
+    "avgLogicalMB": 10,
+    "logicalCapacityTB": 0.95,
+    "note": "文件为 1 字节占位（元数据/扫描/搜索路径与文件字节数无关）；逻辑容量=条目数×10MB 均值≈1TB",
+    "buildMs": 38254,
+    "reused": false
+  },
+  "metrics": {
+    "scanColdMs": 2678,
+    "scanHotMedianMs": 464.8,
+    "scanHotRunsMs": [
+      439.1,
+      464.8,
+      550.3
+    ],
+    "totalFiles": 100000,
+    "groups": 1000,
+    "complete": true,
+    "search": {
+      "queries": 20,
+      "p50Ms": 23.48,
+      "p95Ms": 29.55,
+      "maxMs": 30.92,
+      "hits": [
+        100000,
+        100000,
+        100,
+        100000,
+        100,
+        1,
+        11100,
+        100,
+        0,
+        11,
+        100,
+        10000,
+        1,
+        11000,
+        100000,
+        100000,
+        100,
+        1100,
+        0,
+        1
+      ],
+      "items": 100000
+    },
+    "rssAfterScanMB": 244.7,
+    "rssPeakMB": 252.9
+  },
+  "targets": {
+    "searchP95Ms": 500,
+    "rssMB": 500
+  },
+  "pass": {
+    "complete": true,
+    "searchP95": true,
+    "rssUnder500MB": true
+  }
+}

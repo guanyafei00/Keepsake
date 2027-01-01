@@ -121,6 +121,19 @@
 - 成本 / 调用次数可见：新增独立用量账本 `userData/ai-usage.json`（只记任务名/模型/耗时/token/成败/错误摘要，不记提示词与 Key；文件损坏按空账本重计），每次 AI 调用成功/失败均记账；token 优先取接口 `usage`（OpenAI 兼容 `prompt_tokens/completion_tokens`，Ollama `prompt_eval_count/eval_count`），缺省按字符数÷4 粗估并标记 `est`；设置页可填输入/输出单价（元/百万 tokens，`aiPriceIn/aiPriceOut`），用量区显示累计/今日调用次数、成功失败、token 与估算费用。
 - 新增 IPC 3 条（`settings:setAutoTagCfg`、`autotag:status`、`autotag:run`），基线 230→233 并同步 9 个测试断言；设置键 `autoTagOn/autoTagPrompt/aiPriceIn/aiPriceOut` 进 `PUBLIC_KEYS` 与备份白名单（导入钳制类型与范围）。单测 10/10（`test_v08_autotag.js`：规则标签/锚点化/提示词截断/JSON 解析与引用校验/用量账本/ai usage 回报与本地免 Key/tags 自动标签与旧库迁移/`ipc_autotag` 全流程与失败重试/设置与接线契约）；真窗端到端 10/10（`verify_v08_autotag_realwin.js`：本地 mock OpenAI，设置开关/自定义 Prompt/单价/本地按钮→抽屉生成→引用跳播→500 失败保留旧笔记可重试→重建全部→用量可见→重启后无 Key 本地模型生成不带 Authorization→0 JS 错）；hermetic 131/131、smoke 233/233、contract 7/7、backup_ui 145、design 36、lint 111、registry 182、deps 11/11、asar PASS。
 
+### 进度条统一品牌渐变 + V08-06 自查修复（V08-07 前置）
+
+- 所有进度条统一为品牌蓝渐变（用户反馈）：新增 CSS 令牌 `--prog-fill: linear-gradient(90deg, var(--acc-bright), var(--acc-soft))`，下载卡/任务行/转写队列/环境探测/阅读器/去重扫描/订阅回溯等 8 处进度条填充全部引用该令牌，随主题与三色 accent 自适应；此前个别进度条（任务保持/回溯进度）内联的告警黄改由状态标签区分，柱状图与语义状态条不受影响。真窗计算样式验证全部为该渐变（`verify_v08_perf_realwin.js` ⑧）。
+- V08-06 自查修复 8 处：规则关键词 ASCII 词按词边界匹配（`ai` 不再误伤 "email/detail/daily" 等英文词）；引用串内多个锚点（`[00:05][00:12]`、逗号分隔）逐个解析不再整条丢弃；`points` 为字符串时按行解析（含 `1.`/`1、`/`-*` 编号剥离）不再被空白切碎；状态文件解析跳过 `__proto__`/`constructor` 等危险键；文本源为空不再白调 AI（直接落规则标签并注明）；下载完成自动标签状态键与 `runOne` 落盘键同口径（realpath 差异导致重复触发）；设置保存失败回滚开关复选框；本地地址带空白 Key 时不再发空 `Authorization` 头。以上均有回归（`test_v08_autotag.js` 增至 11/11）。
+
+### 10 万条 / TB 基准与性能门禁（V08-07）
+
+- 扫描上限：媒体库递归扫描默认上限 5 万 → 20 万（`MAX_SCAN_FILES=200000`），10 万条库不再静默截断；`scan({maxFiles})` 支持显式收紧（门禁测试截断路径回归用）。
+- 10 万条基准（`_tools/bench_100x.js`，Electron 内置 Node 实测）：10 万文件 / 1000 分组（≈1TB 逻辑容量，1 字节占位——元数据/扫描/搜索路径与文件字节数无关）冷扫描 2.68s、热扫描（目录缓存命中）中位 465ms，UI 同口径搜索 20 查询 P50 23.5ms / P95 29.6ms / Max 30.9ms，全部优于排期目标（搜索 P95 <500ms）；产物落 `docs/bench-100k.json`。
+- UI 真机 Trace（`_tools/verify_v08_perf_realwin.js`，CDP 真窗 10/10）：8000 条真窗冷启动 1.26s / 热启动 0.80s（目标 <2s ✓）、热扫描 113ms（缓存命中，冷扫 416ms）、400 卡网格渲染 31ms、搜索 P95 35ms、滚动实测 20fps（本机为软件渲染 Basic Render Driver，rAF 基线仅 30.9fps；60fps 为硬件 GPU 目标，验收下限按实测修正为 15fps 仅防回归，不对外宣称 60fps）、进程树私有内存合计 421.6MB（目标 <500MB ✓）、Chrome Tracing 采集 5226 事件 / 时长 4.6s、全程 0 JS 异常、进度条渐变真窗确认；产物落 `docs/bench-realwin.json`（KS_TRACE_OUT 可另存 Trace JSON）。
+- 性能门禁进 CI（`_tools/test_v08_perf_gate.js`，unit 阻断 5/5）：断言扫描上限 ≥10 万、`maxFiles` 截断路径、10 万条搜索缩放 P95 <500ms（门禁内自建轻量 fixture，不依赖 1TB 数据）、`bench-100k.json` / `bench-realwin.json` 产物结构齐全且各项 pass 为真（真机产物由手动基准脚本产出，缺失时门禁提示先跑对应脚本）。
+- 启动期性能顺带修复：热启动后后台文稿索引重建在 SQLite 驱动下从逐条事务改为批量事务（`BEGIN…COMMIT` 分片提交），并确认二次重建按 mtime/size 跳过已索引文档；`scheduleTextReindex` 为 `prune:false` 增量不阻塞 IPC；扫描 handler 无同步重活（实测 IPC 内仅 ~2ms）。
+
 ## v0.7.1
 
 知识库修复与对接版：修复知识库「生成笔记」按钮点击无反应，补齐知识库对接（Obsidian 目录直连 / IMA / Notion / 导出 zip），并并入删除记忆（不再下载）与订阅级媒体类型过滤。

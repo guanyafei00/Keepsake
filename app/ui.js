@@ -709,7 +709,7 @@ function renderTaskRow(t) {
     : t.status==='partial' ? '部分文件未下完，点重试补齐' + (t.error ? ' · ' + esc(translateError(t.error)) : '')
     : t.error ? (errLineHtml(t) || esc(translateError(t.error))) : '';
   const titleTip = taskTimeline(t).replace(/<[^>]+>/g,' ').replace(/\s+/g,' ');
-  const bar = (t.status==='downloading'||t.status==='held') && pct > 0 ? `<div class="row-progress"><i style="transform:scaleX(${Math.min(100,Math.max(2,pct))/100});${t.status==='held'?'background:var(--sem-warn);':''}"></i></div>` : '';
+  const bar = (t.status==='downloading'||t.status==='held') && pct > 0 ? `<div class="row-progress"><i style="transform:scaleX(${Math.min(100,Math.max(2,pct))/100})"></i></div>` : '';
   const platName = ({ 'bilibili.com':'B站','xiaohongshu.com':'小红书','youtube.com':'YouTube','mp.weixin.qq.com':'公众号','x.com':'X','pixiv.net':'Pixiv','douyin.com':'抖音','kuaishou.com':'快手','zhihu.com':'知乎' })[String(site).toLowerCase()] || siteLabel(site) || site;
   const meta2 = [t.uploader, platName].filter(Boolean).map(x => esc(x)).join(' · ') + (options ? ' · ' + options : '') + (note ? ' · ' + note : '');
   const tCover = t.coverPath && /\.(jpe?g|png|webp|gif|bmp|avif)$/i.test(t.coverPath) ? t.coverPath : null;
@@ -4579,10 +4579,11 @@ async function saveAiPricing() {
   toast('AI 单价已保存 ✓'); refreshAiUsage();
 }
 async function saveAutoTagCfg(fromBtn) {
-  const on = !!($('autoTagChk') && $('autoTagChk').checked);
+  const chk = $('autoTagChk');
+  const on = !!(chk && chk.checked);
   const prompt = $('autoTagPromptBox') ? $('autoTagPromptBox').value : '';
   const r = await saveCall(() => window.keepsake.settingsSetAutoTagCfg({ on, prompt }));
-  if (saveFailed(r)) return r;
+  if (saveFailed(r)) { if (chk) chk.checked = !on; return r; }   // 保存失败回滚开关，避免界面与落盘不一致
   const st = $('autoTagCfgState'); if (st) st.textContent = on ? '已开启（会用 AI 产生费用）' : '已关闭';
   if (fromBtn) toast(on ? '自动标签与结构化笔记已开启 ✓' : '自动标签与结构化笔记已关闭');
   return r;
@@ -5411,7 +5412,7 @@ function renderSubsGallery() {
       : s.lastCheck ? '上次同步 ' + absSync + '（' + esc(timeAgo(s.lastCheck)) + '）'
       : '尚未检查：添加后首轮检查会自动进行';
     const meta = `${esc(subKindLabel(s.kind))} · ${esc(SUB_CONTENT_LABEL[String(s.kind).toLowerCase()] || '内容')} · 已归档 ${s.knownCount == null ? '–' : s.knownCount} 件${sWeek ? ' · 近 7 天新增 ' + sWeek : ''}${bf ? ' · 回溯 ' + bf.pct + '%' : ''} · ${stateMeta}${delN ? ' · 检测到 ' + delN + ' 件源站已删，本地副本已保留' : ''}${s.removedCount && s.kind !== 'bili-watchlater' ? ' · ' + s.removedCount + ' 条已移出清单，本地保留' : ''}${s.accessMode === 'auth' && s.accessProbeAt ? ' · 游客复探 ' + new Date(s.accessProbeAt + 7 * 864e5).toLocaleDateString('zh-CN') : ''}${s.ownerMismatch ? ' · 登录账号不一致，同步已暂停' : ''}${s.swapSuspect ? ' · 疑似换号，同步已暂停（订阅设置里确认）' : ''}`;
-    const bar = bf ? `<div class="row-progress"><i style="transform:scaleX(${Math.max(0.02, bf.pct / 100)});background:var(--sem-warn)"></i></div>` : '';
+    const bar = bf ? `<div class="row-progress"><i style="transform:scaleX(${Math.max(0.02, bf.pct / 100)})"></i></div>` : '';
     const healthBadge = `<span class="tag ${toneCls(ui.tone)}">${esc(ui.label)}${delN && /源站已删/.test(ui.label) ? ' ' + delN : ''}</span>`;
     const invalidN = Array.isArray(s.invalidIds) ? s.invalidIds.length : 0;
     const invalidTag = invalidN ? `<span class="tag warn" title="源站列表中 ${invalidN} 条为失效占位（已下架/不可见），未入队、不判移出——源站恢复可见后下轮检查自动处理">失效占位 ${invalidN}</span>` : '';

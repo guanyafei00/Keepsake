@@ -547,6 +547,19 @@ const mkResp = payload => ({ ok: true, status: 200, text: async () => JSON.strin
 
     // 文章目录：正文 [¶n] 引用
     AI.configure({ url: 'https://mock.local/v1', key: 'k', model: 'mock-m' });
+    // 2027-01-01 自查回归：文本源存在但全空白 → 不发 AI 调用、仅规则标签（避免白花费用）
+    const vBlank = path.join(DL, 'blank.mp4');
+    fs.writeFileSync(vBlank, Buffer.alloc(16, 3));
+    fs.writeFileSync(path.join(DL, 'blank.txt'), '  \n\t  ', 'utf8');
+    const callsBeforeBlank = U.summary().totals.calls;
+    rr = await h['autotag:run']({}, { items: [{ path: vBlank, kind: 'video', site: 'bilibili' }] });
+    res = rr.results[0];
+    assert.strictEqual(res.ok, true);
+    assert.strictEqual(res.ai, false);
+    assert.ok(/文本源为空/.test(res.note));
+    assert.ok(res.tags.includes('视频'));
+    assert.strictEqual(U.summary().totals.calls, callsBeforeBlank, '空白文本源不应调用 AI');
+    assert.ok(!fs.existsSync(path.join(DL, 'blank.struct.json')));
     mockRaw = JSON.stringify({ tags: ['文章标签'], summary: '文章摘要', points: [{ text: '段落要点', refs: ['[¶2]', '[¶9]'] }] });
     rr = await h['autotag:run']({}, { items: [{ path: artDir, title: '文章A', site: 'weixin', kind: 'article' }] });
     res = rr.results[0];
@@ -644,7 +657,8 @@ const mkResp = payload => ({ ok: true, status: 200, text: async () => JSON.strin
     assert.ok(/autotagMod\.configure\(\(\) => \(\{ userData, insideOutDir, stripFileExt, aiTextSource, settings, textindex/.test(main), 'main 配置 autotag ctx');
     const trig = (main.match(/maybeAutoTag\(/g) || []).length;
     assert.ok(trig >= 3, 'main 自动触发点 ≥3（定义+下载完成+转写完成/跳过分支），实为 ' + trig);
-    assert.ok(/if \(autoSc\.autoTagOn && !t\._autoTagged\)/.test(main), '下载完成自动触发');
+    assert.ok(/if \(autoSc\.autoTagOn && !t\._autoTagged && !_autoTagItemQueued\.has\(_postKey\(t\)\)\)/.test(main), '下载完成自动触发（含去重 Set 检查）');
+    assert.ok(/st\.entries\[insideOutDir\(mediaPath\) \|\| mediaPath\]/.test(main), 'maybeAutoTag 状态键与 runOne 同口径');
     assert.ok(/\.struct\.md/.test(main) && /_stSeen/.test(main), 'main 全量索引含 struct.md 防 prune 误摘');
     assert.ok(/autoTagOn/.test(src('app/lib/settings.js')) && /autoTagOn/.test(src('app/lib/backup.js')));
     assert.ok(/ipcMain\.handle\('settings:setAutoTagCfg'/.test(src('app/lib/ipc_settings.js')), 'ipc_settings 处理器');
@@ -671,6 +685,49 @@ const mkResp = payload => ({ ok: true, status: 200, text: async () => JSON.strin
     }
     assert.ok(/autoStruct:\s*\{/.test(src('app/lib/ai.js')), 'ai.TASKS.autoStruct');
     assert.ok(/_reportUsage\(/.test(src('app/lib/ai.js')), 'ai.run 回报用量');
+  });
+
+  // ---------- ⑨ 自查修复回归（2027-01-01）----------
+  await t('⑨ 自查回归：规则标签 ASCII 词边界、多锚点字符串拆分、points 字符串按行、状态原型键忽略、无 Key 不发 Authorization、保存失败回滚开关', async () => {
+    // 规则标签：'ai' 不再命中 main / email / detail 等英文词；真实 AI 词仍命中
+    assert.deepStrictEqual(A.ruleTags({ kind: 'video', name: 'main.mp4', text: 'email detail daily' }), ['视频']);
+    assert.ok(A.ruleTags({ kind: 'video', name: 'AI 工具', text: '' }).includes('AI'));
+    assert.ok(A.ruleTags({ kind: 'video', name: 'Design 教程', text: '' }).includes('design'));
+    // 多锚点字符串
+    const r = A.parseStructOutput(JSON.stringify({ points: [{ text: 'p1', refs: '[00:05][00:12]' }, { text: 'p2', refs: '[00:05], [00:20]' }] }), new Set(['[00:05]', '[00:12]', '[00:20]']));
+    assert.strictEqual(r.ok, true);
+    assert.deepStrictEqual(r.points[0].refs, ['[00:05]', '[00:12]']);
+    assert.deepStrictEqual(r.points[1].refs, ['[00:05]', '[00:20]']);
+    assert.strictEqual(r.droppedRefs, 0);
+    const rBad = A.parseStructOutput(JSON.stringify({ points: [{ text: 'p', refs: '[00:05][09:99]' }] }), new Set(['[00:05]']));
+    assert.deepStrictEqual(rBad.points[0].refs, ['[00:05]']);
+    assert.strictEqual(rBad.droppedRefs, 1);
+    // points 字符串按行拆（旧实现按空白切成碎片）
+    const r2 = A.parseStructOutput(JSON.stringify({ points: '1. 第一点\n2. 第二点' }), new Set());
+    assert.strictEqual(r2.ok, true);
+    assert.deepStrictEqual(r2.points.map(p => p.text), ['第一点', '第二点']);
+    // 状态文件原型键忽略
+    const stP = A.normState(JSON.parse('{"entries":{"__proto__":{"status":"ok"},"constructor":{"status":"ok"},"prototype":{"status":"ok"},"legit":{"status":"ok"}}}'));
+    assert.strictEqual(Object.keys(stP.entries).length, 1);
+    assert.ok(stP.entries.legit);
+    assert.strictEqual(({}).status, undefined);
+    // fetchModels 本地无 Key 不发 Authorization
+    let gotHeaders = null;
+    const fm = await AI.fetchModels('http://127.0.0.1:9/v1', '', {
+      timeoutMs: 2000,
+      fetchImpl: async (u2, o2) => { gotHeaders = o2.headers || {}; return mkResp({ data: [{ id: 'local-m' }] }); },
+    });
+    assert.deepStrictEqual(fm, ['local-m']);
+    assert.ok(gotHeaders && !('Authorization' in gotHeaders), '本地无 Key 不应发送 Authorization');
+    let gotAuth = null;
+    await AI.fetchModels('http://127.0.0.1:9/v1', ' sk-test ', {
+      timeoutMs: 2000,
+      fetchImpl: async (u2, o2) => { gotAuth = o2.headers || {}; return mkResp({ data: [{ id: 'm' }] }); },
+    });
+    assert.strictEqual(gotAuth.Authorization, 'Bearer sk-test');
+    // UI 保存失败回滚开关
+    const uiSrc = src('app/ui.js');
+    assert.ok(/if \(saveFailed\(r\)\) \{ if \(chk\) chk\.checked = !on; return r; \}/.test(uiSrc), 'saveAutoTagCfg 失败回滚复选框');
   });
 
   console.log(`\n${pass}/${pass + fail} 通过`);
