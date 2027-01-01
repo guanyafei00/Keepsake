@@ -846,7 +846,7 @@
   .rv-set-grid { display:flex; flex-direction:column; gap:12px; }
   .rv-set { min-width:0; padding:0; border:0; background:transparent; overflow:visible; scroll-margin-top:12px; }
   .rv-set > summary, .rv-set > h2, .rv-set > .rv-meta { display:none; }   /* 段名由 seg tab 表达，1:1 无组内标题 */
-  .rv-set > div:last-child { padding:0; display:flex; flex-direction:column; gap:12px; }
+  .rv-set > div:last-child:not(.rv-set-content) { padding:0; display:flex; flex-direction:column; gap:12px; }
   /* 2026-12-08 主人反馈「切换没过渡动画」：seg 子页进场复用 pageIn 同刻度（220ms 淡入+上移 4px），chip 激活态加 dur-1 过渡 */
   [data-set-panel]:not([hidden]) { animation:pageIn var(--dur-2) var(--ease-out); }
   .rv-set__line { display:flex; align-items:center; justify-content:space-between; gap:10px; padding:7px 0; border-bottom:1px solid var(--panel2); font-size:12px; }
@@ -883,8 +883,8 @@
   .rv-login-grid { display:grid; grid-template-columns:1fr 1fr; gap:10px; align-items:start; }
   .rv-span-all { grid-column:1/-1; }
   @media (max-width:900px){ .ck-cols, .rv-login-grid { grid-template-columns:1fr; } }
-  .rv-set > div:last-child { flex:1; min-height:0; overflow-y:auto; scrollbar-width:none; -ms-overflow-style:none; }
-  .rv-set > div:last-child::-webkit-scrollbar { display:none; width:0; height:0; }
+  .rv-set > div:last-child:not(.rv-set-content) { flex:1; min-height:0; overflow-y:auto; scrollbar-width:none; -ms-overflow-style:none; }
+  .rv-set > div:last-child:not(.rv-set-content)::-webkit-scrollbar { display:none; width:0; height:0; }
   #rvSetScroll { scrollbar-width:none; -ms-overflow-style:none; }
   #rvSetScroll::-webkit-scrollbar { display:none; width:0; height:0; }
   /* #dashHealth 高度由 .grid2-dash 等高行接管（与设置卡同规格），不再单独限高 */
@@ -1933,13 +1933,13 @@
   #rvSetNav .setNavItem { height:28px; padding:0 14px; border-radius:var(--r-sm); font-size:13px; color:var(--text-secondary); display:flex; align-items:center; }
   #rvSetNav .setNavItem:hover { color:var(--text-primary); }
   #rvSetNav .setNavItem.on { background:var(--bg-surface); color:var(--text-primary); font-weight:600; box-shadow:0 1px 3px rgba(0,0,0,.1); }
-  /* 设置左右独立纵向列：矮卡下方直接接下一张，不再被 Grid 行高撑出空白；通栏卡单独整行 */
-  .rv-set > div:last-child { display:flex; flex-direction:column; gap:14px; align-items:stretch; }
-  .rv-set-cols { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:14px; align-items:start; }
-  .rv-set-cols[data-visible-cols="1"] { grid-template-columns:minmax(0,1fr); }
-  .rv-set-col { display:flex; flex-direction:column; gap:14px; min-width:0; }
-  .rv-set-col[hidden], .rv-set-cols[hidden], .rv-set-full[hidden], .rv-set-slot[hidden] { display:none !important; }
-  .rv-set-full { min-width:0; }
+  /* 设置卡两列 masonry 自动排布（V10-02 2027-01-02）：撤掉固定分列；槽位高度由 JS 写 grid-row-end: span N（4px 一行），
+     dense 自动填最短列；通栏卡仍整行；底部条（set-bottom-strip）占满整行 */
+  .rv-set-content { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); column-gap:14px; row-gap:0; grid-auto-rows:4px; grid-auto-flow:dense; align-items:start; }
+  .rv-set-slot { min-width:0; }
+  .rv-set-slot[hidden], .rv-set-full[hidden] { display:none !important; }
+  .rv-set-full { grid-column:1 / -1; min-width:0; }
+  .rv-set-content > .set-bottom-strip { grid-column:1 / -1; }
   /* 12 并发卡通栏紧凑行：四项控制两列排布，说明通栏，不再独占左半栏留右上空白 */
   #set-conc .setCardInner { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); column-gap:28px; }
   #set-conc .setCardInner > .desc, #set-conc .setCardInner > .note { grid-column:1/-1; }
@@ -1962,7 +1962,7 @@
   .btn-mini { height:28px; padding:0 12px; border:1px solid var(--border-subtle); border-radius:var(--r); background:var(--bg-surface); font-size:13px; display:inline-flex; align-items:center; gap:6px; }
   .btn-mini:hover { background:var(--bg-hover); }
   /* 设置双栏断点 1100 < 默认窗 1180：默认打开即左右独立双列（旧 1280 断点默认单栏，与用户定版相悖）；窄于 1100 才单列交错。转写页断点保持 1280 不动 */
-  @media (max-width:1100px){ .rv-set-cols,.rv-set-col{display:contents} .rv-set-slot,.rv-set-full{order:var(--set-order,50)} .set-bottom-strip{order:99} #set-conc .setCardInner{grid-template-columns:minmax(0,1fr)} }
+  @media (max-width:1100px){ .rv-set-content{grid-template-columns:minmax(0,1fr)} #set-conc .setCardInner{grid-template-columns:minmax(0,1fr)} }
   @media (max-width:1280px){ .trans-grid{grid-template-columns:1fr} }
 
   /* ===== 参考图复刻：引导/CmdK/状态集 ===== */

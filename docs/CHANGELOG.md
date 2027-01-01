@@ -6,6 +6,12 @@
 
 ## v0.10（开发中）
 
+### 系统/守护设置页两列自动排布（V10-02）
+
+- **设置卡不再固定列位**：原先每段用 `columns:[[左列…],[右列…]]` + `fullAfter` 手工指定每张卡在哪一列/哪一行，矮卡下方会留大片空白。现改为**两列 masonry 自动填充**：槽位按流动顺序平铺，JS 实测每张卡高度后写 `grid-row-end: span N`（4px 一行）+ `grid-auto-flow: dense`，后一张卡自动补进较矮的那一列；卡片高度变化（模型列表异步加载、折叠展开、文案换行、窗口缩放跨过 1100px 断点、搜索过滤隐藏卡片）由 `ResizeObserver` + `MutationObserver` + `window resize` 三重触发同步重排（不依赖 rAF，窗口被遮挡/最小化时不滞留）。系统页与守护页共用同一渲染器，一次生效。
+- **通栏卡保持整行**：守护页的「下载引擎」「限流策略」「完整性巡检」「导出与导入」仍用 `rv-set-full` 占满两列（`grid-column: 1 / -1`），其余卡在两列里自动配平。
+- **未改 IPC 通道数量（仍为 241 条）**；DOM 槽位仍保留 `rv-set-slot` / `rv-set-full` / `data-set-slot`，真窗脚本选择器不变。
+
 ### 升级时「无法卸载旧版」修复（V10-01）
 
 - **升级弹 `Failed to uninstall old application files. Please try running the installer again. : 2`（已修）**：实测把原因查清了——NSIS 的 `Rename` 跨卷在本机是可行的（探针 D:\ → C:\ 成功；无修复对照组装在 D 盘静默重装退出码 0），**「装在非系统盘跨卷必失败」的猜想不成立**。真正能复现该报错的是**安装目录内有文件被独占占用**（旧版 Keepsake 或其子进程未退净、杀软正在扫描）：旧版卸载器 `un.atomicRMDir` 搬不动被占用的文件 → `restoreFiles` → `Abort`（卸载器退出码 2）→ 安装器弹出这句英文报错并退出。修复：

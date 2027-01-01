@@ -7182,15 +7182,17 @@ const RV_SET_GROUPS = [
   // 系统页只留站点通行证 + 通用偏好（外观/通知/软件更新/关于）。
   // 2026-12-27 晚：知识页改为「知识库」筹备页，转写与 AI 卡分流——AI/MCP/调用记录/插件桥归系统「AI 与集成」，
   // Whisper/字幕自动化（本地引擎属性）归守护「引擎与限流」。
-  // columns=左右独立栈（矮卡下方直接接下一张）；fullBefore/fullAfter=通栏整行。items 仍是段内全集（切换/搜索/直达用）
-  {name:'站点通行证',hint:'登录态、Cookie 与公众号 · 设置即时保存，保存失败自动回滚并提示',items:['set-bili','set-native','set-cookies','set-direct','set-pixiv','set-proxy','set-weread'],columns:[['set-bili','set-cookies','set-pixiv','set-weread'],['set-native','set-direct','set-proxy']]},
-  {name:'AI 与集成',hint:'AI 接口、MCP、调用记录与浏览器插件桥 · 设置即时保存，保存失败自动回滚并提示',items:['set-ai','set-mcp','set-mcplog','set-bridge'],columns:[['set-ai','set-mcplog'],['set-mcp','set-bridge']]},
-  {name:'通用',hint:'外观、通知与版本 · 设置即时保存，保存失败自动回滚并提示',items:['set-appearance','set-notify','set-update','set-about'],columns:[['set-appearance','set-notify'],['set-update','set-about']]},
+  // 2027-01-02 V10-02：撤掉 columns 固定分列与旧通栏槽位字段，改两列 masonry 自动排布。
+  //   items=段内全集（切换/搜索/直达用，也是默认流动顺序）；flow=可选的版面流动顺序（缺省同 items）；
+  //   full=通栏整行（grid-column:1 / -1）；槽位高度由 syncSettingsColumns 量测后写 grid-row-end: span N。
+  {name:'站点通行证',hint:'登录态、Cookie 与公众号 · 设置即时保存，保存失败自动回滚并提示',items:['set-bili','set-native','set-cookies','set-direct','set-pixiv','set-proxy','set-weread']},
+  {name:'AI 与集成',hint:'AI 接口、MCP、调用记录与浏览器插件桥 · 设置即时保存，保存失败自动回滚并提示',items:['set-ai','set-mcp','set-mcplog','set-bridge']},
+  {name:'通用',hint:'外观、通知与版本 · 设置即时保存，保存失败自动回滚并提示',items:['set-appearance','set-notify','set-update','set-about']},
 ];
 // 守护页：引擎健康、并发限速、限流策略（账号风险预算）+ 保存目录容量保护、删帖账本、备份迁移
 const GUARD_SET_GROUPS = [
-  {name:'引擎与限流',hint:'下载引擎、并发限速、本地转写（Whisper/字幕自动化）与账号风险预算 · 设置即时保存，保存失败自动回滚并提示',items:['set-conc','set-engines','set-asr','set-automation','set-strategy','set-risk'],columns:[['set-conc','set-asr'],['set-automation','set-risk']],fullAfter:['set-engines','set-strategy']},
-  {name:'数据与保护',hint:'保存目录与容量保护、存储治理、删帖账本、备份恢复与迁移 · 设置即时保存，保存失败自动回滚并提示',items:['set-downloads','set-storage','set-subs','set-data','set-backup','set-health','set-io'],columns:[['set-downloads','set-storage','set-subs'],['set-data','set-backup']],fullAfter:['set-health','set-io']},
+  {name:'引擎与限流',hint:'下载引擎、并发限速、本地转写（Whisper/字幕自动化）与账号风险预算 · 设置即时保存，保存失败自动回滚并提示',items:['set-conc','set-engines','set-asr','set-automation','set-strategy','set-risk'],flow:['set-conc','set-asr','set-automation','set-risk','set-engines','set-strategy'],full:['set-engines','set-strategy']},
+  {name:'数据与保护',hint:'保存目录与容量保护、存储治理、删帖账本、备份恢复与迁移 · 设置即时保存，保存失败自动回滚并提示',items:['set-downloads','set-storage','set-subs','set-data','set-backup','set-health','set-io'],flow:['set-downloads','set-storage','set-subs','set-data','set-backup','set-health','set-io'],full:['set-health','set-io']},
 ];
 // 三页配置（2026-12-27 晚起为两页）：卡 DOM 源在 page-settings，initSettingsPages 按 conf 迁移建板；switchSet/_gotoSettingsCard 按 SET_CARD_PAGE 路由
 // 知识页不再是设置页（改「知识库」筹备页，见 renderKnowledge），转写/AI 卡分流至守护与系统。
@@ -7201,6 +7203,9 @@ const SET_PAGE_CONF = [
 const SET_RV_ALL = SET_PAGE_CONF.flatMap(p=>p.groups);   // 全部段（单卡直达反查所属段）
 const SET_CARD_PAGE = {};   // 卡 id → 所在页 id（initSettingsPages 填充）
 const SET_GROUP_PAGE = {};  // 'rvgroup:段名' → 所在页 id（initSettingsPages 填充）
+const SET_MASONRY_GAP = 14;   // 垂直间距：与 .rv-set-content column-gap 一致，计入 span 尾部
+const SET_MASONRY_ROW = 4;    // 行网格粒度：与 .rv-set-content grid-auto-rows 一致
+let _setMasonryRO = null, _setMasonryMO = null, _setMasonryWinBound = false;
 function _setPanel(group, primary) {
   // 2026-12-06 主人截图反馈「扩展卡只剩标题+大片空白」：根因是 ext 卡用 <details> 默认收起，
   // 等高网格把卡撑到 360px 只见一条 summary。统一改为常开 section + h2 标题，与主卡同构。
@@ -7208,32 +7213,80 @@ function _setPanel(group, primary) {
   const h=document.createElement('h2');h.textContent=group.name;panel.appendChild(h);
   const p=document.createElement('div');p.className='rv-meta';p.textContent=group.hint;p.style.marginBottom='8px';panel.appendChild(p);
   const content=document.createElement('div');content.className='rv-set-content';panel.appendChild(content);
-  const slot=id=>{const d=document.createElement('div');d.className='rv-set-full';d.dataset.setSlot=id;d.style.setProperty('--set-order',group.items.indexOf(id));content.appendChild(d);};
-  (group.fullBefore||[]).forEach(slot);
-  if(group.columns&&group.columns.some(c=>c.length)){
-    const cols=document.createElement('div');cols.className='rv-set-cols';cols.dataset.visibleCols='2';
-    group.columns.forEach(ids=>{const col=document.createElement('div');col.className='rv-set-col';
-      ids.forEach(id=>{const d=document.createElement('div');d.className='rv-set-slot';d.dataset.setSlot=id;d.style.setProperty('--set-order',group.items.indexOf(id));col.appendChild(d);});
-      cols.appendChild(col);});
-    content.appendChild(cols);
-  }
-  (group.fullAfter||[]).forEach(slot);
+  // 2027-01-02 V10-02：两列 masonry 自动排布（原 columns 固定分列整套撤下）。
+  // 槽位按 flow（缺省 items）平铺，full 里的卡通栏；槽高由 layoutSettingsMasonry 量测后写 grid-row-end: span N。
+  const full=new Set(group.full||[]);
+  const order=(group.flow&&group.flow.length?group.flow:group.items)||[];
+  order.forEach(id=>{
+    const d=document.createElement('div');
+    d.className='rv-set-slot'+(full.has(id)?' rv-set-full':'');
+    d.dataset.setSlot=id;
+    content.appendChild(d);
+  });
   return{panel,content};
 }
-// 搜索/排版变体隐藏卡片后：空列与空通栏槽收起，只剩一列时铺满整行，不留半屏空白
+// 两列 masonry：量测每个可见槽位的实际高度 → grid-row-end: span N（4px 一行），配 grid-auto-flow:dense 自动填最短列
+function layoutSettingsMasonry(content){
+  const cs=getComputedStyle(content);
+  if(cs.display!=='grid')return;   // 隐藏面板（display:none）量不出高度，等显形后由 syncSettingsColumns / ResizeObserver 再算
+  content.querySelectorAll(':scope > .rv-set-slot').forEach(slot=>{
+    if(slot.hidden||!slot.getBoundingClientRect().height){   // 通栏槽同样量高：span 为其留出整行纵向空间，否则固定 4px 行会被撑爆、相邻通栏卡叠在一起
+      if(slot.style.gridRowEnd)slot.style.removeProperty('grid-row-end');
+      return;
+    }
+    const h=slot.getBoundingClientRect().height;
+    const span=Math.max(1,Math.ceil((h+SET_MASONRY_GAP)/SET_MASONRY_ROW));
+    const val='span '+span;
+    if(slot.style.gridRowEnd!==val)slot.style.gridRowEnd=val;   // 同值不重写：QS 不产生属性变更，避免喂回 MutationObserver
+  });
+}
+// 卡片高度异步变化（模型列表加载、details 展开、文案换行、窗口缩放跨断点）→ 自动重排
+function initSettingsMasonry(){
+  // 三重触发，均直接同步重排（不用 requestAnimationFrame：窗口被遮挡/最小化时 rAF 与 RO 投递会暂停，span 滞留旧高度导致卡片重叠）：
+  //   ① ResizeObserver 观察每个槽位（可见窗口里窗口缩放/字号变化/内容撑高）
+  //   ② MutationObserver 观察各段子树（异步数据回填、innerHTML 重绘等高度变化，不依赖窗口是否可见）
+  //   ③ window resize（跨 1100px 断点切单列）
+  // 安全：重排只写槽位 grid-row-end，且同值不重写，不改变槽位自身尺寸（align-items:start），不会自激循环。
+  if(typeof ResizeObserver!=='undefined'&&!_setMasonryRO){
+    _setMasonryRO=new ResizeObserver(entries=>{
+      const touched=new Set();
+      entries.forEach(en=>{const c=en.target.closest&&en.target.closest('.rv-set-content');if(c)touched.add(c);});
+      touched.forEach(c=>{if(c.isConnected)layoutSettingsMasonry(c);});
+    });
+  }
+  if(typeof MutationObserver!=='undefined'&&!_setMasonryMO){
+    _setMasonryMO=new MutationObserver(records=>{
+      const touched=new Set();
+      records.forEach(r=>{
+        const t=r.target.nodeType===1?r.target:(r.target.parentElement||null);
+        if(!t||(t.classList&&t.classList.contains('rv-set-slot')))return;   // 槽位自身属性变更是重排产物，忽略
+        const c=t.closest&&t.closest('.rv-set-content');if(c)touched.add(c);
+      });
+      touched.forEach(c=>{if(c.isConnected)layoutSettingsMasonry(c);});
+    });
+  }
+  document.querySelectorAll('.rv-set-content').forEach(content=>{
+    if(_setMasonryRO)content.querySelectorAll(':scope > .rv-set-slot').forEach(slot=>{
+      if(slot.dataset.masonryObs)return;
+      slot.dataset.masonryObs='1';_setMasonryRO.observe(slot);
+    });
+    if(_setMasonryMO&&!content.dataset.masonryMo){
+      content.dataset.masonryMo='1';
+      _setMasonryMO.observe(content,{subtree:true,childList:true,characterData:true,attributes:true,attributeFilter:['class','hidden','open','style']});
+    }
+  });
+  if(!_setMasonryWinBound){
+    _setMasonryWinBound=true;
+    window.addEventListener('resize',()=>{document.querySelectorAll('.rv-set-content').forEach(layoutSettingsMasonry);},{passive:true});
+  }
+  syncSettingsColumns(document);
+}
+// 搜索隐藏卡片后：空槽收起（显示:none 的槽不参与 grid 排布），其余自动重新填列
 function syncSettingsColumns(root){
   (root||document).querySelectorAll('.rv-set-content').forEach(content=>{
     const visible=el=>[...el.querySelectorAll(':scope > .setCard')].some(c=>!c.hidden&&c.style.display!=='none');
-    content.querySelectorAll(':scope > .rv-set-full').forEach(slot=>{slot.hidden=!visible(slot);});
-    content.querySelectorAll(':scope > .rv-set-cols').forEach(cols=>{
-      let n=0;
-      cols.querySelectorAll(':scope > .rv-set-col').forEach(col=>{
-        col.querySelectorAll(':scope > .rv-set-slot').forEach(slot=>{slot.hidden=!visible(slot);});
-        const has=[...col.querySelectorAll(':scope > .rv-set-slot')].some(visible);
-        col.hidden=!has;if(has)n++;
-      });
-      cols.dataset.visibleCols=String(n);cols.hidden=n===0;
-    });
+    content.querySelectorAll(':scope > .rv-set-slot').forEach(slot=>{slot.hidden=!visible(slot);});
+    layoutSettingsMasonry(content);
   });
 }
 function applyAiVariant(v) {
@@ -7338,7 +7391,7 @@ function initSettingsPages() {
   if(orphans.length){
     console.warn('[settings] orphan cards retained in 其他设置:',orphans.map(c=>((c.querySelector('h3')||{}).textContent||'').trim()));
     const {panel,content}=_setPanel({name:'其他设置',hint:'未归入上方分段的设置卡（保留可见，待归组）',items:orphans.map((c,i)=>'set-other-'+i)},true);
-    orphans.forEach((c,i)=>{c.id='set-other-'+i;c.classList.add('setCard');c.dataset.setId=c.id;c.dataset.kw=(c.textContent||'').slice(0,400).toLowerCase();content.appendChild(c);});
+    orphans.forEach((c,i)=>{c.id='set-other-'+i;c.classList.add('setCard');c.dataset.setId=c.id;c.dataset.kw=(c.textContent||'').slice(0,400).toLowerCase();(content.querySelector('[data-set-slot="'+c.id+'"]')||content).appendChild(c);});
     const g0=$('rvSetGrid');if(g0)g0.appendChild(panel);
     SET_GROUP_PAGE['rvgroup:其他设置']='page-settings';
     const chip=document.createElement('button');chip.className='setNavItem';chip.type='button';chip.dataset.set='rvgroup:其他设置';chip.textContent='其他设置';chip.onclick=()=>switchSet('rvgroup:其他设置','page-settings',false);
@@ -7349,7 +7402,7 @@ function initSettingsPages() {
   if(passPanel&&!passPanel.querySelector('.set-bottom-strip')){const d=document.createElement('div');d.className='set-bottom-strip';d.innerHTML='<b>登录失效怎么办</b><span class="meta">巡检页会以徽章提醒重新登录，本地档案完整无损、不会被删除；其余作者不受影响。</span><span class="sp"></span><span class="meta">密钥解密失败会在此显形并提示重填，原密文保留</span>';passPanel.appendChild(d);}
   const aiPanel=document.querySelector('#page-settings [data-set-panel="AI 与集成"]');
   if(aiPanel&&!aiPanel.querySelector('.set-bottom-strip')){const d=document.createElement('div');d.className='set-bottom-strip';d.id='aiBottomStrip';aiPanel.querySelector(':scope > div:last-child').appendChild(d);}
-  initSettingToggles(); applyAiVariant(window._aiVariant||'13'); syncSettingsColumns(document);
+  initSettingToggles(); applyAiVariant(window._aiVariant||'13'); syncSettingsColumns(document); initSettingsMasonry();
   loadWereadSetState();loadXhsState();loadNativeStates();
 }
 function initSettingsPagesLegacy() {

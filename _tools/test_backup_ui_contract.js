@@ -62,7 +62,7 @@ ok(/if \(_bkBusy\) return;/.test(ui) && /_bkBusy = true; if \(btn\) btn\.disable
 // 分组/标题注册
 ok(ui.includes("['set-backup', 'db', '备份与恢复', '整库快照']"), 'U2 SET_GROUPS 维护组登记 set-backup');
 // 2026-12-27 v0.6.4 合入：设置三页制——set-backup/set-storage 归守护页 GUARD_SET_GROUPS「数据与保护」
-ok(/const GUARD_SET_GROUPS = \[[\s\S]*?'set-backup'[\s\S]*?'set-storage'[\s\S]*?\]/.test(ui) && /columns:\[\['set-downloads','set-storage','set-subs'\],\['set-data','set-backup'\]\]/.test(ui), '守护「数据与保护」items 与列含 set-backup/set-storage');
+ok(/const GUARD_SET_GROUPS = \[[\s\S]*?'set-backup'[\s\S]*?'set-storage'[\s\S]*?\]/.test(ui) && /items:\['set-downloads','set-storage','set-subs','set-data','set-backup','set-health','set-io'\]/.test(ui), '守护「数据与保护」items 含 set-backup/set-storage（V10-02 起 masonry 自动排布，无 columns 分列）');
 // V07-02 W3：存储治理卡注册
 ok(ui.includes("['set-storage', 'db', '存储治理', '配额 / 清理']"), 'W3 SET_GROUPS 维护组登记 set-storage');
 ok(ui.includes("'set-storage':'存储治理'"), 'W3 TITLE_MAP 加 set-storage');
