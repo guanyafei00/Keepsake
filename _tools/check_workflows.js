@@ -79,6 +79,10 @@ if (!/permissions:\s*\n\s*contents:\s*read/.test(macSeg))
 if (!/check_release_assets\.js/.test(pubSeg))
   fails.push('release.yml: publish 建 draft 前未跑资产全集断言 check_release_assets.js');
 if (!/check_release\.js/.test(rel)) fails.push('release.yml: 未跑发布预检脚本 check_release.js');
+// 2027-01-01：发版全量面门禁必须进发布预检——v0.9.0 发版后才发现
+// README / 平台能力矩阵 / 第三方许可声明这些用户可见面没跟着更新。
+if (!/check_release_surfaces\.js/.test(rel))
+  fails.push('release.yml: 未跑发版全量面门禁 check_release_surfaces.js（README/平台矩阵/第三方声明会漏更）');
 // v0.5.0 首跑 build-win 红：release 打包冒烟漏 flip inspect（test.yml 有、
 // release.yml 无），生产 fuse 吞 Playwright --inspect 必超时。两处都要有。
 if (!/flip_inspect_fuse\.js/.test(rel)) fails.push('release.yml: 打包冒烟前缺 flip_inspect_fuse（生产 fuse 吞 --inspect 必红）');

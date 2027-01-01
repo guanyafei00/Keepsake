@@ -43,8 +43,8 @@ jobs:
       - name: Unit + contract gates
         working-directory: app
         run: npm test
-      - name: Release precheck (tag/notes/lockfile/平台矩阵)
-        run: node _tools/lint_release_notes.js "docs/release-notes/${{ github.ref_name }}.md" && node _tools/check_release.js --tag "${{ github.ref_name }}" --notes "docs/release-notes/${{ github.ref_name }}.md"
+      - name: Release precheck (tag/notes/lockfile/平台矩阵/发版全量面)
+        run: node _tools/lint_release_notes.js "docs/release-notes/${{ github.ref_name }}.md" && node _tools/check_release.js --tag "${{ github.ref_name }}" --notes "docs/release-notes/${{ github.ref_name }}.md" && node _tools/check_release_surfaces.js --tag "${{ github.ref_name }}"
 
   # P3 release 无 E2E 冒烟门禁：此前只有 test.yml（push/PR）跑 E2E，tag 发布
   # 流水线只跑 unit 就产安装包——启动即崩的版本能一路发到 draft。E2E 与
