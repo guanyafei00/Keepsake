@@ -18,7 +18,7 @@ const BUNDLE_VERSION = 2;
 // 仍不迁移：aiKey/notifyRemote.token（密文跨机不可解）、bridge 设备密钥/配对码（本机凭据）。
 const SETTINGS_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'aiUrl', 'aiModel', 'asrMirror', 'minFreeMB', 'maxConcurrent', 'rateLimitMB',
   'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ocrOn', 'diarizeOn',
-  'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'engineAutoUpdate', 'downloadSource', 'updateUrl', 'proxy', 'autoStart', 'autoSummary',
+  'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'mobileServerOn', 'mobileBind', 'mobilePort', 'engineAutoUpdate', 'downloadSource', 'updateUrl', 'proxy', 'autoStart', 'autoSummary',
   'closeAction', 'notifyRemote', 'appAutoUpdate', 'asrModel', 'appUpdateLastCheckAt', 'appUpdateLastResult',
   'backupDir', 'backupRetentionCount', 'backupIncludeMedia', 'backupIncludeAsr', 'backupIncludeThumbs',   // V07-01 W2：备份中心 5 键（backupDir 见 NO_MIGRATE_KEYS，不随迁移包跨机）
   'storageQuotaMB', 'storageProtected',   // V07-02 W3：存储治理 2 键（storageProtected 为本机文件路径清单，跨机迁移按路径过滤——apply 侧会剔除不存在的）
@@ -576,7 +576,7 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
   for (const k of ['minFreeMB', 'maxConcurrent', 'rateLimitMB', 'backfillParallel', 'bridgePort']) {
     if (patch[k] !== undefined && !Number.isFinite(Number(patch[k]))) { delete patch[k]; out.errors.push(k + ': 类型非法，已跳过'); }
   }
-  for (const k of ['notifyDone', 'autoCbz', 'autoSubtitle', 'clipboardWatch', 'wereadEnabled', 'autoStart', 'autoSummary', 'readerAiOutline', 'autoTagOn', 'ocrOn', 'diarizeOn', 'mcpOn', 'bridgeOn', 'engineAutoUpdate', 'appAutoUpdate']) if (patch[k] !== undefined) patch[k] = !!patch[k];
+  for (const k of ['notifyDone', 'autoCbz', 'autoSubtitle', 'clipboardWatch', 'wereadEnabled', 'autoStart', 'autoSummary', 'readerAiOutline', 'autoTagOn', 'ocrOn', 'diarizeOn', 'mcpOn', 'bridgeOn', 'mobileServerOn', 'engineAutoUpdate', 'appAutoUpdate']) if (patch[k] !== undefined) patch[k] = !!patch[k];
   // V08-06：AI 单价数值钳制（防篡改包注入字符串/对象/负数）
   for (const k of ['aiPriceIn', 'aiPriceOut']) if (patch[k] !== undefined) {
     const n = Number(patch[k]);
@@ -797,7 +797,7 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
 // bridge/mcp、改代理与更新源、开自启与剪贴板监听。proxy 只露剥凭据后
 // 的地址（密文只标已设置），绝不把凭据打进确认框/日志。
 const SENSITIVE_IMPORT_KEYS = [
-  ['proxy', '代理'], ['updateUrl', '更新源'], ['bridgeOn', '浏览器桥 bridge'],
+  ['proxy', '代理'], ['updateUrl', '更新源'], ['bridgeOn', '浏览器桥 bridge'], ['mobileServerOn', '手机访问 mobile'],
   ['bridgePort', '浏览器桥端口'], ['mcpOn', 'MCP 服务'], ['autoStart', '开机自启'],
   ['clipboardWatch', '剪贴板监听'], ['cookieBrowser', 'Cookie 浏览器'],
   // P3 披露缺口：AI 模型/远程通知/公众号/自动更新同样改行为面，逐项披露

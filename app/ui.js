@@ -2200,6 +2200,7 @@ function refreshSettingsCards() {
   loadEngines(); loadXhsState();
   try { initMcpCard(); } catch (e) {}
   try { refreshBridgeCard(); } catch (e) {}
+  try { refreshMobileCard(); } catch (e) {}   // V09-01：手机访问卡（开关/绑定/令牌状态回填）
   try { syncQuotaBanner(); } catch (e) {}   // W3 收尾：配额超限横幅（系统/守护页顶部醒目提示）
 }
 // ===== W3 收尾：配额超限横幅（D-025 409 语义的用户可见面）=====
@@ -3135,6 +3136,59 @@ async function refreshBridgeCard() {
   if (meta) meta.textContent = '监听 127.0.0.1:' + s.port + '（配对页端口填这个）· ' + (s.paired ? '已配对 ✓ ' + (s.origins.length ? '来源：' + s.origins.join('、') : '') : '尚未配对') + (s.hasPairToken ? ' · 配对码待使用' : '');
 }
 refreshBridgeCard();
+
+// ===== V09-01 手机访问（只读）设置：开关 + 监听范围 + 访问令牌 =====
+async function saveMobileOn(on) {
+  // 无令牌时开启必失败（服务端不自动生成——自动生成的明文用户看不到）：
+  // 先引导生成一次令牌（明文显示一次），再开服务，一次点击完成
+  if (on) {
+    const st0 = await window.keepsake.mobileState();
+    if (st0 && !st0.hasToken) {
+      const tr = await saveCall(() => window.keepsake.mobileRenewToken(false), { noRetry: true });
+      if (tr && tr.ok && tr.token) {
+        const box = $('mobileTokenBox');
+        if (box) { box.textContent = tr.token; box.style.display = 'inline-block'; box.style.opacity = '1'; }
+        toast('已生成访问令牌（只显示这一次）——服务即将开启');
+      } else { toast('令牌生成失败：' + ((tr && tr.reason) || '未知原因')); refreshMobileCard(); return; }
+    }
+  }
+  const r = await saveCall(() => window.keepsake.mobileSetOn(on));
+  if (!r || !r.ok) { toast((on ? '手机访问开启失败：' : '关闭失败：') + ((r && r.reason) || '未知原因')); refreshMobileCard(); return; }
+  toast(on ? '手机访问已开启（端口 ' + r.port + '）——令牌填入手机端即可访问 ✓' : '手机访问已关闭——服务已停止');
+  refreshMobileCard();
+}
+async function saveMobileBind(bind) {
+  const r = await saveCall(() => window.keepsake.mobileSetBind(bind));
+  if (!r || !r.ok) { toast('监听范围保存失败：' + ((r && r.reason) || '未知原因')); refreshMobileCard(); return; }
+  toast(bind === 'lan' ? '已切换为局域网监听——同一 Wi-Fi 下设备可直接访问，务必保管好令牌' : '已切换为仅本机监听');
+  refreshMobileCard();
+}
+async function mobileRenewNow() {
+  if (!confirm('生成新访问令牌？\n旧令牌立即失效（已连接的手机端需要重新填入）。')) return;
+  const r = await saveCall(() => window.keepsake.mobileRenewToken(false), { noRetry: true });   // 明文只显示一次：不得成为「重试保存」目标
+  if (!r || !r.ok || !r.token) { toast('令牌生成失败：' + ((r && r.reason) || '未知原因')); return; }
+  const box = $('mobileTokenBox');
+  if (box) { box.textContent = r.token; box.style.display = 'inline-block'; box.style.opacity = '1'; }
+  toast('新令牌已生成——只显示这一次，立即填入手机端');
+  refreshMobileCard();
+}
+async function refreshMobileCard() {
+  const s = await window.keepsake.mobileState();
+  const chk = $('mobileOnChk');
+  if (chk) chk.checked = !!s.on;
+  const sel = $('mobileBindSel');
+  if (sel) sel.value = s.bind || 'loopback';
+  const txt = $('mobileStateTxt');
+  if (txt) txt.textContent = s.on
+    ? (s.running ? '运行中 · ' + (s.bind === 'lan' ? '0.0.0.0' : '127.0.0.1') + ':' + s.port : '已开启但未监听（重启应用或重新开关）')
+    : '默认关闭——未监听任何端口';
+  const tb = $('mobileTokenBox'); if (tb && !tb.textContent) { tb.textContent = '生成后显示在这里（只显示一次）'; tb.style.display = 'inline-block'; }
+  const meta = $('mobileMeta');
+  if (meta) meta.textContent = s.running
+    ? '监听 ' + (s.bind === 'lan' ? '0.0.0.0（局域网可访问）' : '127.0.0.1（仅本机）') + ':' + s.port + (s.hasToken ? ' · 令牌已生成' : ' · 尚无令牌（点「生成新令牌」）')
+    : (s.hasToken ? '服务未运行 · 令牌已存在（开关开启后生效）' : '服务未运行');
+}
+refreshMobileCard();
 
 // V08：软件内保存浏览器插件包（zip）——随包 extension/ 现场打包，不用去 GitHub
 async function downloadExtensionPkg() {
@@ -6753,6 +6807,7 @@ const SET_GROUPS = [   // 设置页（六视图改版 2026-12-06：单页制，�
   ]},
   { name: '本地连接', hint: '浏览器与本地设备的联动入口', items: [
     ['set-bridge', 'link', '浏览器插件', '配对 / 一键保存'],
+    ['set-mobile', 'up', '手机访问（只读）', '局域网 / 令牌'],
     ['set-pixiv', 'key', 'Pixiv 授权', 'OAuth'],
     ['set-direct', 'key', '浏览器登录态直读', '直读'],
     ['set-localeng', 'wrench', '本地文件安装引擎', '手动安装'],
@@ -6928,7 +6983,7 @@ function syncSettingToggles() {
 function initSettingsPages() {
   const srcPage=$('page-settings'),pool=[...srcPage.querySelectorAll(':scope > .card')],consumed=new Set(),byId=new Map();
   for(const c of pool){const h3=(c.querySelector('h3')||{}).textContent||'';const meta=SET_ALL.find(x=>h3.includes(x[2]));if(meta&&!byId.has(meta[0]))byId.set(meta[0],c);}
-  const TITLE_MAP={'set-ai':'AI 接口（自带 Key）','set-mcp':'MCP 服务器','set-bridge':'浏览器插件桥','set-asr':'本地转写模型（Whisper）','set-automation':'字幕与文稿自动化','set-bili':'B站登录态','set-native':'受控浏览窗口','set-cookies':'Cookie 导入','set-direct':'浏览器登录态直读','set-pixiv':'Pixiv 授权','set-proxy':'网络代理','set-engines':'下载引擎','set-conc':'并发与限速','set-localeng':'本地文件安装引擎','set-mcplog':'AI 调用记录','set-appearance':'外观','set-notify':'通知与自启','set-downloads':'数据目录与容量','set-update':'软件更新','set-subs':'删帖账本与迁移','set-backup':'备份与恢复','set-storage':'存储治理','set-data':'迁移与磁盘保护','set-about':'关于 Keepsake','set-strategy':'限流策略 · 远程规则 · 运行自适应','set-weread':'公众号追更','set-health':'完整性巡检','set-io':'导出与导入','set-risk':'账号风控'};
+  const TITLE_MAP={'set-ai':'AI 接口（自带 Key）','set-mcp':'MCP 服务器','set-bridge':'浏览器插件桥','set-mobile':'手机访问（只读）','set-asr':'本地转写模型（Whisper）','set-automation':'字幕与文稿自动化','set-bili':'B站登录态','set-native':'受控浏览窗口','set-cookies':'Cookie 导入','set-direct':'浏览器登录态直读','set-pixiv':'Pixiv 授权','set-proxy':'网络代理','set-engines':'下载引擎','set-conc':'并发与限速','set-localeng':'本地文件安装引擎','set-mcplog':'AI 调用记录','set-appearance':'外观','set-notify':'通知与自启','set-downloads':'数据目录与容量','set-update':'软件更新','set-subs':'删帖账本与迁移','set-backup':'备份与恢复','set-storage':'存储治理','set-data':'迁移与磁盘保护','set-about':'关于 Keepsake','set-strategy':'限流策略 · 远程规则 · 运行自适应','set-weread':'公众号追更','set-health':'完整性巡检','set-io':'导出与导入','set-risk':'账号风控'};
   // 三页循环（2026-12-27）：系统 / 知识 / 守护；卡 DOM 源都在 page-settings，appendChild 迁入各自页
   for(const conf of SET_PAGE_CONF){
     const page=document.getElementById(conf.page);if(!page)continue;

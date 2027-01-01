@@ -232,3 +232,7 @@
  autotag:status'
  autotag:run'
  comments:fetch'
+ mobile:state'
+ mobile:setOn'
+ mobile:renewToken'
+ mobile:setBind'

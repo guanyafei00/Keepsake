@@ -42,6 +42,10 @@ contextBridge.exposeInMainWorld('keepsake', {
   autotagStatus: (p) => ipcRenderer.invoke('autotag:status', p ? { path: p } : {}),   // V08-06 自动标签状态 + AI 用量
   autotagRun: (items, opts) => ipcRenderer.invoke('autotag:run', { ...(opts || {}), items }),   // V08-06 生成/重建（失败可重试）
   commentsFetch: (p, opts) => ipcRenderer.invoke('comments:fetch', { path: p, opts: opts || {} }),   // V09-08 抓取评论区（B站/YouTube）
+  mobileState: () => ipcRenderer.invoke('mobile:state'),                       // V09-01 移动只读服务状态
+  mobileSetOn: (on) => ipcRenderer.invoke('mobile:setOn', { on }),             // V09-01 开关（默认关）
+  mobileRenewToken: (startAfter) => ipcRenderer.invoke('mobile:renewToken', { startAfter: !!startAfter }),   // V09-01 重置访问令牌（明文只返回一次）
+  mobileSetBind: (bind) => ipcRenderer.invoke('mobile:setBind', { bind }),     // V09-01 绑定地址 loopback/lan（变更自动重启监听）
   settingsSetOcr: (on) => ipcRenderer.invoke('settings:setOcr', { on }),   // V08-03a 截图/封面 OCR 开关   // 归档后自动 AI 总结（默认关）
   settingsSetDiarize: (on) => ipcRenderer.invoke('settings:setDiarize', { on }),   // V08-03b 说话人分离开关（默认关）
   bridgeState: () => ipcRenderer.invoke('bridge:state'),           // 功能① D1 浏览器插件桥

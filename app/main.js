@@ -161,6 +161,7 @@ const log = require('./lib/log');
 const source = require('./lib/source');
 const urlnorm = require('./lib/urlnorm');   // 功能① D4：订阅主页去重的 URL 归一化
 const bridge = require('./lib/bridge');   // 功能① D1：浏览器插件回环 HTTP 桥（默认关）
+const mobileServer = require('./lib/mobile_server');   // V09-01：移动只读/本地 Web 服务（默认关，Bearer token，只读）
 const srtLib = require('./lib/srt');
 const backup = require('./lib/backup');
 const { isAppIndexUrl, settingsDto: _settingsDto, cmpVer: _cmpVer, insideDir, isOpenableMediaFile, stripFileExt } = require('./lib/main_helpers');
@@ -2589,6 +2590,51 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
   });
   ipcMain.handle('bridge:state', () => bridge.state());
   ipcMain.handle('bridge:pairToken', () => bridge.newPairToken());
+
+  // ===== V09-01 移动只读/本地 Web 服务（默认关；Bearer token 只读 API；局域网绑定需用户显式选择）=====
+  mobileServer.configure({
+    getSettings: () => settings.get(),
+    setSettings: (p) => settings.set(p),
+    log: (tag, msg) => log.info(tag, msg),
+    outDirOf: () => settings.get().outDir,
+    libraryScan: (o) => library.scan(o || {}),
+    version: app.getVersion(),
+  });
+  ipcMain.handle('mobile:state', () => mobileServer.state());
+  ipcMain.handle('mobile:setOn', async (e, { on }) => {
+    const _sr = settings.set({ mobileServerOn: !!on });
+    if (_sr._saveOk === false) {
+      if (!on) await mobileServer.stop();
+      return settingsSaveResult(_sr);
+    }
+    if (on) {
+      const r = await mobileServer.start();
+      return { ok: r.ok, port: r.port || null, reason: r.reason || null };
+    }
+    await mobileServer.stop();
+    return { ok: true, stopped: true };
+  });
+  ipcMain.handle('mobile:renewToken', async (e, { startAfter }) => {
+    const r = mobileServer.renewToken();
+    if (!r.ok) return r;
+    // 令牌重置后若服务开着需重启吗？token 每请求实时校验 settings——无需重启，立即生效
+    if (startAfter && settings.get().mobileServerOn && !mobileServer.state().running) await mobileServer.start();
+    return r;
+  });
+  ipcMain.handle('mobile:setBind', async (e, { bind }) => {
+    if (!['loopback', 'lan'].includes(bind)) return { ok: false, reason: '绑定地址只能是 loopback（仅本机）或 lan（局域网）' };
+    const _sr = settings.set({ mobileBind: bind });
+    if (_sr._saveOk === false) return settingsSaveResult(_sr);
+    // 绑定地址变更需重启监听才生效
+    if (mobileServer.state().running) { await mobileServer.stop(); const r = await mobileServer.start(); return { ok: r.ok, port: r.port || null, reason: r.reason || null, restarted: true }; }
+    return { ok: true };
+  });
+  // 启动自启：settings.mobileServerOn 开着就直接拉起（deferBoot，不与首屏抢 CPU）
+  deferBoot(() => {
+    if (settings.get().mobileServerOn) {
+      mobileServer.start().then(r => { if (!r.ok) log.warn('mobile', '自启失败: ' + (r.reason || '')); });
+    }
+  });
   ipcMain.handle('bridge:revoke', (e, { deviceId } = {}) => bridge.revoke(deviceId));   // P2 第四批①：透传落盘失败，不谎报已撤销
   // V08：软件内直接保存浏览器插件包（zip）——随包 extension/ 现场打包，不用去 GitHub 找附件
   ipcMain.handle('bridge:downloadExt', async () => {

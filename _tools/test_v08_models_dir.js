@@ -309,7 +309,7 @@ const lines = f => fs.readFileSync(path.join(ROOT, f), 'utf8').split(/\r?\n/).fi
   // ⑧ 接线契约
   await t('⑧ 接线契约：IPC 基线 233（settings:pickModelsDir）、preload / HTML / ui.js / main / ipc_asr 钩子', async () => {
     const base = lines('_tools/ipc_channels_baseline.txt');
-    assert.strictEqual(base.length, 234, '基线 219 + 模型目录 1 通道 + 阅读器 8 通道 + 评论 1）');
+    assert.strictEqual(base.length, 238, '基线 219 + 模型目录 1 通道 + 阅读器 8 通道 + 评论 1 + 手机访问 4）');
     assert.ok(base.includes(" settings:pickModelsDir'"), '基线含 settings:pickModelsDir');
     const pre = src('app/preload.js');
     assert.ok(/pickModelsDir:\s*\(opts\)\s*=>\s*ipcRenderer\.invoke\('settings:pickModelsDir'/.test(pre), 'preload 暴露 pickModelsDir');

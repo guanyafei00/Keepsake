@@ -242,7 +242,7 @@ function grayImg(kind, seed) {
   await t('⑦ 接线契约：IPC 基线 219 / preload / main / UI / HTML / CSS；dedup.js 零 electron 零网络', async () => {
     const base = src('_tools/ipc_channels_baseline.txt').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
     for (const ch of ['dedup:scan', 'dedup:status', 'dedup:list', 'dedup:act']) assert.ok(base.includes(ch + "'"), '基线含 ' + ch);
-    assert.strictEqual(base.length, 234, '基线总数 220 + V08-05 阅读器 8 通道 + 评论 1）');
+    assert.strictEqual(base.length, 238, '基线总数 220 + V08-05 阅读器 8 通道 + 评论 1 + 手机访问 4）');
     const pre = src('app/preload.js');
     for (const k of ['dedupScan', 'dedupStatus', 'dedupList', 'dedupAct', 'onDedupStatus']) assert.ok(pre.includes(k + ':'), 'preload 暴露 ' + k);
     const main = src('app/main.js');

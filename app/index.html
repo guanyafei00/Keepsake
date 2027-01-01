@@ -925,6 +925,37 @@
     </div>
 
     <div class="card">
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-up"></use></svg> 手机访问（只读） <span class="rec">实验功能</span><span style="font-size:12px;font-weight:600;padding:1px 7px;border-radius:var(--r-xs);background:var(--acc-solid);color:var(--acc-solid-text);margin-left:6px">默认关闭</span></h3>
+      <div class="desc">在手机浏览器里浏览媒体库、看文稿/字幕/笔记、播放或下载媒体文件。只读 API：手机端<b>改不了任何数据</b>；所有请求需访问令牌（只存哈希，明文只在生成那一刻显示一次）；默认只监听本机回环地址，局域网访问需显式选择。</div>
+      <div class="row">
+        <label>启用手机访问</label>
+        <input type="checkbox" id="mobileOnChk" onchange="saveMobileOn(this.checked)" style="transform:scale(1.2)">
+        <span style="font-size:12px;line-height:1.6;color:var(--txt2)" id="mobileStateTxt">默认关闭——未监听任何端口</span>
+      </div>
+      <div class="row">
+        <label>监听范围</label>
+        <select id="mobileBindSel" onchange="saveMobileBind(this.value)" style="max-width:230px" aria-label="监听范围">
+          <option value="loopback">仅本机（127.0.0.1，需本机端口转发/代理才能手机访问）</option>
+          <option value="lan">局域网（0.0.0.0，同一 Wi-Fi 下手机可直接访问）</option>
+        </select>
+        <span class="note">选「局域网」后同一 Wi-Fi 下任何设备都连得到这个端口——务必保管好访问令牌，不用时关掉开关。</span>
+      </div>
+      <div class="row" style="margin-bottom:0">
+        <label>访问令牌</label>
+        <div style="flex:1">
+          <div style="font-size:12px;line-height:1.6;color:var(--txt2);margin-bottom:6px">手机端带令牌访问 <code id="mobileAddrHint" style="font-family:Consolas,monospace">http://&lt;电脑IP&gt;:&lt;端口&gt;/api/library</code>；令牌支持 <code style="font-family:Consolas,monospace">Authorization: Bearer &lt;令牌&gt;</code> 或 <code style="font-family:Consolas,monospace">?token=&lt;令牌&gt;</code>：</div>
+          <div style="display:flex;gap:8px;align-items:center">
+            <button type="button" class="btn-mini" onclick="mobileRenewNow()">生成新令牌</button>
+            <code id="mobileTokenBox" style="display:inline-block;opacity:.55;font-family:Consolas,monospace;font-size:13px;background:var(--panel2);border:1px solid var(--line);border-radius:var(--r-sm);padding:5px 10px;user-select:all"></code>
+            <span class="meta">旧令牌立即失效（手机端需重新填入）</span>
+          </div>
+          <div id="mobileMeta" style="font-size:12px;line-height:1.6;color:var(--txt2);margin-top:8px"></div>
+        </div>
+      </div>
+      <div class="note" style="margin:6px 0 0">可用接口（全部只读）：<code style="font-family:Consolas,monospace">/api/health</code>（匿名探活）、<code style="font-family:Consolas,monospace">/api/library</code>（媒体库列表）、<code style="font-family:Consolas,monospace">/api/meta?path=</code>、<code style="font-family:Consolas,monospace">/api/text?path=</code>（文稿/字幕/笔记/归档）、<code style="font-family:Consolas,monospace">/api/media?path=</code>（播放/下载，支持拖进度）。路径只能落在下载目录内，其余一律拒绝。</div>
+    </div>
+
+    <div class="card">
       <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-up"></use></svg> 软件更新 <span class="cnt" id="appVer" style="font-size:12px"></span></h3>
       <div class="desc">更新清单验签 + SHA-256 校验，拒绝降级；新版发布后每天启动时自动提醒（任务队列空闲时才装，不会打断下载）。更新源为预置地址，不在此暴露输入。</div>
       <div class="row" style="display:none">
