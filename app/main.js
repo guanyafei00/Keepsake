@@ -1115,8 +1115,19 @@ const exportMod = require('./lib/ipc_export');
 exportMod.configure({ winOf: () => win, dialog, library, subs, log, getDataDir: () => userData, tagNamesOf: (k) => tagsMod.entryTagNames(k) });   // W8④ 导出带标签列（tagsMod 在下方声明，惰性调用避 TDZ）
 // V07-07 知识组织 IPC（tags:data / tags:query / tags:mutate 三条）——tags.db 独立文件，旧库迁移无损
 const tagsMod = require('./lib/ipc_tags');
+const syncMod = require('./lib/sync');   // V09-03 同步引擎（本地目录 / WebDAV；只同步元数据）
 const riskMod = require('./lib/riskguard');   // V07-08 风控执行器（夜间静默/小时上限/验证码停手/阶梯冷却）
 tagsMod.configure({ dbPathOf: () => require('path').join(app.getPath('userData'), 'tags.db'), log });
+// V09-03 同步引擎：依赖 tags.db（经 ipc_tags.ensure 惰性打开）；同步配置存 settings.sync（含 WebDAV 密码，
+// 不进 PUBLIC_KEYS——渲染进程只能经 sync:state 看到脱敏后的目标信息）
+syncMod.configure({
+  getSettings: () => settings.get(),
+  setSettings: (p) => settings.set(p),
+  log: (tag, msg) => log.info(tag, msg),
+  tags: require('./lib/tags'),
+  ensure: () => tagsMod.ensure(),
+  deviceId: 'keepsake-local',
+});
 riskMod.configure({   // V07-08：状态落 risk-state.json（派生数据）；夜间窗口/小时上限每次检查轮从 settings 读活值
   stateFile: require('path').join(app.getPath('userData'), 'risk-state.json'),
   log,
@@ -2599,6 +2610,14 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
     outDirOf: () => settings.get().outDir,
     libraryScan: (o) => library.scan(o || {}),
     version: app.getVersion(),
+  });
+  // ===== V09-03 同步（本地目录 / WebDAV；只同步标签·星标·笔记·收藏夹·保存搜索）=====
+  ipcMain.handle('sync:state', () => syncMod.state());
+  ipcMain.handle('sync:configure', (e, { patch } = {}) => syncMod.configureTarget(patch || {}));
+  ipcMain.handle('sync:run', async (e, { opts } = {}) => {
+    const r = await syncMod.run(opts || {});
+    if (!r.ok) log.warn('sync', '同步失败：' + (r.reason || '') + (r.stage ? '（阶段 ' + r.stage + '）' : ''));
+    return r;
   });
   ipcMain.handle('mobile:state', () => mobileServer.state());
   ipcMain.handle('mobile:setOn', async (e, { on }) => {

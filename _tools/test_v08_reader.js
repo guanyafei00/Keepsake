@@ -510,7 +510,7 @@ function makeCues(n, stepMs = 6000, durMs = 5000) {
   // ⑦ 接线契约
   await t('⑦ 接线契约：IPC 基线 233（+8 reader:*）；ipc_reader 无 electron 顶层依赖；main require/configure/register；preload 8 接口；ai.readerAsk；UI 函数/onclick/容器；CSS 类；outline 零 electron', async () => {
     const base = src('_tools/ipc_channels_baseline.txt').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
-    assert.strictEqual(base.length, 238, '基线 220 + V08-05 阅读器 8 通道');
+    assert.strictEqual(base.length, 241, '基线 220 + V08-05 阅读器 8 通道 + 评论 1 + 手机访问 4 + 同步 3');
     for (const c of ['reader:open', 'reader:saveNotes', 'reader:genOutline', 'reader:hlSave', 'reader:hlDel', 'reader:ask', 'reader:shot', 'reader:exportHl', 'reader:list', 'settings:setReaderAiOutline'])
       assert.ok(base.includes(c + "'"), '基线含 ' + c);
     const ipc = src('app/lib/ipc_reader.js');

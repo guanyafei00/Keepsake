@@ -3190,6 +3190,61 @@ async function refreshMobileCard() {
 }
 refreshMobileCard();
 
+// ===== V09-03 同步（元数据）：目标配置 + 立即同步 + 冲突报告 =====
+function syncKindChanged() {
+  const k = ($('syncKindSel') || {}).value || 'local';
+  const lr = $('syncLocalRow'), dr = $('syncDavRow'), ur = $('syncUserRow');
+  if (lr) lr.style.display = k === 'local' ? '' : 'none';
+  if (dr) dr.style.display = k === 'webdav' ? '' : 'none';
+  if (ur) ur.style.display = k === 'webdav' ? '' : 'none';
+}
+async function refreshSyncCard() {
+  try {
+    const s = await window.keepsake.syncState();
+    const kind = (s && s.kind) || 'local';
+    const ks = $('syncKindSel'); if (ks) ks.value = kind;
+    const di = $('syncDirInput'); if (di && !di.value) di.value = s.dir || '';
+    const ui = $('syncUrlInput'); if (ui && !ui.value) ui.value = s.url || '';
+    const un = $('syncUserInput'); if (un && !un.value) un.value = s.username || '';
+    const ps = $('syncPolicySel'); if (ps) ps.value = s.conflictPolicy || 'merge';
+    const txt = $('syncStateTxt');
+    if (txt) txt.textContent = (s.last ? ('上次同步：' + new Date(s.last.at).toLocaleString() + '（冲突 ' + (s.last.conflicts || 0) + '）') : '尚未同步过');
+    syncKindChanged();
+  } catch (e) {}
+}
+async function saveSyncTarget() {
+  const kind = ($('syncKindSel') || {}).value || 'local';
+  const patch = { kind: kind };
+  if (kind === 'local') patch.dir = (($('syncDirInput') || {}).value || '').trim();
+  else {
+    patch.url = (($('syncUrlInput') || {}).value || '').trim();
+    patch.username = (($('syncUserInput') || {}).value || '').trim();
+    const pw = (($('syncPassInput') || {}).value || '').trim();
+    if (pw) patch.password = pw;   // 留空 = 不改密码（避免把密码抹掉）
+  }
+  patch.conflictPolicy = ($('syncPolicySel') || {}).value || 'merge';
+  const r = await saveCall(() => window.keepsake.syncConfigure(patch));
+  if (!r || !r.ok) { toast('同步目标保存失败：' + ((r && r.reason) || '未知原因')); return; }
+  toast('同步目标已保存');
+  refreshSyncCard();
+}
+async function runSyncNow() {
+  const rep = $('syncReport');
+  if (rep) rep.textContent = '同步中…';
+  const r = await saveCall(() => window.keepsake.syncRun({}));
+  if (!r || !r.ok) {
+    toast('同步失败：' + ((r && r.reason) || '未知原因'));
+    if (rep) rep.textContent = '同步失败：' + ((r && r.reason) || '未知原因');
+    return;
+  }
+  const lines = ['同步完成：条目 ' + r.entries + ' 个 · 拉取 ' + (r.pulled || 0) + ' · 推送 ' + (r.pushed || 0) + ' · ' + (r.conflictSummary || '无冲突')];
+  for (const c of (r.conflicts || [])) lines.push('· ' + c.key + ' ' + c.field + '：' + c.reason);
+  if (rep) rep.textContent = lines.join('\n');
+  toast('同步完成' + (r.conflicts && r.conflicts.length ? '（' + r.conflicts.length + ' 处冲突，详见卡片）' : ''));
+  refreshSyncCard();
+}
+refreshSyncCard();
+
 // V08：软件内保存浏览器插件包（zip）——随包 extension/ 现场打包，不用去 GitHub
 async function downloadExtensionPkg() {
   try {
@@ -6814,6 +6869,7 @@ const SET_GROUPS = [   // 设置页（六视图改版 2026-12-06：单页制，�
     ['set-mcplog', 'bot', 'AI 调用记录', '审计'],
   ]},
   { name: '维护', hint: '备份与迁移', items: [
+    ['set-sync', 'link', '同步（元数据）', '本地目录 / WebDAV'],
     ['set-data', 'db', '数据安全', '备份迁移'],
     ['set-backup', 'db', '备份与恢复', '整库快照'],
     ['set-storage', 'db', '存储治理', '配额 / 清理'],
@@ -6983,7 +7039,7 @@ function syncSettingToggles() {
 function initSettingsPages() {
   const srcPage=$('page-settings'),pool=[...srcPage.querySelectorAll(':scope > .card')],consumed=new Set(),byId=new Map();
   for(const c of pool){const h3=(c.querySelector('h3')||{}).textContent||'';const meta=SET_ALL.find(x=>h3.includes(x[2]));if(meta&&!byId.has(meta[0]))byId.set(meta[0],c);}
-  const TITLE_MAP={'set-ai':'AI 接口（自带 Key）','set-mcp':'MCP 服务器','set-bridge':'浏览器插件桥','set-mobile':'手机访问（只读）','set-asr':'本地转写模型（Whisper）','set-automation':'字幕与文稿自动化','set-bili':'B站登录态','set-native':'受控浏览窗口','set-cookies':'Cookie 导入','set-direct':'浏览器登录态直读','set-pixiv':'Pixiv 授权','set-proxy':'网络代理','set-engines':'下载引擎','set-conc':'并发与限速','set-localeng':'本地文件安装引擎','set-mcplog':'AI 调用记录','set-appearance':'外观','set-notify':'通知与自启','set-downloads':'数据目录与容量','set-update':'软件更新','set-subs':'删帖账本与迁移','set-backup':'备份与恢复','set-storage':'存储治理','set-data':'迁移与磁盘保护','set-about':'关于 Keepsake','set-strategy':'限流策略 · 远程规则 · 运行自适应','set-weread':'公众号追更','set-health':'完整性巡检','set-io':'导出与导入','set-risk':'账号风控'};
+  const TITLE_MAP={'set-ai':'AI 接口（自带 Key）','set-mcp':'MCP 服务器','set-bridge':'浏览器插件桥','set-mobile':'手机访问（只读）','set-sync':'同步（元数据）','set-asr':'本地转写模型（Whisper）','set-automation':'字幕与文稿自动化','set-bili':'B站登录态','set-native':'受控浏览窗口','set-cookies':'Cookie 导入','set-direct':'浏览器登录态直读','set-pixiv':'Pixiv 授权','set-proxy':'网络代理','set-engines':'下载引擎','set-conc':'并发与限速','set-localeng':'本地文件安装引擎','set-mcplog':'AI 调用记录','set-appearance':'外观','set-notify':'通知与自启','set-downloads':'数据目录与容量','set-update':'软件更新','set-subs':'删帖账本与迁移','set-backup':'备份与恢复','set-storage':'存储治理','set-data':'迁移与磁盘保护','set-about':'关于 Keepsake','set-strategy':'限流策略 · 远程规则 · 运行自适应','set-weread':'公众号追更','set-health':'完整性巡检','set-io':'导出与导入','set-risk':'账号风控'};
   // 三页循环（2026-12-27）：系统 / 知识 / 守护；卡 DOM 源都在 page-settings，appendChild 迁入各自页
   for(const conf of SET_PAGE_CONF){
     const page=document.getElementById(conf.page);if(!page)continue;

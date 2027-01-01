@@ -346,7 +346,7 @@ const t = async (name, fn) => {
 
     const base = src('_tools/ipc_channels_baseline.txt').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
     for (const ch of ['settings:setDiarize', 'sub:diarize', 'sub:speakersGet', 'sub:speakersRename', 'sub:speakersSetCue']) assert.ok(base.includes(ch + "'"), '基线含 ' + ch);
-    assert.strictEqual(base.length, 238, '基线总数 210 + 5（说话人分离 5 通道）+ 4（去重 4 通道）+ 1（模型目录）+ 8（阅读器）+ 评论 1 + 手机访问 4）');
+    assert.strictEqual(base.length, 241, '基线总数 210 + 5（说话人分离 5 通道）+ 4（去重 4 通道）+ 1（模型目录）+ 8（阅读器）+ 评论 1 + 手机访问 4 + 同步 3）');
 
     const dj = src('app/lib/diarize.js');
     assert.ok(!/require\('electron'\)|require\('https?'\)|require\('net'\)|https?:\/\//.test(dj), 'diarize.js 零网络零 electron');

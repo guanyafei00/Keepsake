@@ -46,6 +46,9 @@ contextBridge.exposeInMainWorld('keepsake', {
   mobileSetOn: (on) => ipcRenderer.invoke('mobile:setOn', { on }),             // V09-01 开关（默认关）
   mobileRenewToken: (startAfter) => ipcRenderer.invoke('mobile:renewToken', { startAfter: !!startAfter }),   // V09-01 重置访问令牌（明文只返回一次）
   mobileSetBind: (bind) => ipcRenderer.invoke('mobile:setBind', { bind }),     // V09-01 绑定地址 loopback/lan（变更自动重启监听）
+  syncState: () => ipcRenderer.invoke('sync:state'),                          // V09-03 同步目标状态（脱敏，不含 WebDAV 明文密码）
+  syncConfigure: (patch) => ipcRenderer.invoke('sync:configure', { patch: patch || {} }),   // V09-03 保存同步目标
+  syncRun: (opts) => ipcRenderer.invoke('sync:run', { opts: opts || {} }),     // V09-03 立即同步一次
   settingsSetOcr: (on) => ipcRenderer.invoke('settings:setOcr', { on }),   // V08-03a 截图/封面 OCR 开关   // 归档后自动 AI 总结（默认关）
   settingsSetDiarize: (on) => ipcRenderer.invoke('settings:setDiarize', { on }),   // V08-03b 说话人分离开关（默认关）
   bridgeState: () => ipcRenderer.invoke('bridge:state'),           // 功能① D1 浏览器插件桥

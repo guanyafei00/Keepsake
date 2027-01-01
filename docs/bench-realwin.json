@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2027-01-01T07:00:53.598Z",
+  "generatedAt": "2027-01-01T08:20:30.221Z",
   "env": {
     "platform": "win32",
     "arch": "x64",
@@ -13,22 +13,22 @@
     "files": 8000,
     "groups": 80,
     "filesPerDir": 100,
-    "buildMs": 2423
+    "buildMs": 2412
   },
   "metrics": {
-    "coldStartMs": 1025,
+    "coldStartMs": 1197,
     "coldScan": {
-      "ms": 392.7,
+      "ms": 383.6,
       "totalFiles": 8000,
       "groups": 80,
       "complete": true,
       "truncatedBy": null,
       "cachedDirs": 0
     },
-    "warmStartMs": 779,
+    "warmStartMs": 956,
     "reindexSettleWaitMs": 3500,
     "warmScan": {
-      "ms": 74,
+      "ms": 78.3,
       "totalFiles": 8000,
       "groups": 80,
       "complete": true,
@@ -37,124 +37,124 @@
     },
     "gpuRenderer": "ANGLE (Microsoft, Microsoft Basic Render Driver (0x0000008C) Direct3D11 vs_5_0 ps_5_0, D3D11)",
     "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Keepsake/0.8.1 Chrome/156.0.8078.129 Electron/45.7.0 Safari/537.36",
-    "rafBaselineFps": 39.76,
-    "renderGridMs": 14,
+    "rafBaselineFps": 31.81,
+    "renderGridMs": 27.1,
     "cards": 400,
     "search": {
       "queries": 20,
-      "p50Ms": 9,
-      "p95Ms": 22.9,
-      "maxMs": 23.9,
+      "p50Ms": 13.1,
+      "p95Ms": 30.6,
+      "maxMs": 34.1,
       "times": [
-        22.9,
+        30.6,
+        13.8,
+        8,
+        24.6,
+        21.6,
+        34.1,
         13.9,
-        9.3,
-        12.7,
-        11.3,
-        17.1,
-        7.9,
-        14.2,
-        9.9,
-        6.3,
-        23.9,
-        8.1,
-        5.6,
-        7.6,
         10.9,
-        9,
+        14.5,
+        11.2,
+        27.4,
+        11.5,
+        11,
+        15.8,
+        17.9,
         8.5,
-        7.9,
-        6.8,
-        8.6
+        12.8,
+        8.9,
+        11.6,
+        13.1
       ]
     },
     "scroll": {
-      "frames": 53,
-      "durMs": 2235.5,
-      "fpsAvg": 23.26,
+      "frames": 49,
+      "durMs": 2218.9,
+      "fpsAvg": 21.63,
       "gapP50Ms": 50,
-      "gapP95Ms": 50.1,
+      "gapP95Ms": 66.8,
       "gapMaxMs": 83.4,
-      "longFrames": 50,
-      "longRatioPct": 96.2,
-      "cbAvgMs": 0.155,
+      "longFrames": 48,
+      "longRatioPct": 100,
+      "cbAvgMs": 0.176,
       "scrollHeight": 37547,
       "clientHeight": 634
     },
-    "scrollFpsAvg": 23.26,
-    "scrollCbAvgMs": 0.155,
+    "scrollFpsAvg": 21.63,
+    "scrollCbAvgMs": 0.176,
     "rendererHeapMB": 9.5,
-    "traceEvents": 5215,
-    "traceDurationMs": 4126,
+    "traceEvents": 5140,
+    "traceDurationMs": 4306,
     "traceTop": [
       [
         "EventDispatch",
-        1884
+        1878
       ],
       [
         "Paint",
-        402
+        387
       ],
       [
         "AnimationFrame",
-        384
+        344
+      ],
+      [
+        "V8.GC_MC_INCREMENTAL",
+        186
       ],
       [
         "AnimationFrame::Render",
-        194
+        174
       ],
       [
         "AnimationFrame::StyleAndLayout",
-        194
+        174
       ],
       [
         "v8.callFunction",
-        159
+        144
       ],
       [
         "FunctionCall",
-        159
+        144
       ],
       [
         "ParseHTML",
         140
       ],
       [
-        "IntersectionObserverController::computeIntersections",
-        116
-      ],
-      [
         "V8.GC_SCAVENGER_BACKGROUND_SCAVENGE_PARALLEL",
-        103
+        107
       ]
     ],
-    "memPrivateMB": 378.9,
-    "memWorkingSetMB": 782.6,
+    "memPrivateMB": 408.8,
+    "memWorkingSetMB": 847.3,
     "memBreakdown": [
       {
         "type": "main",
-        "wsMB": 207.6,
-        "privateMB": 160.8
+        "wsMB": 237.4,
+        "privateMB": 172.9
       },
       {
         "type": "gpu",
-        "wsMB": 175,
-        "privateMB": 56.8
+        "wsMB": 186.2,
+        "privateMB": 52.4
       },
       {
         "type": "utility",
-        "wsMB": 61.5,
-        "privateMB": 16.5
+        "wsMB": 61.6,
+        "privateMB": 16.4
       },
       {
         "type": "renderer",
-        "wsMB": 244.2,
-        "privateMB": 133.7
+        "wsMB": 265.3,
+        "privateMB": 155.6
       },
       {
         "type": "utility",
-        "wsMB": 94.3,
-        "privateMB": 11.2
+        "wsMB": 96.8,
+        "privateMB": 11.5
       }
     ],
     "gradient": {
@@ -182,5 +182,5 @@
     "searchP95": true,
     "gradient": true
   },
-  "finishedAt": "2027-01-01T07:01:16.023Z"
+  "finishedAt": "2027-01-01T08:20:53.477Z"
 }

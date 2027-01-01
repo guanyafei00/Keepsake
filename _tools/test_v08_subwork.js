@@ -340,7 +340,7 @@ const SAMPLE_BI = [
     const base = src('_tools/ipc_channels_baseline.txt').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
     const chans = ['sub:open', 'sub:saveDraft', 'sub:export', 'sub:discardDraft', 'sub:glossaryGet', 'sub:glossarySet', 'sub:aiPolish', 'sub:aiTranslate'];
     for (const c of chans) assert.ok(base.includes(c + "'"), '基线含 ' + c);
-    assert.strictEqual(base.length, 238, '基线总数 220 + 阅读器 8 通道 + 评论 1 + 手机访问 4）');
+    assert.strictEqual(base.length, 241, '基线总数 220 + 阅读器 8 通道 + 评论 1 + 手机访问 4 + 同步 3）');
     const ipc = src('app/lib/ipc_subwork.js');
     for (const c of chans) assert.ok(new RegExp("ipcMain\\.handle\\('" + c.replace(':', '\\:') + "'").test(ipc), 'ipc_subwork 注册 ' + c);
     const main = src('app/main.js');

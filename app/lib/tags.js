@@ -246,6 +246,11 @@ function allNotes() {
   for (const r of open().prepare('SELECT entry_key, note FROM notes').all()) out[r.entry_key] = r.note;
   return out;
 }
+// V09-03 同步用：带更新时间戳的笔记列表（allNotes 只给文本，无法判定冲突新旧）
+function allNotesFull() {
+  return open().prepare('SELECT entry_key, note, updated FROM notes').all()
+    .map(r => ({ key: r.entry_key, note: r.note, updated: Number(r.updated || 0) }));
+}
 
 // ---- 合集（有序条目组） ----
 function collCreate(name) {
@@ -392,6 +397,7 @@ function data() {
     entryTags,
     stars: [...starKeys()],
     notes: allNotes(),
+    notesFull: allNotesFull(),
     collections: collList(),
     searches: searchList(),
   };
@@ -427,7 +433,7 @@ function applyMutation(mod, op, args) {
 
 module.exports = {
   configure, close, createTag, renameTag, deleteTag, assign, listTags, tagsOf, entryTagNames,
-  star, starKeys, noteSet, noteGet, allNotes,
+  star, starKeys, noteSet, noteGet, allNotes, allNotesFull,
   collCreate, collRename, collDelete, collAdd, collRemove, collList,
   searchSave, searchList, searchDelete, query, prune, data, applyMutation,
   setAutoTags, clearAutoTags,

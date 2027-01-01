@@ -956,6 +956,44 @@
     </div>
 
     <div class="card">
+      <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-up"></use></svg> 同步（元数据）</h3>
+      <div class="desc">把<b>标签 / 星标 / 笔记 / 收藏夹 / 保存的搜索</b>同步到另一台设备或共享目录（本地目录或 WebDAV，如坚果云、Nextcloud）。媒体文件本身不参与同步。冲突按可解释规则处理：标签取并集、星标取并集、笔记以更新时间较新者为准，同步报告里逐条列出取舍。</div>
+      <div class="row">
+        <label>目标类型</label>
+        <select id="syncKindSel" onchange="syncKindChanged()" style="max-width:230px" aria-label="同步目标类型">
+          <option value="local">本地目录（如 U 盘 / 网盘挂载点）</option>
+          <option value="webdav">WebDAV（坚果云 / Nextcloud 等）</option>
+        </select>
+        <span style="font-size:12px;line-height:1.6;color:var(--txt2)" id="syncStateTxt">未配置目标</span>
+      </div>
+      <div class="row" id="syncLocalRow">
+        <label>本地目录</label>
+        <input type="text" id="syncDirInput" placeholder="D:\同步\Keepsake" style="flex:1;min-width:220px">
+      </div>
+      <div class="row" id="syncDavRow" style="display:none">
+        <label>WebDAV 地址</label>
+        <input type="text" id="syncUrlInput" placeholder="https://dav.example.com/remote.php/dav/files/user/Keepsake" style="flex:1;min-width:220px">
+      </div>
+      <div class="row" id="syncUserRow" style="display:none">
+        <label>账号</label>
+        <input type="text" id="syncUserInput" placeholder="用户名" style="max-width:200px">
+        <label>密码</label>
+        <input type="password" id="syncPassInput" placeholder="WebDAV 密码（留空表示不修改）" style="max-width:220px">
+      </div>
+      <div class="row">
+        <label>冲突策略</label>
+        <select id="syncPolicySel" style="max-width:230px" aria-label="冲突策略">
+          <option value="merge">合并（推荐）：标签并集，笔记取较新</option>
+          <option value="local">以本机为准</option>
+          <option value="remote">以远端为准</option>
+        </select>
+        <button class="btn-mini" onclick="saveSyncTarget()">保存目标</button>
+        <button class="btn-mini" onclick="runSyncNow()">立即同步</button>
+      </div>
+      <div id="syncReport" style="font-size:12px;line-height:1.6;color:var(--txt2);margin-top:8px"></div>
+    </div>
+
+    <div class="card">
       <h3><svg class="ico" style="width:14px;height:14px" aria-hidden="true"><use href="#i-up"></use></svg> 软件更新 <span class="cnt" id="appVer" style="font-size:12px"></span></h3>
       <div class="desc">更新清单验签 + SHA-256 校验，拒绝降级；新版发布后每天启动时自动提醒（任务队列空闲时才装，不会打断下载）。更新源为预置地址，不在此暴露输入。</div>
       <div class="row" style="display:none">
