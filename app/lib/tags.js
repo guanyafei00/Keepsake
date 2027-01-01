@@ -77,12 +77,13 @@ function open() {
 function close() { if (_db) { try { _db.close(); } catch (e) {} _db = null; } }
 
 // ---- 标签 ----
-function createTag(name, color) {
+function createTag(name, color, source) {
   const n = String(name || '').trim();
   if (!n) return { ok: false, reason: '标签名不能为空' };
   if (n.length > 40) return { ok: false, reason: '标签名过长（≤40 字）' };
+  const src = source === 'auto' ? 'auto' : 'manual';
   try {
-    const r = open().prepare('INSERT INTO tags (name, color, created) VALUES (?, ?, ?)').run(n, String(color || ''), Date.now());
+    const r = open().prepare('INSERT INTO tags (name, color, created, source) VALUES (?, ?, ?, ?)').run(n, String(color || ''), Date.now(), src);
     return { ok: true, id: Number(r.lastInsertRowid) };
   } catch (e) {
     if (/UNIQUE/.test(String(e.message))) return { ok: false, reason: '标签「' + n + '」已存在' };
@@ -145,6 +146,56 @@ function listTags() {
     FROM tags t LEFT JOIN entry_tags et ON et.tag_id = t.id
     GROUP BY t.id ORDER BY t.created, t.id
   `).all().map(r => ({ id: r.id, name: r.name, color: r.color, source: r.source || 'manual', created: r.created, count: r.count }));
+}
+
+// V09-03 同步用：指派标签并按来源落库，不把既有指派降级。
+// 普通 assign() 无条件把 source 升级为 'manual'——那是「用户手动指派」的语义。
+// 同步场景下若沿用它：远端带来的自动标签（source='auto'）会被污染成手动，
+// V08-06 自动重建（只删/只改 source='auto' 的行）从此不再清理它，标签越积越多。
+// 本函数规则：
+//   - 指派不存在 → 按传入 source 新建；
+//   - 已存在且本地为 manual、远端为 auto → 保持 manual（手动优先，不降级）；
+//   - 已存在且本地为 auto、远端为 manual → 升级为 manual（另一端的手动意图优先，
+//     与 V08-06「手动指派升级自动标记」同口径）。
+function assignSource(tagId, keys, on, source) {
+  const db = open();
+  const tid = Number(tagId);
+  if (!db.prepare('SELECT id FROM tags WHERE id = ?').get(tid)) return { ok: false, reason: '标签不存在（可能已被删除）' };
+  const src = source === 'auto' ? 'auto' : 'manual';
+  const arr = Array.isArray(keys) ? keys : [keys];
+  db.exec('BEGIN');
+  try {
+    if (on) {
+      const ins = db.prepare('INSERT INTO entry_tags (tag_id, entry_key, source) VALUES (?, ?, ?) ON CONFLICT(tag_id, entry_key) DO NOTHING');
+      const upd = db.prepare('UPDATE entry_tags SET source = ? WHERE tag_id = ? AND entry_key = ? AND source = ?');
+      for (const k of arr) {
+        if (!k) continue;
+        const key = String(k);
+        ins.run(tid, key, src);
+        if (src === 'manual') upd.run('manual', tid, key, 'auto');   // 手动意图覆盖自动标记
+      }
+    } else {
+      const del = db.prepare('DELETE FROM entry_tags WHERE tag_id = ? AND entry_key = ?');
+      for (const k of arr) if (k) del.run(tid, String(k));
+    }
+    db.exec('COMMIT');
+    return { ok: true };
+  } catch (e) { try { db.exec('ROLLBACK'); } catch (e2) {} throw e; }
+}
+
+// V09-03 同步用：entry_key → { 标签名: source }（供快照携带指派来源）
+function entryTagSources() {
+  const out = {};
+  const rows = open().prepare(`
+    SELECT et.entry_key, t.name, et.source
+    FROM entry_tags et JOIN tags t ON t.id = et.tag_id
+    ORDER BY et.entry_key, t.id
+  `).all();
+  for (const r of rows) {
+    if (!out[r.entry_key]) out[r.entry_key] = {};
+    out[r.entry_key][r.name] = r.source || 'manual';
+  }
+  return out;
 }
 // ---- V08-06 自动标签（只替换 source='auto' 的指派；同名手动标签复用、不修改其颜色/来源）----
 function _ensureTagRow(db, name, source) {
@@ -230,11 +281,15 @@ function star(keys, on) {
 function starKeys() { return new Set(open().prepare('SELECT entry_key FROM stars').all().map(r => r.entry_key)); }
 
 // ---- 备注 ----
-function noteSet(entryKey, text) {
+// 写入备注。updated 可显式传入（V09-03 同步应用远端笔记时保留原时间戳）——
+// 缺省用 Date.now()。旧口径「每次写都盖当前时间」在同步场景下会把「远端较新」
+// 的笔记盖成本地时间戳，导致下一轮合并永远判本地较新、远端后续修改再也拉不下来。
+function noteSet(entryKey, text, updated) {
   const k = String(entryKey || ''), v = String(text || '');
   if (!k) return { ok: false, reason: 'entryKey 不能为空' };
   if (!v) { open().prepare('DELETE FROM notes WHERE entry_key = ?').run(k); return { ok: true }; }   // 空串=清空
-  open().prepare('INSERT OR REPLACE INTO notes (entry_key, note, updated) VALUES (?, ?, ?)').run(k, v, Date.now());
+  const ts = (updated === undefined || updated === null) ? Date.now() : Number(updated);
+  open().prepare('INSERT OR REPLACE INTO notes (entry_key, note, updated) VALUES (?, ?, ?)').run(k, v, Number.isFinite(ts) ? ts : Date.now());
   return { ok: true };
 }
 function noteGet(entryKey) {
@@ -432,7 +487,7 @@ function applyMutation(mod, op, args) {
 }
 
 module.exports = {
-  configure, close, createTag, renameTag, deleteTag, assign, listTags, tagsOf, entryTagNames,
+  configure, close, createTag, renameTag, deleteTag, assign, assignSource, listTags, tagsOf, entryTagNames, entryTagSources,
   star, starKeys, noteSet, noteGet, allNotes, allNotesFull,
   collCreate, collRename, collDelete, collAdd, collRemove, collList,
   searchSave, searchList, searchDelete, query, prune, data, applyMutation,

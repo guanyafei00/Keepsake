@@ -55,6 +55,10 @@ function diskCopy() {
     if (out.kbSync.ima) out.kbSync.ima.apiKey = encryptField('kbSync.ima.apiKey', out.kbSync.ima.apiKey);
     if (out.kbSync.notion) out.kbSync.notion.token = encryptField('kbSync.notion.token', out.kbSync.notion.token);
   }
+  // V09-03 同步目标凭据（WebDAV Basic 密码）同口径加密落盘
+  if (out.sync && typeof out.sync === 'object' && out.sync.password) {
+    out.sync.password = encryptField('sync.password', out.sync.password);
+  }
   scrubSecretsInPlace(out, { stripIfUnavailable: false });   // P2 bridge 密钥只以密文/哈希落盘；加密不可用时与 proxy 同口径诚实明文降级，绝不剥空主文件密钥
   return out;
 }
@@ -87,6 +91,8 @@ function scrubSecretsInPlace(obj, { stripIfUnavailable = true } = {}) {
     if (obj.kbSync.ima && typeof obj.kbSync.ima === 'object') scrub(obj.kbSync.ima, 'apiKey');
     if (obj.kbSync.notion && typeof obj.kbSync.notion === 'object') scrub(obj.kbSync.notion, 'token');
   }
+  // V09-03 同步目标凭据（WebDAV Basic 密码）
+  if (obj.sync && typeof obj.sync === 'object') scrub(obj.sync, 'password');
   if (Array.isArray(obj.bridgeDevices)) for (const d of obj.bridgeDevices) if (d && typeof d === 'object') scrub(d, 'keyEnc');
   const tok = obj.bridgePairToken;
   if (tok && typeof tok === 'object' && tok.value) {
@@ -105,6 +111,8 @@ function hasPlainSecret(obj) {
   const ks = obj.kbSync || {};
   if (ks.ima && plain(ks.ima.apiKey)) return true;   // V07.1
   if (ks.notion && plain(ks.notion.token)) return true;
+  const sy = obj.sync || {};
+  if (plain(sy.password)) return true;   // V09-03 WebDAV Basic 密码
   if (Array.isArray(obj.bridgeDevices) && obj.bridgeDevices.some(d => d && plain(d.keyEnc))) return true;
   if (obj.bridgePairToken && obj.bridgePairToken.value) return true;
   return false;
@@ -204,6 +212,8 @@ function configure({ file, defaultOutDir }) {
     if (data.kbSync.ima && typeof data.kbSync.ima === 'object') data.kbSync.ima.apiKey = decryptField('kbSync.ima.apiKey', data.kbSync.ima.apiKey);
     if (data.kbSync.notion && typeof data.kbSync.notion === 'object') data.kbSync.notion.token = decryptField('kbSync.notion.token', data.kbSync.notion.token);
   }
+  // V09-03 同步目标凭据解密入内存（WebDAV Basic 密码）
+  if (data.sync && typeof data.sync === 'object') data.sync.password = decryptField('sync.password', data.sync.password);
   configure._hadPlainSecret = _hadPlainSecret;
   if (!data.outDir || typeof data.outDir !== 'string') data.outDir = defaultOutDir;
   // 通知设置默认值（notifyDone=开关，notifyMode=each 单项即通知 / batch 全部完成后统一通知）——坏值归一化
@@ -269,6 +279,17 @@ function configure({ file, defaultOutDir }) {
     ks.notion.enable = !!ks.notion.enable;
     if (typeof ks.notion.token !== 'string') ks.notion.token = '';
     if (typeof ks.notion.parentId !== 'string') ks.notion.parentId = '';
+  }
+  // V09-03 同步目标配置：kind/dir/url/username/password(密)/conflictPolicy（坏值归一化，不丢用户已填内容）
+  if (!data.sync || typeof data.sync !== 'object' || Array.isArray(data.sync)) data.sync = {};
+  {
+    const sy = data.sync;
+    sy.kind = sy.kind === 'webdav' ? 'webdav' : 'local';
+    if (typeof sy.dir !== 'string') sy.dir = '';
+    if (typeof sy.url !== 'string') sy.url = '';
+    if (typeof sy.username !== 'string') sy.username = '';
+    if (typeof sy.password !== 'string') sy.password = '';
+    sy.conflictPolicy = ['merge', 'local', 'remote'].includes(sy.conflictPolicy) ? sy.conflictPolicy : 'merge';
   }
   // 备份中心设置（W2）：backupDir='' 表示用默认（userData 同级的 Keepsake-backups）；保留份数 1-30 默认 5；三项纳入开关默认关
   data.backupDir = normBackupDir(data.backupDir);
@@ -399,6 +420,24 @@ function set(patch) {
     p.kbSync = { ima, notion };
     p._rawKbSync = { ima: rIma, notion: rNo };
   }
+  // V09-03 同步目标配置归一化（白名单键 + 长度钳制；密码输入不回显，
+  // 空串/未传=保留现值，clearPassword 显式清空——与 kbSync 凭据同口径）
+  if (p.sync !== undefined) {
+    const cur = data.sync || {};
+    const raw = (p.sync && typeof p.sync === 'object' && !Array.isArray(p.sync)) ? p.sync : {};
+    const str = (v, fb, max) => typeof v === 'string' ? v.trim().slice(0, max) : fb;
+    const kind = raw.kind === 'webdav' ? 'webdav' : 'local';
+    const nextSync = {
+      kind,
+      dir: str(raw.dir, cur.dir || '', 1024),
+      url: str(raw.url, cur.url || '', 2048),
+      username: str(raw.username, cur.username || '', 200),
+      password: raw.clearPassword ? '' : (typeof raw.password === 'string' && raw.password.trim() ? raw.password.trim() : (cur.password || '')),
+      conflictPolicy: ['merge', 'local', 'remote'].includes(raw.conflictPolicy) ? raw.conflictPolicy : (cur.conflictPolicy || 'merge'),
+    };
+    p.sync = nextSync;
+    p._rawSync = raw;
+  }
   if (p.notifyRemote !== undefined) {
     const rawNr = (p.notifyRemote && typeof p.notifyRemote === 'object') ? p.notifyRemote : {};
     const nr = { ...(data.notifyRemote || {}), ...rawNr };
@@ -432,6 +471,10 @@ function set(patch) {
     const rawKs = p._rawKbSync || {}; delete p._rawKbSync;
     if (rawKs.ima && (rawKs.ima.clearApiKey || rawKs.ima.apiKey)) { delete _preservedCipher['kbSync.ima.apiKey']; dropSecretError('kbSync.ima.apiKey'); }
     if (rawKs.notion && (rawKs.notion.clearToken || rawKs.notion.token)) { delete _preservedCipher['kbSync.notion.token']; dropSecretError('kbSync.notion.token'); }
+  }
+  if (p.sync) {
+    const rawSy = p._rawSync || {}; delete p._rawSync;
+    if (rawSy.clearPassword || rawSy.password) { delete _preservedCipher['sync.password']; dropSecretError('sync.password'); }
   }
   Object.assign(data, p);
   let _saveError = null;
