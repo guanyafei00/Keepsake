@@ -34,7 +34,7 @@ function registerIpc(ipcMain) {
   // 打开文件夹/定位文件：只允许操作下载目录内部的路径（防任意路径注入）
   ipcMain.handle('app:openFolder', (e, p) => {
     const resolved = insideAllowedDir(p);
-    if (!resolved) return { ok: false, reason: '只允许打开下载目录或引擎/模型目录内的路径' };
+    if (!resolved) return { ok: false, reason: '只允许打开下载目录、知识库目录或引擎/模型目录内的路径' };
     let st = null;
     try { st = fs.statSync(resolved); } catch { return { ok: false, reason: '路径不存在' }; }
     if (st.isFile()) { shell.showItemInFolder(resolved); return { ok: true }; }
@@ -44,7 +44,7 @@ function registerIpc(ipcMain) {
   // 直接打开本地文件（视频/图片用系统默认程序播放/查看；媒体库点卡即看，不在信息层多绕一步）
   ipcMain.handle('app:openFile', (e, p) => {
     const resolved = insideAllowedDir(p);
-    if (!resolved) return { ok: false, reason: '只允许打开下载目录内的文件' };
+    if (!resolved) return { ok: false, reason: '只允许打开下载目录、知识库目录或引擎/模型目录内的文件' };
     let st = null;
     try { st = fs.statSync(resolved); } catch { return { ok: false, reason: '文件不存在' }; }
     if (!st.isFile()) return { ok: false, reason: '不是文件' };

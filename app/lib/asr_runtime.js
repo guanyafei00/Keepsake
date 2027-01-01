@@ -67,7 +67,7 @@ async function installSpec(spec, opts = {}) {
   const failures = [];
   let buf = null;
   for (const src of spec.sources || []) {
-    if (opts.signal && opts.signal.aborted) throw new Error('已取消');
+    if (opts.signal && opts.signal.aborted) throw dlFetch.canceledError();
     try {
       const b = await dlFetch.fetchBytes(src, {
         fetchImpl: opts.fetchImpl || null,
@@ -76,13 +76,14 @@ async function installSpec(spec, opts = {}) {
         lookupImpl: opts.lookupImpl,
         signal: opts.signal || null,
       });
-      if (opts.signal && opts.signal.aborted) throw new Error('已取消');
+      if (opts.signal && opts.signal.aborted) throw dlFetch.canceledError();
       const hash = crypto.createHash('sha256').update(b).digest('hex');
       if (hash !== String(spec.sha256).toLowerCase()) throw new Error('SHA-256 校验失败（下载源内容与官方包不一致）');
       buf = b;
       break;
     } catch (e) {
-      if (opts.signal && opts.signal.aborted) throw new Error('已取消');
+      if (opts.signal && opts.signal.aborted) throw dlFetch.canceledError();
+      if (e && e.canceled) throw e;
       failures.push({ src, err: e });
     }
   }

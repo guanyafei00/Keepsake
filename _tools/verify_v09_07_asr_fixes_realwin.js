@@ -215,13 +215,14 @@ async function launch() {
         hasName: /正在转写\\.mp4/.test(html),
         hasPct: /42%/.test(html),
         hasPend: /待转一/.test(html),
+        hasEtaSec: /预计还需 30 秒/.test(html),
         kpiTxt: kpiTxt,
         kpiHasTrans: /转写/.test(kpiTxt),
       };
     })()`);
     let j2 = null; try { j2 = (typeof r2 === 'string') ? JSON.parse(r2) : r2; } catch (e) {}
-    checks.push(['② 巡检页显示「转写进行中」：文件名/百分比/待转清单，且「后台管道」KPI 计入转写',
-      !!(j2 && !j2.err && j2.headShown && j2.boxShown && j2.hasName && j2.hasPct && j2.hasPend && j2.kpiHasTrans),
+    checks.push(['② 巡检页显示「转写进行中」：文件名/百分比/待转清单/ETA 按秒口径，且「后台管道」KPI 计入转写',
+      !!(j2 && !j2.err && j2.headShown && j2.boxShown && j2.hasName && j2.hasPct && j2.hasPend && j2.hasEtaSec && j2.kpiHasTrans),
       JSON.stringify(r2).slice(0, 700)]);
 
     // ③ 模型与运行时的保存位置对用户可见
@@ -286,9 +287,12 @@ async function launch() {
       !!(j5 && !j5.err && j5.hadDel === true && j5.nowDel === false && !fs.existsSync(modelDirAfter) && j5.sel === 'paraformer-zh'),
       JSON.stringify(r5).slice(0, 500) + ' dirExists=' + fs.existsSync(modelDirAfter)]);
 
-    // ⑥ 原生运行时可删除
+    // ⑥ 原生运行时可删除（且释放空间统计含 node_modules 子目录，不再报 0MB）
     const r6 = await cdpEval(Ws, `(async () => {
       window.confirm = () => true;
+      window.__toasts = [];
+      const _toast = window.toast;
+      window.toast = function(m, o) { window.__toasts.push(String(m)); return _toast ? _toast.apply(this, arguments) : undefined; };
       const st = await window.keepsake.asrEngines(true);
       const e = (st.engines || []).find(x => x.id === 'sherpa-onnx') || {};
       const had = !!e.runtimeReady;
@@ -296,12 +300,14 @@ async function launch() {
       await new Promise(r => setTimeout(r, 1500));
       const st2 = await window.keepsake.asrEngines(true);
       const e2 = (st2.engines || []).find(x => x.id === 'sherpa-onnx') || {};
-      return { had, now: !!e2.runtimeReady };
+      const m = (window.__toasts || []).find(x => /已删除运行时，释放约/.test(x)) || '';
+      const freed = /释放约 (\\d+)MB/.exec(m);
+      return { had, now: !!e2.runtimeReady, toast: m, freedMB: freed ? Number(freed[1]) : -1 };
     })()`);
     let j6 = null; try { j6 = (typeof r6 === 'string') ? JSON.parse(r6) : r6; } catch (e) {}
     const rtDirAfter = path.join(UD, 'engines', 'sherpa-onnx');
-    checks.push(['⑥ 原生运行时可删除：目录真被删、已安装态转假',
-      !!(j6 && !j6.err && j6.had === true && j6.now === false && !fs.existsSync(rtDirAfter)),
+    checks.push(['⑥ 原生运行时可删除：目录真被删、已安装态转假、释放空间统计非 0MB（含子目录）',
+      !!(j6 && !j6.err && j6.had === true && j6.now === false && j6.freedMB >= 1 && !fs.existsSync(rtDirAfter)),
       JSON.stringify(r6).slice(0, 400) + ' dirExists=' + fs.existsSync(rtDirAfter)]);
 
     // ⑦ 引擎模型下载可取消（取消后并发键释放、可重新下载）

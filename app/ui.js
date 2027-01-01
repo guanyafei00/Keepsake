@@ -1089,7 +1089,11 @@ function renderAsrEngines(st) {
             ? `<button type="button" class="btn-mini" style="color:var(--sem-err)" onclick="delAsrEngineModel('${escAttr(e.id)}','${escAttr(selModel.id)}','${escAttr(selModel.label)}')" title="删除该引擎的模型文件，释放磁盘空间">删除</button>` : ''}
         </div>
         ${selModel && selModel.managedBy === 'app'
-          ? `<div class="d" style="margin-top:2px;font-size:12px;color:var(--text-tertiary,#8a929c)">模型保存到：${esc(((window._asrData || {}).modelsDir || '')) || '（模型下载目录）'}\\${esc(e.id)}\\${esc(selModel.id)}</div>`
+          ? (() => {
+              const mdir = ((window._asrData || {}).modelsDir || '');
+              const sep = mdir.indexOf('\\') >= 0 ? '\\' : '/';
+              return `<div class="d" style="margin-top:2px;font-size:12px;color:var(--text-tertiary,#8a929c)">模型保存到：${esc(mdir) || '（模型下载目录）'}${sep}${esc(e.id)}${sep}${esc(selModel.id)}</div>`;
+            })()
           : ''}`
       : '';
     const right = isAct
@@ -1188,7 +1192,8 @@ async function dlAsrRuntime(engineId) {
   } catch (e) {
     delete window._asrEngProg[key];
     if (typeof dlChipClear === 'function') dlChipClear('转写模型下载');
-    toast('运行时下载失败：' + ((e && e.message) || e) + '——检查网络或代理后重试');
+    // V09-07 自查：用户主动取消由 cancelDlAsrRuntime toast，这里不再弹「下载失败」
+    if (!(e && e.canceled)) toast('运行时下载失败：' + ((e && e.message) || e) + '——检查网络或代理后重试');
     loadAsrEngines();
   }
 }
@@ -1210,7 +1215,8 @@ async function dlAsrEngineModel(engineId, modelId) {
   } catch (e) {
     delete window._asrEngProg[key];
     if (typeof dlChipClear === 'function') dlChipClear('转写模型下载');
-    toast('下载失败：' + ((e && e.message) || e) + '——检查网络或代理后重试');
+    // V09-07 自查：用户主动取消由 cancelDlAsrEngineModel toast，这里不再弹「下载失败」
+    if (!(e && e.canceled)) toast('下载失败：' + ((e && e.message) || e) + '——检查网络或代理后重试');
     loadAsrEngines();
   }
 }
@@ -1997,7 +2003,7 @@ function renderDash() {
         const curName = asrCur ? esc(asrCur.name) : '';
         const pct = asrCur && asrCur.pct != null ? asrCur.pct : null;
         const phase = asrCur && asrCur.phase ? esc(asrCur.phase) : '';
-        const eta = asrCur && asrCur.etaSec != null ? ' · 预计还需 ' + Math.max(1, Math.round(asrCur.etaSec / 60)) + ' 分钟' : '';
+        const eta = asrCur && asrCur.etaSec != null ? ' · 预计还需 ' + (asrCur.etaSec >= 90 ? Math.round(asrCur.etaSec / 60) + ' 分钟' : Math.round(asrCur.etaSec) + ' 秒') : '';
         const pendList = (asrSt && Array.isArray(asrSt.pending) ? asrSt.pending : []).slice(0, 3)
           .map(p => '<div class="ks-row"><span class="row-title">' + esc(p.name) + '</span><span class="row-meta">等待转写</span></div>').join('');
         box.innerHTML =

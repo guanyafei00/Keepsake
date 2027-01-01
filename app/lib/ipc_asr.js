@@ -23,6 +23,9 @@ function ctx() {
 // 模型下载防双击并发状态（原 main.js 669-670）
 const _asrDownloading = new Set();
 const _asrCanceling = new Set();   // cancelDownload 关闭时 stream / 清理 .part 时被占用
+// V09-07 自查：引擎模型/运行时取消只是 abort，旧下载 Promise 还要异步收尾（清 .part / _engineDownloads）。
+// 记录 settle Promise，取消时等它真正结束再释放键——否则「取消后立刻重下」时旧 finally 会误删新任务键。
+const _asrDownloadSettled = new Map();   // key -> Promise
 let _asrInstalling = null;   // V08-01b 一键安装依赖进行中：{ id, cancel }（同一时刻只允许一个安装任务）
 
 function registerIpc(ipcMain) {
@@ -112,7 +115,13 @@ function registerIpc(ipcMain) {
         : asr.downloadModel(id, pct => {
             if (win && !win.isDestroyed()) win.webContents.send('asr:downloadProgress', { id, pct });
           });
-    return p.finally(() => _asrDownloading.delete(key));
+    let settled;
+    settled = p.finally(() => {
+      _asrDownloading.delete(key);
+      if (_asrDownloadSettled.get(key) === settled) _asrDownloadSettled.delete(key);
+    });
+    _asrDownloadSettled.set(key, settled);
+    return settled;
   });
   ipcMain.handle('asr:cancelDownload', async (e, { id, engine, runtimeEngine } = {}) => {
     // V09-07：取消的并发键必须与 asr:download 完全一致（此前下载用 'engine:id'/'rt:engine'
@@ -126,6 +135,9 @@ function registerIpc(ipcMain) {
       if (runtimeEngine) ok = asr.cancelNativeRuntimeDownload(runtimeEngine);
       else if (engine) ok = asr.cancelEngineModelDownload(engine, id);
       else ok = await asr.cancelDownload(id);
+      // 等旧下载 Promise 真正 settle（带超时兜底），再释放键，避免竞态误删新任务
+      const settled = _asrDownloadSettled.get(key);
+      if (settled) await Promise.race([settled.catch(() => {}), new Promise(r => setTimeout(r, 4000))]);
       _asrDownloading.delete(key);
       return { ok };
     } finally {

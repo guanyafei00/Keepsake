@@ -5,6 +5,9 @@
 const https = require('https');
 const netguard = require('./netguard');
 
+// V09-07 自查：用户主动取消带 canceled 标记，供 UI 区分「已取消」与「网络失败」
+function canceledError() { return Object.assign(new Error('已取消'), { canceled: true }); }
+
 async function fetchBytes(url, opts = {}) {
   const fetchImpl = opts.fetchImpl || null;
   const timeoutMs = opts.timeoutMs > 0 ? opts.timeoutMs : 120 * 1000;
@@ -36,32 +39,41 @@ async function fetchBytes(url, opts = {}) {
   const depth = opts.maxRedirects != null ? opts.maxRedirects : 5;
   const get = (startUrl, left) => netguard.guardHttpsHop(startUrl, { skipDns: !!opts.transport, lookupImpl: opts.lookupImpl })
     .then(g => new Promise((resolve, reject) => {
-      if (extSignal && extSignal.aborted) return reject(new Error('已取消'));
+      if (extSignal && extSignal.aborted) return reject(canceledError());
       const reqOpts = {};
       if (g.addrs) reqOpts.lookup = netguard.pinnedLookup(g.addrs);
       const transport = opts.transport || https.get;
       let req;
-      const onAbort = () => { try { if (req) req.destroy(new Error('已取消')); } catch (e) {} };
+      let cleaned = false;
+      const onAbort = () => { try { if (req) req.destroy(canceledError()); } catch (e) {} };
+      // 成功、失败、重定向都要摘监听，跨重定向不累积、结束后不再对已关闭 req 调 destroy
+      const cleanup = () => {
+        if (cleaned) return;
+        cleaned = true;
+        if (extSignal && typeof extSignal.removeEventListener === 'function') extSignal.removeEventListener('abort', onAbort);
+      };
+      const fail = e => { cleanup(); reject(e); };
+      const done = b => { cleanup(); resolve(b); };
       try {
         req = transport(g.url, reqOpts, res => {
           if (res.statusCode >= 300 && res.statusCode < 400 && res.headers.location && left > 0) {
             res.resume();
             let next;
-            try { next = new URL(res.headers.location, g.url).href; } catch (e) { return reject(new Error('重定向地址无效')); }
-            return resolve(get(next, left - 1));
+            try { next = new URL(res.headers.location, g.url).href; } catch (e) { return fail(new Error('重定向地址无效')); }
+            return cleanup(), get(next, left - 1).then(done, fail);
           }
-          if (res.statusCode !== 200) { res.resume(); return reject(new Error('下载失败 HTTP ' + res.statusCode)); }
+          if (res.statusCode !== 200) { res.resume(); return fail(new Error('下载失败 HTTP ' + res.statusCode)); }
           const chunks = [];
           res.on('data', c => chunks.push(c));
-          res.on('error', reject);
-          res.on('end', () => resolve(Buffer.concat(chunks)));
+          res.on('error', fail);
+          res.on('end', () => done(Buffer.concat(chunks)));
         });
-      } catch (e) { return reject(e); }
+      } catch (e) { return fail(e); }
       if (extSignal && typeof extSignal.addEventListener === 'function') extSignal.addEventListener('abort', onAbort, { once: true });
-      req.on('error', reject);
-      if (req.setTimeout) req.setTimeout(timeoutMs, () => { try { req.destroy(new Error('下载超时（网络不稳）')); } catch (e) { reject(new Error('下载超时（网络不稳）')); } });
+      req.on('error', fail);
+      if (req.setTimeout) req.setTimeout(timeoutMs, () => { try { req.destroy(new Error('下载超时（网络不稳）')); } catch (e) { fail(new Error('下载超时（网络不稳）')); } });
     }));
   return get(url, depth);
 }
 
-module.exports = { fetchBytes };
+module.exports = { fetchBytes, canceledError };

@@ -209,6 +209,24 @@ function engineTranscribing(engineId) {
   return (_engineInUse.get(engineId) || 0) > 0;
 }
 
+// 递归统计目录真实字节（运行时主体在 node_modules 子目录里，只 stat 顶层会把 5MB 报成 0MB）
+function dirBytes(dir) {
+  let bytes = 0;
+  const walk = d => {
+    let ents;
+    try { ents = fs.readdirSync(d, { withFileTypes: true }); } catch (e) { return; }
+    for (const ent of ents) {
+      const p = path.join(d, ent.name);
+      try {
+        if (ent.isDirectory()) walk(p);
+        else if (ent.isFile()) bytes += fs.statSync(p).size;
+      } catch (e) {}
+    }
+  };
+  walk(dir);
+  return bytes;
+}
+
 // 删除按引擎下载的模型（目录整体删除，含 .part 残件）
 function deleteEngineModel(engineId, modelId) {
   const eng = engines.engineById(engineId);
@@ -216,18 +234,16 @@ function deleteEngineModel(engineId, modelId) {
   const m = (eng.models || []).find(x => x.id === modelId);
   if (!m) return { ok: false, reason: '未知模型：' + String(modelId || '') };
   if (!(m.files || []).length) return { ok: false, reason: '该模型的模型由引擎自行管理，软件不负责删除' };
+  // V09-07 自查：必须挡在途下载——多文件模型下完最后一个文件时入口已齐，
+  // 否则会删掉正在落盘/解压中的目录。
+  if (_engineDownloads.has(eng.id + ':' + modelId)) return { ok: false, reason: '该模型正在下载中，请先取消下载再删除' };
   if (!engineModelDownloaded(engineId, modelId)) return { ok: false, reason: '该模型未下载' };
   if (engineTranscribing(engineId)) return { ok: false, reason: '该引擎正在转写中，转写完成后再删除' };
   if (engineSelectedModel(engineId) === modelId && _queueBusy > 0) {
     return { ok: false, reason: '转写队列还有待转文件且该模型是当前使用的模型，队列清空或改选其他模型后再删除' };
   }
   const dir = nativeModelPath(eng, modelId);
-  let bytes = 0;
-  try {
-    for (const f of fs.readdirSync(dir)) {
-      try { const st = fs.statSync(path.join(dir, f)); if (st.isFile()) bytes += st.size; } catch (e) {}
-    }
-  } catch (e) {}
+  const bytes = dirBytes(dir);
   try {
     fs.rmSync(dir, { recursive: true, force: true });
   } catch (e) {
@@ -253,16 +269,13 @@ function deleteNativeRuntime(engineId) {
   if (!spec) return { ok: false, reason: '该引擎的运行时未登记：' + rid };
   const dir = enginesDir();
   if (!dir) return { ok: false, reason: '引擎目录未就绪' };
+  // V09-07 自查：安装解压过程中入口文件可能先落盘，须先挡在途运行时下载
+  if (_engineDownloads.has('rt:' + engineId)) return { ok: false, reason: '运行时正在下载中，请先取消下载再删除' };
   // 就绪判定与 nativeRuntimeReady 同口径（否则「装到一半」的运行时删不掉）
   if (!nativeRuntimeReady(engineId)) return { ok: false, reason: '运行时未安装' };
   if (engineTranscribing(engineId)) return { ok: false, reason: '该引擎正在转写中，转写完成后再删除' };
   const target = path.join(dir, spec.dir);
-  let bytes = 0;
-  try {
-    for (const f of fs.readdirSync(target)) {
-      try { const st = fs.statSync(path.join(target, f)); if (st.isFile()) bytes += st.size; } catch (e) {}
-    }
-  } catch (e) {}
+  const bytes = dirBytes(target);
   try {
     fs.rmSync(target, { recursive: true, force: true });
   } catch (e) {
@@ -335,7 +348,8 @@ async function downloadEngineModel(engineId, modelId, opts = {}) {
       if (onProgress) { try { onProgress(Math.min(99, Math.round(doneBytes / totalBytes * 100))); } catch (e) {} }
     }
   } finally {
-    _engineDownloads.delete(dlKey);
+    // V09-07 自查：按身份删除，防止取消后立刻重下时旧 Promise 的 finally 清掉新 controller
+    if (_engineDownloads.get(dlKey) === ctrl) _engineDownloads.delete(dlKey);
   }
   if (onProgress) { try { onProgress(100); } catch (e) {} }
   return dir;
@@ -358,11 +372,11 @@ async function downloadEngineModelFile(f, dest, opts = {}) {
   const sources = f.sources.filter(s => /^https:\/\//i.test(String(s || '')));
   const failures = [];
   for (const src of sources) {
-    // V09-07：已取消则立即停止（不换下一个源继续下）
-    if (opts.signal && opts.signal.aborted) throw new Error('已取消');
+    // V09-07：已取消则立即停止（不换下一个源继续下）；带 canceled 标记供 UI 抑制重复失败提示
+    if (opts.signal && opts.signal.aborted) throw dlFetch.canceledError();
     try {
       const buf = await fetchEngineModelBytes(src, fetchImpl, timeoutMs, opts);
-      if (opts.signal && opts.signal.aborted) { try { fs.unlinkSync(tmp); } catch (e) {} throw new Error('已取消'); }
+      if (opts.signal && opts.signal.aborted) { try { fs.unlinkSync(tmp); } catch (e) {} throw dlFetch.canceledError(); }
       const hash = crypto.createHash('sha256').update(buf).digest('hex');
       if (hash !== String(f.sha256).toLowerCase()) {
         try { fs.unlinkSync(tmp); } catch (e) {}
@@ -374,7 +388,8 @@ async function downloadEngineModelFile(f, dest, opts = {}) {
       return dest;
     } catch (e) {
       try { if (fs.existsSync(tmp)) fs.unlinkSync(tmp); } catch (e2) {}
-      if (opts.signal && opts.signal.aborted) throw new Error('已取消');
+      if (opts.signal && opts.signal.aborted) throw dlFetch.canceledError();
+      if (e && e.canceled) throw e;
       failures.push({ src, err: e });
     }
   }
@@ -1224,7 +1239,8 @@ async function installNativeRuntime(engineId, opts = {}) {
       onProgress: opts.onProgress, timeoutMs: opts.timeoutMs, signal: ctrl.signal,
     });
   } finally {
-    _engineDownloads.delete('rt:' + engineId);
+    // V09-07 自查：按身份删除，防止取消后立刻重下时旧 Promise 清掉新 controller
+    if (_engineDownloads.get('rt:' + engineId) === ctrl) _engineDownloads.delete('rt:' + engineId);
   }
   engines.clearProbeCache();   // 运行时装好后旧探测结论作废
   return out;

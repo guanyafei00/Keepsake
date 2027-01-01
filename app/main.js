@@ -3181,7 +3181,7 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
   ipcMain.handle('library:makeCbz', async (e, { p } = {}) => {
     try {
       const resolved = insideAllowedDir(p);
-      if (!resolved) return { ok: false, reason: '只允许对下载目录内的路径成册' };
+      if (!resolved) return { ok: false, reason: '只允许对下载目录或知识库目录内的路径成册' };
       let st = null;
       try { st = fs.statSync(resolved); } catch (err) { return { ok: false, reason: '路径不存在' }; }
       const dir = st.isDirectory() ? resolved : path.dirname(resolved);   // 传文件卡路径时取所在目录
