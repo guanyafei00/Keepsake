@@ -74,7 +74,13 @@ async function t(name, fn) {
     assert.strictEqual(up.id, '1'); assert.strictEqual(up.author, 'UP本尊');
     assert.strictEqual(up.content, '感谢支持！');
     assert.strictEqual(up.likes, 42);
-    assert.strictEqual(up.time, '2026-01-01 08:00', 'ctime 秒转本地时间串');
+    // 时间按本机时区显示（CI 在 ubuntu UTC 跑，本机 UTC+8）——平台/时区各表其是，
+    // 期望值由 Date 的本地 getter 独立推导，不写死北京时间串。
+    const expectLocal = sec => {
+      const d = new Date(sec * 1000), p = n => String(n).padStart(2, '0');
+      return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate()) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+    };
+    assert.strictEqual(up.time, expectLocal(1767225600), 'ctime 秒转本地时间串（平台/时区各表其是）');
     assert.deepStrictEqual(up.images, [{ url: 'https://i0.hdslb.com/bfs/album/aaa.jpg', w: 100, h: 100 }]);
     assert.strictEqual(up.replies.length, 1);
     assert.strictEqual(up.replies[0].author, '路人甲');
