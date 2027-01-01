@@ -116,7 +116,7 @@ function renderLib() {
     var id = 'g' + Math.abs((g.site + g.uploader).split('').reduce(function (a, c) { return (a * 31 + c.charCodeAt(0)) | 0; }, 7));
     html += '<div class="grp"><div class="grp-h" onclick="var b=this.nextElementSibling;b.hidden=!b.hidden">'
       + '<span>' + esc(g.uploader || g.site || '未分组') + ' <span class="tag">' + esc(g.site || '') + '</span></span>'
-      + '<span class="muted">' + files.length + ' 个文件</span></div><div class="grp-b" hidden>';
+      + '<span class="muted">' + files.length + ' 个文件</span></div><div class="grp-b">';
     for (var f of files) {
       html += '<div class="file" onclick="openFile(this)" data-p="' + esc(f.path) + '" data-n="' + esc(f.name || '') + '">'
         + '<span class="fname">' + esc(f.name || f.path) + '</span><span class="fsize">' + fmtSize(f.size) + '</span></div>';
@@ -124,6 +124,7 @@ function renderLib() {
     html += '</div></div>';
   }
   box.innerHTML = html || '<div class="panel muted">' + (q ? '没有匹配「' + esc(q) + '」的文件' : '媒体库为空') + '</div>';
+  // 分组默认展开（首次进入/搜索命中都要直接看到文件，不必多点一次）；手动点标题仍可收起
 }
 
 function openFile(el) {
