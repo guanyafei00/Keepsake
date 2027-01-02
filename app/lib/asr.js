@@ -52,15 +52,21 @@ let _queueBusy = 0;              // 全部转写队列 pending+current 数
 
 function configure(cfg = {}) {
   const { binDir, modelsDir, onPersist, enginesDir, pythonCmd, userPluginsDir, makeWav, runPython, bundledPluginsDir, nativeRunner, pluginsBuiltinOnly } = cfg;
-  BIN = binDir; MODELS_DIR = modelsDir; PERSIST = onPersist || null;
+  // V10-03 自查修复：configure 支持部分调用（只更新显式传入的字段）——此前部分 configure
+  // 会把 BIN/MODELS_DIR 置 undefined（modelPath(path.join(undefined)) 直接 TypeError），
+  // 并把 activeModelId/engineModelMap 清零。设置页「仅随包插件」等运行期局部更新依赖此语义；
+  // 启动形态（binDir 全量传入）行为不变（重置模型选择再由 restoreEngineModels 回填）。
+  const full = binDir !== undefined;
+  if (binDir !== undefined) BIN = binDir;
+  if (modelsDir !== undefined) MODELS_DIR = modelsDir;
   if (Object.prototype.hasOwnProperty.call(cfg, 'fetchImpl')) setFetchImpl(cfg.fetchImpl);
   if (nativeRunner !== undefined) setNativeRunner(nativeRunner);
-  _resolver.configure({ bundledDir: binDir, enginesDir: enginesDir || null });
-  activeModelId = null;
-  engineModelMap = {};   // V09-06：引擎级模型选择随 configure 重置（启动时由 restoreEngineModels 回填）
-  _pythonCmd = pythonCmd || 'python';
-  _userPluginsDir = userPluginsDir || null;
-  _makeWav = typeof makeWav === 'function' ? makeWav : null;
+  if (binDir !== undefined || enginesDir !== undefined) _resolver.configure({ bundledDir: binDir, enginesDir: enginesDir || null });
+  if (onPersist !== undefined) PERSIST = onPersist || null;
+  if (full) { activeModelId = null; engineModelMap = {}; }
+  if (pythonCmd !== undefined) _pythonCmd = pythonCmd || 'python';
+  if (userPluginsDir !== undefined) _userPluginsDir = userPluginsDir || null;
+  if (makeWav !== undefined) _makeWav = typeof makeWav === 'function' ? makeWav : null;
   // V10-03：插件权限体系——「仅随包插件」开关随 configure 透传（启动与设置页切换两个入口）
   if (pluginsBuiltinOnly !== undefined) engines.configure({ pluginsBuiltinOnly: !!pluginsBuiltinOnly });
   engines.configure({ pythonCmd: _pythonCmd, userPluginsDir: _userPluginsDir, bundledPluginsDir, runPython });

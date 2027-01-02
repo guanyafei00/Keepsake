@@ -214,6 +214,25 @@ if (typeof engines.pluginInventory !== 'function') {
     /\.asr-plug\b/.test(css) && !/\.asr-plug[^}]*border-radius:\s*\d/.test(css));
 }
 
+// ===== 八、asr.configure 部分调用不破坏全量状态（V10-03 自查修复回归） =====
+{
+  const asr = require(path.join(ROOT, 'app', 'lib', 'asr.js'));
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ks-ascfg-'));
+  const modelsDir = path.join(tmp, 'models');
+  asr.configure({
+    binDir: tmp, modelsDir, enginesDir: path.join(tmp, 'engines'),
+    userPluginsDir: path.join(tmp, 'plugins'), bundledPluginsDir: path.join(ROOT, 'app', 'resources', 'asr_plugins'),
+    pluginsBuiltinOnly: false,
+  });
+  asr.configure({ pluginsBuiltinOnly: true });   // 设置页运行期局部更新（此前会把 BIN/MODELS_DIR 清成 undefined）
+  ok('⑧ 部分 configure 保留 modelsDir', asr.modelsDir() === modelsDir);
+  let st = null;
+  try { st = asr.enginesStatus({}); } catch (e) { st = null; }
+  ok('⑧ 部分 configure 后 enginesStatus 不抛 path TypeError', !!st);
+  ok('⑧ 部分 configure 后 builtinOnly 立即生效', !!st && st.builtinOnly === true);
+  asr.configure({ pluginsBuiltinOnly: false });
+}
+
 {
   const bl = read('_tools/ipc_channels_baseline.txt').split(/\r?\n/).filter(Boolean);
   ok('⑦ IPC 基线 241→242（本轮 +1 settings:setPluginsBuiltinOnly）',

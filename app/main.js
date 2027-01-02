@@ -414,7 +414,10 @@ function installKsimgProtocol() {
 function createWindow() {
   const capture = !!process.env.KEEPSAKE_CAPTURE && !process.env.KEEPSAKE_E2E_DIR;   // 带 E2E_DIR 的评审截图不跑 README 自动流程
   win = new BrowserWindow({
-    width: 1180, height: 800,
+    // V10-03：E2E 真窗钩子——KEEPSAKE_WIN_W/H 指定初始窗口尺寸（仅隔离 userData 冒烟用；
+    // min 钳制与 minWidth/minHeight 一致）。生产不受影响。
+    width: Number(process.env.KEEPSAKE_WIN_W) > 0 ? Math.max(940, Number(process.env.KEEPSAKE_WIN_W)) : 1180,
+    height: Number(process.env.KEEPSAKE_WIN_H) > 0 ? Math.max(640, Number(process.env.KEEPSAKE_WIN_H)) : 800,
     minWidth: 940, minHeight: 640,   // 防止缩到极小破版
     icon: appIconPath(),
     // UI v4（2026-11-27 交接包规格 §2.1）：Win 自绘标题栏（隐藏原生栏，渲染层拖拽区+三钮）

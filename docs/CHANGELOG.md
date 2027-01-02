@@ -24,7 +24,10 @@
 - **权限清单可见**：设置页「本地转写模型」卡新增「插件与权限」块——每个插件引擎显示脚本名、来源（随包/用户覆盖/缺失）、协议版本与权限明细（python 插件如实声明「网络：按需下载模型与依赖」；原生引擎声明加载运行时、无网络声明）；数据经既有 `asr:engines` 通道下发。
 - **一键回滚**：新增设置 `pluginsBuiltinOnly`（默认关）+ 设置页开关「仅使用随包插件」——开启即禁用用户插件覆盖、强制回退官方随包脚本（说话人分离同样生效）；IPC 基线 241→242（仅 +1 `settings:setPluginsBuiltinOnly`）。
 - **协议版本声明**：插件协议定为 v2（`KS_PROGRESS`/`KS_ERROR` 行语义）；引擎可声明 `protocol`，高于当前主进程支持的版本拒收注册。
-- 新增 `_tools/test_v10_03_plugin_perms.js`（38 条断言，阻断 CI）。
+- **自查修复：`asr.configure` 支持部分调用**——此前部分 configure（如设置页运行期局部更新）会把 `BIN`/`MODELS_DIR` 置 undefined（后续 `path.join(undefined)` 直接 TypeError）并清空引擎级模型选择；现只更新显式传入的字段，启动全量形态行为不变。该缺陷由真窗「仅随包」开关往返实测抓出。
+- **E2E 窗口尺寸钩子**：`KEEPSAKE_WIN_W/KEEPSAKE_WIN_H` 指定真窗冒烟初始尺寸（仅隔离 userData 用途，生产不受影响）。
+- 真窗验证新增 `_tools/verify_v10_03_masonry_narrow_realwin.js`（三段会话：宽 1400 两列 / 窄 1000 单列无重叠 + 插件块 + 开关往返 / 宽屏复核，8/8）；既有 `verify_guard_layout_realwin.js`（6/6）与 `verify_v07_04_health_realwin.js`（7/7）实跑确认与新槽位结构兼容。
+- 新增 `_tools/test_v10_03_plugin_perms.js`（41 条断言，阻断 CI）。
 
 ## v0.9.1
 
