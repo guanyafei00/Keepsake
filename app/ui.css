@@ -2279,3 +2279,9 @@
 #set-asr .asr-setrows .btn-mini { min-height:26px; padding:3px 8px; }
 #asrEngineList .btn-mini, #transEngines .btn-mini, #asrModelList .btn-mini { min-height:24px; padding:2px 8px; }
 #set-asr .asr-note { margin-top:6px; font-size:11.5px; line-height:1.55; }
+
+/* V10-03 插件/适配器权限体系：插件与权限清单块（set-asr 卡内，紧凑行式与 .asr-* 同风格） */
+.asr-plug { margin-top:8px; padding-top:6px; border-top:1px solid var(--border-hairline); }
+.asr-plug-row { display:flex; align-items:center; gap:6px; flex-wrap:wrap; font-size:11.5px; color:var(--txt); padding:3px 0 1px; }
+.asr-plug-row code { font-size:11px; color:var(--txt2); background:var(--panel2); border-radius:var(--r-xs); padding:1px 6px; }
+.asr-plug-perms { font-size:11px; color:var(--txt3); line-height:1.5; padding:0 0 3px; }

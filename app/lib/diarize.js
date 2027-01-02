@@ -21,12 +21,16 @@ function speakersPathFor(p) {
   const base = /\.srt$/i.test(s) ? s.replace(/\.srt$/i, '') : s.replace(/\.[^./\\]+$/, '');
   return base + '.speakers.json';
 }
-// 插件脚本：用户目录（userData/asr-plugins）可覆盖，回退随包 resources/asr_plugins
+// V10-03：插件脚本定位与引擎脚本同口径——用户目录（userData/asr-plugins）可覆盖，回退随包
+// resources/asr_plugins；realpath 包含检查（指向目录外的符号链接/junction 候选拒收）+
+// builtinOnly（「仅随包插件」开关）强制回退官方脚本。
 function findPlugin(dirs = {}) {
-  for (const d of [dirs.userPluginsDir, dirs.bundledPluginsDir]) {
-    if (!d) continue;
-    const f = path.join(String(d), PLUGIN_NAME);
-    try { if (fs.statSync(f).isFile()) return f; } catch (e) {}
+  const eng = require('./asr_engines');
+  const builtinOnly = !!(dirs && dirs.builtinOnly);
+  const list = builtinOnly ? [dirs.bundledPluginsDir] : [dirs.userPluginsDir, dirs.bundledPluginsDir];
+  for (const d of list.filter(Boolean)) {
+    const r = eng.resolveInDir(String(d), PLUGIN_NAME);
+    if (r.ok) return r.path;
   }
   return null;
 }

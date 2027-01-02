@@ -147,7 +147,7 @@ function fakeSpawn(log) {
     const base = src('_tools/ipc_channels_baseline.txt').split(/\r?\n/).map(s => s.trim()).filter(Boolean);
     assert.ok(base.includes("asr:installDeps'"), '基线含 asr:installDeps');
     assert.ok(base.includes("asr:installCancel'"), '基线含 asr:installCancel');
-    assert.strictEqual(base.length, 241, '基线总数 220 + 阅读器 8 通道 + 评论 1 + 手机访问 4 + 同步 3）');
+    assert.strictEqual(base.length, 242, '基线总数 220 + 阅读器 8 通道 + 评论 1 + 手机访问 4 + 同步 3）');
 
     const pre = src('app/preload.js');
     assert.ok(pre.includes("asrInstallDeps: (id) => ipcRenderer.invoke('asr:installDeps', { id })"), 'preload asrInstallDeps');

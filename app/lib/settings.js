@@ -332,6 +332,8 @@ function configure({ file, defaultOutDir }) {
   if (data.ocrOn === undefined) data.ocrOn = true; else data.ocrOn = !!data.ocrOn;
   // V08-03b：说话人分离开关（默认关；需本机 FunASR，转写完成后自动跑分离插件）
   if (data.diarizeOn === undefined) data.diarizeOn = false; else data.diarizeOn = !!data.diarizeOn;
+  // V10-03：仅使用随包插件（默认关=允许 userData/asr-plugins 用户覆盖；开=禁用用户覆盖一键回退官方脚本）
+  if (data.pluginsBuiltinOnly === undefined) data.pluginsBuiltinOnly = false; else data.pluginsBuiltinOnly = !!data.pluginsBuiltinOnly;
   // V08-05：AI 写大纲标题与摘要开关（默认关——关时大纲标题/摘要走规则式，开启后需已配 AI 接口）
   if (data.readerAiOutline === undefined) data.readerAiOutline = false; else data.readerAiOutline = !!data.readerAiOutline;
   // V08-06：自动标签与结构化笔记开关（默认关——LLM 调用产生费用；关时不自动触发，手动重建仍可用）
@@ -395,6 +397,7 @@ function set(patch) {
   if (p.wereadEnabled !== undefined) p.wereadEnabled = !!p.wereadEnabled;
   if (p.ocrOn !== undefined) p.ocrOn = !!p.ocrOn;
   if (p.diarizeOn !== undefined) p.diarizeOn = !!p.diarizeOn;
+  if (p.pluginsBuiltinOnly !== undefined) p.pluginsBuiltinOnly = !!p.pluginsBuiltinOnly;
   if (p.readerAiOutline !== undefined) p.readerAiOutline = !!p.readerAiOutline;
   if (p.autoTagOn !== undefined) p.autoTagOn = !!p.autoTagOn;
   if (p.autoTagPrompt !== undefined) p.autoTagPrompt = normAutoTagPrompt(p.autoTagPrompt);
@@ -516,7 +519,7 @@ function validateDir(dir) {
 }
 
 // 3.1 渲染层 DTO：字段白名单，永不返回 bridgeDeviceKey/bridgeDevices/bridgePairToken/aiKey/notifyRemote.token
-const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ocrOn', 'diarizeOn', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'mobileServerOn', 'mobileBind', 'mobilePort', 'engineAutoUpdate', 'downloadSource', 'aiUrl', 'aiModel', 'updateUrl', 'proxy', 'autoStart', 'autoSummary', 'appUpdateLastCheckAt', 'appUpdateLastResult', 'backupDir', 'backupRetentionCount', 'backupIncludeMedia', 'backupIncludeAsr', 'backupIncludeThumbs', 'storageQuotaMB', 'storageProtected', 'rkNightFrom', 'rkNightTo', 'rkHourCap', 'recycleRetainDays', 'kbOutDir', 'asrModelsDir', 'readerAiOutline', 'autoTagOn', 'autoTagPrompt', 'aiPriceIn', 'aiPriceOut'];
+const PUBLIC_KEYS = ['outDir', 'notifyDone', 'notifyMode', 'minFreeMB', 'maxConcurrent', 'rateLimitMB', 'cookieBrowser', 'biliLine', 'backfillParallel', 'autoCbz', 'mediaLibMode', 'biliDanmaku', 'autoSubtitle', 'srtKeep', 'clipboardWatch', 'wereadEnabled', 'ocrOn', 'diarizeOn', 'ui', 'mcpOn', 'mcpTools', 'bridgeOn', 'bridgePort', 'mobileServerOn', 'mobileBind', 'mobilePort', 'engineAutoUpdate', 'downloadSource', 'aiUrl', 'aiModel', 'updateUrl', 'proxy', 'autoStart', 'autoSummary', 'appUpdateLastCheckAt', 'appUpdateLastResult', 'backupDir', 'backupRetentionCount', 'backupIncludeMedia', 'backupIncludeAsr', 'backupIncludeThumbs', 'storageQuotaMB', 'storageProtected', 'rkNightFrom', 'rkNightTo', 'rkHourCap', 'recycleRetainDays', 'kbOutDir', 'asrModelsDir', 'pluginsBuiltinOnly', 'readerAiOutline', 'autoTagOn', 'autoTagPrompt', 'aiPriceIn', 'aiPriceOut'];
 function publicGet() {
   const out = {};
   for (const k of PUBLIC_KEYS) if (data[k] !== undefined) out[k] = data[k];

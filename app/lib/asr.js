@@ -51,7 +51,7 @@ const _engineDownloads = new Map();   // 'engine:model' -> AbortController（V09
 let _queueBusy = 0;              // 全部转写队列 pending+current 数
 
 function configure(cfg = {}) {
-  const { binDir, modelsDir, onPersist, enginesDir, pythonCmd, userPluginsDir, makeWav, runPython, bundledPluginsDir, nativeRunner } = cfg;
+  const { binDir, modelsDir, onPersist, enginesDir, pythonCmd, userPluginsDir, makeWav, runPython, bundledPluginsDir, nativeRunner, pluginsBuiltinOnly } = cfg;
   BIN = binDir; MODELS_DIR = modelsDir; PERSIST = onPersist || null;
   if (Object.prototype.hasOwnProperty.call(cfg, 'fetchImpl')) setFetchImpl(cfg.fetchImpl);
   if (nativeRunner !== undefined) setNativeRunner(nativeRunner);
@@ -61,6 +61,8 @@ function configure(cfg = {}) {
   _pythonCmd = pythonCmd || 'python';
   _userPluginsDir = userPluginsDir || null;
   _makeWav = typeof makeWav === 'function' ? makeWav : null;
+  // V10-03：插件权限体系——「仅随包插件」开关随 configure 透传（启动与设置页切换两个入口）
+  if (pluginsBuiltinOnly !== undefined) engines.configure({ pluginsBuiltinOnly: !!pluginsBuiltinOnly });
   engines.configure({ pythonCmd: _pythonCmd, userPluginsDir: _userPluginsDir, bundledPluginsDir, runPython });
 }
 
@@ -1297,7 +1299,9 @@ function enginesStatus(opts = {}) {
       selectedModelId: engineSelectedModel(eng.id),
     };
   });
-  return { active: activeEngineId, gpu, engines: list };
+  // V10-03：插件与权限清单（复用 asr:engines 通道下发；来源/协议/权限如实披露，UI 直接渲染）
+  const pluginsInfo = engines.pluginInventory({ userPluginsDir: _userPluginsDir, bundledPluginsDir: engines.defaultBundledDir() });
+  return { active: activeEngineId, gpu, engines: list, plugins: pluginsInfo.plugins, pluginProtocol: pluginsInfo.protocol, builtinOnly: pluginsInfo.builtinOnly };
 }
 
 // 插件路径的 wav 提取（与 whisper 路径同参数：16kHz 单声道 s16le；测试可注入 makeWav）

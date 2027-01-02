@@ -23,7 +23,7 @@
 | A9 | **`docs/PLATFORM_MATRIX.md`** | **新增能力补矩阵行**（矩阵是 README/Release Notes/预检的唯一准绳） | `check_release.js` 断言矩阵含关键词 | ✅ **本次补齐**（已由门禁锁死） |
 | A10 | **`THIRD-PARTY-NOTICES.md`** | **新增第三方组件补许可与来源**（运行时 / 模型权重 / 许可证全文） | 新增组件逐个对表 | ✅ **本次补齐**（已由门禁锁死） |
 | A11 | **`docs/BINARIES.md`** | 新增二进制/模型登记版本、来源、SHA-256、许可 | 逐项对表 | ✅ |
-| A12 | **仓库元信息** | description / topics / homepage 跟上本版定位 | `api/repos` 读取核对 | ❌ **漏** |
+| A12 | **仓库元信息** | description / topics / homepage 跟上本版定位 | `api/repos` 读取核对 | ✅ **2027-01-02 补齐**（description 更新到 v0.9 口径、homepage 指 Pages、13 个 topics） |
 
 ### B. 规则仓 `guanyafei00/fetchie-rules`（GitHub Pages 源）
 
@@ -33,14 +33,14 @@
 | B2 | `update-mac.json` | 同上，双架构 | 在线验签 + version 一致 | ✅ |
 | B3 | `engine-stable.json` / `engine-dev.json` | **按 pin 机制滞后一个 app 版本**，非发版必改；改了要同步 pin | 读 BINARIES.md「引擎清单 pin」节 | ✅（按设计滞后） |
 | B4 | `rules.json` | 风控规则变更时才改 | 人工 | ✅ |
-| B5 | **`index.html`** | **索引页补当前版本与各清单入口**（用户从 Pages 找清单的路径） | 打开页面核对 | ❌ **漏** |
+| B5 | **`index.html`** | **索引页补当前版本与各清单入口**（用户从 Pages 找清单的路径） | 打开页面核对 | ✅ **2027-01-02 补齐**（版本行自动读 update.json、双清单/引擎清单/规则入口、SHA-256 校验方法） |
 
 ## 执行顺序
 
 1. A1–A7（代码面，`auto_release.js` 已覆盖）→ CI 跑完 → 资产齐
 2. A8–A12（**文档面，必须在 A3 公开前或紧随其后**）——README/矩阵/许可声明滞后于 Release 是最伤用户的：用户看完 Release 点进 README，发现没提新功能
 3. B1–B2（双清单签推，`auto_release.js` 已覆盖）
-4. B5（Pages 索引页）
+4. B5（Pages 索引页；2027-01-02 起版本行由页面脚本实时读 `update.json`，发版后自动跟上，无需手改）
 5. 发版后匿名核实（A1–A12 + B1–B2 全部过一遍）
 
 ## 机器门禁（别靠记性）

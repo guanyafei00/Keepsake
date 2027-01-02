@@ -23,6 +23,37 @@ const DEFAULT_ENGINE = 'whisper-cpp';
 // 引擎类型白名单：注册时按此校验，未知 kind 一律拒绝（防止写错 kind 静默不可用）
 const KINDS = Object.freeze(['bundled', 'python', 'native']);
 
+// V10-03 插件/适配器权限体系（对应排期 §5 V10-02）：
+// 插件协议版本（stdout 行 KS_PROGRESS/KS_ERROR 的语义版本）。引擎可声明 protocol（缺省=当前版），
+// 声明值高于当前版本一律拒收（旧主进程跑不了新协议，与其静默出错不如明确拒绝）。
+const PLUGIN_PROTOCOL = 2;
+
+// 插件文件名白名单：只允许「裸文件名」.py/.js（小写字母/数字开头，可含点/下划线/连字符）。
+// 任何路径分隔符、绝对路径、UNC、前导点（含 .. 段）都不合法——插件名永远只在本目录内解析，
+// 不存在「拼出目录外路径」的可能。合法例：asr_plugin_faster_whisper.py / asr_sherpa_onnx.js
+const PLUGIN_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/;
+function isValidPluginName(name) {
+  const s = String(name || '');
+  if (!PLUGIN_NAME_RE.test(s) || s.includes('..')) return false;
+  return /\.(py|js)$/i.test(s);
+}
+
+// 目录 + 裸文件名 → realpath 包含检查。用户目录里放指向目录外的符号链接/junction 时，
+// candidate 的 realpath 会越出目录 realpath → 拒收该候选（escape）。目录/文件不存在 → notfound。
+function resolveInDir(dir, file) {
+  try {
+    if (!dir || !isValidPluginName(file)) return { ok: false, reason: 'invalid' };
+    const realDir = fs.realpathSync(String(dir));
+    let realP;
+    try { realP = fs.realpathSync(path.join(String(dir), file)); } catch (e) { return { ok: false, reason: 'notfound' }; }
+    if (realP !== realDir && !realP.startsWith(realDir + path.sep)) return { ok: false, reason: 'escape' };
+    let st;
+    try { st = fs.statSync(realP); } catch (e) { return { ok: false, reason: 'notfound' }; }
+    if (!st.isFile()) return { ok: false, reason: 'notfound' };
+    return { ok: true, path: realP };
+  } catch (e) { return { ok: false, reason: 'error' }; }
+}
+
 // 引擎描述（默认只读使用；V09-05 起可经 registerEngine 运行期追加，追加项同样只读使用；
 // 模型列表用于 UI 展示/参数默认值）
 const ENGINES = [
@@ -248,6 +279,13 @@ function registerEngine(eng) {
   if (!KINDS.includes(eng.kind)) return { ok: false, reason: '未知引擎类型：' + String(eng.kind) };
   if (!eng.label || !eng.desc) return { ok: false, reason: '引擎描述不完整（label 与 desc 必填）' };
   if (eng.kind === 'python' && !eng.module) return { ok: false, reason: 'python 引擎必须声明 module' };
+  if (eng.plugin && !isValidPluginName(eng.plugin)) {
+    return { ok: false, reason: '插件文件名非法（只允许裸文件名 .py/.js，拒绝路径分隔符/绝对路径）' };
+  }
+  // V10-03：引擎可声明插件协议版本；高于当前主进程支持的版本一律拒收（协议向后兼容，低版本放行）
+  if (eng.protocol !== undefined && (!Number.isInteger(eng.protocol) || eng.protocol < 1 || eng.protocol > PLUGIN_PROTOCOL)) {
+    return { ok: false, reason: 'protocol 声明非法（需为 1～' + PLUGIN_PROTOCOL + ' 的整数）：' + String(eng.protocol) };
+  }
   if (eng.kind === 'native') {
     if (!eng.runtime || !Array.isArray(eng.runtime.rel) || !eng.runtime.rel.length) {
       return { ok: false, reason: '原生引擎必须声明 runtime.rel（运行时在引擎目录下的相对路径）' };
@@ -255,7 +293,10 @@ function registerEngine(eng) {
     if (!eng.plugin) return { ok: false, reason: '原生引擎必须声明 plugin（引擎脚本）' };
   }
   if (ENGINES.some(e => e.id === id)) return { ok: false, reason: '引擎 id 已存在：' + id };
-  const entry = Object.assign({}, eng, { id, models: normalizeModels(eng.models) });
+  const entry = Object.assign({}, eng, {
+    id, models: normalizeModels(eng.models),
+    protocol: eng.protocol === undefined ? PLUGIN_PROTOCOL : eng.protocol,   // V10-03：缺省=当前协议版
+  });
   ENGINES.push(entry);
   clearProbeCache();   // 注册表变了，旧探测结论作废
   return { ok: true, id, engine: entry };
@@ -277,6 +318,7 @@ const _cfg = {
   bundledPluginsDir: path.join(__dirname, '..', 'resources', 'asr_plugins'),
   runPython: null,   // null = 生产默认（spawnSync）
   probeCacheTtlMs: 30000,   // python 探测缓存 TTL：asr:engines 每次进页面都调，不缓存会同步 spawn 冻结主进程
+  pluginsBuiltinOnly: false,   // V10-03：true=禁用用户插件覆盖（一键回退随包官方脚本）
 };
 const _defaultBundled = _cfg.bundledPluginsDir;
 const _probeCache = new Map();   // cacheKey -> { ready, reason, python, at }
@@ -296,6 +338,7 @@ function configure(cfg = {}) {
   if (cfg.bundledPluginsDir !== undefined) _cfg.bundledPluginsDir = cfg.bundledPluginsDir || _defaultBundled;
   if (cfg.runPython !== undefined) _cfg.runPython = typeof cfg.runPython === 'function' ? cfg.runPython : null;
   if (cfg.probeCacheTtlMs !== undefined) _cfg.probeCacheTtlMs = Number(cfg.probeCacheTtlMs) >= 0 ? Number(cfg.probeCacheTtlMs) : 30000;
+  if (cfg.pluginsBuiltinOnly !== undefined) _cfg.pluginsBuiltinOnly = !!cfg.pluginsBuiltinOnly;   // V10-03
   clearProbeCache();   // 任何配置变更（python 命令/注入实现）后旧探测结果作废
 }
 function defaultBundledDir() { return _cfg.bundledPluginsDir; }
@@ -415,16 +458,72 @@ function parsePluginLine(raw) {
   return null;
 }
 
-// 插件脚本定位：用户目录（userData/asr-plugins，可覆盖）优先，回退随包目录
-function findPlugin(pluginFile, dirs = {}) {
-  if (!pluginFile) return null;
+// V10-03：插件脚本定位（统一安全口径）
+//   · 插件名必须是裸文件名（isValidPluginName）——穿越/绝对路径/UNC 一律 null；
+//   · 每个候选目录走 resolveInDir 的 realpath 包含检查——用户目录里指向目录外的
+//     符号链接/junction 候选拒收，自动回退下一候选（随包）；
+//   · builtinOnly（dirs 覆盖或全局 configure）：跳过用户目录，强制随包（一键回滚语义）。
+function _pluginDirs(dirs = {}) {
   const cfgDirs = dirs && (dirs.userPluginsDir !== undefined || dirs.bundledPluginsDir !== undefined) ? dirs : _cfg;
-  const candidates = [cfgDirs.userPluginsDir, cfgDirs.bundledPluginsDir].filter(Boolean);
-  for (const d of candidates) {
-    const p = path.join(d, pluginFile);
-    try { if (fs.existsSync(p)) return p; } catch (e) {}
+  const builtinOnly = !!(dirs && dirs.builtinOnly) || !!_cfg.pluginsBuiltinOnly;
+  const candidates = builtinOnly ? [cfgDirs.bundledPluginsDir] : [cfgDirs.userPluginsDir, cfgDirs.bundledPluginsDir];
+  return candidates.filter(Boolean);
+}
+function findPlugin(pluginFile, dirs = {}) {
+  if (!isValidPluginName(pluginFile)) return null;
+  for (const d of _pluginDirs(dirs)) {
+    const r = resolveInDir(d, pluginFile);
+    if (r.ok) return r.path;   // escape/notfound → 尝试下一候选（回退随包）
   }
   return null;
+}
+
+// 带来源与原因的解析版：source = 'user'（用户目录覆盖）| 'bundled'（随包）| missing（两处皆无）。
+// asr.js 的探测与 pluginInventory 共用这一份结论，不会出现「UI 说 user、实际跑的 bundled」的错位。
+function resolvePlugin(pluginFile, dirs = {}) {
+  if (!isValidPluginName(pluginFile)) return { ok: false, reason: '插件文件名非法（只允许裸文件名 .py/.js，拒绝路径分隔符/绝对路径）' };
+  const builtinOnly = !!(dirs && dirs.builtinOnly) || !!_cfg.pluginsBuiltinOnly;
+  const cfgDirs = dirs && (dirs.userPluginsDir !== undefined || dirs.bundledPluginsDir !== undefined) ? dirs : _cfg;
+  if (!builtinOnly && cfgDirs.userPluginsDir) {
+    const r = resolveInDir(cfgDirs.userPluginsDir, pluginFile);
+    if (r.ok) return { ok: true, path: r.path, source: 'user' };
+  }
+  if (cfgDirs.bundledPluginsDir) {
+    const rb = resolveInDir(cfgDirs.bundledPluginsDir, pluginFile);
+    if (rb.ok) return { ok: true, path: rb.path, source: 'bundled' };
+  }
+  return { ok: false, reason: '插件脚本缺失：' + pluginFile + (builtinOnly ? '（当前为「仅随包插件」模式，用户覆盖已停用）' : '') };
+}
+
+// V10-03：插件权限清单（验收「权限清单可见」）。如实披露——python 插件自身会按需联网下载模型，
+// native 引擎的下载全部由主程序执行（脚本只读本地运行时/模型），两类权限面不同。
+const PLUGIN_PERMS = {
+  python: ['读输入音频/媒体文件', '写转写输出（临时区，校验后原子安装到媒体目录）', '读/写模型目录', '执行 Python 解释器', '网络：按需下载模型与依赖'],
+  native: ['读输入音频/媒体文件', '写转写输出（临时区，校验后原子安装到媒体目录）', '读模型文件', '加载引擎目录内的原生运行时'],
+};
+function pluginInventory(opts = {}) {
+  const cfgDirs = {
+    userPluginsDir: opts && opts.userPluginsDir !== undefined ? opts.userPluginsDir : _cfg.userPluginsDir,
+    bundledPluginsDir: opts && opts.bundledPluginsDir !== undefined ? opts.bundledPluginsDir : _cfg.bundledPluginsDir,
+  };
+  const builtinOnly = !!(opts && opts.builtinOnly) || !!_cfg.pluginsBuiltinOnly;
+  const plugins = [];
+  for (const eng of ENGINES) {
+    if (!eng.plugin) continue;   // 内置引擎（whisper-cpp）不经过插件脚本，不在清单内
+    const r = resolvePlugin(eng.plugin, Object.assign({}, cfgDirs, { builtinOnly }));
+    plugins.push({
+      engineId: eng.id,
+      kind: eng.kind,
+      plugin: eng.plugin,
+      source: r.ok ? r.source : 'missing',
+      path: r.ok ? r.path : '',
+      reason: r.ok ? '' : String(r.reason || ''),
+      protocol: PLUGIN_PROTOCOL,
+      builtinOnly,
+      perms: (PLUGIN_PERMS[eng.kind] || []).slice(),
+    });
+  }
+  return { protocol: PLUGIN_PROTOCOL, builtinOnly, plugins };
 }
 
 // ---- python / 依赖探测 ----
@@ -484,8 +583,9 @@ function nativeProbe(engineId, opts = {}) {
 }
 
 module.exports = {
-  ENGINES, KINDS, DEFAULT_ENGINE, isEngineId, engineById, defaultModelOf,
+  ENGINES, KINDS, DEFAULT_ENGINE, PLUGIN_PROTOCOL, isEngineId, engineById, defaultModelOf,
   registerEngine, unregisterEngine,
+  isValidPluginName, resolveInDir, resolvePlugin, pluginInventory,
   configure, defaultBundledDir, pythonCommand, pluginsDirs, clearProbeCache,
   detectGpu, resolveDevice, buildPythonRun, buildNativeRun, buildRun,
   parsePluginLine, findPlugin, pythonProbe, nativeProbe,

@@ -51,6 +51,7 @@ contextBridge.exposeInMainWorld('keepsake', {
   syncRun: (opts) => ipcRenderer.invoke('sync:run', { opts: opts || {} }),     // V09-03 立即同步一次
   settingsSetOcr: (on) => ipcRenderer.invoke('settings:setOcr', { on }),   // V08-03a 截图/封面 OCR 开关   // 归档后自动 AI 总结（默认关）
   settingsSetDiarize: (on) => ipcRenderer.invoke('settings:setDiarize', { on }),   // V08-03b 说话人分离开关（默认关）
+  settingsSetPluginsBuiltinOnly: (on) => ipcRenderer.invoke('settings:setPluginsBuiltinOnly', { on }),   // V10-03 仅随包插件开关（禁用用户覆盖，一键回退）
   bridgeState: () => ipcRenderer.invoke('bridge:state'),           // 功能① D1 浏览器插件桥
   bridgePairToken: () => ipcRenderer.invoke('bridge:pairToken'),
   bridgeRevoke: () => ipcRenderer.invoke('bridge:revoke'),

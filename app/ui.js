@@ -1133,7 +1133,40 @@ function renderAsrEngines(st) {
     ? rowOf(active) + (rest.length ? `<details class="asr-more"><summary>其他转写引擎（${rest.length}）：${rest.map(e => esc(String(e.label || e.id).replace(/（[^）]*）/g, ''))).join(' · ')}</summary><div class="asr-more-body">${rest.map(rowOf).join('')}</div></details>` : '')
     : list.map(rowOf).join('');
   const html = tail + bar + body;
-  hosts.forEach(h => { h.innerHTML = html; });
+  // V10-03：插件与权限清单（只在守护页 set-asr 卡渲染；trans 页共享宿主不重复显示）。
+  // 来源三态徽章 + 每插件权限一行 + 「仅随包插件」一键回退开关。
+  const isMainHost = h => h.id === 'asrEngineList';
+  const plugInv = Array.isArray(st.plugins) ? st.plugins : [];
+  const plugSrc = s => s === 'user' ? '<span class="tag" style="color:var(--acc2)">用户覆盖</span>'
+    : s === 'bundled' ? '<span class="tag run">随包</span>'
+    : '<span class="tag" style="color:var(--sem-err)">缺失</span>';
+  const plugRows = plugInv.map(p =>
+    `<div class="asr-plug-row"><b>${esc(p.engineId)}</b>${plugSrc(p.source)}<code>${esc(p.plugin)}</code><span class="meta">协议 v${esc(p.protocol)}</span></div>
+     <div class="asr-plug-perms">${p.perms && p.perms.length ? esc(p.perms.join(' · ')) : ''}${p.source === 'missing' && p.reason ? `<span class="meta" style="color:var(--sem-err)">${esc(p.reason)}</span>` : ''}</div>`).join('');
+  const plugBlock = `<div class="asr-plug" id="asrPlugins">
+    <div class="asr-engbar"><span>插件与权限（协议 v${esc(st.pluginProtocol || 2)}）</span><span class="sp"></span>
+      <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer"><input type="checkbox" id="asrBuiltinOnlyChk"${st.builtinOnly ? ' checked' : ''} onchange="setAsrBuiltinOnly(this.checked)"><span class="meta">仅使用随包插件（禁用用户覆盖，随时可回退）</span></label>
+    </div>
+    ${plugRows || '<div class="meta">无插件引擎</div>'}
+    <div class="meta" style="margin-top:4px">用户插件目录（userData/asr-plugins）可覆盖随包脚本；开启「仅随包」即回退官方脚本。插件文件名只允许裸 .py/.js，路径穿越与越界链接一律拒绝加载。</div>
+  </div>`;
+  hosts.forEach(h => { h.innerHTML = isMainHost(h) ? html + plugBlock : html; });
+}
+// V10-03：「仅随包插件」开关——落盘后主进程重新 configure，失败回滚勾选态
+async function setAsrBuiltinOnly(on) {
+  try {
+    const r = await window.keepsake.settingsSetPluginsBuiltinOnly(!!on);
+    if (r && r.ok) {
+      toast(on ? '已切换为仅随包插件（用户覆盖已停用）' : '已恢复用户插件覆盖', { kind: 'ok' });
+      loadAsrEngines();
+    } else {
+      toast('保存失败：' + ((r && r.reason) || '未知原因'));
+      const c = $('asrBuiltinOnlyChk'); if (c) c.checked = !on;
+    }
+  } catch (e) {
+    toast('保存失败：' + ((e && e.message) || e));
+    const c = $('asrBuiltinOnlyChk'); if (c) c.checked = !on;
+  }
 }
 async function loadAsrEngines(fresh) {
   try { const st = await window.keepsake.asrEngines(!!fresh); renderAsrEngines(st); } catch (e) {}

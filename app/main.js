@@ -804,6 +804,7 @@ app.whenReady().then(() => {
     binDir: binDir(), enginesDir, modelsDir: asrModelsDirNow(),
     onPersist: patch => settings.set(patch),   // 默认模型持久化到 settings.json
     userPluginsDir: path.join(userData, 'asr-plugins'),   // V08-01：用户可覆盖的插件脚本目录
+    pluginsBuiltinOnly: !!settings.get().pluginsBuiltinOnly,   // V10-03：仅随包插件（一键回滚用户覆盖）
     bundledPluginsDir: app.isPackaged ? path.join(process.resourcesPath, 'asr_plugins') : path.join(__dirname, 'resources', 'asr_plugins'),
     // V09-06：原生引擎（Sherpa-ONNX）走 utilityProcess.fork——
     // 打包版 electronFuses.runAsNode=false，ELECTRON_RUN_AS_NODE 失效，
@@ -882,6 +883,7 @@ app.whenReady().then(() => {
     const plugin = diarize.findPlugin({
       userPluginsDir: path.join(userData, 'asr-plugins'),
       bundledPluginsDir: app.isPackaged ? path.join(process.resourcesPath, 'asr_plugins') : path.join(__dirname, 'resources', 'asr_plugins'),
+      builtinOnly: settings.get().pluginsBuiltinOnly,   // V10-03：仅随包插件时回退官方脚本
     });
     if (!plugin) return { ok: false, reason: '缺少说话人分离插件脚本（asr_plugin_diarize.py）' };
     const py = asrEnginesMod.pythonCommand();
@@ -3088,6 +3090,16 @@ queue.setDeltaBroadcast(d => { if (win && !win.isDestroyed()) try { win.webConte
     const out = settingsSaveResult(r, { ocrOn: r.ocrOn });
     if (out.ok) {
       try { library.scan({ force: true }).then(x => { try { scheduleTextReindex(x); } catch (e2) {} }).catch(() => {}); } catch (e2) {}
+    }
+    return out;
+  });
+  // V10-03：仅随包插件开关（默认关=允许 userData/asr-plugins 用户覆盖；开=禁用用户覆盖一键回退），
+  // 落盘后重新 configure 让 findPlugin 立即按新模式解析（在途转写不受影响，下一次解析生效）
+  ipcMain.handle('settings:setPluginsBuiltinOnly', (e, { on } = {}) => {
+    const r = settings.set({ pluginsBuiltinOnly: !!on });
+    const out = settingsSaveResult(r, { pluginsBuiltinOnly: r.pluginsBuiltinOnly });
+    if (out.ok) {
+      try { asr.configure({ pluginsBuiltinOnly: !!r.pluginsBuiltinOnly }); } catch (e2) { log.warn('asr', '插件模式重新配置失败: ' + (e2 && e2.message || e2)); }
     }
     return out;
   });

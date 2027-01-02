@@ -239,3 +239,4 @@
  sync:state'
  sync:configure'
  sync:run'
+ settings:setPluginsBuiltinOnly'

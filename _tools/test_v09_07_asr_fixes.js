@@ -206,7 +206,7 @@ async function testAbort() {
 {
   const base = path.join(ROOT, '_tools', 'ipc_channels_baseline.txt');
   const cur = fs.readFileSync(base, 'utf8').split(/\r?\n/).filter(x => x.trim());
-  ok('⑨ IPC 基线仍为 241 条', cur.length === 241, '实际 ' + cur.length);
+  ok('⑨ IPC 基线仍为 242 条', cur.length === 242, '实际 ' + cur.length);
   const src = fs.readFileSync(path.join(APP, 'lib', 'ipc_asr.js'), 'utf8');
   const before = fs.readFileSync(path.join(ROOT, '_tools', 'ipc_channels_baseline.txt'), 'utf8').split(/\r?\n/).filter(x => x.trim());
   const asrChannels = before.filter(x => /^\s*['"]?(asr|srt):/.test(x));

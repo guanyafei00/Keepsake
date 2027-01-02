@@ -246,10 +246,10 @@ fs.writeFileSync(outBase + '.txt', model + '\\n');
   });
 
   // ── ⑩ IPC 基线不变 ──────────────────────────────────────────────────
-  await t('⑩ IPC 基线不变：仍为 241 条（本轮只复用既有 asr:* 通道）', async () => {
+  await t('⑩ IPC 基线不变：仍为 242 条（V10-03 +1 settings:setPluginsBuiltinOnly）', async () => {
     const bl = fs.readFileSync(path.join(ROOT, '_tools', 'ipc_channels_baseline.txt'), 'utf8')
       .split('\n').map(s => s.trim()).filter(Boolean);
-    assert.strictEqual(bl.length, 241, 'IPC 基线应仍为 241，实际：' + bl.length);
+    assert.strictEqual(bl.length, 242, 'IPC 基线应仍为 242，实际：' + bl.length);
   });
 
   console.log(`\n${pass}/${pass + fail} 通过`);
