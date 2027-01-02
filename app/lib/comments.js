@@ -115,9 +115,12 @@ function normalizeYtNext(json) {
 }
 
 // ---- 归档 Markdown（图片：已下载写相对链接，未下载写原图 URL）----
-function buildArchiveMd({ site, title, upName, url, when, comments, imageDir, downloaded }) {
+// imageNames：与图片引用顺序一一对应的实际落盘文件名数组（下载失败的项为 null）。
+// 传入后归档只给成功落盘的图片写相对链接，失败图回退原图 URL —— 避免下载失败时
+// 序号错位导致 md 指向不存在或别的评论的图片（V09 自查修复）。不传时兼容旧行为（全成功）。
+function buildArchiveMd({ site, title, upName, url, when, comments, imageDir, downloaded, imageNames }) {
   const siteLabel = site === 'bili' ? 'B站' : site === 'youtube' ? 'YouTube' : site;
-  let imgN = 0, upN = 0;
+  let imgSeq = 0, imgN = 0, upN = 0;
   const lines = [];
   lines.push('# 评论归档 · ' + title);
   lines.push('');
@@ -129,7 +132,11 @@ function buildArchiveMd({ site, title, upName, url, when, comments, imageDir, do
   lines.push('---');
   lines.push('');
   const imgLink = (c, img) => {
-    if (downloaded) { imgN++; return '![' + imgN + '](' + imageDir + '/' + String(imgN).padStart(2, '0') + '_' + (c.id || 'x') + extOfImg(img.url) + ')'; }
+    const idx = imgSeq++;
+    const fname = Array.isArray(imageNames)
+      ? imageNames[idx]
+      : (downloaded ? String(idx + 1).padStart(2, '0') + '_' + (c.id || 'x') + extOfImg(img.url) : null);
+    if (fname) { imgN++; return '![' + imgN + '](' + imageDir + '/' + fname + ')'; }
     return '![' + (img.url || '') + '](' + (img.url || '') + ')';
   };
   // 图片扩展名：URL 有真实后缀用真实后缀，否则默认 .jpg（下载时已统一处理）
@@ -203,32 +210,38 @@ async function archiveComments({ mediaPath, site, uploader, cookieText, opts, io
       // 图片下载（防盗链必须带 bilibili Referer；单条失败跳过不中断）
       const imgDirAbs = imageDirFor(dir, stem);
       const imgDirRel = 'comments-img/' + stem;
-      let imageCount = 0, downloaded = false;
-      const imageFiles = [];
+      let imageCount = 0;
+      const imageFiles = [], imageNames = [];
       if (o.downloadImages !== false) {
         const imgRefs = [];
         const collect = c => { for (const img of c.images || []) imgRefs.push({ cid: c.id || 'x', url: img.url }); for (const s of c.replies || []) collect(s); };
         for (const c of all) collect(c);
         const maxImages = Math.max(1, Math.min(200, Number(o.maxImages) || 100));
         if (imgRefs.length) {
-          downloaded = true;
           try { wantIo.mkdir(imgDirAbs); } catch (e) {}
-          let seq = 0;
-          for (const ref of imgRefs) {
-            if (seq >= maxImages) break;
-            seq++;
+          // imageNames 与 imgRefs 下标一一对应（成功=落盘文件名，失败/超限=null），
+          // 供 buildArchiveMd 精确写相对链接，避免单张失败后序号错位（V09 自查修复）
+          for (let i = 0; i < imgRefs.length; i++) {
+            const ref = imgRefs[i];
+            if (i >= maxImages) { imageNames.push(null); continue; }
+            const seq = i + 1;
+            let fname = null;
             try {
               const buf = await wantIo.getBin(ref.url, { 'User-Agent': UA, Referer: 'https://www.bilibili.com/' });
-              if (!buf || !buf.length) continue;
-              const fp = path.join(imgDirAbs, String(seq).padStart(2, '0') + '_' + ref.cid + extOfImg(ref.url));
-              wantIo.writeFile(fp, buf);
-              imageFiles.push(fp);
-              imageCount++;
-            } catch (e) { /* 单张失败跳过 */ }
+              if (buf && buf.length) {
+                fname = String(seq).padStart(2, '0') + '_' + ref.cid + extOfImg(ref.url);
+                const fp = path.join(imgDirAbs, fname);
+                wantIo.writeFile(fp, buf);
+                imageFiles.push(fp);
+                imageCount++;
+              }
+            } catch (e) { /* 单张失败跳过，md 回退原图 URL */ }
+            imageNames.push(fname);
           }
         }
       }
-      const md = buildArchiveMd({ site: 'bili', title: v.title, upName: v.upName, url: 'https://www.bilibili.com/video/' + src.id, when, comments: all, imageDir: imgDirRel, downloaded });
+      const downloaded = imageCount > 0;
+      const md = buildArchiveMd({ site: 'bili', title: v.title, upName: v.upName, url: 'https://www.bilibili.com/video/' + src.id, when, comments: all, imageDir: imgDirRel, downloaded, imageNames });
       const archivePath = path.join(dir, stem + '.comments.md');
       wantIo.writeFile(archivePath, md);
       const upCount = countUp(all);

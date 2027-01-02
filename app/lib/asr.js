@@ -269,11 +269,14 @@ function deleteNativeRuntime(engineId) {
   if (!spec) return { ok: false, reason: '该引擎的运行时未登记：' + rid };
   const dir = enginesDir();
   if (!dir) return { ok: false, reason: '引擎目录未就绪' };
+  // 多个原生引擎共用同一份运行时（sherpa-onnx / sherpa-sensevoice 都用 sherpa-onnx）：
+  // 删除前必须挡住所有共享引擎的在途下载与转写，并如实回报受影响的引擎列表（V09 自查修复）。
+  const affectedEngines = engines.ENGINES.filter(x => x.kind === 'native' && nativeRuntimeId(x) === rid).map(x => x.id);
   // V09-07 自查：安装解压过程中入口文件可能先落盘，须先挡在途运行时下载
-  if (_engineDownloads.has('rt:' + engineId)) return { ok: false, reason: '运行时正在下载中，请先取消下载再删除' };
+  if (affectedEngines.some(id => _engineDownloads.has('rt:' + id))) return { ok: false, reason: '运行时正在下载中，请先取消下载再删除' };
   // 就绪判定与 nativeRuntimeReady 同口径（否则「装到一半」的运行时删不掉）
   if (!nativeRuntimeReady(engineId)) return { ok: false, reason: '运行时未安装' };
-  if (engineTranscribing(engineId)) return { ok: false, reason: '该引擎正在转写中，转写完成后再删除' };
+  if (affectedEngines.some(engineTranscribing)) return { ok: false, reason: '有引擎正在使用该运行时转写，转写完成后再删除' };
   const target = path.join(dir, spec.dir);
   const bytes = dirBytes(target);
   try {
@@ -282,7 +285,7 @@ function deleteNativeRuntime(engineId) {
     return { ok: false, reason: '删除失败：' + (e && e.message || e) };
   }
   engines.clearProbeCache();
-  return { ok: true, freedMB: Math.round(bytes / 1048576), dir: target };
+  return { ok: true, freedMB: Math.round(bytes / 1048576), dir: target, affectedEngines };
 }
 
 // 某引擎的某个模型是否已完整落盘（所有 files[] 都在且非空）
@@ -1281,6 +1284,8 @@ function enginesStatus(opts = {}) {
       ready: !!pr.ready, reason: pr.reason || '',
       // V09-06：原生引擎的运行时是否已装（未装时 UI 给「下载运行时」按钮）
       runtimeReady: eng.kind === 'native' ? nativeRuntimeReady(eng.id) : undefined,
+      // V09 自查：运行时 id 供 UI 判断共享运行时（删一个会连带影响另一个引擎）
+      runtimeId: eng.kind === 'native' ? nativeRuntimeId(eng) : undefined,
       // V09-07：许可与来源（运行时本体 + 引擎整体）
       license: eng.license || '',
       source: eng.source || '',

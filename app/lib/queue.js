@@ -788,10 +788,9 @@ class DownloadQueue {
         _playlistItems: meta._playlistItems || null,
         _subs: !!meta._subs, _audio: !!meta._audio, _transcribe: !!meta._transcribe,
         _subId: meta._subId || null, _knownIds: Array.isArray(meta._knownIds) ? meta._knownIds : null, _pageUrl: meta._pageUrl || null,
-        _podcast: !!meta._podcast,   // V09-04：播客音频直链任务标记（下载完成后触发「只保留最新 N 期」清理）
-      _knownExtra: Array.isArray(meta._knownExtra) ? meta._knownExtra : null,
-      _backfill: !!meta._backfill, _backfillAuto: !!meta._backfillAuto,
-      _podcast: !!meta._podcast,   // V09-04：播客标记随快照落盘（重启恢复后仍能触发保留期清理）
+        _knownExtra: Array.isArray(meta._knownExtra) ? meta._knownExtra : null,
+        _backfill: !!meta._backfill, _backfillAuto: !!meta._backfillAuto,
+        _podcast: !!meta._podcast,   // V09-04：播客标记随快照落盘（重启恢复后仍能触发保留期清理）
         _guestDownload: !!meta._guestDownload, _guestFallbackUsed: !!meta._guestFallbackUsed, _forceAuthRetry: !!meta._forceAuthRetry,
         _directPayload: meta._directPayload || null,
         _directPayloadAt: meta._directPayload ? (meta._directPayloadAt || Date.now()) : null,

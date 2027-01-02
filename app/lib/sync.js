@@ -255,10 +255,12 @@ function applySnapshot(snap) {
       if (r && r.ok !== false) { applied.tags++; done.add(name); }
     }
     if (e.star && !view.stars.has(key)) { const r = t.star([key], true); if (r && r.ok !== false) { applied.stars++; view.stars.add(key); } }
-    if (e.note && e.note.text) {
+    if (e.note) {
       const cur = view.notes[key];
-      // 内容相同 → 不写（保住本地 updated，避免把本地"刷新"成比远端更新的时间戳）
-      if (!cur || cur.text !== e.note.text) {
+      // 内容相同 → 不写（保住本地 updated，避免把本地"刷新"成比远端更新的时间戳）。
+      // 空文本＝远端清空笔记（tags.noteSet('') 实际删行）：必须写回，否则本地旧笔记残留，
+      // 下一轮又被本地快照带出、远端清空永远同步不过来（V09 自查修复）。
+      if ((!cur || cur.text !== e.note.text) && (e.note.text || cur)) {
         const r = t.noteSet(key, e.note.text, e.note.updated);
         if (r && r.ok !== false) { applied.notes++; view.notes[key] = { text: e.note.text, updated: e.note.updated }; }
       }

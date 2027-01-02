@@ -81,33 +81,36 @@ function parseJsonFeed(text) {
   const items = [];
   for (const it of (j.items || [])) {
     if (!it || typeof it !== 'object') continue;
-    // 条目链接：url 优先；缺 url 但 id 是 URL 形态时可当链接用
-    let url = typeof it.url === 'string' ? it.url.trim() : '';
-    let id = typeof it.id === 'string' ? it.id.trim() : '';
-    if (!url && id && /^[a-z][a-z0-9+.-]*:\/\//i.test(id)) url = id;
-    if (!id) id = url;
-    if (!url) continue;   // 无链接的条目无法下载，诚实跳过
-    const item = {
-      id,
-      type: 'feed',
-      text: (typeof it.title === 'string' && it.title.trim()) || '未命名文章',
-      url,
-      podcast: false,   // 显式 false：非播客条目也带该字段，避免调用方判 undefined
-    };
-    if (it.date_published) item.publishedAt = String(it.date_published);
-    else if (it.date_modified) item.publishedAt = String(it.date_modified);
-    // 播客附件：attachments 里的 audio/*（jsonfeed 规范用 attachments，也可有 image/*）
+    // 播客附件先取：与 RSS/Atom 逐块口径一致——有些播客条目只有音频直链、没有文章链接，
+    // 这类条目以音频直链为 url，不能整条跳过（否则该期永远下不到）。
+    let audioUrl = '', audioMime = '';
     const atts = Array.isArray(it.attachments) ? it.attachments : [];
     for (const a of atts) {
       if (!a || typeof a !== 'object') continue;
       if (!isAudioMime(a.mime_type)) continue;
       const au = typeof a.url === 'string' ? a.url.trim() : '';
       if (!au) continue;
-      item.podcast = true;
-      item.audioUrl = au;
-      item.audioMime = String(a.mime_type || 'audio/mpeg');
+      audioUrl = au;
+      audioMime = String(a.mime_type || 'audio/mpeg');
       break;
     }
+    // 条目链接：url 优先；无 url 时音频直链兜底，再不行 id 是 URL 形态时当链接用
+    let url = typeof it.url === 'string' ? it.url.trim() : '';
+    let id = typeof it.id === 'string' ? it.id.trim() : '';
+    if (!url && audioUrl) url = audioUrl;
+    if (!url && id && /^[a-z][a-z0-9+.-]*:\/\//i.test(id)) url = id;
+    if (!id) id = url;
+    if (!url) continue;   // 无链接也无音频的条目无法下载，诚实跳过
+    const item = {
+      id,
+      type: 'feed',
+      text: (typeof it.title === 'string' && it.title.trim()) || '未命名文章',
+      url,
+      podcast: !!audioUrl,   // 显式布尔：非播客条目也带该字段，避免调用方判 undefined
+    };
+    if (it.date_published) item.publishedAt = String(it.date_published);
+    else if (it.date_modified) item.publishedAt = String(it.date_modified);
+    if (audioUrl) { item.audioUrl = audioUrl; item.audioMime = audioMime; }
     items.push(item);
   }
   if (!items.length) throw new Error('JSON Feed 里没有可下载的条目（条目均缺链接）');

@@ -1212,7 +1212,8 @@ async function dlAsrEngineModel(engineId, modelId) {
     const r = await window.keepsake.asrDownload(modelId, engineId);
     // P2 同款：主进程并发/取消中返回 {ok:false} 不抛错——曾被忽略，toast 谎报「下载完成」
     if (r && r.ok === false) { delete window._asrEngProg[key]; toast('下载未开始：' + (r.reason || '该模型正在下载或取消中')); loadAsrEngines(); return; }
-    window._asrEngProg[key] = 100;
+    // 成功后清掉进度态：否则删掉模型再渲染时 engProg=100 会让「下载模型」按钮消失（V09 自查修复）
+    delete window._asrEngProg[key];
     if (typeof dlChipClear === 'function') dlChipClear('转写模型下载');
     toast('模型下载完成 ✓');
     loadAsrEngines();
@@ -1256,11 +1257,16 @@ async function delAsrEngineModel(engineId, modelId, label) {
 }
 // V09-07：删除原生引擎运行时本体（约 5MB；需要时可一键重下）
 async function delAsrRuntime(engineId) {
-  if (!confirm('删除该引擎的运行时本体？\n（会释放磁盘空间；该引擎将暂不可用，需要时可重新下载运行时）')) return;
+  const st = window._asrEngines || {};
+  const rid = ((st.engines || []).find(e => e.id === engineId) || {}).runtimeId || '';
+  const shared = rid ? (st.engines || []).filter(e => e.kind === 'native' && e.runtimeId === rid).map(e => e.label || e.id) : [];
+  const extra = shared.length > 1 ? '\n注意：该运行时由 ' + shared.join('、') + ' 共用，删除后这些引擎都会暂不可用（需重新下载运行时）。' : '';
+  if (!confirm('删除该引擎的运行时本体？\n（会释放磁盘空间；该引擎将暂不可用，需要时可重新下载运行时）' + extra)) return;
   try {
     const r = await window.keepsake.asrDeleteModel('', engineId, true);
     if (!r || r.ok === false) { toast('删除失败：' + ((r && r.reason) || '未知原因')); return; }
-    toast('已删除运行时，释放约 ' + (r.freedMB || 0) + 'MB');
+    const aff = (r.affectedEngines || []).length > 1 ? '（影响 ' + r.affectedEngines.length + ' 个引擎）' : '';
+    toast('已删除运行时，释放约 ' + (r.freedMB || 0) + 'MB' + aff);
     loadAsr();
   } catch (e) { toast('删除失败：' + ((e && e.message) || e)); }
 }
@@ -7939,7 +7945,7 @@ function drawerCommentsFetch() {
     }
     drawerCommentsPaint();
   }).catch(e => {
-    if (!_drawerCm) return;
+    if (!_drawerCm || _drawerCm.path !== _lastLibClick) return;   // 抽屉已切到别的文件：旧请求失败不得污染新评论区
     _drawerCm.loading = false; _drawerCm.err = String((e && e.message) || e);
     drawerCommentsPaint();
   });
