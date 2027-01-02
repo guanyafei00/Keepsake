@@ -3,7 +3,7 @@
 //
 // 起因：用户升级 v0.9.0 时 NSIS 弹
 //   "Failed to uninstall old application files. Please try running the installer again. : 2"
-// 实测结论（见 docs/CHANGELOG.md v0.10 条目）：
+// 实测结论（见 docs/CHANGELOG.md v0.9.1 条目）：
 //   - NSIS Rename 跨卷在本机可行（探针 D:\ → C:\ 成功；无修复对照组装 D 盘静默重装 exit 0）
 //     → 跨卷不是原因，本脚本断言 nsh 里不再有按卷分支。
 //   - 安装目录内文件被独占占用时，对照组安装器复现 exit 2、marker 残留
@@ -104,9 +104,9 @@ const nsh = read('app/build/installer.nsh');
 // ===== 四、文档面（README / CHANGELOG）=====
 {
   const rd = read('README.md');
-  ok('README: 说明该报错的处置（退出 Keepsake 重试 / 手动卸载重装 / v0.10.0 起自动重试）',
+  ok('README: 说明该报错的处置（退出 Keepsake 重试 / 手动卸载重装 / v0.9.1 起自动重试）',
     /Failed to uninstall old application files/.test(rd) && /占用/.test(rd)
-    && /完全退出 Keepsake/.test(rd) && /手动卸载/.test(rd) && /v0\.10\.0/.test(rd));
+    && /完全退出 Keepsake/.test(rd) && /手动卸载/.test(rd) && /v0\.9\.1/.test(rd));
   ok('README: 不再写「非系统盘跨盘必失败」', !/跨盘升级已修复|跨盘升级会被前置拦下|不支持跨盘升级/.test(rd));
   const ch = read('docs/CHANGELOG.md');
   ok('CHANGELOG: 记 V10-01 条目（报错原文 + 文件被占用真因 + 两侧修复 + 跨卷误判已推翻）',

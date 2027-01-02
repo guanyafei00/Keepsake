@@ -4,7 +4,7 @@
 [GitHub Releases](https://github.com/guanyafei00/Keepsake/releases)，
 始终下最新版（Latest）即可，旧版本仅供查阅记录。
 
-## v0.10（开发中）
+## v0.9.1
 
 ### 系统/守护设置页两列自动排布（V10-02）
 
