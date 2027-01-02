@@ -578,7 +578,7 @@ async function apply(bundle, { settingsSetter, subsAdd, subsAddWeread, subsUrls,
   for (const k of ['minFreeMB', 'maxConcurrent', 'rateLimitMB', 'backfillParallel', 'bridgePort']) {
     if (patch[k] !== undefined && !Number.isFinite(Number(patch[k]))) { delete patch[k]; out.errors.push(k + ': 类型非法，已跳过'); }
   }
-  for (const k of ['notifyDone', 'autoCbz', 'autoSubtitle', 'clipboardWatch', 'wereadEnabled', 'autoStart', 'autoSummary', 'readerAiOutline', 'autoTagOn', 'ocrOn', 'diarizeOn', 'mcpOn', 'bridgeOn', 'mobileServerOn', 'engineAutoUpdate', 'appAutoUpdate']) if (patch[k] !== undefined) patch[k] = !!patch[k];
+  for (const k of ['notifyDone', 'autoCbz', 'autoSubtitle', 'clipboardWatch', 'wereadEnabled', 'autoStart', 'autoSummary', 'readerAiOutline', 'autoTagOn', 'ocrOn', 'diarizeOn', 'pluginsBuiltinOnly', 'mcpOn', 'bridgeOn', 'mobileServerOn', 'engineAutoUpdate', 'appAutoUpdate']) if (patch[k] !== undefined) patch[k] = !!patch[k];
   // V08-06：AI 单价数值钳制（防篡改包注入字符串/对象/负数）
   for (const k of ['aiPriceIn', 'aiPriceOut']) if (patch[k] !== undefined) {
     const n = Number(patch[k]);
