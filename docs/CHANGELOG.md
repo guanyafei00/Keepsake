@@ -4,7 +4,7 @@
 [GitHub Releases](https://github.com/guanyafei00/Keepsake/releases)，
 始终下最新版（Latest）即可，旧版本仅供查阅记录。
 
-## 未发版改动（v0.9.1 之后）
+## v0.9.2
 
 ### V09 全系自查修复（7 类）
 
